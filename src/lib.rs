@@ -14,8 +14,10 @@ pub mod fetch;
 pub mod frontier;
 pub mod normalize;
 pub mod ratelimit;
+pub mod report;
 pub mod robots;
 pub mod scope;
+pub mod surface;
 
 #[cfg(feature = "jstier4_qjs")]
 pub mod qjs;

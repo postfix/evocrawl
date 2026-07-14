@@ -1,20 +1,47 @@
-//! HTML link extraction (EXTRACT-01).
+//! HTML link + form extraction (EXTRACT-01, EXTRACT-02).
 //!
-//! Parse fetched HTML and pull navigable links (`<a href>`, `<area href>`), resolving + normalizing
-//! each against the page base. Scope/destructive filtering happens in the crawl engine; this module
-//! only harvests and normalizes candidates. Parsing is CPU-bound and synchronous — the engine calls
-//! it inside `tokio::task::spawn_blocking`.
+//! Parse fetched HTML and pull (a) navigable links (`<a href>`, `<area href>`), resolved +
+//! normalized against the page base, and (b) forms — method, action (resolved against the page
+//! URL), and each `<input>`/`<select>`/`<textarea>`'s name + type (the form/input attack surface).
+//! Scope/destructive filtering happens in the crawl engine; this module only harvests. Parsing is
+//! CPU-bound and synchronous — the engine calls [`extract_page`] inside `tokio::task::spawn_blocking`.
 
 use scraper::{Html, Selector};
 use url::Url;
 
 use crate::normalize::{Normalized, normalize};
+use crate::surface::{Form, Input};
+
+/// Everything harvested from one page in a single parse pass.
+pub struct PageExtract {
+    /// Navigable links, normalized + in-page deduped (EXTRACT-01).
+    pub links: Vec<Normalized>,
+    /// Forms with their controls (EXTRACT-02).
+    pub forms: Vec<Form>,
+}
+
+/// Parse `html` once and harvest both links and forms, resolved against `base`.
+pub fn extract_page(html: &str, base: &Url) -> PageExtract {
+    let doc = Html::parse_document(html);
+    PageExtract {
+        links: links_from_doc(&doc, base),
+        forms: forms_from_doc(&doc, base),
+    }
+}
 
 /// Extract navigable links from `html`, resolved against `base`, deduped within the page by key.
 pub fn extract_links(html: &str, base: &Url) -> Vec<Normalized> {
+    links_from_doc(&Html::parse_document(html), base)
+}
+
+/// Extract forms from `html`, resolving each `action` against `base` (EXTRACT-02).
+pub fn extract_forms(html: &str, base: &Url) -> Vec<Form> {
+    forms_from_doc(&Html::parse_document(html), base)
+}
+
+fn links_from_doc(doc: &Html, base: &Url) -> Vec<Normalized> {
     // Selector is a constant literal → the parse cannot fail; unwrap is total.
     let selector = Selector::parse("a[href], area[href]").expect("static selector");
-    let doc = Html::parse_document(html);
 
     let mut out: Vec<Normalized> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
@@ -22,12 +49,61 @@ pub fn extract_links(html: &str, base: &Url) -> Vec<Normalized> {
         let Some(href) = el.value().attr("href") else {
             continue;
         };
-        if let Some(n) = normalize(base, href) {
-            if !seen.contains(&n.key) {
-                seen.push(n.key.clone());
-                out.push(n);
-            }
+        if let Some(n) = normalize(base, href)
+            && !seen.contains(&n.key)
+        {
+            seen.push(n.key.clone());
+            out.push(n);
         }
+    }
+    out
+}
+
+fn forms_from_doc(doc: &Html, base: &Url) -> Vec<Form> {
+    let form_sel = Selector::parse("form").expect("static selector");
+    let input_sel = Selector::parse("input, select, textarea").expect("static selector");
+
+    let mut out: Vec<Form> = Vec::new();
+    for form in doc.select(&form_sel) {
+        let method = form
+            .value()
+            .attr("method")
+            .map(|m| m.trim().to_ascii_uppercase())
+            .filter(|m| !m.is_empty())
+            .unwrap_or_else(|| "GET".to_string());
+
+        let action_raw = form.value().attr("action").unwrap_or("").trim();
+        let action = if action_raw.is_empty() {
+            // An empty/absent action submits back to the page itself.
+            base.to_string()
+        } else {
+            base.join(action_raw)
+                .map(|u| u.to_string())
+                .unwrap_or_else(|_| action_raw.to_string())
+        };
+
+        let mut inputs: Vec<Input> = Vec::new();
+        for ctrl in form.select(&input_sel) {
+            let el = ctrl.value();
+            let name = el.attr("name").unwrap_or("").to_string();
+            let kind = match el.name() {
+                "select" => "select".to_string(),
+                "textarea" => "textarea".to_string(),
+                // <input> — the `type` attribute, defaulting to `text` per HTML.
+                _ => el
+                    .attr("type")
+                    .map(|t| t.trim().to_ascii_lowercase())
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| "text".to_string()),
+            };
+            inputs.push(Input { name, kind });
+        }
+
+        out.push(Form {
+            method,
+            action,
+            inputs,
+        });
     }
     out
 }
@@ -58,5 +134,45 @@ mod tests {
         assert!(!keys.iter().any(|k| k.contains("javascript")));
         // "a" appears twice but dedupes within the page.
         assert_eq!(keys.iter().filter(|k| **k == "http://ex.com/dir/a").count(), 1);
+    }
+
+    #[test]
+    fn extracts_form_method_action_and_typed_inputs() {
+        let base = Url::parse("http://ex.com/page").unwrap();
+        let html = r#"
+            <form method="post" action="/submit">
+              <input type="text" name="user">
+              <input type="password" name="pass">
+              <input type="hidden" name="csrf">
+              <input name="noattrtype">
+              <select name="role"><option>a</option></select>
+              <textarea name="bio"></textarea>
+            </form>
+            <form action=""><input type="search" name="q"></form>
+        "#;
+        let forms = extract_page(html, &base).forms;
+        assert_eq!(forms.len(), 2);
+
+        let f = &forms[0];
+        assert_eq!(f.method, "POST");
+        assert_eq!(f.action, "http://ex.com/submit"); // resolved against page base
+        let got: Vec<(&str, &str)> =
+            f.inputs.iter().map(|i| (i.name.as_str(), i.kind.as_str())).collect();
+        assert_eq!(
+            got,
+            vec![
+                ("user", "text"),
+                ("pass", "password"),
+                ("csrf", "hidden"),
+                ("noattrtype", "text"), // <input> with no type defaults to text
+                ("role", "select"),
+                ("bio", "textarea"),
+            ]
+        );
+
+        // Missing method → GET; empty action → the page URL itself.
+        assert_eq!(forms[1].method, "GET");
+        assert_eq!(forms[1].action, "http://ex.com/page");
+        assert_eq!(forms[1].inputs, vec![Input { name: "q".into(), kind: "search".into() }]);
     }
 }

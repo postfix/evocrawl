@@ -48,6 +48,12 @@ pub struct Config {
     pub destructive_blocklist: Vec<String>,
     /// User-agent string (robots matching + request header).
     pub user_agent: String,
+
+    // --- output (Phase 3) ---
+    /// Optional path to write the machine-readable attack-surface report to (OUT-01).
+    pub output: Option<String>,
+    /// Report format for `output`: `json` (default) or `ndjson`.
+    pub output_format: String,
 }
 
 impl Default for Config {
@@ -69,6 +75,8 @@ impl Default for Config {
             destructive_filter: true,
             destructive_blocklist: Vec::new(),
             user_agent: concat!("evocrawl/", env!("CARGO_PKG_VERSION")).to_string(),
+            output: None,
+            output_format: "json".to_string(),
         }
     }
 }
@@ -102,6 +110,10 @@ pub struct ConfigOverrides {
     pub destructive_filter: Option<bool>,
     /// Overrides [`Config::destructive_blocklist`].
     pub destructive_blocklist: Option<Vec<String>>,
+    /// Overrides [`Config::output`].
+    pub output: Option<String>,
+    /// Overrides [`Config::output_format`].
+    pub output_format: Option<String>,
 }
 
 impl Config {
@@ -156,6 +168,12 @@ impl Config {
         }
         if let Some(v) = overrides.destructive_blocklist {
             fig = fig.merge(Serialized::default("destructive_blocklist", v));
+        }
+        if let Some(v) = overrides.output {
+            fig = fig.merge(Serialized::default("output", v));
+        }
+        if let Some(v) = overrides.output_format {
+            fig = fig.merge(Serialized::default("output_format", v));
         }
 
         fig.extract().map_err(anyhow::Error::from)

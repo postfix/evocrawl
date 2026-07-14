@@ -84,6 +84,14 @@ pub enum Command {
         /// Replace the destructive-action blocklist with these tokens (repeatable).
         #[arg(long = "destructive")]
         destructive: Vec<String>,
+
+        /// Write the machine-readable attack-surface report to this file (OUT-01).
+        #[arg(long, short = 'o')]
+        output: Option<PathBuf>,
+
+        /// Output format for `--output`: `json` (default) or `ndjson`.
+        #[arg(long)]
+        format: Option<String>,
     },
 }
 
@@ -112,6 +120,8 @@ impl Cli {
             no_robots,
             no_destructive_filter,
             destructive,
+            output,
+            format,
             ..
         } = &self.command
         else {
@@ -134,6 +144,10 @@ impl Cli {
             respect_robots: no_robots.then_some(false),
             destructive_filter: no_destructive_filter.then_some(false),
             destructive_blocklist: (!destructive.is_empty()).then(|| destructive.clone()),
+            output: output
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
+            output_format: format.clone(),
         })
     }
 }

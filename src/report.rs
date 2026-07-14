@@ -1,0 +1,295 @@
+//! The attack-surface output layer (OUT-01, OUT-02).
+//!
+//! [`AttackSurface`] is the machine-readable report model: the discovered pages (with status +
+//! auth-state), the forms + inputs, and the normalized endpoint/parameter inventory. It is built
+//! from a completed [`CrawlReport`], serialized to JSON (or streamed as NDJSON) for downstream
+//! tooling, and rendered as a concise human summary for the terminal.
+
+use std::io::Write;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+use crate::crawl::{CrawlReport, StopReason};
+use crate::error::Result;
+use crate::surface::{Endpoint, PageForm, SurfaceInventory};
+
+/// One discovered page in the report (OUT-01: per-URL status + auth state).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageEntry {
+    /// The fetched URL.
+    pub url: String,
+    /// The HTTP status code.
+    pub status: u16,
+    /// The authentication state under which the page was reached. Phases 4-5 populate real auth
+    /// states; the unauthenticated foundation crawl always reports `unauthenticated`.
+    pub auth_state: String,
+}
+
+/// The auth state stamped on every page this phase (no auth subsystem yet — Phase 4/5).
+const UNAUTHENTICATED: &str = "unauthenticated";
+
+/// The structured attack-surface report (OUT-01).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttackSurface {
+    /// The seed URL the crawl started from.
+    pub seed: String,
+    /// Why the crawl stopped.
+    pub stopped_reason: StopReason,
+    /// Discovered pages with status + auth state.
+    pub pages: Vec<PageEntry>,
+    /// Forms + inputs discovered across all pages.
+    pub forms: Vec<PageForm>,
+    /// Normalized endpoint/parameter inventory (dynamic duplicates collapsed).
+    pub endpoints: Vec<Endpoint>,
+}
+
+/// Machine-readable output encoding for the report file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportFormat {
+    /// A single pretty-printed JSON document.
+    Json,
+    /// Newline-delimited JSON: one tagged record per line, streamed (large-run friendly).
+    Ndjson,
+}
+
+impl ReportFormat {
+    /// Parse a format name (`json`/`ndjson`), case-insensitively.
+    pub fn parse(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "json" => Ok(Self::Json),
+            "ndjson" | "jsonl" => Ok(Self::Ndjson),
+            other => anyhow::bail!("unknown output format: {other} (expected json|ndjson)"),
+        }
+    }
+}
+
+impl AttackSurface {
+    /// Build the attack surface from a completed crawl report.
+    ///
+    /// Pages come from the fetched set; forms are carried through verbatim; the endpoint inventory
+    /// observes every fetched page URL plus every form action so both navigated URLs and form
+    /// targets are normalized and deduplicated (EXTRACT-03).
+    pub fn from_report(report: &CrawlReport) -> Self {
+        let mut inv = SurfaceInventory::new();
+
+        let mut pages = Vec::with_capacity(report.fetched.len());
+        for p in &report.fetched {
+            if let Ok(u) = Url::parse(&p.url) {
+                inv.observe(&u);
+            }
+            pages.push(PageEntry {
+                url: p.url.clone(),
+                status: p.status,
+                auth_state: UNAUTHENTICATED.to_string(),
+            });
+        }
+
+        for pf in &report.forms {
+            if let Ok(u) = Url::parse(&pf.form.action) {
+                inv.observe(&u);
+            }
+        }
+
+        AttackSurface {
+            seed: report.seed.clone(),
+            stopped_reason: report.stopped_reason,
+            pages,
+            forms: report.forms.clone(),
+            endpoints: inv.into_endpoints(),
+        }
+    }
+
+    /// Total number of form inputs across all forms.
+    pub fn input_count(&self) -> usize {
+        self.forms.iter().map(|f| f.form.inputs.len()).sum()
+    }
+
+    /// Total number of observed parameter names across all endpoints.
+    pub fn param_count(&self) -> usize {
+        self.endpoints.iter().map(|e| e.params.len()).sum()
+    }
+
+    /// Serialize the report to a pretty JSON string.
+    pub fn to_json_pretty(&self) -> Result<String> {
+        serde_json::to_string_pretty(self).map_err(anyhow::Error::from)
+    }
+
+    /// Write the report to `path` in the requested format.
+    pub fn write_to(&self, path: &Path, format: ReportFormat) -> Result<()> {
+        let file = std::fs::File::create(path)?;
+        let mut w = std::io::BufWriter::new(file);
+        match format {
+            ReportFormat::Json => {
+                serde_json::to_writer_pretty(&mut w, self)?;
+                w.write_all(b"\n")?;
+            }
+            ReportFormat::Ndjson => self.write_ndjson(&mut w)?,
+        }
+        w.flush()?;
+        Ok(())
+    }
+
+    /// Stream the report as newline-delimited JSON: a `meta` line, then one tagged record per page,
+    /// form, and endpoint — each serialized independently so a large run never buffers the whole
+    /// document in memory.
+    pub fn write_ndjson<W: Write>(&self, w: &mut W) -> Result<()> {
+        let meta = serde_json::json!({
+            "kind": "meta",
+            "seed": self.seed,
+            "stopped_reason": self.stopped_reason,
+            "pages": self.pages.len(),
+            "forms": self.forms.len(),
+            "endpoints": self.endpoints.len(),
+        });
+        writeln!(w, "{}", serde_json::to_string(&meta)?)?;
+
+        for p in &self.pages {
+            let mut v = serde_json::to_value(p)?;
+            tag(&mut v, "page");
+            writeln!(w, "{}", serde_json::to_string(&v)?)?;
+        }
+        for f in &self.forms {
+            let mut v = serde_json::to_value(f)?;
+            tag(&mut v, "form");
+            writeln!(w, "{}", serde_json::to_string(&v)?)?;
+        }
+        for e in &self.endpoints {
+            let mut v = serde_json::to_value(e)?;
+            tag(&mut v, "endpoint");
+            writeln!(w, "{}", serde_json::to_string(&v)?)?;
+        }
+        Ok(())
+    }
+
+    /// A concise human-readable terminal summary: counts + a few notable items (OUT-02).
+    pub fn summary(&self) -> String {
+        let mut s = String::new();
+        s.push_str(&format!(
+            "attack surface of {seed} — {reason:?}\n  pages:      {pages}\n  forms:      {forms} ({inputs} inputs)\n  endpoints:  {endpoints} ({params} params)\n",
+            seed = self.seed,
+            reason = self.stopped_reason,
+            pages = self.pages.len(),
+            forms = self.forms.len(),
+            inputs = self.input_count(),
+            endpoints = self.endpoints.len(),
+            params = self.param_count(),
+        ));
+
+        if !self.forms.is_empty() {
+            s.push_str("  notable forms:\n");
+            for f in self.forms.iter().take(5) {
+                s.push_str(&format!(
+                    "    - {method} {action} ({n} inputs)\n",
+                    method = f.form.method,
+                    action = f.form.action,
+                    n = f.form.inputs.len(),
+                ));
+            }
+            if self.forms.len() > 5 {
+                s.push_str(&format!("    … and {} more\n", self.forms.len() - 5));
+            }
+        }
+
+        if !self.endpoints.is_empty() {
+            s.push_str("  notable endpoints:\n");
+            for e in self.endpoints.iter().take(5) {
+                let params = if e.params.is_empty() {
+                    String::new()
+                } else {
+                    format!(" [{}]", e.params.join(", "))
+                };
+                s.push_str(&format!("    - {}{params}\n", e.template));
+            }
+            if self.endpoints.len() > 5 {
+                s.push_str(&format!("    … and {} more\n", self.endpoints.len() - 5));
+            }
+        }
+
+        s
+    }
+}
+
+/// Insert a `"kind"` tag into a JSON object value (best-effort; objects only).
+fn tag(v: &mut serde_json::Value, kind: &str) {
+    if let Some(obj) = v.as_object_mut() {
+        obj.insert("kind".to_string(), serde_json::Value::from(kind));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::surface::{Form, Input};
+
+    fn sample() -> AttackSurface {
+        AttackSurface {
+            seed: "http://ex.com/".to_string(),
+            stopped_reason: StopReason::Completed,
+            pages: vec![
+                PageEntry {
+                    url: "http://ex.com/".into(),
+                    status: 200,
+                    auth_state: UNAUTHENTICATED.into(),
+                },
+                PageEntry {
+                    url: "http://ex.com/item/1".into(),
+                    status: 200,
+                    auth_state: UNAUTHENTICATED.into(),
+                },
+            ],
+            forms: vec![PageForm {
+                url: "http://ex.com/login".into(),
+                form: Form {
+                    method: "POST".into(),
+                    action: "http://ex.com/auth".into(),
+                    inputs: vec![
+                        Input { name: "user".into(), kind: "text".into() },
+                        Input { name: "pass".into(), kind: "password".into() },
+                    ],
+                },
+            }],
+            endpoints: vec![Endpoint {
+                template: "http://ex.com/item/{id}".into(),
+                params: vec!["item".into()],
+            }],
+        }
+    }
+
+    #[test]
+    fn json_round_trips() {
+        let s = sample();
+        let json = s.to_json_pretty().unwrap();
+        let back: AttackSurface = serde_json::from_str(&json).unwrap();
+        assert_eq!(s, back);
+        // Form fields are flattened alongside the page url.
+        assert!(json.contains("\"method\": \"POST\""));
+        assert!(json.contains("\"auth_state\": \"unauthenticated\""));
+    }
+
+    #[test]
+    fn ndjson_has_one_parseable_record_per_line() {
+        let s = sample();
+        let mut buf = Vec::new();
+        s.write_ndjson(&mut buf).unwrap();
+        let text = String::from_utf8(buf).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        // meta + 2 pages + 1 form + 1 endpoint = 5 lines.
+        assert_eq!(lines.len(), 5, "ndjson lines: {lines:?}");
+        for line in &lines {
+            let v: serde_json::Value = serde_json::from_str(line).unwrap();
+            assert!(v.get("kind").is_some(), "each record is tagged: {line}");
+        }
+        assert!(lines[0].contains("\"kind\":\"meta\""));
+    }
+
+    #[test]
+    fn summary_reports_counts() {
+        let s = sample();
+        let out = s.summary();
+        assert!(out.contains("pages:      2"));
+        assert!(out.contains("forms:      1 (2 inputs)"));
+        assert!(out.contains("endpoints:  1 (1 params)"));
+    }
+}

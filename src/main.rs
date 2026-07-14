@@ -8,6 +8,7 @@ use evocrawl::cli::{Cli, Command};
 use evocrawl::config::Config;
 use evocrawl::crawl::{self, CrawlOptions};
 use evocrawl::fetch;
+use evocrawl::report::{AttackSurface, ReportFormat};
 
 // Optional throughput allocator (feature `perf-alloc`). Static C dep; off by default.
 #[cfg(feature = "perf-alloc")]
@@ -47,7 +48,15 @@ async fn main() -> Result<()> {
             tracing::info!(%url, "crawling");
             let opts = CrawlOptions::from_config(&cfg);
             let report = crawl::crawl(url, opts).await?;
-            println!("{}", report.summary());
+
+            // Build the structured attack surface (OUT-01) + human summary (OUT-02).
+            let surface = AttackSurface::from_report(&report);
+            if let Some(path) = cfg.output.as_deref() {
+                let format = ReportFormat::parse(&cfg.output_format)?;
+                surface.write_to(std::path::Path::new(path), format)?;
+                tracing::info!(%path, ?format, "attack-surface report written");
+            }
+            print!("{}", surface.summary());
         }
     }
 

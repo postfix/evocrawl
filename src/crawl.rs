@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use reqwest::header::{CONTENT_TYPE, LOCATION};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use url::Url;
@@ -24,13 +24,14 @@ use url::Url;
 use crate::config::Config;
 use crate::destructive::{default_blocklist, is_destructive};
 use crate::error::{EvoError, Result};
-use crate::extract::extract_links;
+use crate::extract::extract_page;
 use crate::fetch::rustls_config;
 use crate::frontier::{Frontier, QueueItem};
 use crate::normalize::{Normalized, normalize};
 use crate::ratelimit::HostRateLimiter;
 use crate::robots::RobotsCache;
 use crate::scope::{Scope, authority};
+use crate::surface::{Form, PageForm};
 
 /// Resolved options for a single crawl run, derived from [`Config`] (+ the CLI seed).
 #[derive(Debug, Clone)]
@@ -93,7 +94,7 @@ impl CrawlOptions {
 }
 
 /// Why the crawl stopped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StopReason {
     /// Still running (internal initial state).
@@ -139,6 +140,8 @@ pub struct CrawlReport {
     pub seed: String,
     /// Pages fetched (in fetch order).
     pub fetched: Vec<FetchedPage>,
+    /// Forms discovered across all fetched pages (EXTRACT-02).
+    pub forms: Vec<PageForm>,
     /// Discovered links skipped as destructive (CRAWL-06).
     pub skipped_destructive: Vec<String>,
     /// Discovered links skipped as robots-disallowed (CRAWL-05).
@@ -158,6 +161,7 @@ impl CrawlReport {
         Self {
             seed: seed.to_string(),
             fetched: Vec::new(),
+            forms: Vec::new(),
             skipped_destructive: Vec::new(),
             skipped_robots: Vec::new(),
             off_scope: Vec::new(),
@@ -211,6 +215,7 @@ enum WorkerOutput {
         status: u16,
         depth: usize,
         links: Vec<Normalized>,
+        forms: Vec<Form>,
     },
     SkippedRobots {
         url: Url,
@@ -378,6 +383,7 @@ fn absorb(
             status,
             depth,
             links,
+            forms,
         } => {
             report.fetched.push(FetchedPage {
                 url: url.to_string(),
@@ -385,6 +391,13 @@ fn absorb(
                 depth,
                 discovered: links.len(),
             });
+            let page_url = url.to_string();
+            for form in forms {
+                report.forms.push(PageForm {
+                    url: page_url.clone(),
+                    form,
+                });
+            }
             let child_depth = depth + 1;
             for link in links {
                 enqueue_candidate(link, child_depth, 0, frontier, report, opts, scope);
@@ -485,6 +498,7 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
                 status: status.as_u16(),
                 depth: item.depth,
                 links: Vec::new(),
+                forms: Vec::new(),
             };
         };
         let target = match url.join(&loc) {
@@ -534,14 +548,18 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
         };
         let base = url.clone();
         // HTML parsing is CPU-bound sync → off the async executor.
-        let links = tokio::task::spawn_blocking(move || extract_links(&body, &base))
-            .await
-            .unwrap_or_default();
+        let (links, forms) = tokio::task::spawn_blocking(move || {
+            let pe = extract_page(&body, &base);
+            (pe.links, pe.forms)
+        })
+        .await
+        .unwrap_or_default();
         WorkerOutput::Fetched {
             url,
             status: status.as_u16(),
             depth: item.depth,
             links,
+            forms,
         }
     } else {
         WorkerOutput::Fetched {
@@ -549,6 +567,7 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
             status: status.as_u16(),
             depth: item.depth,
             links: Vec::new(),
+            forms: Vec::new(),
         }
     }
 }
