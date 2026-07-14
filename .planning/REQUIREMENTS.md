@@ -5,7 +5,7 @@ crawler that produces a structured attack-surface inventory, as a single static 
 Every requirement is **testable** and user/behavior-centric. Ideas borrowed from the POC are
 noted `(POC: …)` with a pointer to `.planning/reference/evocrawl-poc/`.
 
-REQ-ID format: `CATEGORY-NN`. Categories: CRAWL, EXTRACT, AUTH, RENDER, OUT, BUILD.
+REQ-ID format: `CATEGORY-NN`. Categories: CRAWL, EXTRACT, AUTH, SEC, RENDER, OUT, BUILD.
 
 ## v1.0 Requirements
 
@@ -15,6 +15,7 @@ REQ-ID format: `CATEGORY-NN`. Categories: CRAWL, EXTRACT, AUTH, RENDER, OUT, BUI
 - [ ] **CRAWL-03**: Enforces crawl scope — restricts to configured host(s) with include/exclude URL patterns; never fetches out-of-scope URLs. *(POC: `heavy_pages`/`logout_keywords` blocklists.)*
 - [ ] **CRAWL-04**: Honors depth, max-pages, and time limits, and stops gracefully (flushing output) on limit or signal.
 - [ ] **CRAWL-05**: Is polite — per-host rate limiting + robots.txt respect, both configurable/toggleable.
+- [ ] **CRAWL-06**: Default-denies destructive actions — does not follow logout / delete / obviously state-changing links, nor auto-submit destructive forms, by default; the destructive-action blocklist is configurable. *(POC: `logout_keywords`; avoids the POC's own self-logout/state-corruption footguns.)*
 
 ### EXTRACT — Attack-surface extraction
 - [ ] **EXTRACT-01**: Extracts navigable links from fetched HTML (anchors, form actions, etc.) and feeds them to the frontier within scope.
@@ -27,7 +28,11 @@ REQ-ID format: `CATEGORY-NN`. Categories: CRAWL, EXTRACT, AUTH, RENDER, OUT, BUI
 - [ ] **AUTH-03**: Bearer token / API-key injection (Authorization header or custom header).
 - [ ] **AUTH-04**: Imports a pre-existing session — load cookies from a file (Netscape/JSON) and/or a headers file — and crawl as that session.
 - [ ] **AUTH-05**: OAuth2 — obtains a token via authorization-code (with PKCE) and client-credentials flows and attaches it to requests.
-- [ ] **AUTH-06**: Auth-aware session — detects loss of authentication (redirect to login / logout markers) and re-authenticates to stay logged in during a long crawl. *(POC: `logout_keywords`, `second_login`.)*
+- [ ] **AUTH-06**: Auth-aware session — detects loss of authentication (redirect to login / logout markers) and re-authenticates to stay logged in, with **bounded retries + backoff** (no unbounded re-login loop). *(POC: `logout_keywords`, `second_login`; avoids POC LANDMINES-D silent/unbounded-retry.)*
+
+### SEC — Tool target-safety (a security tool must not be a liability)
+- [ ] **SEC-01**: Redirects are validated against crawl scope — an off-scope / cross-origin redirect is not auto-followed (recorded, not crawled); a redirect chain cannot pull the crawler out of scope (SSRF/target-safety).
+- [ ] **SEC-02**: Authentication material (Authorization headers, cookies, bearer/OAuth tokens) is **never** sent to a host outside the authenticated origin/scope — credentials do not leak across a redirect to an attacker-influenced host.
 
 ### RENDER — Tiered content-analysis ladder (escalate only when justified)
 > Replaces a headless-browser fallback with a cost-graduated escalation: cheapest-first,
@@ -65,9 +70,11 @@ REQ-ID format: `CATEGORY-NN`. Categories: CRAWL, EXTRACT, AUTH, RENDER, OUT, BUI
 
 | REQ-ID | Phase |
 |---|---|
-| CRAWL-01..05 | TBD |
-| EXTRACT-01..03 | TBD |
-| AUTH-01..06 | TBD |
-| RENDER-01..03 | TBD |
-| OUT-01..02 | TBD |
-| BUILD-01..03 | TBD |
+| BUILD-02, BUILD-03 (scaffold), BUILD-01 (proof) | 1 |
+| CRAWL-01, CRAWL-02, CRAWL-03, CRAWL-04, CRAWL-05, CRAWL-06, EXTRACT-01, SEC-01 | 2 |
+| EXTRACT-02, EXTRACT-03, OUT-01, OUT-02 | 3 |
+| AUTH-02, AUTH-03, AUTH-04, SEC-02 | 4 |
+| AUTH-01, AUTH-05, AUTH-06 | 5 |
+| RENDER-01, RENDER-02, RENDER-03 | 6 |
+| RENDER-04, RENDER-05 | 7 |
+| BUILD-01 (final), BUILD-03 (final) | 8 |
