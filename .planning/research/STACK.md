@@ -2,12 +2,12 @@
 author: architect
 responsible: architect
 kind: research-synthesis
-status: current (JS-tier section pending ResearchJsTier)
+status: current
 grounding: HIGH — all versions source-verified against crates.io/upstream on 2026-07-14 by the research subagents
 sources:
   - .planning/research/STACK-core.md
   - .planning/research/STACK-auth-browser-build.md
-  - .planning/research/STACK-jstier.md (pending)
+  - .planning/research/STACK-jstier.md
 ---
 
 # EvoCrawl (Rust) — Technology Stack (synthesis)
@@ -64,19 +64,17 @@ One shared `reqwest` 0.13 (rustls) client underlies all five mechanisms.
 features drags a *second* reqwest+TLS stack in. Use `default-features=false` + a closure over
 our reqwest 0.13 client. Watch for `oauth2 5.1` + `oauth2-reqwest` (targets 0.13) and switch when released.
 
-## Rendering ladder — JS tiers (from STACK-jstier.md — PENDING)
+## Rendering ladder — JS tiers (from STACK-jstier.md — HIGH)
 
-> Filled in when `ResearchJsTier` returns. Working assumptions to be confirmed:
-> - **Tier 2 (static JS analysis):** a maintained, musl-clean Rust JS parser (candidates: `oxc`,
->   `swc_ecma_parser`, `boa_parser`, tree-sitter-javascript) to walk an AST for `fetch`/XHR/axios
->   calls, URL literals, and route tables — no execution.
-> - **Tier 4 (bounded QuickJS):** `rquickjs` (candidate) — must expose memory-limit, max-stack, and
->   an interrupt/timeout handler + ES modules; QuickJS C compiles statically into the musl binary.
-> - **Tier 5 (deferred v2):** Servo (embeddable Rust, heavy) vs WebKitGTK (external) for full render +
->   taint — expected to break single-binary; v2 alongside vuln detection.
-> The `chromiumoxide 0.9` CDP path (from the auth/browser research) is the *superseded* fallback:
-> retained only as a documented alternative if a real browser ever becomes necessary; it needs an
-> external Chrome and breaks single-binary, so the ladder prefers QuickJS/Servo instead.
+| Tier | Concern | Crate | Ver | Static-musl | Notes |
+|---|---|---|---|---|---|
+| 2 | Static JS analysis (parse, don't run) | **oxc_parser** (+ oxc_ast/oxc_allocator/oxc_ast_visit) | 0.140 | ✅ pure Rust | fastest maintained Rust JS/TS parser; arena AST + Visit trait to harvest `fetch`/XHR/axios calls, URL literals+templates, route tables. **MSRV 1.95** (newest in stack — pin 0.139/MSRV 1.94 if the toolchain lags). |
+| 2 | Degraded fallback | regex | 1.11 | ✅ | cheap pre-filter on minified one-liners / truncated chunks / when oxc hits fatal syntax errors on obfuscated bundles. |
+| 2 | Hostile/partial bundles (opt) | tree-sitter + tree-sitter-javascript | 0.26 / 0.25 | ✅ (static C via cc) | error-tolerant CST for broken JS; feature-gated (`jstier2_ts`). |
+| 4 | Bounded QuickJS logic sandbox | **rquickjs** | 0.12.1 | ✅ (static QuickJS C via cc; no runtime `.so`, no libclang) | the ONLY binding exposing all three enforced limits + ES modules + async. `Runtime::set_memory_limit`, `set_max_stack_size` (default 256 KiB), `set_interrupt_handler(FnMut()->bool)` (return `true` → uncatchable unwind), + `set_gc_threshold`/`memory_usage`. **CAVEAT: never enable `rust-alloc`/`allocator` — `set_memory_limit` silently NO-OPs under a custom allocator.** async via `futures` feature; `Runtime: Send` (`parallel`) for `spawn_blocking`. |
+| 5 | Full render + taint (DEFERRED v2) | Servo *or* webkit2gtk | — | ❌ NOT static | Servo: heavy, typically nightly, pulls SpiderMonkey/Stylo/WebRender (C/C++). webkit2gtk: dynamically links system WebKitGTK/GTK/GLib `.so`. **Must be a separate dynamically-linked/containerized sidecar in v2**, never in the static crawler binary. |
+
+Rejected: `swc_ecma_parser` (huge dep tree + ceremony; only worth it if also *transforming* JS), `boa_parser` (engine parser sans engine, interner-heavy), `quick-js`/`quickjs-rs` (unmaintained since 2021, no limit surface), `quickjs_runtime` (event-loop/dep-heavy, drags swc under default `typescript`). The `chromiumoxide 0.9` CDP/Chrome path (from the auth/browser research) is **superseded** by this ladder — documented only as a last-resort alternative; it needs an external Chrome and breaks single-binary.
 
 ## Build & packaging (from STACK-auth-browser-build.md §6 — HIGH)
 
@@ -96,16 +94,18 @@ our reqwest 0.13 client. Watch for `oauth2 5.1` + `oauth2-reqwest` (targets 0.13
 ## Feature-flag layout (draft)
 
 ```
-default        = []                      # Tiers 1–2 core, static single binary
-perf-alloc     = ["dep:mimalloc"]        # throughput allocator
-persist        = ["dep:redb"]            # on-disk resumable frontier
-jsexec         = ["dep:rquickjs"]        # Tier 4 bounded QuickJS (still static)
-render         = [...servo/webkit...]    # Tier 5 — v2, breaks single-binary (deferred)
+default        = ["jstier2"]             # Tier-1 HTML + Tier-2 static JS (oxc+regex) — pure-Rust static binary
+jstier2        = ["dep:oxc_parser"]      # static JS analysis (pure Rust)
+jstier2_ts     = ["dep:tree-sitter", "dep:tree-sitter-javascript"]  # error-tolerant CST (static C via cc)
+jstier4_qjs    = ["dep:rquickjs"]        # Tier-4 bounded QuickJS (static C via cc; still single binary)
+perf-alloc     = ["dep:mimalloc"]        # throughput allocator (static C)
+persist        = ["dep:redb"]            # on-disk resumable frontier (MSRV 1.89)
+# render (Tier 5, Servo/webkit) intentionally ABSENT — v2 sidecar, breaks single-binary
 ```
 
 ## Risks to re-confirm before locking
 1. reqwest 0.13 default TLS = rustls+aws-lc-rs — validate a real `--target …-musl` build EARLY (the likeliest snag). Ring path is the documented fallback.
 2. redb MSRV 1.89 — highest in the set; gate the toolchain.
 3. oauth2 reqwest-0.12 skew — use the closure integration.
-4. JS-tier crates — pending `ResearchJsTier`; do not lock the ladder crates until it lands.
+4. **oxc MSRV 1.95** (newest in stack) — gate the toolchain or pin oxc 0.139 (MSRV 1.94). **rquickjs:** never enable `rust-alloc`/`allocator` or `set_memory_limit` silently NO-OPs. Smoke-build the musl QuickJS cross-link early (part of Phase 1's risk spike).
 5. lol_html BSD-3-Clause, texting_robots low-maintenance — license/vendor review.
