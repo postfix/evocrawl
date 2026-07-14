@@ -1,16 +1,24 @@
+# Rust build output
+/target
+target/
+
+# Tooling caches / logs
+.smtc-cache/
+log/
+rod-cli.yaml
+*.tgz
+
+# Legacy POC (reference) leftovers
 data
 kafka*
 node_modules
 package*
-cookies*
-*.tar.gz
-vendor*
-composer*
+package.json
 package-lock.json
+cookies*
 cov/*
 buffers/*
-package.json
+vendor*
+composer*
+*.tar.gz
 screenlog*
-
-# Rust build output
-/target
