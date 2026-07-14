@@ -11,3 +11,6 @@ cov/*
 buffers/*
 package.json
 screenlog*
+
+# Rust build output
+/target

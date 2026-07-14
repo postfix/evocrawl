@@ -1,0 +1,43 @@
+[package]
+name = "evocrawl"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.103"
+clap = { version = "4.6.1", features = ["derive"] }
+figment = { version = "0.10.19", features = ["toml", "env"] }
+mimalloc = { version = "0.1.52", default-features = false, optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rquickjs = { version = "0.12", default-features = false, features = ["loader", "futures", "parallel"], optional = true }
+rustls = { version = "0.23.42", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+serde = { version = "1.0.228", features = ["derive"] }
+thiserror = "2.0.18"
+tokio = { version = "1.52.3", default-features = false, features = ["rt-multi-thread", "macros", "net", "time", "signal"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+url = "2.5.8"
+webpki-roots = "1.0.8"
+
+[features]
+# Default build is minimal + pure-Rust static. jstier2 is a declared placeholder for the
+# Tier-2 static-JS analysis wired in Phase 6 (oxc); keeping it empty here keeps the default
+# musl build minimal while establishing the STACK feature-flag layout.
+default     = ["jstier2"]
+jstier2     = []
+# Risk-spike deps: optional + OFF by default (feature-gated C deps that link statically on musl).
+perf-alloc  = ["dep:mimalloc"]       # throughput allocator (mimalloc, static C via cc)
+jstier4_qjs = ["dep:rquickjs"]       # Tier-4 bounded QuickJS (rquickjs, static C via cc)
+# NOTE: never enable rquickjs "rust-alloc"/"allocator" — it silently NO-OPs set_memory_limit.
+# jstier2_ts (tree-sitter) and persist (redb) are deferred to Phase 6/8 — not part of the Phase-1 spike.
+
+# STACK release profile: size-optimized, single-codegen-unit, fat-LTO, abort-on-panic, stripped.
+[profile.release]
+opt-level     = "z"
+lto           = "fat"
+codegen-units = 1
+panic         = "abort"
+strip         = "symbols"
+
+[dev-dependencies]
+figment = { version = "0.10.19", features = ["test"] }

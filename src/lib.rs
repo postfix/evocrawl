@@ -1,0 +1,13 @@
+//! EvoCrawl foundation library.
+//!
+//! Phase 1 exposes the scaffold (CLI, layered config, typed errors), a single rustls HTTPS
+//! fetch, and — behind the `jstier4_qjs` feature — the QuickJS-bounding risk spike. Later
+//! phases build the crawl engine, extraction, auth, and the analysis ladder on this surface.
+
+pub mod cli;
+pub mod config;
+pub mod error;
+pub mod fetch;
+
+#[cfg(feature = "jstier4_qjs")]
+pub mod qjs;
