@@ -97,7 +97,9 @@ mod tests {
         let url = Url::parse("http://ex.com/anything").unwrap();
         let fut = rc.allowed(&url);
         // poll-free: disabled returns immediately; use a runtime to drive the tiny future.
-        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
         assert!(rt.block_on(fut));
     }
 
@@ -105,9 +107,15 @@ mod tests {
     fn robot_rules_are_honored_when_present() {
         let robot = Robot::new("evocrawl", b"User-agent: *\nDisallow: /private\n").unwrap();
         let some = Some(robot);
-        assert!(!check(&some, &Url::parse("http://ex.com/private/x").unwrap()));
+        assert!(!check(
+            &some,
+            &Url::parse("http://ex.com/private/x").unwrap()
+        ));
         assert!(check(&some, &Url::parse("http://ex.com/public/x").unwrap()));
         // missing robots → allow-all.
-        assert!(check(&None, &Url::parse("http://ex.com/private/x").unwrap()));
+        assert!(check(
+            &None,
+            &Url::parse("http://ex.com/private/x").unwrap()
+        ));
     }
 }

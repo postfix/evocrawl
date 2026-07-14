@@ -293,9 +293,7 @@ impl Cli {
             respect_robots: no_robots.then_some(false),
             destructive_filter: no_destructive_filter.then_some(false),
             destructive_blocklist: (!destructive.is_empty()).then(|| destructive.clone()),
-            output: output
-                .as_ref()
-                .map(|p| p.to_string_lossy().into_owned()),
+            output: output.as_ref().map(|p| p.to_string_lossy().into_owned()),
             output_format: format.clone(),
             tier1_enabled: no_tier1.then_some(false),
             tier2_enabled: no_tier2.then_some(false),
@@ -307,8 +305,12 @@ impl Cli {
             auth_bearer: auth_bearer.clone().map(Secret),
             api_key: api_key.clone().map(Secret),
             cookies_txt: cookies.as_ref().map(|p| p.to_string_lossy().into_owned()),
-            cookies_json: cookies_json.as_ref().map(|p| p.to_string_lossy().into_owned()),
-            headers_file: headers_file.as_ref().map(|p| p.to_string_lossy().into_owned()),
+            cookies_json: cookies_json
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
+            headers_file: headers_file
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
             form_login_url: form_login_url.clone(),
             form_user_field: form_user_field.clone(),
             form_pass_field: form_pass_field.clone(),

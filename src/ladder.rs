@@ -211,13 +211,7 @@ pub fn substitute_placeholders(s: &str) -> String {
 
 /// Record a discovered URL/path into `acc`: always as a [`DiscoveredEndpoint`] (surface), and — when
 /// it is a concrete (non-templated), in-`http(s)` URL — also as a frontier [`Normalized`] link.
-pub fn record_discovered(
-    acc: &mut Discovered,
-    base: &Url,
-    raw: &str,
-    method: &str,
-    source: &str,
-) {
+pub fn record_discovered(acc: &mut Discovered, base: &Url, raw: &str, method: &str, source: &str) {
     let raw = raw.trim();
     if !looks_like_url(raw) {
         return;

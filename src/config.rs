@@ -458,9 +458,21 @@ mod tests {
         cfg.auth_bearer = Some(Secret("bearer-token-xyz".into()));
         cfg.api_key = Some(Secret("api-key-abc".into()));
         let dbg = format!("{cfg:?}");
-        assert!(!dbg.contains("s3cr3t"), "basic secret leaked in Debug: {dbg}");
-        assert!(!dbg.contains("bearer-token-xyz"), "bearer leaked in Debug: {dbg}");
-        assert!(!dbg.contains("api-key-abc"), "api-key leaked in Debug: {dbg}");
-        assert!(dbg.contains("<redacted>"), "secrets should render as <redacted>");
+        assert!(
+            !dbg.contains("s3cr3t"),
+            "basic secret leaked in Debug: {dbg}"
+        );
+        assert!(
+            !dbg.contains("bearer-token-xyz"),
+            "bearer leaked in Debug: {dbg}"
+        );
+        assert!(
+            !dbg.contains("api-key-abc"),
+            "api-key leaked in Debug: {dbg}"
+        );
+        assert!(
+            dbg.contains("<redacted>"),
+            "secrets should render as <redacted>"
+        );
     }
 }

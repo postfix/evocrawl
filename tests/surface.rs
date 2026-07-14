@@ -229,7 +229,12 @@ async fn inventory_collapses_dynamic_duplicates() {
         .iter()
         .filter(|e| e.template.ends_with("/item/{id}"))
         .collect();
-    assert_eq!(item_eps.len(), 1, "item ids must collapse: {:?}", surface.endpoints);
+    assert_eq!(
+        item_eps.len(),
+        1,
+        "item ids must collapse: {:?}",
+        surface.endpoints
+    );
     assert!(item_eps[0].params.contains(&"item".to_string()));
 
     // /p?id=1 and /p?id=2 collapse to one endpoint whose params include `id`.
@@ -238,7 +243,12 @@ async fn inventory_collapses_dynamic_duplicates() {
         .iter()
         .filter(|e| e.template.contains("/p?") && e.params.contains(&"id".to_string()))
         .collect();
-    assert_eq!(p_eps.len(), 1, "?id values must collapse: {:?}", surface.endpoints);
+    assert_eq!(
+        p_eps.len(),
+        1,
+        "?id values must collapse: {:?}",
+        surface.endpoints
+    );
 
     // The full URL set (6 fetched) collapsed to 5 endpoints (+ /submit form action) — fewer than
     // the number of fetched pages, proving collapse happened.
@@ -290,7 +300,10 @@ async fn json_report_deserializes_with_expected_surface() {
     assert!(kinds.iter().any(|k| k == "page"));
     assert!(kinds.iter().any(|k| k == "form"));
     assert!(kinds.iter().any(|k| k == "endpoint"));
-    assert_eq!(kinds.len(), 1 + back.pages.len() + back.forms.len() + back.endpoints.len());
+    assert_eq!(
+        kinds.len(),
+        1 + back.pages.len() + back.forms.len() + back.endpoints.len()
+    );
 }
 
 /// OUT-02: the human summary prints the correct counts.

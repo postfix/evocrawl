@@ -13,8 +13,8 @@
 //! *generation*, and get [`Outcome::Refreshed`] (retry with the fresh session) instead of piling on
 //! redundant logins (no thundering herd).
 
-use std::sync::Arc;
 use parking_lot::RwLock;
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::Mutex;
@@ -250,12 +250,7 @@ mod tests {
             .timeout(Duration::from_millis(50))
             .build()
             .unwrap();
-        let g = ReloginGuard::new(
-            ReAuth::Form { login, client },
-            3,
-            Duration::ZERO,
-            vec![],
-        );
+        let g = ReloginGuard::new(ReAuth::Form { login, client }, 3, Duration::ZERO, vec![]);
         let mut session_gen = 0u64;
         let mut outcomes = Vec::new();
         for _ in 0..6 {
@@ -292,7 +287,11 @@ mod tests {
             vec!["session expired".into()],
         );
         assert!(g.detects(Some("/login?next=/x"), "http://h/x", None));
-        assert!(g.detects(None, "http://h/x", Some("Your SESSION EXPIRED, please log in")));
+        assert!(g.detects(
+            None,
+            "http://h/x",
+            Some("Your SESSION EXPIRED, please log in")
+        ));
         assert!(!g.detects(None, "http://h/dashboard", Some("welcome back")));
     }
 }

@@ -138,7 +138,12 @@ fn scripts_from_doc(doc: &Html, base: &Url) -> (Vec<String>, Vec<Normalized>) {
     let mut seen: Vec<String> = Vec::new();
     for el in doc.select(&sel) {
         // A JSON/data manifest is not executable JS — leave it to the Tier-3 handlers.
-        let ty = el.value().attr("type").unwrap_or("").trim().to_ascii_lowercase();
+        let ty = el
+            .value()
+            .attr("type")
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
         let is_data = ty.contains("json") || ty == "text/template" || ty == "application/ld+json";
         if let Some(src) = el.value().attr("src") {
             if let Some(n) = normalize(base, src)
@@ -202,7 +207,10 @@ mod tests {
         assert!(!keys.iter().any(|k| k.contains("mailto")));
         assert!(!keys.iter().any(|k| k.contains("javascript")));
         // "a" appears twice but dedupes within the page.
-        assert_eq!(keys.iter().filter(|k| **k == "http://ex.com/dir/a").count(), 1);
+        assert_eq!(
+            keys.iter().filter(|k| **k == "http://ex.com/dir/a").count(),
+            1
+        );
     }
 
     #[test]
@@ -225,8 +233,11 @@ mod tests {
         let f = &forms[0];
         assert_eq!(f.method, "POST");
         assert_eq!(f.action, "http://ex.com/submit"); // resolved against page base
-        let got: Vec<(&str, &str)> =
-            f.inputs.iter().map(|i| (i.name.as_str(), i.kind.as_str())).collect();
+        let got: Vec<(&str, &str)> = f
+            .inputs
+            .iter()
+            .map(|i| (i.name.as_str(), i.kind.as_str()))
+            .collect();
         assert_eq!(
             got,
             vec![
@@ -242,6 +253,12 @@ mod tests {
         // Missing method → GET; empty action → the page URL itself.
         assert_eq!(forms[1].method, "GET");
         assert_eq!(forms[1].action, "http://ex.com/page");
-        assert_eq!(forms[1].inputs, vec![Input { name: "q".into(), kind: "search".into() }]);
+        assert_eq!(
+            forms[1].inputs,
+            vec![Input {
+                name: "q".into(),
+                kind: "search".into()
+            }]
+        );
     }
 }

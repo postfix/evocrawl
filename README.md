@@ -1,178 +1,190 @@
+# EvoCrawl
 
-# Artifact for EvoCrawl #
-This repository contains the code used to run experiments for the paper: "EvoCrawl: Exploring Web Application Code and State using Evolutionary Search". The results presented in the paper were obtained by running EvoCrawl on 10 different web applications. In this repository, we provide the configuration steps for one of these tested applications. For testing other applications, please refer to their respective documentation for installation guidance. Additionally, we include instructions on configuring EvoCrawl for the example application as well as for other web applications. Finally, we provide the steps to analyze the testing results.
+A fast, self-contained **security-testing web crawler** in Rust. EvoCrawl authenticates against a
+target, walks it within scope under a bounded async worker pool, and emits a structured
+**attack-surface inventory** — discovered URLs, forms + inputs, and a normalized
+parameter/endpoint map — as JSON plus a human summary.
 
-## Setup Database and Enable Binary Logs ##
-Below provides the installation of a database (MySQL 5.7) instance with binary log enabled. If you are using a different version of database, please consult the respective documentation for installation guidance.
+It ships as a **single statically-linked `x86_64-unknown-linux-musl` binary** (rustls, no OpenSSL, no
+runtime `.so`), so you can drop it onto a box and run it with zero dependencies. Instead of bundling a
+headless browser, EvoCrawl uses a **cost-graduated analysis ladder** (Tiers 1–4) that escalates from
+cheap HTML parsing up to a bounded QuickJS logic engine only when a page justifies it.
 
-Please execute the following command to install the mysql-5.7 instance container. The container will have the binary log mode enabled and mount the volumn `/var/lib/mysql` within the container to the store location within the host, for easier access to the output binary logs.
-```
-mkdir mysql_storage/ #you can choose your own storage name
-docker run -d --name mysql-test -e MYSQL_ROOT_PASSWORD=root --network bridge -v $PWD/mysql_storage:/var/lib/mysql mysql:5.7-debian mysqld --datadir=/var/lib/mysql --server-id=1 --log-bin=/var/lib/mysql/mysql-bin.log --binlog-ignore-db=mysql --binlog-ignore-db=information_schema
-```
+> **v1.0 — foundation crawler.** This is the crawler + attack-surface + auth foundation. Evolutionary
+> state-exploration search and active vulnerability detection (XSS/IDOR) are the v2 vision built on
+> top; see `.planning/REQUIREMENTS.md`.
+>
+> The JavaScript/Python files at the repository root are a **research POC (reference only)** — not the
+> product, not built by Cargo. Its analysis lives under `.planning/reference/evocrawl-poc/`.
 
-Here are the example commands for creating empty databases for benchmarks:
+## What it does
 
-```
-docker exec -it mysql-test bash
-mysql -u root -proot
-#below commands are executed by mysql
-CREATE DATABASE kanboard; #you can change the database name "kanboard" to other names, but you need to use the make the name consistent on the kanboard configuration file
-quit;
-exit;
-```
+- **Concurrent crawl engine** — bounded tokio worker pool, normalized-dedup URL frontier, scope
+  enforcement (host + include/exclude patterns), depth/page/time limits, per-host rate limiting +
+  robots.txt, and **default-deny of destructive actions** (won't follow logout/delete links).
+- **Target-safety** — off-scope/cross-origin redirects are recorded, not followed (SSRF-safe), and
+  credentials (`Authorization`, cookies, tokens) are **never** sent across a redirect to an
+  off-scope host.
+- **Full authentication subsystem** over one shared rustls client:
+  - HTTP **Basic** & **Digest**
+  - **Bearer** token / **API-key** header injection
+  - **Session import** — Netscape `cookies.txt`, JSON cookie export, or a headers file
+  - **Form login** — captures hidden CSRF fields, POSTs credentials, reuses session cookies
+  - **OAuth2** — authorization-code + PKCE, and client-credentials
+  - **Auth-aware re-login** — detects auth loss and re-authenticates with **bounded** retries + backoff
+- **Attack-surface extraction** — every form (method/action/typed inputs) and a normalized
+  parameter/endpoint inventory that collapses dynamic-value duplicates (`?id=1` / `?id=2`).
+- **Analysis ladder (Tiers 1–4)** — see [The analysis ladder](#the-analysis-ladder).
+- **Structured output** — a machine-readable JSON (or NDJSON) report plus a terminal summary.
 
-## Installation of an example web application instance (Kanboard) ##
-Below provides the installation of a example tested application for EvoCrawl with the coverage tracking enabled. If you want use EvoCrawl on other web applications, please consult the respective documentation for installation guidance.
+## Install / build
 
-The commands to install the Kanboard Container. The command should be executed under the `kanboard/` directory.
-```
-cd experiments/kanboard
-docker build . -t kanboard_cov_image
-docker run --name kanboard_ins -p 8300:80 -d --network bridge kanboard_cov_image #replace 8300 with your own port number if you like
-cd ../../
-```
+EvoCrawl targets a **static musl** binary. The host used here has no `musl-gcc`, so the reproducible
+build uses [`cargo-zigbuild`](https://github.com/rust-cross/cargo-zigbuild) (zig supplies the C
+cross-toolchain for the statically-linked C deps — ring's crypto, and optionally QuickJS/mimalloc).
 
-The commands for configuring the Kanboard instance:
-```
-docker exec -it kanboard_ins bash
-#the command below are executed inside the container
-cd /var/www/html
-cp config.default.php config.php
-```
-Finally you need to modify several parameters inside the config.php file. Specifically, Set `DB_DRIVER` to `mysql` (the default is `sqlite`), Set `DB_USERNAME` to `root` (you can set to other database users if you want to.), Set `DB_PASSWORD` to the password value of your database user (the default password for root is 'root'), and Set `DB_HOSTNAME` to the IP of your mysql container (something looks like 172.17.0.X). You can get the internal IPs for all the containers with this command.
+```sh
+# one-time toolchain setup (pinned by rust-toolchain.toml → 1.96.0)
+rustup target add x86_64-unknown-linux-musl
+cargo install --locked cargo-zigbuild   # requires `zig` on PATH
 
-```
-docker network inspect bridge #replace bridge with other names if you have connected the container to other networks. default should be the bridge
-```
+# reproducible, size-optimized, stripped static release binary
+cargo zigbuild --release --target x86_64-unknown-linux-musl
 
-Now Browse to localhost:8300/ to see whether the installation succeed. Please replace 8300 with your own port number.
-The default admin user for Kanboard instance are: `{username: admin, password: admin}`.
-
-If you want to run the scanner for the detection of IDOR vulnerability, you need to register two additional users with a lower privilege than the admin user, but these two users must be at the same privilege level. (admin privilege > userA privilege = userB privilege). Please make all three users have the same login password.
-
-## Install dependencies for EvoCrawl ##
-
-Install npm
-```
-sudo apt install npm
+# → target/x86_64-unknown-linux-musl/release/evocrawl  (fully static, stripped)
+file  target/x86_64-unknown-linux-musl/release/evocrawl   # → statically linked, stripped
+ldd   target/x86_64-unknown-linux-musl/release/evocrawl   # → not a dynamic executable
 ```
 
-Install nodejs
-```
-sudo apt install nodejs
-```
+The default binary is ~5.5 MB. `Cargo.lock` and `rust-toolchain.toml` are committed, so the build is
+reproducible. See [`docs/BUILD.md`](docs/BUILD.md) for the full toolchain, feature matrix, and
+reproducibility notes.
 
-Update node to latest stable 
-```
-npm cache clean -f
-npm install -g n
-n stable
-```
+## Quickstart — an authenticated crawl
 
-Increase memory limit for nodejs
-```
-export NODE_OPTIONS="--max-old-space-size=5120"
-```
+Point EvoCrawl at a target, give it credentials, and collect the attack surface. Secrets are read
+from environment variables so they never land in your shell history or the process table:
 
-Install pm2 package
-```
-npm install pm2
+```sh
+EVOCRAWL=target/x86_64-unknown-linux-musl/release/evocrawl
+
+# HTTP Basic auth (user:pass via env), crawl up to 50 pages, write the JSON report
+EVOCRAWL_AUTH_BASIC="admin:s3cret" \
+  "$EVOCRAWL" crawl https://app.example.com/ \
+    --max-pages 50 --concurrency 8 \
+    --output surface.json --format json
 ```
 
-Install difflib
-```
-npm install difflib
-```
+The terminal prints a summary; `surface.json` holds the full inventory:
 
-Install jsdom
-```
-npm install jsdom@19.0.0
-```
-
-Install rrweb
-
-```
-npm install rrweb@2.0.0-alpha.1
+```json
+{
+  "seed": "https://app.example.com/",
+  "stopped_reason": "completed",
+  "pages":   [ { "url": "https://app.example.com/dashboard", "status": 200, "auth_state": "basic" } ],
+  "forms":   [ { "url": "…", "method": "POST", "action": "…/api/update",
+                 "inputs": [ { "name": "id", "type": "hidden" }, { "name": "val", "type": "text" } ] } ],
+  "endpoints": [ { "template": "…/api/update", "params": [] } ],
+  "discovered_endpoints": [ { "url": "…", "method": "POST", "source": "jstier2:fetch" } ]
+}
 ```
 
-Install custom testcafe
-```
-npm install testcafe-current.tgz # use the custom testcafe-current.tgz package in evocrawl git repo
-```
+An authenticated crawl reaches pages an anonymous crawl cannot — the surface delta is the point.
+Swap the mechanism for any other auth style:
 
-Install kafkajs client
-```
-npm install kafkajs@1.14.0
-```
+```sh
+# Bearer token
+EVOCRAWL_AUTH_BEARER="eyJ..."   "$EVOCRAWL" crawl https://app.example.com/ -o surface.json
 
-Install java jdk
-```
-sudo apt-get install openjdk-8-jre
-```
+# API key header
+"$EVOCRAWL" crawl https://api.example.com/ --api-key "X-API-Key: $KEY" -o surface.json
 
-Get kafka server
-```
-tar -xzf kafka_2.13-2.8.1.tgz
-```
+# Imported session (Netscape cookies.txt)
+"$EVOCRAWL" crawl https://app.example.com/ --cookies ./cookies.txt -o surface.json
 
-Kafka additional info : https://kafka.apache.org/quickstart
-
-
-## Configure the EvoCrawl ##
-**Enable Input Insertions Detection**. EvoCrawl supports using the number of insertions into the database as a feedback for the evolutionary crawler. To enable this feature, the mysql or other sql-like databases needs to be configured to output binary logs to a folder. The current ```inputs_detection/extract_injected_inputs.py``` only supports mysql binary logs. If the application requires other databases, the script can also be modified. Additionally, please set the ```INPUTS_DETECTION=1``` inside the ```crawl/XSS.sh or crawl/Crawler.sh```, if you want to enable Input Insertions Detection. This is an optional feature, set ```INPUTS_DETECTION=0```, if you do not need it.
-
-Note: the process will not stop until manual interruption, since we want the process keep monitoring the database to provide feedback for the crawler. 
-
-Please run the following command to configure the binary log analysis:
-```
-cd inputs_detection/
-mkdir data/
-docker cp docker_log_convert.sh mysql-test:/home
+# Form login (captures hidden CSRF fields automatically)
+EVOCRAWL_FORM_USERNAME=admin EVOCRAWL_FORM_PASSWORD=s3cret \
+  "$EVOCRAWL" crawl https://app.example.com/ \
+    --form-login-url https://app.example.com/login -o surface.json
 ```
 
-Add a user role object - ```Web applications login URL, User login credentials and login element selectors (CSS selector)``` in the file `login.js and login_information.json`
-(Current Implementation already includes login element selectors for WordPress, Drupal, ImpressCMS, HotCRP, Gitlab, OpenCart, Dokuwiki, Kanboard and phpBB. You only need to modify the login URL and credentials inside the `login_information.json` file for testing on these applications. We currently don't support automatic detection on login element selectors, but will add the module in the future). The `crawler` property inside the `login_information.json` should be updated to the username of your registerd admin username. The `password` property should be set to your the admin user's password.
-
-IDOR - If you run the crawler in IDOR MODE, the two addtional users username should be placed at the `filter` and the `userB` properties inside the `login_information.json` file.
-
-## Start the Experiments ##
-
-Then run the start_process.sh to start the scanning with the following command
+## CLI overview
 
 ```
-./start_process.sh -h #this command will list the options for each argument.
-./start_process.sh -i [0 or 1] -a [APPNAME] -m [Crawler or XSS or IDOR] -s [0 or 1]
-# an example command for kanboard
-./start_process.sh -i 1 -a kanboard -m Crawler -s 1
+evocrawl [--config <file>] [--log-level <lvl>] <COMMAND>
+
+  fetch <URL>            One rustls HTTPS GET; prints status + final URL (connectivity smoke test).
+  crawl <URL> [OPTIONS]  Crawl within scope and emit the attack-surface report.
 ```
 
-The monit.py (invoked by start_process.sh) will stop all crawler processes after 24 hour.
+Selected `crawl` options (run `evocrawl crawl --help` for the full list):
 
-On another terminal window, you can monitor the crawler programs using `pm2 monit` or inspect the crawler logs.
+| Area | Flags |
+|---|---|
+| Scale/limits | `--concurrency`, `--max-depth`, `--max-pages`, `--crawl-timeout` |
+| Scope | `--scope-host`, `--include`, `--exclude` |
+| Politeness | `--rate`, `--no-rate-limit`, `--no-robots` |
+| Safety | `--no-destructive-filter`, `--destructive <token>` |
+| Output | `-o/--output`, `--format json|ndjson` |
+| Ladder | `--no-tier1|2|3|4`, `--escalate-min-script-bytes` |
+| Auth | `--auth-basic`, `--auth-digest`, `--auth-bearer`, `--api-key`, `--cookies`, `--cookies-json`, `--headers-file` |
+| Form login | `--form-login-url`, `--form-user-field`, `--form-pass-field`, `--form-username`, `--form-password` |
+| OAuth2 | `--oauth-flow`, `--oauth-client-id`, `--oauth-client-secret`, `--oauth-token-url`, `--oauth-auth-url`, `--oauth-redirect-url`, `--oauth-scope`, `--oauth-code`, `--oauth-pkce-verifier` |
+| Re-login | `--relogin-max-attempts`, `--relogin-backoff-ms`, `--relogin-marker` |
 
-To stop all current programs - `pm2 stop all` and shutdown the monit.py process as well.
+Config is layered **defaults → TOML (`--config`) → `EVOCRAWL_*` env → CLI flags** (later wins).
+Secrets should be supplied via env (`EVOCRAWL_AUTH_BASIC`, `EVOCRAWL_AUTH_BEARER`,
+`EVOCRAWL_OAUTH_CLIENT_SECRET`, `EVOCRAWL_FORM_PASSWORD`, …); the `Secret` type redacts on debug.
 
-List all running programs - `pm2 ls`
+## The analysis ladder
 
-The crawler logs and output files are saved under `data/kanboard` inside the project folder or `data/[tested_application_name]` if you are running evocrawl on other applicaiton.
+Every fetched response flows through an ordered set of analysis **tiers**, cheapest first. A higher
+tier runs **only when the accumulated signals justify it** (scripts present, SPA markers, unresolved
+client routes) — a plain HTML page never pays for JS parsing. Each tier is individually toggleable.
 
+| Tier | What it does | Cost gate | Build |
+|---|---|---|---|
+| **1 — HTML** | Native link + form extraction; harvests inline `<script>` + `<script src>` | always | always |
+| **2 — Static JS** | Parses inline + bundled JS **without executing** (oxc), extracts `fetch`/XHR/axios URLs, route tables, request templates | scripts / SPA markers / unresolved routes | `jstier2` (default) |
+| **3 — Handlers** | Deterministic recognizers for known client-side patterns (JSON route manifests, `data-endpoint` attrs) synthesize endpoints | route manifest / data-attrs | always |
+| **4 — Bounded QuickJS** | Instrumented JS **logic** engine (not a browser): runs request-construction / routing / handlers under **enforced memory + stack + wall-clock limits**, capturing the requests the logic would make | executable JS present | `jstier4_qjs` (opt-in) |
 
-## Coverage Collection ##
-Collecting Coverage - The coverage files are logged per request. To aggregate all the coverage files, execute the following command inside the benchmark container:
+Tier 4 is a *logic sandbox*, not a renderer: network/navigation calls are instrumented to **record**
+(not perform) requests, which then flow through the crawler's normal scope/robots/rate/dedup path.
+Tier 5 (full render + taint) is intentionally deferred to v2 — it would break the single-binary build.
+
+## Feature flags
+
 ```
-docker exec -it kanboard-ins bash
-cd /var/www/codecoverage
-python3 collect.py #this process may take a while
-``` 
-
-## Collect Number of HTML forms ##
-The commond to collect number of HTML forms submitted by EvoCrawl
-```
-cd ../inputs_detection/
-mkdir data/kanboard
-python3 parse.py kanboard
-node deduplication kanboard
+default      = ["jstier2"]   # Tier-1 HTML + Tier-2 static JS (oxc) — pure-Rust static binary
+jstier2      = …             # Tier-2 static JS analysis (oxc; pure Rust)
+jstier2_ts   = …             # + error-tolerant tree-sitter CST fallback for broken/minified bundles
+jstier4_qjs  = …             # Tier-4 bounded QuickJS (rquickjs; static C via cc — still one binary)
+perf-alloc   = …             # mimalloc throughput allocator (static C via cc)
 ```
 
-The submitted forms should be inside `de_kanboard.json` file within the `../inputs_detection/data/kanboard` folder.
+`jstier4_qjs` and `perf-alloc` and `jstier2_ts` all keep the binary fully static (their C deps link
+statically via cc; no runtime `.so`). `persist` (on-disk resumable frontier / redb) and `render`
+(Tier 5) are **v2** and intentionally absent from the shipped matrix.
+
+## Testing
+
+The test suite is fully **deterministic and network-free** — integration tests stand up an
+in-process HTTP fixture server; there are no external calls.
+
+```sh
+cargo test                          # default feature set
+cargo test --features jstier4_qjs   # + Tier-4 QuickJS bound tests
+cargo test --features jstier2_ts    # + tree-sitter CST fallback test
+```
+
+## Documentation
+
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — module map, the ladder & tiers, the auth
+  subsystem, data flow, feature flags.
+- [`docs/BUILD.md`](docs/BUILD.md) — toolchain, the reproducible static-musl build, the feature
+  matrix, and how to run the tests.
+
+## License
+
+See repository metadata.

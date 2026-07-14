@@ -215,8 +215,10 @@ fn run_inner(
     rt.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)));
 
     // --- run the page scripts under all three bounds ---
-    let res: rquickjs::Result<()> =
-        ctx.with(|ctx| ctx.eval_with_options::<Value, _>(joined, sloppy()).map(|_| ()));
+    let res: rquickjs::Result<()> = ctx.with(|ctx| {
+        ctx.eval_with_options::<Value, _>(joined, sloppy())
+            .map(|_| ())
+    });
 
     // Disable the interrupt so dropping the runtime is not itself interrupted.
     rt.set_interrupt_handler(None);

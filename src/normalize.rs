@@ -130,7 +130,10 @@ mod tests {
         assert_eq!(a.key, b.key, "sorted + tracking-stripped keys must match");
         assert_eq!(a.key, "http://ex.com/a?a=1&b=2");
         // But the fetch URLs keep original order.
-        assert_eq!(b.fetch_url.as_str(), "http://ex.com/a?a=1&b=2&utm_source=news");
+        assert_eq!(
+            b.fetch_url.as_str(),
+            "http://ex.com/a?a=1&b=2&utm_source=news"
+        );
         // /a with only-tracking or fragment collapses to bare /a.
         assert_eq!(c.key, "http://ex.com/a");
         let only_tracking = normalize(&base(), "/a?utm_source=x").unwrap();

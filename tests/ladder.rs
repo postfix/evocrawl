@@ -166,8 +166,8 @@ async fn serve(mut stream: TcpStream, st: Arc<ServerState>) {
             .await
         }
         // Simple 200 leaves for every discoverable endpoint so they are fetchable.
-        "/api/ping" | "/api/orders" | "/api/widgets" | "/api/status" | "/api/list" | "/dashboard"
-        | "/reports" | "/admin" => write_body(&mut stream, "text/html", "ok").await,
+        "/api/ping" | "/api/orders" | "/api/widgets" | "/api/status" | "/api/list"
+        | "/dashboard" | "/reports" | "/admin" => write_body(&mut stream, "text/html", "ok").await,
         _ => write_404(&mut stream).await,
     }
 }
@@ -209,7 +209,10 @@ fn discovered(surface: &AttackSurface, suffix: &str) -> bool {
 
 /// Does the normalized endpoint inventory contain a template ending with `suffix`?
 fn in_inventory(surface: &AttackSurface, suffix: &str) -> bool {
-    surface.endpoints.iter().any(|e| e.template.ends_with(suffix))
+    surface
+        .endpoints
+        .iter()
+        .any(|e| e.template.ends_with(suffix))
 }
 
 // ---------------------------------------------------------------------------
@@ -222,24 +225,47 @@ fn in_inventory(surface: &AttackSurface, suffix: &str) -> bool {
 async fn tier2_discovers_js_only_endpoints_reaching_surface() {
     let fx = spawn_fixture().await;
     let seed = format!("{}/", fx.base);
-    let report = crawl(&seed, base_opts(LadderConfig::default())).await.unwrap();
+    let report = crawl(&seed, base_opts(LadderConfig::default()))
+        .await
+        .unwrap();
     let surface = AttackSurface::from_report(&report);
 
     // Inline fetch, bundled fetch, and bundled axios.get — none are <a href> links.
-    assert!(discovered(&surface, "/api/ping"), "inline fetch endpoint discovered");
-    assert!(discovered(&surface, "/api/orders"), "bundle fetch endpoint discovered");
-    assert!(discovered(&surface, "/api/widgets"), "bundle axios endpoint discovered");
+    assert!(
+        discovered(&surface, "/api/ping"),
+        "inline fetch endpoint discovered"
+    );
+    assert!(
+        discovered(&surface, "/api/orders"),
+        "bundle fetch endpoint discovered"
+    );
+    assert!(
+        discovered(&surface, "/api/widgets"),
+        "bundle axios endpoint discovered"
+    );
     // Route-table paths from the inline JS.
-    assert!(discovered(&surface, "/dashboard"), "route-table path discovered");
+    assert!(
+        discovered(&surface, "/dashboard"),
+        "route-table path discovered"
+    );
 
     // They reach the normalized inventory (attack surface).
     assert!(in_inventory(&surface, "/api/ping"));
     assert!(in_inventory(&surface, "/api/widgets"));
 
     // And they reach the frontier: concrete GET endpoints were actually fetched.
-    assert!(fx.state.count("/api/ping") >= 1, "inline fetch endpoint was crawled");
-    assert!(fx.state.count("/api/orders") >= 1, "bundle endpoint was crawled");
-    assert!(fx.state.count("/bundle.js") >= 1, "linked bundle was fetched");
+    assert!(
+        fx.state.count("/api/ping") >= 1,
+        "inline fetch endpoint was crawled"
+    );
+    assert!(
+        fx.state.count("/api/orders") >= 1,
+        "bundle endpoint was crawled"
+    );
+    assert!(
+        fx.state.count("/bundle.js") >= 1,
+        "linked bundle was fetched"
+    );
 
     // The axios method is recorded with provenance.
     let widgets = surface
@@ -248,7 +274,11 @@ async fn tier2_discovers_js_only_endpoints_reaching_surface() {
         .find(|e| e.url.ends_with("/api/widgets"))
         .unwrap();
     assert_eq!(widgets.method, "GET");
-    assert!(widgets.source.starts_with("jstier2:"), "provenance: {}", widgets.source);
+    assert!(
+        widgets.source.starts_with("jstier2:"),
+        "provenance: {}",
+        widgets.source
+    );
 }
 
 /// RENDER-02 + SC4: with Tier 2 disabled, the JS-only endpoints are NOT found — proving Tier 2 is
@@ -266,15 +296,31 @@ async fn tier1_only_misses_js_endpoints() {
     let report = crawl(&seed, base_opts(ladder)).await.unwrap();
     let surface = AttackSurface::from_report(&report);
 
-    assert!(!discovered(&surface, "/api/ping"), "Tier-1 alone must not find inline fetch");
-    assert!(!discovered(&surface, "/api/orders"), "Tier-1 alone must not find bundle fetch");
-    assert!(!discovered(&surface, "/api/widgets"), "Tier-1 alone must not find bundle axios");
+    assert!(
+        !discovered(&surface, "/api/ping"),
+        "Tier-1 alone must not find inline fetch"
+    );
+    assert!(
+        !discovered(&surface, "/api/orders"),
+        "Tier-1 alone must not find bundle fetch"
+    );
+    assert!(
+        !discovered(&surface, "/api/widgets"),
+        "Tier-1 alone must not find bundle axios"
+    );
     assert!(!in_inventory(&surface, "/api/ping"));
-    assert_eq!(fx.state.count("/api/ping"), 0, "JS-only endpoint never crawled without Tier 2");
+    assert_eq!(
+        fx.state.count("/api/ping"),
+        0,
+        "JS-only endpoint never crawled without Tier 2"
+    );
 
     // The Tier-1-visible link (/plain) and linked bundle are still found/fetched.
     assert!(fx.state.count("/plain") >= 1, "HTML link still crawled");
-    assert!(fx.state.count("/bundle.js") >= 1, "script src still enqueued by Tier 1");
+    assert!(
+        fx.state.count("/bundle.js") >= 1,
+        "script src still enqueued by Tier 1"
+    );
 }
 
 /// RENDER-03: Tier-3 deterministic handlers synthesize endpoints from a JSON route manifest and a
@@ -283,12 +329,20 @@ async fn tier1_only_misses_js_endpoints() {
 async fn tier3_synthesizes_from_manifest_and_data_attr() {
     let fx = spawn_fixture().await;
     let seed = format!("{}/spa", fx.base);
-    let report = crawl(&seed, base_opts(LadderConfig::default())).await.unwrap();
+    let report = crawl(&seed, base_opts(LadderConfig::default()))
+        .await
+        .unwrap();
     let surface = AttackSurface::from_report(&report);
 
     assert!(discovered(&surface, "/admin"), "manifest route synthesized");
-    assert!(discovered(&surface, "/api/list"), "manifest route synthesized");
-    assert!(discovered(&surface, "/api/status"), "data-endpoint synthesized");
+    assert!(
+        discovered(&surface, "/api/list"),
+        "manifest route synthesized"
+    );
+    assert!(
+        discovered(&surface, "/api/status"),
+        "data-endpoint synthesized"
+    );
 
     let manifest_ep = surface
         .discovered_endpoints
@@ -320,8 +374,14 @@ async fn tier3_toggle_disables_synthesis() {
     let report = crawl(&seed, base_opts(ladder)).await.unwrap();
     let surface = AttackSurface::from_report(&report);
 
-    assert!(!discovered(&surface, "/admin"), "manifest route must not be synthesized");
-    assert!(!discovered(&surface, "/api/status"), "data-endpoint must not be synthesized");
+    assert!(
+        !discovered(&surface, "/admin"),
+        "manifest route must not be synthesized"
+    );
+    assert!(
+        !discovered(&surface, "/api/status"),
+        "data-endpoint must not be synthesized"
+    );
     assert_eq!(fx.state.count("/admin"), 0);
 }
 

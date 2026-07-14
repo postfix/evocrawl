@@ -179,8 +179,20 @@ async fn serve_main(mut stream: TcpStream, st: Arc<ServerState>, off_port: u16, 
             );
             write_html(&mut stream, &body).await;
         }
-        "/a" => write_html(&mut stream, "<a href='/b'>b</a><a href='/c'>c</a><a href='/deep'>d</a>").await,
-        "/b" => write_html(&mut stream, "<a href='/a'>a</a><a href='/c'>c</a><a href='/deep'>d</a>").await,
+        "/a" => {
+            write_html(
+                &mut stream,
+                "<a href='/b'>b</a><a href='/c'>c</a><a href='/deep'>d</a>",
+            )
+            .await
+        }
+        "/b" => {
+            write_html(
+                &mut stream,
+                "<a href='/a'>a</a><a href='/c'>c</a><a href='/deep'>d</a>",
+            )
+            .await
+        }
         "/c" => write_html(&mut stream, "leaf c").await,
         "/deep" => write_html(&mut stream, "deep leaf").await,
         "/q" => write_html(&mut stream, "leaf q").await,
@@ -272,7 +284,11 @@ async fn offhost_link_never_fetched_and_recorded() {
     let fx = spawn_fixture(Duration::ZERO).await;
     let report = crawl(&fx.base, base_opts()).await.unwrap();
 
-    assert_eq!(fx.off_state.total(), 0, "off-host must receive zero requests");
+    assert_eq!(
+        fx.off_state.total(),
+        0,
+        "off-host must receive zero requests"
+    );
     assert!(
         report.off_scope.iter().any(|u| u.starts_with(&fx.off_base)),
         "external link must be recorded off-scope: {:?}",
@@ -310,7 +326,11 @@ async fn max_depth_limits_discovery() {
     let report = crawl(&fx.base, opts).await.unwrap();
 
     // /deep is only reachable from /a or /b (both depth 1) ⇒ depth 2 ⇒ excluded.
-    assert_eq!(fx.state.count("/deep"), 0, "/deep is depth 2, beyond max_depth=1");
+    assert_eq!(
+        fx.state.count("/deep"),
+        0,
+        "/deep is depth 2, beyond max_depth=1"
+    );
     assert_eq!(fx.state.count("/a"), 1);
     assert_eq!(fx.state.count("/b"), 1);
     assert_eq!(report.stopped_reason, StopReason::Completed);
@@ -350,7 +370,10 @@ async fn robots_disallow_respected() {
         "robots-disallowed path must not be fetched"
     );
     assert!(
-        report.skipped_robots.iter().any(|u| u.contains("/private/secret")),
+        report
+            .skipped_robots
+            .iter()
+            .any(|u| u.contains("/private/secret")),
         "disallowed path must be recorded: {:?}",
         report.skipped_robots
     );
@@ -377,9 +400,23 @@ async fn destructive_links_skipped_by_default() {
     let report = crawl(&fx.base, base_opts()).await.unwrap();
 
     assert_eq!(fx.state.count("/logout"), 0, "/logout must not be followed");
-    assert_eq!(fx.state.count("/delete/item"), 0, "/delete/item must not be followed");
-    assert!(report.skipped_destructive.iter().any(|u| u.contains("/logout")));
-    assert!(report.skipped_destructive.iter().any(|u| u.contains("/delete/item")));
+    assert_eq!(
+        fx.state.count("/delete/item"),
+        0,
+        "/delete/item must not be followed"
+    );
+    assert!(
+        report
+            .skipped_destructive
+            .iter()
+            .any(|u| u.contains("/logout"))
+    );
+    assert!(
+        report
+            .skipped_destructive
+            .iter()
+            .any(|u| u.contains("/delete/item"))
+    );
 }
 
 /// CRAWL-06: the destructive filter is toggleable — disabled, those links ARE followed.
@@ -409,7 +446,10 @@ async fn offscope_redirect_recorded_not_followed() {
         "SEC-01: off-scope redirect target must not be fetched"
     );
     assert!(
-        report.off_scope_redirects.iter().any(|r| r.to.contains("/evil")),
+        report
+            .off_scope_redirects
+            .iter()
+            .any(|r| r.to.contains("/evil")),
         "off-scope redirect must be recorded: {:?}",
         report.off_scope_redirects
     );

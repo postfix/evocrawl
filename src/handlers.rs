@@ -158,17 +158,31 @@ mod tests {
     fn synthesizes_from_data_endpoint_attribute() {
         let mut acc = Discovered::default();
         HandlersTier.analyze(
-            &ctx(r#"<button data-endpoint="/api/checkout" data-method="post">Buy</button>
-                    <div data-url="/api/status"></div>"#),
+            &ctx(
+                r#"<button data-endpoint="/api/checkout" data-method="post">Buy</button>
+                    <div data-url="/api/status"></div>"#,
+            ),
             &mut acc,
         );
-        let checkout = acc.endpoints.iter().find(|e| e.url.contains("checkout")).unwrap();
+        let checkout = acc
+            .endpoints
+            .iter()
+            .find(|e| e.url.contains("checkout"))
+            .unwrap();
         assert_eq!(checkout.method, "POST");
         assert_eq!(checkout.source, "jstier3:data-attr");
         // POST endpoint recorded but not enqueued as a GET link.
         assert!(!acc.links.iter().any(|l| l.key.contains("checkout")));
-        assert!(acc.endpoints.iter().any(|e| e.url == "http://ex.com/api/status"));
-        assert!(acc.links.iter().any(|l| l.key == "http://ex.com/api/status"));
+        assert!(
+            acc.endpoints
+                .iter()
+                .any(|e| e.url == "http://ex.com/api/status")
+        );
+        assert!(
+            acc.links
+                .iter()
+                .any(|l| l.key == "http://ex.com/api/status")
+        );
     }
 
     #[test]

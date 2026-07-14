@@ -111,12 +111,7 @@ mod tests {
 
     #[test]
     fn host_only_spec_matches_any_port() {
-        let scope = Scope::new(
-            &u("http://a.com/"),
-            &["b.com".to_string()],
-            &[],
-            &[],
-        );
+        let scope = Scope::new(&u("http://a.com/"), &["b.com".to_string()], &[], &[]);
         assert!(scope.in_scope(&u("http://b.com:1234/x")));
         assert!(scope.in_scope(&u("http://a.com/")));
     }

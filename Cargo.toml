@@ -31,6 +31,10 @@ scraper = "0.27"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0"
 texting_robots = "0.2"
+# Tier-2 error-tolerant CST fallback (jstier2_ts): tree-sitter recovers URLs/request calls from
+# broken/minified bundles where the oxc parse panics. Static C via cc (musl-clean); OFF by default.
+tree-sitter = { version = "0.26", optional = true }
+tree-sitter-javascript = { version = "0.25", optional = true }
 thiserror = "2.0.18"
 tokio = { version = "1.52.3", default-features = false, features = ["rt-multi-thread", "macros", "net", "time", "signal", "sync"] }
 tracing = "0.1.44"
@@ -43,11 +47,14 @@ webpki-roots = "1.0.8"
 # oxc is pure Rust so the default musl build stays fully static + TLS-clean.
 default     = ["jstier2"]
 jstier2     = ["dep:oxc_allocator", "dep:oxc_ast", "dep:oxc_ast_visit", "dep:oxc_parser", "dep:oxc_span"]
+# Tier-2 error-tolerant CST fallback for broken/minified bundles. Implies jstier2 (extends its
+# degraded path). Adds tree-sitter + its JS grammar (static C via cc; musl-clean). OFF by default.
+jstier2_ts  = ["jstier2", "dep:tree-sitter", "dep:tree-sitter-javascript"]
 # Risk-spike deps: optional + OFF by default (feature-gated C deps that link statically on musl).
 perf-alloc  = ["dep:mimalloc"]       # throughput allocator (mimalloc, static C via cc)
 jstier4_qjs = ["dep:rquickjs"]       # Tier-4 bounded QuickJS (rquickjs, static C via cc)
 # NOTE: never enable rquickjs "rust-alloc"/"allocator" — it silently NO-OPs set_memory_limit.
-# jstier2_ts (tree-sitter) and persist (redb) are deferred to Phase 6/8 — not part of the Phase-1 spike.
+# persist (redb) remains a v2-optional/experimental flag — intentionally not declared here.
 
 # STACK release profile: size-optimized, single-codegen-unit, fat-LTO, abort-on-panic, stripped.
 [profile.release]

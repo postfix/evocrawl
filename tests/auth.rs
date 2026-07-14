@@ -75,7 +75,10 @@ impl ServerState {
         self.counts.iter().map(|e| *e.value()).sum()
     }
     fn record_for(&self, path: &str) -> ReqRecord {
-        self.records.get(path).map(|r| r.clone()).unwrap_or_default()
+        self.records
+            .get(path)
+            .map(|r| r.clone())
+            .unwrap_or_default()
     }
     /// True if ANY recorded request on this listener carried an Authorization or Cookie header.
     fn any_credentials(&self) -> bool {
@@ -151,7 +154,11 @@ async fn read_request(
         }
         let n = stream.read(&mut tmp).await.ok()?;
         if n == 0 {
-            break buf.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4).unwrap_or(buf.len());
+            break buf
+                .windows(4)
+                .position(|w| w == b"\r\n\r\n")
+                .map(|p| p + 4)
+                .unwrap_or(buf.len());
         }
         buf.extend_from_slice(&tmp[..n]);
     };
@@ -313,7 +320,9 @@ async fn serve_main(mut stream: TcpStream, st: Arc<ServerState>, sink_port: u16)
             }
         }
         "/apikey" => {
-            if headers.get(&API_KEY_HEADER.to_ascii_lowercase()).map(String::as_str)
+            if headers
+                .get(&API_KEY_HEADER.to_ascii_lowercase())
+                .map(String::as_str)
                 == Some(API_KEY_VALUE)
             {
                 write_html(&mut stream, "apikey ok").await;
@@ -341,7 +350,11 @@ async fn serve_main(mut stream: TcpStream, st: Arc<ServerState>, sink_port: u16)
         // In-origin endpoint — records the credentials it received (control: creds ARE sent here).
         "/mine" => write_html(&mut stream, "mine ok").await,
         "/redir-off" => {
-            write_redirect(&mut stream, &format!("http://127.0.0.1:{sink_port}/redir-target")).await
+            write_redirect(
+                &mut stream,
+                &format!("http://127.0.0.1:{sink_port}/redir-target"),
+            )
+            .await
         }
         _ => write_html(&mut stream, "ok").await,
     }
@@ -432,7 +445,11 @@ fn temp_file(name: &str, content: &str) -> std::path::PathBuf {
 }
 
 fn status_of(report: &evocrawl::crawl::CrawlReport, url: &str) -> Option<u16> {
-    report.fetched.iter().find(|p| p.url == url).map(|p| p.status)
+    report
+        .fetched
+        .iter()
+        .find(|p| p.url == url)
+        .map(|p| p.status)
 }
 
 // ---------------------------------------------------------------------------
@@ -446,7 +463,11 @@ async fn basic_auth_authenticates_and_no_auth_is_401() {
 
     // No credentials → 401.
     let report = crawl(&seed, base_opts()).await.unwrap();
-    assert_eq!(status_of(&report, &seed), Some(401), "no-auth Basic must be 401");
+    assert_eq!(
+        status_of(&report, &seed),
+        Some(401),
+        "no-auth Basic must be 401"
+    );
 
     // With Basic credentials → 200.
     let opts = CrawlOptions {
@@ -457,7 +478,11 @@ async fn basic_auth_authenticates_and_no_auth_is_401() {
         ..base_opts()
     };
     let report = crawl(&seed, opts).await.unwrap();
-    assert_eq!(status_of(&report, &seed), Some(200), "Basic auth must reach 200");
+    assert_eq!(
+        status_of(&report, &seed),
+        Some(200),
+        "Basic auth must reach 200"
+    );
     // The report stamps the mechanism as the auth state.
     let page = report.fetched.iter().find(|p| p.url == seed).unwrap();
     assert_eq!(page.auth_state, "basic");
@@ -473,7 +498,11 @@ async fn digest_auth_authenticates_and_no_auth_is_401() {
     let seed = format!("{}/digest", fx.base);
 
     let report = crawl(&seed, base_opts()).await.unwrap();
-    assert_eq!(status_of(&report, &seed), Some(401), "no-auth Digest must be 401");
+    assert_eq!(
+        status_of(&report, &seed),
+        Some(401),
+        "no-auth Digest must be 401"
+    );
 
     let opts = CrawlOptions {
         auth: Auth::Digest {
@@ -489,7 +518,12 @@ async fn digest_auth_authenticates_and_no_auth_is_401() {
         "Digest auth (diqwest challenge/response) must reach 200"
     );
     assert_eq!(
-        report.fetched.iter().find(|p| p.url == seed).unwrap().auth_state,
+        report
+            .fetched
+            .iter()
+            .find(|p| p.url == seed)
+            .unwrap()
+            .auth_state,
         "digest"
     );
 }
@@ -513,7 +547,11 @@ async fn bearer_token_authenticates() {
         ..base_opts()
     };
     let report = crawl(&seed, opts).await.unwrap();
-    assert_eq!(status_of(&report, &seed), Some(200), "Bearer must reach 200");
+    assert_eq!(
+        status_of(&report, &seed),
+        Some(200),
+        "Bearer must reach 200"
+    );
     // The Authorization the server saw is exactly the bearer header.
     assert_eq!(
         fx.state.record_for("/bearer").authorization.as_deref(),
@@ -539,7 +577,11 @@ async fn api_key_header_authenticates() {
         ..base_opts()
     };
     let report = crawl(&seed, opts).await.unwrap();
-    assert_eq!(status_of(&report, &seed), Some(200), "API-key must reach 200");
+    assert_eq!(
+        status_of(&report, &seed),
+        Some(200),
+        "API-key must reach 200"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -573,7 +615,12 @@ async fn imported_netscape_cookies_authenticate() {
         "imported Netscape session must reach 200"
     );
     assert_eq!(
-        report.fetched.iter().find(|p| p.url == seed).unwrap().auth_state,
+        report
+            .fetched
+            .iter()
+            .find(|p| p.url == seed)
+            .unwrap()
+            .auth_state,
         "imported_session"
     );
     let _ = std::fs::remove_file(path);
@@ -792,7 +839,8 @@ async fn serve_stateful(mut stream: TcpStream, st: Arc<SState>) {
                     s.valid = true;
                     s.active_sid.clone()
                 };
-                write_redirect_cookie(&mut stream, "/hub", Some(&format!("sid={sid}; Path=/"))).await;
+                write_redirect_cookie(&mut stream, "/hub", Some(&format!("sid={sid}; Path=/")))
+                    .await;
             } else {
                 // Failed login bounces back to the login page (login_succeeded => false).
                 write_redirect(&mut stream, "/login").await;
@@ -810,12 +858,12 @@ async fn serve_stateful(mut stream: TcpStream, st: Arc<SState>) {
         // OAuth2 token endpoint: issues a token per grant (records the body for PKCE assertions).
         "/token" => {
             let fields = parse_urlencoded(&body);
-            let token = if fields.get("grant_type").map(String::as_str) == Some("authorization_code")
-            {
-                OAUTH_AC_TOKEN
-            } else {
-                OAUTH_CC_TOKEN
-            };
+            let token =
+                if fields.get("grant_type").map(String::as_str) == Some("authorization_code") {
+                    OAUTH_AC_TOKEN
+                } else {
+                    OAUTH_CC_TOKEN
+                };
             let json = format!(
                 "{{\"access_token\":\"{token}\",\"token_type\":\"bearer\",\"expires_in\":3600}}"
             );
@@ -823,8 +871,13 @@ async fn serve_stateful(mut stream: TcpStream, st: Arc<SState>) {
         }
         // OAuth2-protected resource: 200 only with a valid Bearer token.
         "/oauth-protected" => {
-            let authz = headers.get("authorization").map(String::as_str).unwrap_or("");
-            if authz == format!("Bearer {OAUTH_CC_TOKEN}") || authz == format!("Bearer {OAUTH_AC_TOKEN}") {
+            let authz = headers
+                .get("authorization")
+                .map(String::as_str)
+                .unwrap_or("");
+            if authz == format!("Bearer {OAUTH_CC_TOKEN}")
+                || authz == format!("Bearer {OAUTH_AC_TOKEN}")
+            {
                 write_html(&mut stream, "oauth ok").await;
             } else {
                 write_401(&mut stream, None).await;
@@ -900,7 +953,12 @@ async fn form_login_captures_csrf_and_authenticates() {
         "form login must authenticate the protected page"
     );
     assert_eq!(
-        report.fetched.iter().find(|p| p.url == seed).unwrap().auth_state,
+        report
+            .fetched
+            .iter()
+            .find(|p| p.url == seed)
+            .unwrap()
+            .auth_state,
         "form"
     );
     // The hidden CSRF token was parsed from the login form and echoed back in the POST.
@@ -910,7 +968,10 @@ async fn form_login_captures_csrf_and_authenticates() {
         "hidden CSRF token must be captured from the form and echoed on submit"
     );
     // The submitted credentials were the configured ones.
-    assert_eq!(fx.state.body_field("/dologin", "username").as_deref(), Some(USER));
+    assert_eq!(
+        fx.state.body_field("/dologin", "username").as_deref(),
+        Some(USER)
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -959,7 +1020,12 @@ async fn oauth2_client_credentials_and_auth_code_authenticate() {
         "client-credentials token must authenticate the request"
     );
     assert_eq!(
-        report.fetched.iter().find(|p| p.url == seed).unwrap().auth_state,
+        report
+            .fetched
+            .iter()
+            .find(|p| p.url == seed)
+            .unwrap()
+            .auth_state,
         "oauth2"
     );
     assert_eq!(
@@ -1041,15 +1107,15 @@ async fn bounded_relogin_recovers_after_session_expiry() {
         report.relogin_succeeded >= 1,
         "re-login must succeed and re-authenticate the session"
     );
-    assert!(
-        !report.auth_gave_up,
-        "a recoverable login must not give up"
-    );
+    assert!(!report.auth_gave_up, "a recoverable login must not give up");
     // After re-auth, the protected pages are reached (most of /p/1../p/5 as 200).
     let reached = (1..=5)
         .filter(|n| status_of(&report, &format!("{}/p/{n}", fx.base)) == Some(200))
         .count();
-    assert!(reached >= 4, "protected pages must be reached after re-auth (got {reached})");
+    assert!(
+        reached >= 4,
+        "protected pages must be reached after re-auth (got {reached})"
+    );
 }
 
 #[tokio::test]

@@ -70,13 +70,19 @@ impl std::fmt::Debug for OAuth2Settings {
         f.debug_struct("OAuth2Settings")
             .field("grant", &self.grant)
             .field("client_id", &self.client_id)
-            .field("client_secret", &self.client_secret.as_ref().map(|_| "<redacted>"))
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "<redacted>"),
+            )
             .field("auth_url", &self.auth_url)
             .field("token_url", &self.token_url)
             .field("redirect_url", &self.redirect_url)
             .field("scopes", &self.scopes)
             .field("auth_code", &self.auth_code.as_ref().map(|_| "<redacted>"))
-            .field("pkce_verifier", &self.pkce_verifier.as_ref().map(|_| "<redacted>"))
+            .field(
+                "pkce_verifier",
+                &self.pkce_verifier.as_ref().map(|_| "<redacted>"),
+            )
             .finish()
     }
 }
@@ -93,7 +99,10 @@ pub enum OAuthHttpError {
 }
 
 /// Build the SSRF-safe reqwest client used for token exchange: rustls (ring) + **no redirects**.
-pub fn build_token_client(user_agent: &str, timeout: std::time::Duration) -> Result<reqwest::Client> {
+pub fn build_token_client(
+    user_agent: &str,
+    timeout: std::time::Duration,
+) -> Result<reqwest::Client> {
     let tls = crate::fetch::rustls_config()?;
     let client = reqwest::Client::builder()
         .use_preconfigured_tls(tls)
@@ -109,8 +118,11 @@ pub fn build_token_client(user_agent: &str, timeout: std::time::Duration) -> Res
 /// integration point that avoids `oauth2` bundling its own reqwest 0.12 + TLS stack.
 fn http_client(
     client: reqwest::Client,
-) -> impl Fn(HttpRequest) -> std::pin::Pin<Box<dyn Future<Output = std::result::Result<HttpResponse, OAuthHttpError>> + Send>>
-{
+) -> impl Fn(
+    HttpRequest,
+) -> std::pin::Pin<
+    Box<dyn Future<Output = std::result::Result<HttpResponse, OAuthHttpError>> + Send>,
+> {
     move |req: HttpRequest| {
         let client = client.clone();
         Box::pin(async move {
@@ -138,12 +150,20 @@ fn http_client(
 /// Build the typed OAuth2 client with the token endpoint set (client-credentials-ready).
 fn base_client(
     settings: &OAuth2Settings,
-) -> Result<BasicClient<oauth2::EndpointNotSet, oauth2::EndpointNotSet, oauth2::EndpointNotSet, oauth2::EndpointNotSet, oauth2::EndpointSet>>
-{
-    let mut client = BasicClient::new(ClientId::new(settings.client_id.clone()))
-        .set_token_uri(TokenUrl::new(settings.token_url.clone()).map_err(|e| {
+) -> Result<
+    BasicClient<
+        oauth2::EndpointNotSet,
+        oauth2::EndpointNotSet,
+        oauth2::EndpointNotSet,
+        oauth2::EndpointNotSet,
+        oauth2::EndpointSet,
+    >,
+> {
+    let mut client = BasicClient::new(ClientId::new(settings.client_id.clone())).set_token_uri(
+        TokenUrl::new(settings.token_url.clone()).map_err(|e| {
             anyhow::anyhow!("invalid oauth token_url {:?}: {e}", settings.token_url)
-        })?);
+        })?,
+    );
     if let Some(secret) = &settings.client_secret {
         client = client.set_client_secret(ClientSecret::new(secret.clone()));
     }
@@ -159,19 +179,23 @@ pub fn pkce_pair() -> (PkceCodeChallenge, String) {
 
 /// Build the authorization URL a user visits to grant access (authorization-code + PKCE). Returns
 /// the URL and the CSRF `state` to verify on the redirect back.
-pub fn authorize_url(settings: &OAuth2Settings, challenge: PkceCodeChallenge) -> Result<(String, String)> {
+pub fn authorize_url(
+    settings: &OAuth2Settings,
+    challenge: PkceCodeChallenge,
+) -> Result<(String, String)> {
     let auth_url = settings
         .auth_url
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("authorization-code grant requires an auth_url"))?;
-    let mut client = base_client(settings)?
-        .set_auth_uri(AuthUrl::new(auth_url.clone()).map_err(|e| {
-            anyhow::anyhow!("invalid oauth auth_url {:?}: {e}", auth_url)
-        })?);
+    let mut client = base_client(settings)?.set_auth_uri(
+        AuthUrl::new(auth_url.clone())
+            .map_err(|e| anyhow::anyhow!("invalid oauth auth_url {:?}: {e}", auth_url))?,
+    );
     if let Some(redirect) = &settings.redirect_url {
-        client = client.set_redirect_uri(RedirectUrl::new(redirect.clone()).map_err(|e| {
-            anyhow::anyhow!("invalid oauth redirect_url {:?}: {e}", redirect)
-        })?);
+        client = client.set_redirect_uri(
+            RedirectUrl::new(redirect.clone())
+                .map_err(|e| anyhow::anyhow!("invalid oauth redirect_url {:?}: {e}", redirect))?,
+        );
     }
     let mut req = client.authorize_url(CsrfToken::new_random);
     for scope in &settings.scopes {
@@ -210,9 +234,10 @@ pub async fn exchange_code(
 ) -> Result<String> {
     let mut client = base_client(settings)?;
     if let Some(redirect) = &settings.redirect_url {
-        client = client.set_redirect_uri(RedirectUrl::new(redirect.clone()).map_err(|e| {
-            anyhow::anyhow!("invalid oauth redirect_url {:?}: {e}", redirect)
-        })?);
+        client = client.set_redirect_uri(
+            RedirectUrl::new(redirect.clone())
+                .map_err(|e| anyhow::anyhow!("invalid oauth redirect_url {:?}: {e}", redirect))?,
+        );
     }
     let http = http_client(reqwest_client.clone());
     let token = client
@@ -271,9 +296,18 @@ mod tests {
 
     #[test]
     fn grant_parse() {
-        assert_eq!(OAuth2Grant::parse("client-credentials"), Some(OAuth2Grant::ClientCredentials));
-        assert_eq!(OAuth2Grant::parse("authorization_code"), Some(OAuth2Grant::AuthorizationCode));
-        assert_eq!(OAuth2Grant::parse("pkce"), Some(OAuth2Grant::AuthorizationCode));
+        assert_eq!(
+            OAuth2Grant::parse("client-credentials"),
+            Some(OAuth2Grant::ClientCredentials)
+        );
+        assert_eq!(
+            OAuth2Grant::parse("authorization_code"),
+            Some(OAuth2Grant::AuthorizationCode)
+        );
+        assert_eq!(
+            OAuth2Grant::parse("pkce"),
+            Some(OAuth2Grant::AuthorizationCode)
+        );
         assert_eq!(OAuth2Grant::parse("nope"), None);
     }
 
@@ -298,7 +332,10 @@ mod tests {
         s.pkce_verifier = Some("VERIFIER".to_string());
         let dbg = format!("{s:?}");
         assert!(dbg.contains("<redacted>"));
-        assert!(!dbg.contains("SEKRETVAL"), "client secret value must not appear");
+        assert!(
+            !dbg.contains("SEKRETVAL"),
+            "client secret value must not appear"
+        );
         assert!(!dbg.contains("AUTHCODE"));
         assert!(!dbg.contains("VERIFIER"));
     }

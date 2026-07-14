@@ -280,14 +280,19 @@ impl AuthContext {
                 .send_digest_auth(session.as_ref())
                 .await
                 .map_err(|e| anyhow::anyhow!("digest auth failed: {e}")),
-            _ => self.apply(rb, url).send().await.map_err(anyhow::Error::from),
+            _ => self
+                .apply(rb, url)
+                .send()
+                .await
+                .map_err(anyhow::Error::from),
         }
     }
 }
 
 /// Build a `HeaderValue` marked **sensitive** so it is redacted in logs/`Debug` and never cached.
-fn sensitive_value(value: &str) -> std::result::Result<HeaderValue, reqwest::header::InvalidHeaderValue>
-{
+fn sensitive_value(
+    value: &str,
+) -> std::result::Result<HeaderValue, reqwest::header::InvalidHeaderValue> {
     let mut v = HeaderValue::from_str(value)?;
     v.set_sensitive(true);
     Ok(v)
@@ -317,7 +322,10 @@ pub fn parse_headers_file(path: &Path) -> Result<HeaderMap> {
             continue;
         };
         let (name, value) = (name.trim(), value.trim());
-        if let (Ok(n), Ok(v)) = (HeaderName::from_bytes(name.as_bytes()), sensitive_value(value)) {
+        if let (Ok(n), Ok(v)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            sensitive_value(value),
+        ) {
             map.insert(n, v);
         }
     }
@@ -345,7 +353,11 @@ impl ImportedCookie {
             return;
         }
         let scheme = if self.secure { "https" } else { "http" };
-        let path = if self.path.is_empty() { "/" } else { &self.path };
+        let path = if self.path.is_empty() {
+            "/"
+        } else {
+            &self.path
+        };
         let request_url = match Url::parse(&format!("{scheme}://{host}{path}")) {
             Ok(u) => u,
             Err(_) => return,
@@ -517,7 +529,10 @@ mod tests {
         assert!(s.contains("alice"), "user is not secret");
         assert!(!s.contains("hunter2"), "password must be redacted: {s}");
 
-        assert_eq!(format!("{:?}", Auth::Bearer("tok-secret".into())), "Bearer(<redacted>)");
+        assert_eq!(
+            format!("{:?}", Auth::Bearer("tok-secret".into())),
+            "Bearer(<redacted>)"
+        );
         let ak = Auth::ApiKey {
             header: "X-API-Key".into(),
             value: "k-secret".into(),

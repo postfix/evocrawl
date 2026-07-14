@@ -16,6 +16,7 @@
 //! Parsing is CPU-bound + synchronous; the ladder (and thus this tier) runs inside the crawl
 //! engine's `spawn_blocking`.
 
+#[cfg(not(feature = "jstier2_ts"))]
 use std::sync::LazyLock;
 
 use oxc_allocator::Allocator;
@@ -23,10 +24,13 @@ use oxc_ast::ast::{Argument, CallExpression, Expression, StringLiteral, Template
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use oxc_span::SourceType;
+#[cfg(not(feature = "jstier2_ts"))]
 use regex::Regex;
 use url::Url;
 
-use crate::ladder::{Discovered, ResponseCtx, Signals, Tier, TierId, looks_like_url, record_discovered};
+use crate::ladder::{
+    Discovered, ResponseCtx, Signals, Tier, TierId, looks_like_url, record_discovered,
+};
 
 /// Tier 2 — static JS analysis via oxc (no execution).
 pub struct StaticJsTier;
@@ -66,21 +70,28 @@ fn analyze_source(src: &str, base: &Url, acc: &mut Discovered) -> bool {
     let ret = Parser::new(&allocator, src, source_type).parse();
 
     if ret.panicked {
-        // Unrecoverable parse → degrade to a regex URL sweep instead of dropping the chunk.
-        regex_fallback(src, base, acc);
+        // Unrecoverable parse → degrade instead of dropping the chunk: a URL sweep (regex) plus,
+        // under `jstier2_ts`, an error-tolerant tree-sitter CST scan.
+        degraded_scan(src, base, acc);
         return has_route_table(src);
     }
 
     let mut visitor = UrlVisitor::default();
     visitor.visit_program(&ret.program);
     for hit in &visitor.hits {
-        record_discovered(acc, base, &hit.url, &hit.method, &format!("jstier2:{}", hit.kind));
+        record_discovered(
+            acc,
+            base,
+            &hit.url,
+            &hit.method,
+            &format!("jstier2:{}", hit.kind),
+        );
     }
 
     // A partial parse (diagnostics but no panic) may have skipped a broken region — supplement with
     // the regex sweep so we do not lose URLs from the unparsed part. Dedup collapses the overlap.
     if !ret.diagnostics.is_empty() {
-        regex_fallback(src, base, acc);
+        degraded_scan(src, base, acc);
     }
 
     has_route_table(src)
@@ -228,16 +239,158 @@ fn has_route_table(src: &str) -> bool {
 }
 
 /// Compiled once: a quoted URL/path literal (`'…'`, `"…"`, or a backtick template).
-static URL_LITERAL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"['"`]((?:https?://|/)[^'"`\s]+)['"`]"#).expect("static regex")
-});
+#[cfg(not(feature = "jstier2_ts"))]
+static URL_LITERAL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"['"`]((?:https?://|/)[^'"`\s]+)['"`]"#).expect("static regex"));
 
 /// Degraded-mode scan for URL-shaped literals when the AST parse is unavailable/incomplete.
+#[cfg(not(feature = "jstier2_ts"))]
 fn regex_fallback(src: &str, base: &Url, acc: &mut Discovered) {
     for cap in URL_LITERAL.captures_iter(src) {
         if let Some(m) = cap.get(1) {
             record_discovered(acc, base, m.as_str(), "GET", "jstier2:regex-fallback");
         }
+    }
+}
+
+/// The degraded (unparseable / partially-parsed) path. Recovers URLs from a chunk the oxc parse
+/// could not fully handle. Default build → a cheap regex URL sweep (GET candidates). The `jstier2_ts`
+/// build instead walks an **error-tolerant tree-sitter CST**, which supersedes the regex sweep: it
+/// recovers the same URL literals *plus* request-call method precision, and its consumed-argument
+/// de-dup avoids recording a POST-only endpoint as a spurious GET link.
+fn degraded_scan(src: &str, base: &Url, acc: &mut Discovered) {
+    #[cfg(not(feature = "jstier2_ts"))]
+    regex_fallback(src, base, acc);
+    #[cfg(feature = "jstier2_ts")]
+    treesitter_fallback(src, base, acc);
+}
+
+/// Tier-2 error-tolerant CST fallback (feature `jstier2_ts`).
+///
+/// tree-sitter parses even syntactically broken JS into a lossy CST (ERROR nodes are localized, the
+/// rest of the tree survives), so on minified/truncated/obfuscated bundles — exactly where the oxc
+/// parse panics — we still recover: (a) request-call URLs with their HTTP method
+/// (`fetch`/`axios.<m>`/`$.get`/`XMLHttpRequest.open`), mirroring the oxc [`UrlVisitor`], and
+/// (b) bare URL-shaped string/template literals as GET candidates — de-duplicated by argument byte
+/// range so a POST-only URL is never double-recorded as a spurious GET.
+#[cfg(feature = "jstier2_ts")]
+fn treesitter_fallback(src: &str, base: &Url, acc: &mut Discovered) {
+    use std::collections::HashSet;
+    use tree_sitter::Parser as TsParser;
+
+    let mut parser = TsParser::new();
+    if parser
+        .set_language(&tree_sitter_javascript::LANGUAGE.into())
+        .is_err()
+    {
+        return;
+    }
+    let Some(tree) = parser.parse(src, None) else {
+        return;
+    };
+    let bytes = src.as_bytes();
+    // (start_byte, method, url) for request calls; (start_byte, url) for bare literals.
+    let mut calls: Vec<(usize, String, String)> = Vec::new();
+    let mut lits: Vec<(usize, String)> = Vec::new();
+    let mut consumed: HashSet<usize> = HashSet::new();
+    ts_collect(
+        tree.root_node(),
+        bytes,
+        &mut calls,
+        &mut lits,
+        &mut consumed,
+    );
+
+    for (_, method, url) in &calls {
+        record_discovered(acc, base, url, method, "jstier2:treesitter");
+    }
+    for (start, url) in &lits {
+        if consumed.contains(start) {
+            continue; // already recorded (with a method) as a request-call argument
+        }
+        record_discovered(acc, base, url, "GET", "jstier2:treesitter");
+    }
+}
+
+/// Text of a `string`/`template_string` CST node with the surrounding quotes/backticks trimmed.
+#[cfg(feature = "jstier2_ts")]
+fn ts_literal(node: tree_sitter::Node, bytes: &[u8]) -> Option<(usize, String)> {
+    match node.kind() {
+        "string" | "template_string" => {
+            let raw = node.utf8_text(bytes).ok()?;
+            let val = raw
+                .trim_matches(|c| c == '\'' || c == '"' || c == '`')
+                .to_string();
+            Some((node.start_byte(), val))
+        }
+        _ => None,
+    }
+}
+
+/// The method name a call implies, by the callee's last identifier (mirrors oxc `callee_name`):
+/// `fetch`→GET, `open`→(from arg), `get/post/put/delete/patch/head/options`→that verb,
+/// `request`→GET. Returns `None` for non-request calls.
+#[cfg(feature = "jstier2_ts")]
+fn ts_call_method(name: &str) -> Option<&'static str> {
+    match name {
+        "fetch" => Some("GET"),
+        "open" => Some("__xhr_open"), // method taken from the first string arg
+        "get" | "request" => Some("GET"),
+        "post" => Some("POST"),
+        "put" => Some("PUT"),
+        "delete" => Some("DELETE"),
+        "patch" => Some("PATCH"),
+        "head" => Some("HEAD"),
+        "options" => Some("OPTIONS"),
+        _ => None,
+    }
+}
+
+/// Recursively walk the CST collecting request-call URLs (with method) and bare URL literals.
+#[cfg(feature = "jstier2_ts")]
+fn ts_collect(
+    node: tree_sitter::Node,
+    bytes: &[u8],
+    calls: &mut Vec<(usize, String, String)>,
+    lits: &mut Vec<(usize, String)>,
+    consumed: &mut std::collections::HashSet<usize>,
+) {
+    if node.kind() == "call_expression" {
+        if let Some(func) = node.child_by_field_name("function") {
+            // Last identifier of the callee: the whole `identifier`, or a member's `property`.
+            let callee = match func.kind() {
+                "member_expression" => func.child_by_field_name("property"),
+                _ => Some(func),
+            }
+            .and_then(|n| n.utf8_text(bytes).ok())
+            .unwrap_or("");
+            if let Some(method) = ts_call_method(callee)
+                && let Some(args) = node.child_by_field_name("arguments")
+            {
+                let mut c = args.walk();
+                let str_args: Vec<(usize, String)> = args
+                    .named_children(&mut c)
+                    .filter_map(|n| ts_literal(n, bytes))
+                    .collect();
+                if method == "__xhr_open" {
+                    // open(method, url): first literal is the method, second is the URL.
+                    if str_args.len() >= 2 {
+                        let m = str_args[0].1.to_ascii_uppercase();
+                        consumed.insert(str_args[1].0);
+                        calls.push((str_args[1].0, m, str_args[1].1.clone()));
+                    }
+                } else if let Some((start, url)) = str_args.first() {
+                    consumed.insert(*start);
+                    calls.push((*start, method.to_string(), url.clone()));
+                }
+            }
+        }
+    } else if let Some((start, url)) = ts_literal(node, bytes) {
+        lits.push((start, url));
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        ts_collect(child, bytes, calls, lits, consumed);
     }
 }
 
@@ -276,7 +429,11 @@ mod tests {
             "axios.post('/api/orders', {}); \
              const x=new XMLHttpRequest(); x.open('PUT','/api/user/5');",
         );
-        let post = acc.endpoints.iter().find(|e| e.url.ends_with("/api/orders")).unwrap();
+        let post = acc
+            .endpoints
+            .iter()
+            .find(|e| e.url.ends_with("/api/orders"))
+            .unwrap();
         assert_eq!(post.method, "POST");
         let put = acc.endpoints.iter().find(|e| e.method == "PUT").unwrap();
         assert_eq!(put.url, "http://ex.com/api/user/5");
@@ -303,5 +460,24 @@ mod tests {
         // Deliberately unparseable (dangling brace) → oxc panics/errors → regex sweep still finds it.
         let acc = analyze("function( { fetch('/api/broken'  <<< ;;; garbage");
         assert!(eps(&acc).iter().any(|u| u.ends_with("/api/broken")));
+    }
+
+    // The `jstier2_ts` degraded path uses tree-sitter, which recovers method-precise request calls
+    // from broken bundles that oxc cannot parse — beyond what the regex sweep (GET-only) can do.
+    #[cfg(feature = "jstier2_ts")]
+    #[test]
+    fn treesitter_recovers_method_from_broken_js() {
+        // Dangling brace / stray tokens → oxc parse panics → degraded_scan → tree-sitter CST.
+        let acc = analyze("function( { axios.post('/api/orders', body) ;;; <<< garbage");
+        let post = acc
+            .endpoints
+            .iter()
+            .find(|e| e.url.ends_with("/api/orders"))
+            .expect("tree-sitter recovered the endpoint from broken JS");
+        // Method precision the regex fallback cannot provide, and the tree-sitter provenance.
+        assert_eq!(post.method, "POST");
+        assert_eq!(post.source, "jstier2:treesitter");
+        // POST-only endpoint is surface-only — NOT enqueued as a spurious GET link.
+        assert!(!acc.links.iter().any(|l| l.key.contains("/api/orders")));
     }
 }

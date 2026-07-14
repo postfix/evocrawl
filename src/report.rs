@@ -261,8 +261,14 @@ mod tests {
                     method: "POST".into(),
                     action: "http://ex.com/auth".into(),
                     inputs: vec![
-                        Input { name: "user".into(), kind: "text".into() },
-                        Input { name: "pass".into(), kind: "password".into() },
+                        Input {
+                            name: "user".into(),
+                            kind: "text".into(),
+                        },
+                        Input {
+                            name: "pass".into(),
+                            kind: "password".into(),
+                        },
                     ],
                 },
             }],

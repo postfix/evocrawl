@@ -73,9 +73,8 @@ pub async fn submit(login: &FormLogin, client: &reqwest::Client) -> Result<bool>
 
     // 2. Submit as application/x-www-form-urlencoded (built with `url::form_urlencoded` — no extra
     //    reqwest feature needed, keeping the static build minimal).
-    let action_url = Url::parse(&parsed.action).map_err(|e| {
-        anyhow::anyhow!("unparseable login form action {:?}: {e}", parsed.action)
-    })?;
+    let action_url = Url::parse(&parsed.action)
+        .map_err(|e| anyhow::anyhow!("unparseable login form action {:?}: {e}", parsed.action))?;
     let encoded: String = form_urlencoded::Serializer::new(String::new())
         .extend_pairs(parsed.fields.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .finish();
@@ -140,10 +139,7 @@ fn parse_form(html: &str, base: &Url, login: &FormLogin) -> ParsedForm {
 /// Generic login-form detection (no hardcoded per-app selectors): prefer the form containing an
 /// input named `pass_field`; else the form containing any `type=password` input; else the first
 /// `<form>`.
-fn select_login_form<'a>(
-    doc: &'a Html,
-    pass_field: &str,
-) -> Option<scraper::ElementRef<'a>> {
+fn select_login_form<'a>(doc: &'a Html, pass_field: &str) -> Option<scraper::ElementRef<'a>> {
     let form_sel = Selector::parse("form").expect("static selector");
     let input_sel = Selector::parse("input").expect("static selector");
 
@@ -268,10 +264,22 @@ mod tests {
         assert_eq!(parsed.method, "POST");
         assert_eq!(parsed.action, "http://host/do-login");
         // Hidden CSRF token captured verbatim.
-        assert!(parsed.fields.contains(&("csrf".to_string(), "TOKEN123".to_string())));
+        assert!(
+            parsed
+                .fields
+                .contains(&("csrf".to_string(), "TOKEN123".to_string()))
+        );
         // Configured credentials merged over the empty placeholders.
-        assert!(parsed.fields.contains(&("username".to_string(), "alice".to_string())));
-        assert!(parsed.fields.contains(&("password".to_string(), "s3cr3t".to_string())));
+        assert!(
+            parsed
+                .fields
+                .contains(&("username".to_string(), "alice".to_string()))
+        );
+        assert!(
+            parsed
+                .fields
+                .contains(&("password".to_string(), "s3cr3t".to_string()))
+        );
     }
 
     #[test]

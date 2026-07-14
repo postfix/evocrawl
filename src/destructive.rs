@@ -10,8 +10,22 @@ use url::Url;
 
 /// The default destructive-action token blocklist (case-insensitive substring match on path+query).
 pub const DEFAULT_BLOCKLIST: &[&str] = &[
-    "logout", "signout", "sign-out", "logoff", "log-off", "log_out", "sign_out", "delete",
-    "remove", "destroy", "drop", "purge", "revoke", "deactivate", "unsubscribe", "disable",
+    "logout",
+    "signout",
+    "sign-out",
+    "logoff",
+    "log-off",
+    "log_out",
+    "sign_out",
+    "delete",
+    "remove",
+    "destroy",
+    "drop",
+    "purge",
+    "revoke",
+    "deactivate",
+    "unsubscribe",
+    "disable",
 ];
 
 /// The default blocklist as owned `String`s (for config defaults).

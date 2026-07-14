@@ -27,6 +27,7 @@ use crate::destructive::{default_blocklist, is_destructive};
 use crate::error::{EvoError, Result};
 use crate::fetch::build_crawl_client;
 use crate::frontier::{Frontier, QueueItem};
+use crate::ladder::{Ladder, LadderConfig, ResponseCtx};
 use crate::login::{self, FormLogin};
 use crate::normalize::{Normalized, normalize};
 use crate::oauth::{self, OAuth2Grant, OAuth2Settings};
@@ -34,7 +35,6 @@ use crate::ratelimit::HostRateLimiter;
 use crate::robots::RobotsCache;
 use crate::scope::{Scope, authority};
 use crate::session::{Outcome, ReAuth, ReloginGuard};
-use crate::ladder::{Ladder, LadderConfig, ResponseCtx};
 use crate::surface::{DiscoveredEndpoint, Form, PageForm};
 
 /// Resolved options for a single crawl run, derived from [`Config`] (+ the CLI seed).
@@ -341,7 +341,6 @@ enum WorkerOutput {
     },
 }
 
-
 /// Crawl from `seed` under `opts`, returning a flushed report.
 pub async fn crawl(seed: &str, opts: CrawlOptions) -> Result<CrawlReport> {
     let seed_url = Url::parse(seed).map_err(|e| EvoError::Url {
@@ -377,7 +376,8 @@ pub async fn crawl(seed: &str, opts: CrawlOptions) -> Result<CrawlReport> {
         Auth::Form(login) => {
             // Login client shares the jar (captured Set-Cookie authenticates the crawl) and follows
             // redirects (login flows depend on the post-login 302).
-            let login_provider = Arc::new(OriginScopedJar::new(Arc::clone(&jar), auth_scope.clone()));
+            let login_provider =
+                Arc::new(OriginScopedJar::new(Arc::clone(&jar), auth_scope.clone()));
             let login_client = crate::fetch::build_login_client(
                 &opts.user_agent,
                 opts.request_timeout,
@@ -516,9 +516,7 @@ pub async fn crawl(seed: &str, opts: CrawlOptions) -> Result<CrawlReport> {
 
         match next {
             Some(Ok(out)) => absorb(out, &mut frontier, &mut report, &opts, &scope),
-            Some(Err(e)) => report
-                .errors
-                .push(("<join>".to_string(), e.to_string())),
+            Some(Err(e)) => report.errors.push(("<join>".to_string(), e.to_string())),
             None => {
                 // No workers in flight. If the frontier is also empty we are done; otherwise the
                 // spawn loop above will pick the remaining items up on the next iteration.
@@ -658,11 +656,7 @@ enum RetryDecision {
 /// Coordinate one bounded re-login attempt for `fetch_one` (AUTH-06). `local_retries` caps
 /// per-request retries at the guard's attempt bound so a single request can never spin, on top of
 /// the guard's own global bound.
-async fn handle_reauth(
-    ctx: &WorkerCtx,
-    seen_gen: u64,
-    local_retries: &mut usize,
-) -> RetryDecision {
+async fn handle_reauth(ctx: &WorkerCtx, seen_gen: u64, local_retries: &mut usize) -> RetryDecision {
     if *local_retries >= ctx.relogin.max_attempts() {
         return RetryDecision::Stop;
     }

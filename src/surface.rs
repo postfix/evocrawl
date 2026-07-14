@@ -136,9 +136,7 @@ fn canonical(url: &Url) -> (String, Vec<String>) {
             path.push('/');
             if is_dynamic(seg) {
                 path.push_str("{id}");
-                let name = prev_static
-                    .clone()
-                    .unwrap_or_else(|| format!("seg{idx}"));
+                let name = prev_static.clone().unwrap_or_else(|| format!("seg{idx}"));
                 params.push(name);
             } else {
                 path.push_str(seg);
@@ -163,13 +161,7 @@ fn canonical(url: &Url) -> (String, Vec<String>) {
     let mut template = format!("{origin}{path}");
     if !query_names.is_empty() {
         template.push('?');
-        template.push_str(
-            &query_names
-                .iter()
-                .cloned()
-                .collect::<Vec<_>>()
-                .join("&"),
-        );
+        template.push_str(&query_names.iter().cloned().collect::<Vec<_>>().join("&"));
     }
     params.extend(query_names);
 
@@ -234,7 +226,11 @@ mod tests {
         inv.observe(&u("http://ex.com/item/2"));
         inv.observe(&u("http://ex.com/item/9999"));
         let eps = inv.into_endpoints();
-        assert_eq!(eps.len(), 1, "numeric ids must collapse to one endpoint: {eps:?}");
+        assert_eq!(
+            eps.len(),
+            1,
+            "numeric ids must collapse to one endpoint: {eps:?}"
+        );
         assert_eq!(eps[0].template, "http://ex.com/item/{id}");
         assert_eq!(eps[0].params, vec!["item".to_string()]);
     }

@@ -115,10 +115,15 @@ fn benign_request_construction_is_captured() {
             &QjsBounds::default(),
         )
     });
-    assert!(matches!(out.outcome, BoundedOutcome::Completed), "benign script should complete");
+    assert!(
+        matches!(out.outcome, BoundedOutcome::Completed),
+        "benign script should complete"
+    );
     // Runtime-concatenated fetch URL — invisible to static analysis.
     assert!(
-        out.requests.iter().any(|r| r.url == "/api/item/42" && r.method == "GET" && r.kind == "fetch"),
+        out.requests
+            .iter()
+            .any(|r| r.url == "/api/item/42" && r.method == "GET" && r.kind == "fetch"),
         "runtime-constructed fetch URL captured: {:?}",
         out.requests
     );
@@ -133,7 +138,9 @@ fn benign_request_construction_is_captured() {
     );
     // Route registered with a runtime-concatenated path.
     assert!(
-        out.routes.iter().any(|r| r.path == "/route/42" && r.kind == "history"),
+        out.routes
+            .iter()
+            .any(|r| r.path == "/route/42" && r.kind == "history"),
         "runtime-constructed pushState route captured: {:?}",
         out.routes
     );
@@ -155,7 +162,9 @@ fn rctx(body: &str) -> ResponseCtx {
 #[test]
 fn tier4_skipped_on_pure_html_page() {
     let ladder = Ladder::new(LadderConfig::default());
-    let out = ladder.run(&rctx("<html><body><p>static content</p><a href=\"/x\">x</a></body></html>"));
+    let out = ladder.run(&rctx(
+        "<html><body><p>static content</p><a href=\"/x\">x</a></body></html>",
+    ));
     assert!(
         !out.tiers_run.contains(&TierId::Qjs),
         "Tier 4 must not run on a script-free page: {:?}",
@@ -166,7 +175,9 @@ fn tier4_skipped_on_pure_html_page() {
 #[test]
 fn tier4_runs_on_scripted_page() {
     let ladder = Ladder::new(LadderConfig::default());
-    let out = ladder.run(&rctx("<html><body><script>fetch('/api/ping');</script></body></html>"));
+    let out = ladder.run(&rctx(
+        "<html><body><script>fetch('/api/ping');</script></body></html>",
+    ));
     assert!(
         out.tiers_run.contains(&TierId::Qjs),
         "Tier 4 must run when executable JS is present: {:?}",
@@ -181,7 +192,9 @@ fn tier4_toggle_disables_it_on_scripted_page() {
         ..LadderConfig::default()
     };
     let ladder = Ladder::new(cfg);
-    let out = ladder.run(&rctx("<html><body><script>fetch('/api/ping');</script></body></html>"));
+    let out = ladder.run(&rctx(
+        "<html><body><script>fetch('/api/ping');</script></body></html>",
+    ));
     assert!(
         !out.tiers_run.contains(&TierId::Qjs),
         "disabled Tier 4 must not run: {:?}",
@@ -383,16 +396,32 @@ async fn tier4_discovers_runtime_constructed_endpoint_and_survives_hostile() {
         .find(|e| e.url.ends_with("/api/item/42"))
         .unwrap();
     assert_eq!(ep.method, "GET");
-    assert!(ep.source.starts_with("jstier4:"), "provenance: {}", ep.source);
+    assert!(
+        ep.source.starts_with("jstier4:"),
+        "provenance: {}",
+        ep.source
+    );
     // …and reached the frontier (it was actually fetched).
-    assert!(fx.state.count("/api/item/42") >= 1, "runtime endpoint was crawled");
+    assert!(
+        fx.state.count("/api/item/42") >= 1,
+        "runtime endpoint was crawled"
+    );
 
     // The history.pushState route is discovered too.
-    assert!(discovered(&surface, "/spa/profile"), "pushState route discovered");
-    assert!(fx.state.count("/spa/profile") >= 1, "registered route was crawled");
+    assert!(
+        discovered(&surface, "/spa/profile"),
+        "pushState route discovered"
+    );
+    assert!(
+        fx.state.count("/spa/profile") >= 1,
+        "registered route was crawled"
+    );
 
     // The hostile page was still fetched (crawl continued past it).
-    assert!(fx.state.count("/hostile") >= 1, "hostile page fetched; crawl continued");
+    assert!(
+        fx.state.count("/hostile") >= 1,
+        "hostile page fetched; crawl continued"
+    );
 }
 
 /// SC3 (negative): with Tier 4 disabled, the runtime-constructed endpoint is NOT discovered —
