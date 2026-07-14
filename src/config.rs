@@ -91,6 +91,42 @@ pub struct Config {
     pub cookies_json: Option<String>,
     /// Extra-headers file (`Name: Value` per line) injected on in-origin requests (AUTH-04).
     pub headers_file: Option<String>,
+
+    // --- stateful authentication (Phase 5) ---
+    /// Form-login page URL; presence selects the form-login mechanism (AUTH-01).
+    pub form_login_url: Option<String>,
+    /// Login form username/email field name (default `username`).
+    pub form_user_field: Option<String>,
+    /// Login form password field name (default `password`).
+    pub form_pass_field: Option<String>,
+    /// Username value to submit (AUTH-01).
+    pub form_username: Option<String>,
+    /// Password value to submit (AUTH-01). Secret — never logged.
+    pub form_password: Option<Secret>,
+    /// OAuth2 grant: `client-credentials` or `authorization-code`; presence selects OAuth2 (AUTH-05).
+    pub oauth_flow: Option<String>,
+    /// OAuth2 client id (AUTH-05).
+    pub oauth_client_id: Option<String>,
+    /// OAuth2 client secret (AUTH-05). Secret — never logged.
+    pub oauth_client_secret: Option<Secret>,
+    /// OAuth2 authorization endpoint (authorization-code grant) (AUTH-05).
+    pub oauth_auth_url: Option<String>,
+    /// OAuth2 token endpoint (AUTH-05).
+    pub oauth_token_url: Option<String>,
+    /// OAuth2 redirect URL registered for the client (authorization-code grant) (AUTH-05).
+    pub oauth_redirect_url: Option<String>,
+    /// OAuth2 scopes to request (AUTH-05).
+    pub oauth_scopes: Vec<String>,
+    /// Pre-obtained OAuth2 authorization code (authorization-code grant). Secret — never logged.
+    pub oauth_code: Option<Secret>,
+    /// PKCE verifier paired with the challenge used to obtain the code. Secret — never logged.
+    pub oauth_pkce_verifier: Option<Secret>,
+    /// Max bounded re-login attempts on detected auth loss; `0` disables re-login (AUTH-06).
+    pub relogin_max_attempts: usize,
+    /// Base backoff between re-login attempts in ms (exponential); `0` = no delay (AUTH-06).
+    pub relogin_backoff_ms: u64,
+    /// Extra auth-loss marker substrings (redirect target / URL / body) beyond the login heuristic.
+    pub relogin_markers: Vec<String>,
 }
 
 impl Default for Config {
@@ -121,6 +157,23 @@ impl Default for Config {
             cookies_txt: None,
             cookies_json: None,
             headers_file: None,
+            form_login_url: None,
+            form_user_field: None,
+            form_pass_field: None,
+            form_username: None,
+            form_password: None,
+            oauth_flow: None,
+            oauth_client_id: None,
+            oauth_client_secret: None,
+            oauth_auth_url: None,
+            oauth_token_url: None,
+            oauth_redirect_url: None,
+            oauth_scopes: Vec::new(),
+            oauth_code: None,
+            oauth_pkce_verifier: None,
+            relogin_max_attempts: 3,
+            relogin_backoff_ms: 500,
+            relogin_markers: Vec::new(),
         }
     }
 }
@@ -172,6 +225,40 @@ pub struct ConfigOverrides {
     pub cookies_json: Option<String>,
     /// Overrides [`Config::headers_file`].
     pub headers_file: Option<String>,
+    /// Overrides [`Config::form_login_url`].
+    pub form_login_url: Option<String>,
+    /// Overrides [`Config::form_user_field`].
+    pub form_user_field: Option<String>,
+    /// Overrides [`Config::form_pass_field`].
+    pub form_pass_field: Option<String>,
+    /// Overrides [`Config::form_username`].
+    pub form_username: Option<String>,
+    /// Overrides [`Config::form_password`].
+    pub form_password: Option<Secret>,
+    /// Overrides [`Config::oauth_flow`].
+    pub oauth_flow: Option<String>,
+    /// Overrides [`Config::oauth_client_id`].
+    pub oauth_client_id: Option<String>,
+    /// Overrides [`Config::oauth_client_secret`].
+    pub oauth_client_secret: Option<Secret>,
+    /// Overrides [`Config::oauth_auth_url`].
+    pub oauth_auth_url: Option<String>,
+    /// Overrides [`Config::oauth_token_url`].
+    pub oauth_token_url: Option<String>,
+    /// Overrides [`Config::oauth_redirect_url`].
+    pub oauth_redirect_url: Option<String>,
+    /// Overrides [`Config::oauth_scopes`].
+    pub oauth_scopes: Option<Vec<String>>,
+    /// Overrides [`Config::oauth_code`].
+    pub oauth_code: Option<Secret>,
+    /// Overrides [`Config::oauth_pkce_verifier`].
+    pub oauth_pkce_verifier: Option<Secret>,
+    /// Overrides [`Config::relogin_max_attempts`].
+    pub relogin_max_attempts: Option<usize>,
+    /// Overrides [`Config::relogin_backoff_ms`].
+    pub relogin_backoff_ms: Option<u64>,
+    /// Overrides [`Config::relogin_markers`].
+    pub relogin_markers: Option<Vec<String>>,
 }
 
 impl Config {
@@ -253,6 +340,57 @@ impl Config {
         }
         if let Some(v) = overrides.headers_file {
             fig = fig.merge(Serialized::default("headers_file", v));
+        }
+        if let Some(v) = overrides.form_login_url {
+            fig = fig.merge(Serialized::default("form_login_url", v));
+        }
+        if let Some(v) = overrides.form_user_field {
+            fig = fig.merge(Serialized::default("form_user_field", v));
+        }
+        if let Some(v) = overrides.form_pass_field {
+            fig = fig.merge(Serialized::default("form_pass_field", v));
+        }
+        if let Some(v) = overrides.form_username {
+            fig = fig.merge(Serialized::default("form_username", v));
+        }
+        if let Some(v) = overrides.form_password {
+            fig = fig.merge(Serialized::default("form_password", v));
+        }
+        if let Some(v) = overrides.oauth_flow {
+            fig = fig.merge(Serialized::default("oauth_flow", v));
+        }
+        if let Some(v) = overrides.oauth_client_id {
+            fig = fig.merge(Serialized::default("oauth_client_id", v));
+        }
+        if let Some(v) = overrides.oauth_client_secret {
+            fig = fig.merge(Serialized::default("oauth_client_secret", v));
+        }
+        if let Some(v) = overrides.oauth_auth_url {
+            fig = fig.merge(Serialized::default("oauth_auth_url", v));
+        }
+        if let Some(v) = overrides.oauth_token_url {
+            fig = fig.merge(Serialized::default("oauth_token_url", v));
+        }
+        if let Some(v) = overrides.oauth_redirect_url {
+            fig = fig.merge(Serialized::default("oauth_redirect_url", v));
+        }
+        if let Some(v) = overrides.oauth_scopes {
+            fig = fig.merge(Serialized::default("oauth_scopes", v));
+        }
+        if let Some(v) = overrides.oauth_code {
+            fig = fig.merge(Serialized::default("oauth_code", v));
+        }
+        if let Some(v) = overrides.oauth_pkce_verifier {
+            fig = fig.merge(Serialized::default("oauth_pkce_verifier", v));
+        }
+        if let Some(v) = overrides.relogin_max_attempts {
+            fig = fig.merge(Serialized::default("relogin_max_attempts", v));
+        }
+        if let Some(v) = overrides.relogin_backoff_ms {
+            fig = fig.merge(Serialized::default("relogin_backoff_ms", v));
+        }
+        if let Some(v) = overrides.relogin_markers {
+            fig = fig.merge(Serialized::default("relogin_markers", v));
         }
 
         fig.extract().map_err(anyhow::Error::from)

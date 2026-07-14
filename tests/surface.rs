@@ -161,6 +161,9 @@ fn base_opts() -> CrawlOptions {
         cookies_txt: None,
         cookies_json: None,
         headers_file: None,
+        relogin_max_attempts: 3,
+        relogin_backoff: Duration::from_millis(1),
+        relogin_markers: Vec::new(),
     }
 }
 

@@ -13,11 +13,14 @@ pub mod error;
 pub mod extract;
 pub mod fetch;
 pub mod frontier;
+pub mod login;
 pub mod normalize;
+pub mod oauth;
 pub mod ratelimit;
 pub mod report;
 pub mod robots;
 pub mod scope;
+pub mod session;
 pub mod surface;
 
 #[cfg(feature = "jstier4_qjs")]

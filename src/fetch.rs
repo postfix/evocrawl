@@ -69,6 +69,30 @@ where
     Ok(client)
 }
 
+/// Build a form-login reqwest client: rustls (ring) TLS, a shared cookie provider (so captured
+/// `Set-Cookie`s authenticate the crawl), and **redirects ON** (login flows depend on the
+/// post-login 302, STACK §4a). Distinct from [`build_crawl_client`], which disables redirects for
+/// SEC-01 manual scope-checking.
+pub fn build_login_client<C>(
+    user_agent: &str,
+    request_timeout: Duration,
+    max_redirects: usize,
+    cookie_provider: std::sync::Arc<C>,
+) -> Result<reqwest::Client>
+where
+    C: reqwest::cookie::CookieStore + 'static,
+{
+    let tls = rustls_config()?;
+    let client = reqwest::Client::builder()
+        .use_preconfigured_tls(tls)
+        .redirect(reqwest::redirect::Policy::limited(max_redirects))
+        .user_agent(user_agent.to_string())
+        .timeout(request_timeout)
+        .cookie_provider(cookie_provider)
+        .build()?;
+    Ok(client)
+}
+
 /// The result of a single fetch: the final HTTP status and the final URL after redirects.
 #[derive(Debug, Clone)]
 pub struct FetchOutcome {

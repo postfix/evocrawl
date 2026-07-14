@@ -12,7 +12,10 @@ diqwest = { version = "3.2", default-features = false }
 figment = { version = "0.10.19", features = ["toml", "env"] }
 futures = "0.3"
 governor = "0.10"
+http = "1"
 mimalloc = { version = "0.1.52", default-features = false, optional = true }
+oauth2 = { version = "5.0", default-features = false }
+parking_lot = "0.12"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "cookies"] }
 reqwest_cookie_store = "0.10"
 rquickjs = { version = "0.12", default-features = false, features = ["loader", "futures", "parallel"], optional = true }

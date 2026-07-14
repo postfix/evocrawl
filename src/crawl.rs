@@ -28,10 +28,13 @@ use crate::error::{EvoError, Result};
 use crate::extract::extract_page;
 use crate::fetch::build_crawl_client;
 use crate::frontier::{Frontier, QueueItem};
+use crate::login::{self, FormLogin};
 use crate::normalize::{Normalized, normalize};
+use crate::oauth::{self, OAuth2Grant, OAuth2Settings};
 use crate::ratelimit::HostRateLimiter;
 use crate::robots::RobotsCache;
 use crate::scope::{Scope, authority};
+use crate::session::{Outcome, ReAuth, ReloginGuard};
 use crate::surface::{Form, PageForm};
 
 /// Resolved options for a single crawl run, derived from [`Config`] (+ the CLI seed).
@@ -73,6 +76,12 @@ pub struct CrawlOptions {
     pub cookies_json: Option<String>,
     /// Extra-headers file to inject on in-origin requests (AUTH-04).
     pub headers_file: Option<String>,
+    /// Max bounded re-login attempts on detected auth loss; `0` disables re-login (AUTH-06).
+    pub relogin_max_attempts: usize,
+    /// Base backoff between re-login attempts (exponential) (AUTH-06).
+    pub relogin_backoff: Duration,
+    /// Extra auth-loss marker substrings beyond the built-in login heuristic (AUTH-06).
+    pub relogin_markers: Vec<String>,
 }
 
 impl CrawlOptions {
@@ -98,20 +107,62 @@ impl CrawlOptions {
                 cfg.destructive_blocklist.clone()
             },
             user_agent: cfg.user_agent.clone(),
-            auth: Auth::resolve(
-                cfg.auth_basic.as_deref(),
-                cfg.auth_digest.as_deref(),
-                cfg.auth_bearer.as_deref(),
-                cfg.api_key.as_deref(),
-                cfg.cookies_txt.is_some()
-                    || cfg.cookies_json.is_some()
-                    || cfg.headers_file.is_some(),
-            ),
+            auth: build_auth(cfg),
             cookies_txt: cfg.cookies_txt.clone(),
             cookies_json: cfg.cookies_json.clone(),
             headers_file: cfg.headers_file.clone(),
+            relogin_max_attempts: cfg.relogin_max_attempts,
+            relogin_backoff: Duration::from_millis(cfg.relogin_backoff_ms),
+            relogin_markers: cfg.relogin_markers.clone(),
         }
     }
+}
+
+/// Derive the auth mechanism from config, preferring the Phase-5 stateful mechanisms (form login,
+/// then OAuth2) over the Phase-4 stateless ones. Presence of `form_login_url` selects form login;
+/// a recognized `oauth_flow` selects OAuth2; otherwise [`Auth::resolve`] handles the stateless set.
+fn build_auth(cfg: &Config) -> Auth {
+    if let Some(login_url) = &cfg.form_login_url {
+        return Auth::Form(FormLogin {
+            login_url: login_url.clone(),
+            user_field: cfg
+                .form_user_field
+                .clone()
+                .unwrap_or_else(|| "username".to_string()),
+            pass_field: cfg
+                .form_pass_field
+                .clone()
+                .unwrap_or_else(|| "password".to_string()),
+            username: cfg.form_username.clone().unwrap_or_default(),
+            password: cfg
+                .form_password
+                .as_deref()
+                .map(str::to_string)
+                .unwrap_or_default(),
+        });
+    }
+    if let Some(flow) = &cfg.oauth_flow
+        && let Some(grant) = OAuth2Grant::parse(flow)
+    {
+        return Auth::OAuth2(OAuth2Settings {
+            grant,
+            client_id: cfg.oauth_client_id.clone().unwrap_or_default(),
+            client_secret: cfg.oauth_client_secret.as_deref().map(str::to_string),
+            auth_url: cfg.oauth_auth_url.clone(),
+            token_url: cfg.oauth_token_url.clone().unwrap_or_default(),
+            redirect_url: cfg.oauth_redirect_url.clone(),
+            scopes: cfg.oauth_scopes.clone(),
+            auth_code: cfg.oauth_code.as_deref().map(str::to_string),
+            pkce_verifier: cfg.oauth_pkce_verifier.as_deref().map(str::to_string),
+        });
+    }
+    Auth::resolve(
+        cfg.auth_basic.as_deref(),
+        cfg.auth_digest.as_deref(),
+        cfg.auth_bearer.as_deref(),
+        cfg.api_key.as_deref(),
+        cfg.cookies_txt.is_some() || cfg.cookies_json.is_some() || cfg.headers_file.is_some(),
+    )
 }
 
 /// Why the crawl stopped.
@@ -177,6 +228,12 @@ pub struct CrawlReport {
     pub errors: Vec<(String, String)>,
     /// Why the crawl stopped.
     pub stopped_reason: StopReason,
+    /// Bounded re-login attempts made on detected auth loss (AUTH-06).
+    pub relogin_attempts: usize,
+    /// Re-login attempts that succeeded (AUTH-06).
+    pub relogin_succeeded: usize,
+    /// Whether re-login exhausted its bound and gave up (AUTH-06) — never an infinite loop.
+    pub auth_gave_up: bool,
 }
 
 impl CrawlReport {
@@ -191,6 +248,9 @@ impl CrawlReport {
             off_scope_redirects: Vec::new(),
             errors: Vec::new(),
             stopped_reason: StopReason::Running,
+            relogin_attempts: 0,
+            relogin_succeeded: 0,
+            auth_gave_up: false,
         }
     }
 
@@ -209,7 +269,8 @@ impl CrawlReport {
         format!(
             "crawl of {seed} — {reason:?}\n  fetched:              {fetched}\n  \
              skipped (destructive): {destr}\n  skipped (robots):      {robots}\n  \
-             off-scope links:       {off}\n  off-scope redirects:   {redir}\n  errors:                {errs}",
+             off-scope links:       {off}\n  off-scope redirects:   {redir}\n  \
+             errors:                {errs}\n  re-login (ok/att):     {rok}/{ratt}{gaveup}",
             seed = self.seed,
             reason = self.stopped_reason,
             fetched = self.fetched.len(),
@@ -218,6 +279,9 @@ impl CrawlReport {
             off = self.off_scope.len(),
             redir = self.off_scope_redirects.len(),
             errs = self.errors.len(),
+            rok = self.relogin_succeeded,
+            ratt = self.relogin_attempts,
+            gaveup = if self.auth_gave_up { " (gave up)" } else { "" },
         )
     }
 }
@@ -230,6 +294,7 @@ struct WorkerCtx {
     robots: Arc<RobotsCache>,
     rate: Arc<HostRateLimiter>,
     auth: Arc<AuthContext>,
+    relogin: Arc<ReloginGuard>,
 }
 
 /// The output of one worker fetch attempt.
@@ -279,7 +344,7 @@ pub async fn crawl(seed: &str, opts: CrawlOptions) -> Result<CrawlReport> {
         &opts.excludes,
     ));
 
-    // Build the auth context (AUTH-02/03/04) + credential-leak guard (SEC-02).
+    // Build the auth scope (SEC-02 authenticated origin) + the shared cookie jar (imports + capture).
     let auth_scope = AuthScope::new(&seed_url);
     let jar = build_jar(
         opts.cookies_txt.as_deref().map(std::path::Path::new),
@@ -289,10 +354,60 @@ pub async fn crawl(seed: &str, opts: CrawlOptions) -> Result<CrawlReport> {
         Some(path) => parse_headers_file(std::path::Path::new(path))?,
         None => HeaderMap::new(),
     };
+
+    // Establish the stateful session up front (AUTH-01 form login / AUTH-05 OAuth2 token) and build
+    // the re-authentication mechanism the bounded re-login guard (AUTH-06) will re-run on auth loss.
+    let mut oauth_token: Option<Arc<parking_lot::RwLock<String>>> = None;
+    let reauth: ReAuth = match &opts.auth {
+        Auth::Form(login) => {
+            // Login client shares the jar (captured Set-Cookie authenticates the crawl) and follows
+            // redirects (login flows depend on the post-login 302).
+            let login_provider = Arc::new(OriginScopedJar::new(Arc::clone(&jar), auth_scope.clone()));
+            let login_client = crate::fetch::build_login_client(
+                &opts.user_agent,
+                opts.request_timeout,
+                opts.max_redirects,
+                login_provider,
+            )?;
+            match login::submit(login, &login_client).await {
+                Ok(true) => tracing::info!("form login succeeded"),
+                Ok(false) => tracing::warn!(
+                    "form login POST did not clearly succeed; relying on the re-login guard"
+                ),
+                Err(e) => tracing::warn!(error = %e, "form login request failed"),
+            }
+            ReAuth::Form {
+                login: login.clone(),
+                client: login_client,
+            }
+        }
+        Auth::OAuth2(settings) => {
+            // SSRF-safe token client: rustls (ring), NO redirects (STACK §3).
+            let token_client = oauth::build_token_client(&opts.user_agent, opts.request_timeout)?;
+            let token = oauth::obtain_token(settings, &token_client).await?;
+            tracing::info!("oauth2 token obtained");
+            let cell = Arc::new(parking_lot::RwLock::new(token));
+            oauth_token = Some(Arc::clone(&cell));
+            ReAuth::OAuth {
+                settings: settings.clone(),
+                http: token_client,
+                token: cell,
+            }
+        }
+        _ => ReAuth::None,
+    };
+
     let auth = Arc::new(AuthContext::new(
         opts.auth.clone(),
         auth_scope.clone(),
         extra_headers,
+        oauth_token,
+    ));
+    let relogin = Arc::new(ReloginGuard::new(
+        reauth,
+        opts.relogin_max_attempts,
+        opts.relogin_backoff,
+        opts.relogin_markers.clone(),
     ));
 
     // Gate cookie sending on the authenticated origin too (cookie_store is port-blind) — SEC-02.
@@ -333,6 +448,7 @@ pub async fn crawl(seed: &str, opts: CrawlOptions) -> Result<CrawlReport> {
         robots,
         rate,
         auth,
+        relogin: Arc::clone(&relogin),
     };
 
     loop {
@@ -398,6 +514,12 @@ pub async fn crawl(seed: &str, opts: CrawlOptions) -> Result<CrawlReport> {
             }
         }
     }
+
+    // AUTH-06 report: bounded re-login stats (attempts/successes + whether it gave up).
+    let (attempts, succeeded, gave_up) = relogin.stats().await;
+    report.relogin_attempts = attempts;
+    report.relogin_succeeded = succeeded;
+    report.auth_gave_up = gave_up;
 
     Ok(report)
 }
@@ -496,7 +618,40 @@ fn push_unique(v: &mut Vec<String>, s: String) {
     }
 }
 
+/// A per-request decision from the re-login guard.
+enum RetryDecision {
+    /// Re-issue the request with the fresh session (carries the new generation to observe).
+    Retry(u64),
+    /// Do not retry (re-auth disabled, failed this round, or the bound was exhausted).
+    Stop,
+}
+
+/// Coordinate one bounded re-login attempt for `fetch_one` (AUTH-06). `local_retries` caps
+/// per-request retries at the guard's attempt bound so a single request can never spin, on top of
+/// the guard's own global bound.
+async fn handle_reauth(
+    ctx: &WorkerCtx,
+    seen_gen: u64,
+    local_retries: &mut usize,
+) -> RetryDecision {
+    if *local_retries >= ctx.relogin.max_attempts() {
+        return RetryDecision::Stop;
+    }
+    match ctx.relogin.ensure(seen_gen).await {
+        Outcome::Reauthed(g) | Outcome::Refreshed(g) => {
+            *local_retries += 1;
+            RetryDecision::Retry(g)
+        }
+        Outcome::Failed | Outcome::GaveUp | Outcome::Disabled => RetryDecision::Stop,
+    }
+}
+
 /// Fetch one item: robots gate → rate limit → GET (manual scope-checked redirect) → link extract.
+///
+/// On the authenticated origin, detected auth loss (a redirect to the login page, or a configured
+/// marker in the URL/body) triggers a **bounded** re-authentication via the shared re-login guard
+/// (AUTH-06): on success the request is re-issued once with the fresh session; once the guard's
+/// attempt bound is exhausted it gives up and the page is returned as-is — never an infinite loop.
 async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
     let url = item.url;
 
@@ -509,79 +664,19 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
     }
 
     // The auth-state label for this page (mechanism when the URL is an authenticated origin, else
-    // `unauthenticated`). Computed before `url` is consumed by the output.
+    // `unauthenticated`). Re-login detection only applies where auth is actually active.
     let auth_state = ctx.auth.state_for(&url);
+    let reauth_relevant = ctx.relogin.enabled() && auth_state != "unauthenticated";
 
-    // SEC-02: credentials are attached by the auth context ONLY when `url` is an authenticated
-    // origin; an off-origin request (incl. an in-scope redirect target on a different origin)
-    // carries no Authorization/API-key header. Cookies are domain-scoped by the jar itself.
-    let resp = match ctx.auth.send(ctx.client.get(url.clone()), &url).await {
-        Ok(r) => r,
-        Err(e) => {
-            return WorkerOutput::Error {
-                url,
-                error: e.to_string(),
-            };
-        }
-    };
+    let mut seen_gen = ctx.relogin.generation().await;
+    let mut local_retries = 0usize;
 
-    let status = resp.status();
-
-    if status.is_redirection() {
-        let loc = resp
-            .headers()
-            .get(LOCATION)
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_string());
-        let Some(loc) = loc else {
-            // Redirect without a Location — nothing to follow; record as a fetched terminal.
-            return WorkerOutput::Fetched {
-                url,
-                status: status.as_u16(),
-                depth: item.depth,
-                links: Vec::new(),
-                forms: Vec::new(),
-                auth_state,
-            };
-        };
-        let target = match url.join(&loc) {
-            Ok(t) => t,
-            Err(_) => {
-                return WorkerOutput::Error {
-                    url,
-                    error: format!("unparseable redirect target: {loc}"),
-                };
-            }
-        };
-        // SEC-01: scope-check BEFORE following.
-        if !ctx.scope.in_scope(&target) {
-            return WorkerOutput::OffScopeRedirect {
-                from: url,
-                to: target.to_string(),
-                status: status.as_u16(),
-            };
-        }
-        return WorkerOutput::InScopeRedirect {
-            to: target,
-            depth: item.depth,
-            hops: item.redirect_hops + 1,
-        };
-    }
-
-    // Terminal (non-redirect) response.
-    let content_type = resp
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let is_html = content_type.is_empty()
-        || content_type.contains("text/html")
-        || content_type.contains("application/xhtml");
-
-    if status.is_success() && is_html {
-        let body = match resp.text().await {
-            Ok(b) => b,
+    loop {
+        // SEC-02: credentials are attached by the auth context ONLY when `url` is an authenticated
+        // origin; an off-origin request carries no Authorization/API-key header. Cookies are
+        // domain-scoped by the jar itself.
+        let resp = match ctx.auth.send(ctx.client.get(url.clone()), &url).await {
+            Ok(r) => r,
             Err(e) => {
                 return WorkerOutput::Error {
                     url,
@@ -589,30 +684,119 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
                 };
             }
         };
-        let base = url.clone();
-        // HTML parsing is CPU-bound sync → off the async executor.
-        let (links, forms) = tokio::task::spawn_blocking(move || {
-            let pe = extract_page(&body, &base);
-            (pe.links, pe.forms)
-        })
-        .await
-        .unwrap_or_default();
-        WorkerOutput::Fetched {
-            url,
-            status: status.as_u16(),
-            depth: item.depth,
-            links,
-            forms,
-            auth_state,
+
+        let status = resp.status();
+
+        if status.is_redirection() {
+            let loc = resp
+                .headers()
+                .get(LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.to_string());
+
+            // AUTH-06: a redirect to the login page signals auth loss → bounded re-auth + retry.
+            if reauth_relevant
+                && let Some(l) = &loc
+                && ctx.relogin.detects(Some(l), url.as_str(), None)
+                && let RetryDecision::Retry(g) =
+                    handle_reauth(&ctx, seen_gen, &mut local_retries).await
+            {
+                seen_gen = g;
+                continue;
+            }
+
+            let Some(loc) = loc else {
+                // Redirect without a Location — nothing to follow; record as a fetched terminal.
+                return WorkerOutput::Fetched {
+                    url,
+                    status: status.as_u16(),
+                    depth: item.depth,
+                    links: Vec::new(),
+                    forms: Vec::new(),
+                    auth_state,
+                };
+            };
+            let target = match url.join(&loc) {
+                Ok(t) => t,
+                Err(_) => {
+                    return WorkerOutput::Error {
+                        url,
+                        error: format!("unparseable redirect target: {loc}"),
+                    };
+                }
+            };
+            // SEC-01: scope-check BEFORE following.
+            if !ctx.scope.in_scope(&target) {
+                return WorkerOutput::OffScopeRedirect {
+                    from: url,
+                    to: target.to_string(),
+                    status: status.as_u16(),
+                };
+            }
+            return WorkerOutput::InScopeRedirect {
+                to: target,
+                depth: item.depth,
+                hops: item.redirect_hops + 1,
+            };
         }
-    } else {
-        WorkerOutput::Fetched {
+
+        // Terminal (non-redirect) response.
+        let content_type = resp
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let is_html = content_type.is_empty()
+            || content_type.contains("text/html")
+            || content_type.contains("application/xhtml");
+
+        if status.is_success() && is_html {
+            let body = match resp.text().await {
+                Ok(b) => b,
+                Err(e) => {
+                    return WorkerOutput::Error {
+                        url,
+                        error: e.to_string(),
+                    };
+                }
+            };
+
+            // AUTH-06: a login/logout marker in the returned page also signals auth loss.
+            if reauth_relevant
+                && ctx.relogin.detects(None, url.as_str(), Some(&body))
+                && let RetryDecision::Retry(g) =
+                    handle_reauth(&ctx, seen_gen, &mut local_retries).await
+            {
+                seen_gen = g;
+                continue;
+            }
+
+            let base = url.clone();
+            // HTML parsing is CPU-bound sync → off the async executor.
+            let (links, forms) = tokio::task::spawn_blocking(move || {
+                let pe = extract_page(&body, &base);
+                (pe.links, pe.forms)
+            })
+            .await
+            .unwrap_or_default();
+            return WorkerOutput::Fetched {
+                url,
+                status: status.as_u16(),
+                depth: item.depth,
+                links,
+                forms,
+                auth_state,
+            };
+        }
+
+        return WorkerOutput::Fetched {
             url,
             status: status.as_u16(),
             depth: item.depth,
             links: Vec::new(),
             forms: Vec::new(),
             auth_state,
-        }
+        };
     }
 }

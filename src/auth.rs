@@ -32,12 +32,15 @@ use serde::Deserialize;
 use url::Url;
 
 use crate::error::Result;
+use crate::login::FormLogin;
+use crate::oauth::OAuth2Settings;
 use crate::scope::authority;
 
-/// The configured stateless auth mechanism.
+/// The configured auth mechanism.
 ///
-/// `Debug` **redacts** every secret (passwords, tokens, key values) so credentials never reach a
-/// log line.
+/// Covers the Phase-4 *stateless* mechanisms and the Phase-5 *stateful* ones — form login
+/// ([`Auth::Form`], AUTH-01) and OAuth2 ([`Auth::OAuth2`], AUTH-05). `Debug` **redacts** every
+/// secret (passwords, tokens, key values, credentials) so nothing sensitive reaches a log line.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Auth {
     /// No authentication.
@@ -52,6 +55,12 @@ pub enum Auth {
     ApiKey { header: String, value: String },
     /// A pre-existing session imported from cookie/headers files (AUTH-04).
     ImportedSession,
+    /// Form login — a session established by submitting a login form (AUTH-01). After login the
+    /// session lives in the shared cookie jar; requests carry it via the jar, not an extra header.
+    Form(FormLogin),
+    /// OAuth2 — an access token obtained via a configured grant (AUTH-05), attached as a Bearer
+    /// header on-origin (the token itself is resolved during crawl setup, not stored in the enum).
+    OAuth2(OAuth2Settings),
 }
 
 impl Auth {
@@ -64,6 +73,8 @@ impl Auth {
             Auth::Bearer(_) => "bearer",
             Auth::ApiKey { .. } => "api_key",
             Auth::ImportedSession => "imported_session",
+            Auth::Form(_) => "form",
+            Auth::OAuth2(_) => "oauth2",
         }
     }
 
@@ -126,6 +137,9 @@ impl std::fmt::Debug for Auth {
                 .field("value", &"<redacted>")
                 .finish(),
             Auth::ImportedSession => write!(f, "ImportedSession"),
+            // FormLogin / OAuth2Settings Debug are themselves redacted.
+            Auth::Form(form) => f.debug_tuple("Form").field(form).finish(),
+            Auth::OAuth2(settings) => f.debug_tuple("OAuth2").field(settings).finish(),
         }
     }
 }
@@ -172,12 +186,20 @@ pub struct AuthContext {
     origin_headers: HeaderMap,
     /// Shared Digest challenge cache (preemptive auth after the first 401).
     digest: Option<Arc<DigestAuthSession>>,
+    /// Shared OAuth2 access token (AUTH-05), re-writable by the re-login guard (AUTH-06). Read on
+    /// each on-origin request and attached as a Bearer header.
+    oauth_token: Option<Arc<parking_lot::RwLock<String>>>,
 }
 
 impl AuthContext {
     /// Build the auth context: resolve the authenticated-origin set, precompute the sensitive
     /// header set (API-key + any headers-file), and create the shared Digest session if needed.
-    pub fn new(auth: Auth, scope: AuthScope, extra_headers: HeaderMap) -> Self {
+    pub fn new(
+        auth: Auth,
+        scope: AuthScope,
+        extra_headers: HeaderMap,
+        oauth_token: Option<Arc<parking_lot::RwLock<String>>>,
+    ) -> Self {
         let mut origin_headers = extra_headers;
         if let Auth::ApiKey { header, value } = &auth
             && let (Ok(name), Ok(val)) = (
@@ -198,6 +220,7 @@ impl AuthContext {
             scope,
             origin_headers,
             digest,
+            oauth_token,
         }
     }
 
@@ -225,7 +248,19 @@ impl AuthContext {
         let mut rb = match &self.auth {
             Auth::Basic { user, pass } => rb.basic_auth(user, Some(pass)),
             Auth::Bearer(token) => rb.bearer_auth(token),
-            // ApiKey folded into origin_headers; Digest in send(); None/Imported: nothing.
+            // OAuth2: attach the shared (re-auth-updatable) access token as a Bearer header.
+            Auth::OAuth2(_) => match &self.oauth_token {
+                Some(cell) => {
+                    let token = cell.read();
+                    if token.is_empty() {
+                        rb
+                    } else {
+                        rb.bearer_auth(token.as_str())
+                    }
+                }
+                None => rb,
+            },
+            // ApiKey folded into origin_headers; Digest in send(); Form via jar; None/Imported: nothing.
             _ => rb,
         };
         for (name, val) in self.origin_headers.iter() {

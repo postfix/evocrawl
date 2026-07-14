@@ -120,6 +120,77 @@ pub enum Command {
         /// Load extra request headers (`Name: Value` per line) from a file (AUTH-04).
         #[arg(long = "headers-file")]
         headers_file: Option<PathBuf>,
+
+        // --- form login (AUTH-01) ---
+        /// Form-login page URL — enables form login (AUTH-01).
+        #[arg(long = "form-login-url")]
+        form_login_url: Option<String>,
+
+        /// Login form username/email field name (default `username`).
+        #[arg(long = "form-user-field")]
+        form_user_field: Option<String>,
+
+        /// Login form password field name (default `password`).
+        #[arg(long = "form-pass-field")]
+        form_pass_field: Option<String>,
+
+        /// Username to submit to the login form. Prefer `EVOCRAWL_FORM_USERNAME`.
+        #[arg(long = "form-username")]
+        form_username: Option<String>,
+
+        /// Password to submit to the login form. Prefer `EVOCRAWL_FORM_PASSWORD` for secrets.
+        #[arg(long = "form-password")]
+        form_password: Option<String>,
+
+        // --- OAuth2 (AUTH-05) ---
+        /// OAuth2 grant: `client-credentials` or `authorization-code` — enables OAuth2 (AUTH-05).
+        #[arg(long = "oauth-flow")]
+        oauth_flow: Option<String>,
+
+        /// OAuth2 client id.
+        #[arg(long = "oauth-client-id")]
+        oauth_client_id: Option<String>,
+
+        /// OAuth2 client secret. Prefer `EVOCRAWL_OAUTH_CLIENT_SECRET`.
+        #[arg(long = "oauth-client-secret")]
+        oauth_client_secret: Option<String>,
+
+        /// OAuth2 authorization endpoint (authorization-code grant).
+        #[arg(long = "oauth-auth-url")]
+        oauth_auth_url: Option<String>,
+
+        /// OAuth2 token endpoint.
+        #[arg(long = "oauth-token-url")]
+        oauth_token_url: Option<String>,
+
+        /// OAuth2 redirect URL registered for the client (authorization-code grant).
+        #[arg(long = "oauth-redirect-url")]
+        oauth_redirect_url: Option<String>,
+
+        /// OAuth2 scope to request (repeatable).
+        #[arg(long = "oauth-scope")]
+        oauth_scope: Vec<String>,
+
+        /// Pre-obtained OAuth2 authorization code (authorization-code grant). Prefer `EVOCRAWL_OAUTH_CODE`.
+        #[arg(long = "oauth-code")]
+        oauth_code: Option<String>,
+
+        /// PKCE verifier paired with the challenge used to obtain the code. Prefer `EVOCRAWL_OAUTH_PKCE_VERIFIER`.
+        #[arg(long = "oauth-pkce-verifier")]
+        oauth_pkce_verifier: Option<String>,
+
+        // --- auth-aware bounded re-login (AUTH-06) ---
+        /// Max bounded re-login attempts on detected auth loss (0 disables re-login).
+        #[arg(long = "relogin-max-attempts")]
+        relogin_max_attempts: Option<usize>,
+
+        /// Base backoff between re-login attempts in ms (exponential).
+        #[arg(long = "relogin-backoff-ms")]
+        relogin_backoff_ms: Option<u64>,
+
+        /// Extra auth-loss marker substring (redirect/URL/body) beyond the login heuristic (repeatable).
+        #[arg(long = "relogin-marker")]
+        relogin_marker: Vec<String>,
     },
 }
 
@@ -157,6 +228,23 @@ impl Cli {
             cookies,
             cookies_json,
             headers_file,
+            form_login_url,
+            form_user_field,
+            form_pass_field,
+            form_username,
+            form_password,
+            oauth_flow,
+            oauth_client_id,
+            oauth_client_secret,
+            oauth_auth_url,
+            oauth_token_url,
+            oauth_redirect_url,
+            oauth_scope,
+            oauth_code,
+            oauth_pkce_verifier,
+            relogin_max_attempts,
+            relogin_backoff_ms,
+            relogin_marker,
             ..
         } = &self.command
         else {
@@ -190,6 +278,23 @@ impl Cli {
             cookies_txt: cookies.as_ref().map(|p| p.to_string_lossy().into_owned()),
             cookies_json: cookies_json.as_ref().map(|p| p.to_string_lossy().into_owned()),
             headers_file: headers_file.as_ref().map(|p| p.to_string_lossy().into_owned()),
+            form_login_url: form_login_url.clone(),
+            form_user_field: form_user_field.clone(),
+            form_pass_field: form_pass_field.clone(),
+            form_username: form_username.clone(),
+            form_password: form_password.clone().map(Secret),
+            oauth_flow: oauth_flow.clone(),
+            oauth_client_id: oauth_client_id.clone(),
+            oauth_client_secret: oauth_client_secret.clone().map(Secret),
+            oauth_auth_url: oauth_auth_url.clone(),
+            oauth_token_url: oauth_token_url.clone(),
+            oauth_redirect_url: oauth_redirect_url.clone(),
+            oauth_scopes: (!oauth_scope.is_empty()).then(|| oauth_scope.clone()),
+            oauth_code: oauth_code.clone().map(Secret),
+            oauth_pkce_verifier: oauth_pkce_verifier.clone().map(Secret),
+            relogin_max_attempts: *relogin_max_attempts,
+            relogin_backoff_ms: *relogin_backoff_ms,
+            relogin_markers: (!relogin_marker.is_empty()).then(|| relogin_marker.clone()),
         })
     }
 }
