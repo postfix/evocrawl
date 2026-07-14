@@ -93,6 +93,23 @@ pub enum Command {
         #[arg(long)]
         format: Option<String>,
 
+        // --- analysis ladder (Phase 6) ---
+        /// Disable Tier 1 (HTML extraction) in the analysis ladder.
+        #[arg(long = "no-tier1")]
+        no_tier1: bool,
+
+        /// Disable Tier 2 (static JS analysis via oxc).
+        #[arg(long = "no-tier2")]
+        no_tier2: bool,
+
+        /// Disable Tier 3 (deterministic client-side-pattern handlers).
+        #[arg(long = "no-tier3")]
+        no_tier3: bool,
+
+        /// Escalation threshold: minimum inline-script bytes to justify escalating to Tier 2.
+        #[arg(long = "escalate-min-script-bytes")]
+        escalate_min_script_bytes: Option<usize>,
+
         /// HTTP Basic credentials as `user:pass` (AUTH-02). Prefer `EVOCRAWL_AUTH_BASIC` for secrets.
         #[arg(long = "auth-basic")]
         auth_basic: Option<String>,
@@ -221,6 +238,10 @@ impl Cli {
             destructive,
             output,
             format,
+            no_tier1,
+            no_tier2,
+            no_tier3,
+            escalate_min_script_bytes,
             auth_basic,
             auth_digest,
             auth_bearer,
@@ -271,6 +292,10 @@ impl Cli {
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned()),
             output_format: format.clone(),
+            tier1_enabled: no_tier1.then_some(false),
+            tier2_enabled: no_tier2.then_some(false),
+            tier3_enabled: no_tier3.then_some(false),
+            escalate_min_script_bytes: *escalate_min_script_bytes,
             auth_basic: auth_basic.clone().map(Secret),
             auth_digest: auth_digest.clone().map(Secret),
             auth_bearer: auth_bearer.clone().map(Secret),

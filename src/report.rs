@@ -13,7 +13,7 @@ use url::Url;
 
 use crate::crawl::{CrawlReport, StopReason};
 use crate::error::Result;
-use crate::surface::{Endpoint, PageForm, SurfaceInventory};
+use crate::surface::{DiscoveredEndpoint, Endpoint, PageForm, SurfaceInventory};
 
 /// One discovered page in the report (OUT-01: per-URL status + auth state).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,6 +40,9 @@ pub struct AttackSurface {
     pub forms: Vec<PageForm>,
     /// Normalized endpoint/parameter inventory (dynamic duplicates collapsed).
     pub endpoints: Vec<Endpoint>,
+    /// Endpoints synthesized by the analysis ladder (Tier 2 static-JS / Tier 3 handlers), with
+    /// provenance (RENDER-02/03). Kept distinct from the normalized `endpoints` inventory.
+    pub discovered_endpoints: Vec<DiscoveredEndpoint>,
 }
 
 /// Machine-readable output encoding for the report file.
@@ -89,12 +92,21 @@ impl AttackSurface {
             }
         }
 
+        // Ladder-discovered endpoints reach the normalized inventory too, so JS-only surface (RENDER-02)
+        // and Tier-3-synthesized endpoints (RENDER-03) appear even when never fetched as a page.
+        for ep in &report.discovered_endpoints {
+            if let Ok(u) = Url::parse(&ep.url) {
+                inv.observe(&u);
+            }
+        }
+
         AttackSurface {
             seed: report.seed.clone(),
             stopped_reason: report.stopped_reason,
             pages,
             forms: report.forms.clone(),
             endpoints: inv.into_endpoints(),
+            discovered_endpoints: report.discovered_endpoints.clone(),
         }
     }
 
@@ -139,6 +151,7 @@ impl AttackSurface {
             "pages": self.pages.len(),
             "forms": self.forms.len(),
             "endpoints": self.endpoints.len(),
+            "discovered_endpoints": self.discovered_endpoints.len(),
         });
         writeln!(w, "{}", serde_json::to_string(&meta)?)?;
 
@@ -157,6 +170,11 @@ impl AttackSurface {
             tag(&mut v, "endpoint");
             writeln!(w, "{}", serde_json::to_string(&v)?)?;
         }
+        for d in &self.discovered_endpoints {
+            let mut v = serde_json::to_value(d)?;
+            tag(&mut v, "discovered_endpoint");
+            writeln!(w, "{}", serde_json::to_string(&v)?)?;
+        }
         Ok(())
     }
 
@@ -164,7 +182,7 @@ impl AttackSurface {
     pub fn summary(&self) -> String {
         let mut s = String::new();
         s.push_str(&format!(
-            "attack surface of {seed} — {reason:?}\n  pages:      {pages}\n  forms:      {forms} ({inputs} inputs)\n  endpoints:  {endpoints} ({params} params)\n",
+            "attack surface of {seed} — {reason:?}\n  pages:      {pages}\n  forms:      {forms} ({inputs} inputs)\n  endpoints:  {endpoints} ({params} params)\n  discovered: {disc} (static-JS / handler endpoints)\n",
             seed = self.seed,
             reason = self.stopped_reason,
             pages = self.pages.len(),
@@ -172,6 +190,7 @@ impl AttackSurface {
             inputs = self.input_count(),
             endpoints = self.endpoints.len(),
             params = self.param_count(),
+            disc = self.discovered_endpoints.len(),
         ));
 
         if !self.forms.is_empty() {
@@ -251,6 +270,11 @@ mod tests {
                 template: "http://ex.com/item/{id}".into(),
                 params: vec!["item".into()],
             }],
+            discovered_endpoints: vec![DiscoveredEndpoint {
+                url: "http://ex.com/api/ping".into(),
+                method: "GET".into(),
+                source: "jstier2:fetch".into(),
+            }],
         }
     }
 
@@ -272,8 +296,8 @@ mod tests {
         s.write_ndjson(&mut buf).unwrap();
         let text = String::from_utf8(buf).unwrap();
         let lines: Vec<&str> = text.lines().collect();
-        // meta + 2 pages + 1 form + 1 endpoint = 5 lines.
-        assert_eq!(lines.len(), 5, "ndjson lines: {lines:?}");
+        // meta + 2 pages + 1 form + 1 endpoint + 1 discovered_endpoint = 6 lines.
+        assert_eq!(lines.len(), 6, "ndjson lines: {lines:?}");
         for line in &lines {
             let v: serde_json::Value = serde_json::from_str(line).unwrap();
             assert!(v.get("kind").is_some(), "each record is tagged: {line}");

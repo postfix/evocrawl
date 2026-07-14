@@ -57,6 +57,20 @@ pub struct Endpoint {
     pub params: Vec<String>,
 }
 
+/// An endpoint synthesized by the analysis ladder (Tier 2 static-JS / Tier 3 handlers) with the
+/// provenance of how it was found. Unlike [`Endpoint`] (a normalized inventory entry), this is the
+/// raw discovery record carried through the crawl report so JS-only endpoints reach the surface even
+/// when they are never fetched (e.g. a POST-only or unreachable API endpoint).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoveredEndpoint {
+    /// The discovered URL (absolute where resolvable; a templated form keeps `{param}` placeholders).
+    pub url: String,
+    /// HTTP method (upper-cased); defaults to `GET` when the source implies no method.
+    pub method: String,
+    /// How it was discovered, e.g. `jstier2:fetch`, `jstier2:axios.get`, `jstier3:route-manifest`.
+    pub source: String,
+}
+
 /// Accumulates observed URLs into a deduplicated endpoint inventory (EXTRACT-03).
 #[derive(Debug, Default)]
 pub struct SurfaceInventory {

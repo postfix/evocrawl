@@ -12,20 +12,42 @@ use url::Url;
 use crate::normalize::{Normalized, normalize};
 use crate::surface::{Form, Input};
 
+/// Cheap structural markers detected during the single HTML parse — used by the ladder's escalation
+/// policy to decide (without re-parsing) whether a page justifies a higher analysis tier.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HtmlMarkers {
+    /// SPA mount point / framework marker present (`#root`/`#app`, `data-reactroot`, `ng-app`, …).
+    pub spa: bool,
+    /// At least one `<script type="application/json">` block (a candidate route/data manifest).
+    pub json_scripts: bool,
+    /// At least one element carrying a `data-endpoint`/`data-url`/`data-api` attribute.
+    pub data_endpoints: bool,
+}
+
 /// Everything harvested from one page in a single parse pass.
 pub struct PageExtract {
     /// Navigable links, normalized + in-page deduped (EXTRACT-01).
     pub links: Vec<Normalized>,
     /// Forms with their controls (EXTRACT-02).
     pub forms: Vec<Form>,
+    /// Inline `<script>` bodies (non-empty), in document order — Tier-2 static-JS input (RENDER-02).
+    pub scripts: Vec<String>,
+    /// Resolved `<script src>` URLs — enqueued so bundles are fetched and re-enter the ladder as JS.
+    pub script_srcs: Vec<Normalized>,
+    /// Cheap escalation markers from this parse.
+    pub markers: HtmlMarkers,
 }
 
-/// Parse `html` once and harvest both links and forms, resolved against `base`.
+/// Parse `html` once and harvest links, forms, inline/linked scripts, and escalation markers.
 pub fn extract_page(html: &str, base: &Url) -> PageExtract {
     let doc = Html::parse_document(html);
+    let (scripts, script_srcs) = scripts_from_doc(&doc, base);
     PageExtract {
         links: links_from_doc(&doc, base),
         forms: forms_from_doc(&doc, base),
+        scripts,
+        script_srcs,
+        markers: markers_from_doc(&doc),
     }
 }
 
@@ -106,6 +128,53 @@ fn forms_from_doc(doc: &Html, base: &Url) -> Vec<Form> {
         });
     }
     out
+}
+
+/// Harvest inline `<script>` bodies (non-empty) and resolved `<script src>` URLs in one pass.
+fn scripts_from_doc(doc: &Html, base: &Url) -> (Vec<String>, Vec<Normalized>) {
+    let sel = Selector::parse("script").expect("static selector");
+    let mut inline: Vec<String> = Vec::new();
+    let mut srcs: Vec<Normalized> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for el in doc.select(&sel) {
+        // A JSON/data manifest is not executable JS — leave it to the Tier-3 handlers.
+        let ty = el.value().attr("type").unwrap_or("").trim().to_ascii_lowercase();
+        let is_data = ty.contains("json") || ty == "text/template" || ty == "application/ld+json";
+        if let Some(src) = el.value().attr("src") {
+            if let Some(n) = normalize(base, src)
+                && !seen.contains(&n.key)
+            {
+                seen.push(n.key.clone());
+                srcs.push(n);
+            }
+            continue;
+        }
+        if is_data {
+            continue;
+        }
+        let body = el.inner_html();
+        if !body.trim().is_empty() {
+            inline.push(body);
+        }
+    }
+    (inline, srcs)
+}
+
+/// Detect cheap escalation markers (SPA mount points, JSON manifests, data-endpoint attrs).
+fn markers_from_doc(doc: &Html) -> HtmlMarkers {
+    // A single combined selector per marker family; all literals → parse cannot fail.
+    let spa_sel = Selector::parse(
+        "#root, #app, [data-reactroot], [ng-app], [data-ng-app], [data-server-rendered], [data-vue], [data-v-app], [data-turbo]",
+    )
+    .expect("static selector");
+    let json_sel = Selector::parse(r#"script[type="application/json"]"#).expect("static selector");
+    let data_sel =
+        Selector::parse("[data-endpoint], [data-url], [data-api]").expect("static selector");
+    HtmlMarkers {
+        spa: doc.select(&spa_sel).next().is_some(),
+        json_scripts: doc.select(&json_sel).next().is_some(),
+        data_endpoints: doc.select(&data_sel).next().is_some(),
+    }
 }
 
 #[cfg(test)]

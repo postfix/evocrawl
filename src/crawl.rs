@@ -25,7 +25,6 @@ use crate::auth::{Auth, AuthContext, AuthScope, OriginScopedJar, build_jar, pars
 use crate::config::Config;
 use crate::destructive::{default_blocklist, is_destructive};
 use crate::error::{EvoError, Result};
-use crate::extract::extract_page;
 use crate::fetch::build_crawl_client;
 use crate::frontier::{Frontier, QueueItem};
 use crate::login::{self, FormLogin};
@@ -35,7 +34,8 @@ use crate::ratelimit::HostRateLimiter;
 use crate::robots::RobotsCache;
 use crate::scope::{Scope, authority};
 use crate::session::{Outcome, ReAuth, ReloginGuard};
-use crate::surface::{Form, PageForm};
+use crate::ladder::{Ladder, LadderConfig, ResponseCtx};
+use crate::surface::{DiscoveredEndpoint, Form, PageForm};
 
 /// Resolved options for a single crawl run, derived from [`Config`] (+ the CLI seed).
 #[derive(Debug, Clone)]
@@ -82,6 +82,8 @@ pub struct CrawlOptions {
     pub relogin_backoff: Duration,
     /// Extra auth-loss marker substrings beyond the built-in login heuristic (AUTH-06).
     pub relogin_markers: Vec<String>,
+    /// Analysis-ladder configuration: per-tier toggles + escalation threshold (RENDER-01).
+    pub ladder: LadderConfig,
 }
 
 impl CrawlOptions {
@@ -114,6 +116,12 @@ impl CrawlOptions {
             relogin_max_attempts: cfg.relogin_max_attempts,
             relogin_backoff: Duration::from_millis(cfg.relogin_backoff_ms),
             relogin_markers: cfg.relogin_markers.clone(),
+            ladder: LadderConfig {
+                tier1: cfg.tier1_enabled,
+                tier2: cfg.tier2_enabled,
+                tier3: cfg.tier3_enabled,
+                escalate_min_script_bytes: cfg.escalate_min_script_bytes,
+            },
         }
     }
 }
@@ -216,6 +224,8 @@ pub struct CrawlReport {
     pub fetched: Vec<FetchedPage>,
     /// Forms discovered across all fetched pages (EXTRACT-02).
     pub forms: Vec<PageForm>,
+    /// Endpoints synthesized by the analysis ladder (Tier 2 static-JS / Tier 3 handlers) (RENDER-02/03).
+    pub discovered_endpoints: Vec<DiscoveredEndpoint>,
     /// Discovered links skipped as destructive (CRAWL-06).
     pub skipped_destructive: Vec<String>,
     /// Discovered links skipped as robots-disallowed (CRAWL-05).
@@ -242,6 +252,7 @@ impl CrawlReport {
             seed: seed.to_string(),
             fetched: Vec::new(),
             forms: Vec::new(),
+            discovered_endpoints: Vec::new(),
             skipped_destructive: Vec::new(),
             skipped_robots: Vec::new(),
             off_scope: Vec::new(),
@@ -295,6 +306,7 @@ struct WorkerCtx {
     rate: Arc<HostRateLimiter>,
     auth: Arc<AuthContext>,
     relogin: Arc<ReloginGuard>,
+    ladder: Arc<Ladder>,
 }
 
 /// The output of one worker fetch attempt.
@@ -305,6 +317,7 @@ enum WorkerOutput {
         depth: usize,
         links: Vec<Normalized>,
         forms: Vec<Form>,
+        endpoints: Vec<DiscoveredEndpoint>,
         auth_state: &'static str,
     },
     SkippedRobots {
@@ -419,6 +432,7 @@ pub async fn crawl(seed: &str, opts: CrawlOptions) -> Result<CrawlReport> {
         client.clone(),
     ));
     let rate = Arc::new(HostRateLimiter::new(opts.rate_per_sec));
+    let ladder = Arc::new(Ladder::new(opts.ladder));
 
     let mut report = CrawlReport::new(seed);
     let mut frontier = Frontier::new();
@@ -449,6 +463,7 @@ pub async fn crawl(seed: &str, opts: CrawlOptions) -> Result<CrawlReport> {
         rate,
         auth,
         relogin: Arc::clone(&relogin),
+        ladder,
     };
 
     loop {
@@ -539,6 +554,7 @@ fn absorb(
             depth,
             links,
             forms,
+            endpoints,
             auth_state,
         } => {
             report.fetched.push(FetchedPage {
@@ -554,6 +570,17 @@ fn absorb(
                     url: page_url.clone(),
                     form,
                 });
+            }
+            // Record ladder-synthesized endpoints (deduped) so JS-only surface reaches the report
+            // even when an endpoint is never fetched (POST-only / unreachable).
+            for ep in endpoints {
+                if !report
+                    .discovered_endpoints
+                    .iter()
+                    .any(|x| x.method == ep.method && x.url == ep.url)
+                {
+                    report.discovered_endpoints.push(ep);
+                }
             }
             let child_depth = depth + 1;
             for link in links {
@@ -713,6 +740,7 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
                     depth: item.depth,
                     links: Vec::new(),
                     forms: Vec::new(),
+                    endpoints: Vec::new(),
                     auth_state,
                 };
             };
@@ -750,8 +778,16 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
         let is_html = content_type.is_empty()
             || content_type.contains("text/html")
             || content_type.contains("application/xhtml");
+        let is_js = content_type.contains("javascript")
+            || content_type.contains("ecmascript")
+            || content_type.contains("application/js")
+            || url.path().ends_with(".js")
+            || url.path().ends_with(".mjs")
+            || url.path().ends_with(".cjs");
 
-        if status.is_success() && is_html {
+        // The ladder handles HTML (Tier 1/3) and JavaScript (Tier 2) responses; other content types
+        // (images, JSON data, …) carry no navigable surface and are recorded as terminal fetches.
+        if status.is_success() && (is_html || is_js) {
             let body = match resp.text().await {
                 Ok(b) => b,
                 Err(e) => {
@@ -762,8 +798,9 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
                 }
             };
 
-            // AUTH-06: a login/logout marker in the returned page also signals auth loss.
-            if reauth_relevant
+            // AUTH-06: a login/logout marker in a returned HTML page also signals auth loss.
+            if is_html
+                && reauth_relevant
                 && ctx.relogin.detects(None, url.as_str(), Some(&body))
                 && let RetryDecision::Retry(g) =
                     handle_reauth(&ctx, seen_gen, &mut local_retries).await
@@ -772,11 +809,21 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
                 continue;
             }
 
-            let base = url.clone();
-            // HTML parsing is CPU-bound sync → off the async executor.
-            let (links, forms) = tokio::task::spawn_blocking(move || {
-                let pe = extract_page(&body, &base);
-                (pe.links, pe.forms)
+            // Run the cost-graduated analysis ladder off the async executor (CPU-bound + sync).
+            let ladder = Arc::clone(&ctx.ladder);
+            let rctx = ResponseCtx {
+                url: url.clone(),
+                status: status.as_u16(),
+                content_type,
+                body,
+            };
+            let (links, forms, endpoints) = tokio::task::spawn_blocking(move || {
+                let out = ladder.run(&rctx);
+                (
+                    out.discovered.links,
+                    out.discovered.forms,
+                    out.discovered.endpoints,
+                )
             })
             .await
             .unwrap_or_default();
@@ -786,6 +833,7 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
                 depth: item.depth,
                 links,
                 forms,
+                endpoints,
                 auth_state,
             };
         }
@@ -796,6 +844,7 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
             depth: item.depth,
             links: Vec::new(),
             forms: Vec::new(),
+            endpoints: Vec::new(),
             auth_state,
         };
     }

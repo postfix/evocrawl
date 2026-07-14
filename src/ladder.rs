@@ -1,0 +1,500 @@
+//! The cost-graduated analysis ladder (RENDER-01).
+//!
+//! Every fetched response body flows through an ordered set of analysis **tiers**, cheapest first.
+//! A higher tier runs *only* when the accumulated [`Signals`] justify it (scripts present, SPA
+//! markers, unresolved client routes) — so a plain HTML page never pays for JS parsing, while a
+//! script-heavy or JS response escalates. Tiers are pluggable ([`Tier`] trait) and individually
+//! toggleable ([`LadderConfig`]).
+//!
+//! - **Tier 1** ([`HtmlTier`]) — the existing HTML link/form extraction, adapted behind the trait;
+//!   it also harvests inline `<script>` bodies + `<script src>` links and sets escalation signals.
+//! - **Tier 2** ([`crate::jsanalyze::StaticJsTier`], feature `jstier2`) — static JavaScript analysis
+//!   (oxc, no execution) of inline + bundled JS → endpoints/routes/request templates.
+//! - **Tier 3** ([`crate::handlers::HandlersTier`]) — deterministic handlers that recognize known
+//!   client-side patterns (JSON route manifest, `data-endpoint` attributes) and synthesize endpoints.
+//!
+//! The whole ladder is CPU-bound + synchronous; the crawl engine runs [`Ladder::run`] inside
+//! `tokio::task::spawn_blocking`.
+
+use url::Url;
+
+use crate::extract::extract_page;
+use crate::normalize::Normalized;
+use crate::surface::{DiscoveredEndpoint, Form};
+
+/// A single response handed to the ladder for analysis.
+pub struct ResponseCtx {
+    /// The (final) URL the body was fetched from — the base for resolving relative references.
+    pub url: Url,
+    /// HTTP status code.
+    pub status: u16,
+    /// Lower-cased `Content-Type` (may be empty).
+    pub content_type: String,
+    /// The response body (HTML or JavaScript source).
+    pub body: String,
+}
+
+impl ResponseCtx {
+    /// Does this response look like JavaScript (by content-type or URL extension)?
+    pub fn is_javascript(&self) -> bool {
+        let ct = &self.content_type;
+        if ct.contains("javascript") || ct.contains("ecmascript") || ct.contains("application/js") {
+            return true;
+        }
+        let path = self.url.path();
+        path.ends_with(".js") || path.ends_with(".mjs") || path.ends_with(".cjs")
+    }
+
+    /// Does this response look like HTML (by content-type, or empty/unknown content-type)?
+    pub fn is_html(&self) -> bool {
+        let ct = &self.content_type;
+        if self.is_javascript() {
+            return false;
+        }
+        ct.is_empty() || ct.contains("text/html") || ct.contains("application/xhtml")
+    }
+}
+
+/// Identifies a tier for toggling, escalation policy, and telemetry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TierId {
+    /// Tier 1 — HTML extraction (always the base of the ladder).
+    Html,
+    /// Tier 2 — static JavaScript analysis.
+    StaticJs,
+    /// Tier 3 — deterministic client-side-pattern handlers.
+    Handlers,
+}
+
+impl TierId {
+    /// A short stable label (used in provenance + telemetry).
+    pub fn label(self) -> &'static str {
+        match self {
+            TierId::Html => "tier1-html",
+            TierId::StaticJs => "tier2-staticjs",
+            TierId::Handlers => "tier3-handlers",
+        }
+    }
+}
+
+/// Escalation signals accumulated as tiers run. A tier both *reads* the signals gathered so far
+/// (via the policy) and *contributes* new ones (its return value), so e.g. a route table found in
+/// Tier 2 can justify escalating to Tier 3.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Signals {
+    /// The response itself is JavaScript (bundle / linked script).
+    pub is_javascript: bool,
+    /// Inline or linked scripts are present on an HTML page.
+    pub has_scripts: bool,
+    /// Total bytes of inline script bodies seen (linked bundles do not count — no body yet).
+    pub script_bytes: usize,
+    /// SPA mount point / framework marker present.
+    pub spa_markers: bool,
+    /// A JSON route/data manifest was detected (Tier-1 marker or Tier-2 route table).
+    pub route_manifest: bool,
+    /// A `data-endpoint`/`data-url`/`data-api` attribute was detected.
+    pub data_endpoints: bool,
+    /// Client routes were found that are not directly navigable links (need synthesis).
+    pub unresolved_routes: bool,
+}
+
+impl Signals {
+    /// Fold `other`'s set signals into `self` (monotonic OR / max).
+    pub fn merge(&mut self, other: &Signals) {
+        self.is_javascript |= other.is_javascript;
+        self.has_scripts |= other.has_scripts;
+        self.script_bytes = self.script_bytes.max(other.script_bytes);
+        self.spa_markers |= other.spa_markers;
+        self.route_manifest |= other.route_manifest;
+        self.data_endpoints |= other.data_endpoints;
+        self.unresolved_routes |= other.unresolved_routes;
+    }
+}
+
+/// A raw JavaScript source chunk queued for Tier-2 analysis (inter-tier scratch on [`Discovered`]).
+#[derive(Debug, Clone)]
+pub struct JsChunk {
+    /// The JavaScript source text.
+    pub source: String,
+    /// Provenance label (e.g. `inline#0`) — used only for endpoint source tagging / diagnostics.
+    pub origin: String,
+}
+
+/// The shared blackboard tiers append to. `links`/`forms`/`endpoints` are the analysis output;
+/// `scripts` is inter-tier scratch (Tier 1 fills it, Tier 2 drains it) and is never serialized.
+#[derive(Debug, Default)]
+pub struct Discovered {
+    /// Navigable links (HTML links, linked bundles, concrete JS/handler URLs) → the frontier.
+    pub links: Vec<Normalized>,
+    /// Forms discovered by Tier 1.
+    pub forms: Vec<Form>,
+    /// Endpoints synthesized by Tier 2 / Tier 3 with provenance → the attack surface.
+    pub endpoints: Vec<DiscoveredEndpoint>,
+    /// Inline scripts queued by Tier 1 for Tier 2 (scratch).
+    pub scripts: Vec<JsChunk>,
+}
+
+impl Discovered {
+    /// Append a link, deduped within this response by its canonical key.
+    pub fn push_link(&mut self, n: Normalized) {
+        if !self.links.iter().any(|l| l.key == n.key) {
+            self.links.push(n);
+        }
+    }
+
+    /// Append a discovered endpoint, deduped by (method, url).
+    pub fn push_endpoint(&mut self, e: DiscoveredEndpoint) {
+        if !self
+            .endpoints
+            .iter()
+            .any(|x| x.method == e.method && x.url == e.url)
+        {
+            self.endpoints.push(e);
+        }
+    }
+
+    /// Queue an inline script for Tier 2.
+    pub fn push_script(&mut self, source: String, origin: String) {
+        self.scripts.push(JsChunk { source, origin });
+    }
+}
+
+/// Does `s` look like a navigable URL/path worth recording (vs. an arbitrary JS string/identifier)?
+pub fn looks_like_url(s: &str) -> bool {
+    let s = s.trim();
+    if s.is_empty() || s.contains(char::is_whitespace) {
+        return false;
+    }
+    s.starts_with("http://")
+        || s.starts_with("https://")
+        || s.starts_with('/')
+        || s.starts_with("./")
+        || s.starts_with("../")
+}
+
+/// Replace `${expr}` and `{param}` placeholders with `1` so a templated URL resolves to a concrete,
+/// inventory-observable URL (the surface inventory then collapses `/api/u/1` → `/api/u/{id}`).
+pub fn substitute_placeholders(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i] as char;
+        // `${...}` — skip the `$` then the braced group.
+        if c == '$' && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'}' {
+                i += 1;
+            }
+            i += 1; // consume '}'
+            out.push('1');
+            continue;
+        }
+        // `{...}` — a bare placeholder group.
+        if c == '{' {
+            i += 1;
+            while i < bytes.len() && bytes[i] != b'}' {
+                i += 1;
+            }
+            i += 1;
+            out.push('1');
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+/// Record a discovered URL/path into `acc`: always as a [`DiscoveredEndpoint`] (surface), and — when
+/// it is a concrete (non-templated), in-`http(s)` URL — also as a frontier [`Normalized`] link.
+pub fn record_discovered(
+    acc: &mut Discovered,
+    base: &Url,
+    raw: &str,
+    method: &str,
+    source: &str,
+) {
+    let raw = raw.trim();
+    if !looks_like_url(raw) {
+        return;
+    }
+    let templated = raw.contains("${") || raw.contains('{');
+    let concrete = if templated {
+        substitute_placeholders(raw)
+    } else {
+        raw.to_string()
+    };
+    let Some(n) = crate::normalize::normalize(base, &concrete) else {
+        return; // unparseable or non-http(s)
+    };
+    let method = if method.trim().is_empty() {
+        "GET".to_string()
+    } else {
+        method.trim().to_ascii_uppercase()
+    };
+    let is_get = method == "GET";
+    acc.push_endpoint(DiscoveredEndpoint {
+        url: n.fetch_url.to_string(),
+        method,
+        source: source.to_string(),
+    });
+    // Only enqueue concrete, GET-navigable URLs; a templated or non-GET endpoint is surface-only.
+    if !templated && is_get {
+        acc.push_link(n);
+    }
+}
+
+/// A pluggable analysis tier.
+pub trait Tier: Send + Sync {
+    /// Which tier this is.
+    fn id(&self) -> TierId;
+    /// Analyze `resp`, appending discoveries to `acc`, and return the signals it observed.
+    fn analyze(&self, resp: &ResponseCtx, acc: &mut Discovered) -> Signals;
+}
+
+/// The rule set deciding when to escalate. Higher tiers run only when their justification holds.
+#[derive(Debug, Clone, Copy)]
+pub struct EscalationPolicy {
+    /// Minimum inline-script bytes on an HTML page that justify escalating to Tier 2.
+    pub escalate_min_script_bytes: usize,
+}
+
+impl Default for EscalationPolicy {
+    fn default() -> Self {
+        Self {
+            escalate_min_script_bytes: 1,
+        }
+    }
+}
+
+impl EscalationPolicy {
+    /// Does `next` tier's justification rule fire given the signals gathered so far?
+    pub fn justifies(&self, next: TierId, s: &Signals) -> bool {
+        match next {
+            // Tier 1 is the always-run base of the ladder.
+            TierId::Html => true,
+            // Tier 2: the response is JS, OR the page has SPA markers / unresolved routes, OR there
+            // is enough inline script to be worth parsing.
+            TierId::StaticJs => {
+                s.is_javascript
+                    || s.spa_markers
+                    || s.unresolved_routes
+                    || (s.has_scripts && s.script_bytes >= self.escalate_min_script_bytes)
+            }
+            // Tier 3: a recognizable client-side pattern is present (manifest / data-attr / SPA).
+            TierId::Handlers => s.spa_markers || s.route_manifest || s.data_endpoints,
+        }
+    }
+}
+
+/// Per-tier toggles + escalation thresholds, derived from crawl config.
+#[derive(Debug, Clone, Copy)]
+pub struct LadderConfig {
+    /// Enable Tier 1 (HTML extraction). Disabling starves the crawl of links — mostly for tests.
+    pub tier1: bool,
+    /// Enable Tier 2 (static JS analysis).
+    pub tier2: bool,
+    /// Enable Tier 3 (deterministic handlers).
+    pub tier3: bool,
+    /// Escalation threshold: minimum inline-script bytes to justify Tier 2.
+    pub escalate_min_script_bytes: usize,
+}
+
+impl Default for LadderConfig {
+    fn default() -> Self {
+        Self {
+            tier1: true,
+            tier2: true,
+            tier3: true,
+            escalate_min_script_bytes: 1,
+        }
+    }
+}
+
+/// The outcome of running the ladder on one response.
+#[derive(Debug, Default)]
+pub struct LadderOutcome {
+    /// Everything discovered across the tiers that ran.
+    pub discovered: Discovered,
+    /// The tiers that actually ran, in order (telemetry / escalation assertions).
+    pub tiers_run: Vec<TierId>,
+    /// The final accumulated signals.
+    pub signals: Signals,
+}
+
+/// One entry in the ordered tier list: its id, whether it is enabled, and the tier itself.
+struct TierEntry {
+    id: TierId,
+    enabled: bool,
+    tier: Box<dyn Tier>,
+}
+
+/// The assembled, ordered ladder.
+pub struct Ladder {
+    tiers: Vec<TierEntry>,
+    policy: EscalationPolicy,
+}
+
+impl Ladder {
+    /// Assemble the ladder from config. Tier 2 is only present when the `jstier2` feature is built.
+    #[allow(clippy::vec_init_then_push)]
+    pub fn new(cfg: LadderConfig) -> Self {
+        // Built incrementally because Tier 2 is conditionally compiled (`jstier2`); `vec![]` can't
+        // hold a `#[cfg]`-gated element cleanly.
+        let mut tiers: Vec<TierEntry> = Vec::new();
+        tiers.push(TierEntry {
+            id: TierId::Html,
+            enabled: cfg.tier1,
+            tier: Box::new(HtmlTier),
+        });
+        #[cfg(feature = "jstier2")]
+        tiers.push(TierEntry {
+            id: TierId::StaticJs,
+            enabled: cfg.tier2,
+            tier: Box::new(crate::jsanalyze::StaticJsTier),
+        });
+        tiers.push(TierEntry {
+            id: TierId::Handlers,
+            enabled: cfg.tier3,
+            tier: Box::new(crate::handlers::HandlersTier),
+        });
+        Self {
+            tiers,
+            policy: EscalationPolicy {
+                escalate_min_script_bytes: cfg.escalate_min_script_bytes,
+            },
+        }
+    }
+
+    /// Run the ladder on one response, escalating only when justified.
+    pub fn run(&self, resp: &ResponseCtx) -> LadderOutcome {
+        let mut out = LadderOutcome::default();
+        // Seed a response-level signal so a JS response escalates straight to Tier 2.
+        out.signals.is_javascript = resp.is_javascript();
+
+        for entry in &self.tiers {
+            if !entry.enabled {
+                continue;
+            }
+            if !self.policy.justifies(entry.id, &out.signals) {
+                continue;
+            }
+            let s = entry.tier.analyze(resp, &mut out.discovered);
+            out.signals.merge(&s);
+            out.tiers_run.push(entry.id);
+        }
+        out
+    }
+}
+
+/// Tier 1 — HTML extraction adapted behind the [`Tier`] trait (RENDER-01; wraps EXTRACT-01/02).
+pub struct HtmlTier;
+
+impl Tier for HtmlTier {
+    fn id(&self) -> TierId {
+        TierId::Html
+    }
+
+    fn analyze(&self, resp: &ResponseCtx, acc: &mut Discovered) -> Signals {
+        // Only parse HTML here; a JS response is left for Tier 2.
+        if !resp.is_html() {
+            return Signals::default();
+        }
+        let pe = extract_page(&resp.body, &resp.url);
+        for link in pe.links {
+            acc.push_link(link);
+        }
+        // Linked bundles become frontier links so they are fetched and re-enter the ladder as JS.
+        for src in &pe.script_srcs {
+            acc.push_link(src.clone());
+        }
+        acc.forms.extend(pe.forms);
+
+        let mut script_bytes = 0usize;
+        for (i, body) in pe.scripts.into_iter().enumerate() {
+            script_bytes += body.len();
+            acc.push_script(body, format!("inline#{i}"));
+        }
+        let has_scripts = script_bytes > 0 || !pe.script_srcs.is_empty();
+
+        Signals {
+            is_javascript: false,
+            has_scripts,
+            script_bytes,
+            spa_markers: pe.markers.spa,
+            route_manifest: pe.markers.json_scripts,
+            data_endpoints: pe.markers.data_endpoints,
+            unresolved_routes: false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn html_ctx(body: &str) -> ResponseCtx {
+        ResponseCtx {
+            url: Url::parse("http://ex.com/").unwrap(),
+            status: 200,
+            content_type: "text/html".to_string(),
+            body: body.to_string(),
+        }
+    }
+
+    #[test]
+    fn pure_html_page_stays_at_tier1() {
+        // No scripts, no markers → the ladder must not escalate (cheapest-first, RENDER-01 SC1).
+        let ladder = Ladder::new(LadderConfig::default());
+        let out = ladder.run(&html_ctx("<a href='/x'>x</a><form action='/s'></form>"));
+        assert_eq!(out.tiers_run, vec![TierId::Html]);
+        assert!(!out.tiers_run.contains(&TierId::StaticJs));
+        assert!(!out.tiers_run.contains(&TierId::Handlers));
+    }
+
+    #[cfg(feature = "jstier2")]
+    #[test]
+    fn script_heavy_page_escalates_to_tier2() {
+        let ladder = Ladder::new(LadderConfig::default());
+        let out = ladder.run(&html_ctx("<script>fetch('/api/x')</script>"));
+        assert!(out.tiers_run.contains(&TierId::StaticJs));
+    }
+
+    #[test]
+    fn json_manifest_escalates_to_tier3_without_tier2() {
+        // A JSON manifest but no executable JS → Tier 3 justified, Tier 2 not.
+        let ladder = Ladder::new(LadderConfig::default());
+        let out = ladder.run(&html_ctx(
+            r#"<script type="application/json" id="__ROUTES__">["/api/a"]</script>"#,
+        ));
+        assert!(out.tiers_run.contains(&TierId::Handlers));
+        assert!(!out.tiers_run.contains(&TierId::StaticJs));
+    }
+
+    #[cfg(feature = "jstier2")]
+    #[test]
+    fn tier2_toggle_disables_escalation() {
+        let ladder = Ladder::new(LadderConfig {
+            tier2: false,
+            ..LadderConfig::default()
+        });
+        let out = ladder.run(&html_ctx("<script>fetch('/api/x')</script>"));
+        assert!(!out.tiers_run.contains(&TierId::StaticJs));
+    }
+
+    #[test]
+    fn js_response_seeds_javascript_signal() {
+        let ladder = Ladder::new(LadderConfig::default());
+        let ctx = ResponseCtx {
+            url: Url::parse("http://ex.com/bundle.js").unwrap(),
+            status: 200,
+            content_type: "application/javascript".to_string(),
+            body: "console.log(1)".to_string(),
+        };
+        let out = ladder.run(&ctx);
+        assert!(out.signals.is_javascript);
+        #[cfg(feature = "jstier2")]
+        assert!(out.tiers_run.contains(&TierId::StaticJs));
+    }
+}

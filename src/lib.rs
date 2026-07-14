@@ -13,6 +13,8 @@ pub mod error;
 pub mod extract;
 pub mod fetch;
 pub mod frontier;
+pub mod handlers;
+pub mod ladder;
 pub mod login;
 pub mod normalize;
 pub mod oauth;
@@ -25,3 +27,6 @@ pub mod surface;
 
 #[cfg(feature = "jstier4_qjs")]
 pub mod qjs;
+
+#[cfg(feature = "jstier2")]
+pub mod jsanalyze;

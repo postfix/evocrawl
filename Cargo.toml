@@ -14,12 +14,19 @@ futures = "0.3"
 governor = "0.10"
 http = "1"
 mimalloc = { version = "0.1.52", default-features = false, optional = true }
+# Tier-2 static-JS analysis (oxc) — pure-Rust, musl-clean; gated behind the default `jstier2` feature.
+oxc_allocator = { version = "0.140", optional = true }
+oxc_ast = { version = "0.140", optional = true }
+oxc_ast_visit = { version = "0.140", optional = true }
+oxc_parser = { version = "0.140", optional = true }
+oxc_span = { version = "0.140", optional = true }
 oauth2 = { version = "5.0", default-features = false }
 parking_lot = "0.12"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "cookies"] }
 reqwest_cookie_store = "0.10"
 rquickjs = { version = "0.12", default-features = false, features = ["loader", "futures", "parallel"], optional = true }
 rustls = { version = "0.23.42", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+regex = "1.11"
 scraper = "0.27"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0"
@@ -32,11 +39,10 @@ url = "2.5.8"
 webpki-roots = "1.0.8"
 
 [features]
-# Default build is minimal + pure-Rust static. jstier2 is a declared placeholder for the
-# Tier-2 static-JS analysis wired in Phase 6 (oxc); keeping it empty here keeps the default
-# musl build minimal while establishing the STACK feature-flag layout.
+# Default build is pure-Rust static. `jstier2` enables the Tier-2 static-JS analysis (oxc, Phase 6);
+# oxc is pure Rust so the default musl build stays fully static + TLS-clean.
 default     = ["jstier2"]
-jstier2     = []
+jstier2     = ["dep:oxc_allocator", "dep:oxc_ast", "dep:oxc_ast_visit", "dep:oxc_parser", "dep:oxc_span"]
 # Risk-spike deps: optional + OFF by default (feature-gated C deps that link statically on musl).
 perf-alloc  = ["dep:mimalloc"]       # throughput allocator (mimalloc, static C via cc)
 jstier4_qjs = ["dep:rquickjs"]       # Tier-4 bounded QuickJS (rquickjs, static C via cc)

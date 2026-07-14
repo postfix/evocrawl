@@ -244,6 +244,8 @@ mod tests {
             username: "a".into(),
             password: "b".into(),
         };
+        // reqwest (rustls-no-provider) needs a crypto provider installed before building a client.
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let client = reqwest::Client::builder()
             .timeout(Duration::from_millis(50))
             .build()
@@ -280,6 +282,8 @@ mod tests {
             username: "a".into(),
             password: "b".into(),
         };
+        // reqwest (rustls-no-provider) needs a crypto provider installed before building a client.
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let client = reqwest::Client::new();
         let g = ReloginGuard::new(
             ReAuth::Form { login, client },

@@ -76,6 +76,16 @@ pub struct Config {
     /// Report format for `output`: `json` (default) or `ndjson`.
     pub output_format: String,
 
+    // --- analysis ladder (Phase 6) ---
+    /// Enable Tier 1 (HTML extraction) in the analysis ladder (RENDER-01).
+    pub tier1_enabled: bool,
+    /// Enable Tier 2 (static JS analysis via oxc) in the analysis ladder (RENDER-02).
+    pub tier2_enabled: bool,
+    /// Enable Tier 3 (deterministic client-side-pattern handlers) in the ladder (RENDER-03).
+    pub tier3_enabled: bool,
+    /// Escalation threshold: minimum inline-script bytes on a page to justify Tier 2 (RENDER-01).
+    pub escalate_min_script_bytes: usize,
+
     // --- authentication (Phase 4) ---
     /// HTTP Basic credentials as `user:pass` (AUTH-02). Secret — never logged.
     pub auth_basic: Option<Secret>,
@@ -150,6 +160,10 @@ impl Default for Config {
             user_agent: concat!("evocrawl/", env!("CARGO_PKG_VERSION")).to_string(),
             output: None,
             output_format: "json".to_string(),
+            tier1_enabled: true,
+            tier2_enabled: true,
+            tier3_enabled: true,
+            escalate_min_script_bytes: 1,
             auth_basic: None,
             auth_digest: None,
             auth_bearer: None,
@@ -211,6 +225,14 @@ pub struct ConfigOverrides {
     pub output: Option<String>,
     /// Overrides [`Config::output_format`].
     pub output_format: Option<String>,
+    /// Overrides [`Config::tier1_enabled`].
+    pub tier1_enabled: Option<bool>,
+    /// Overrides [`Config::tier2_enabled`].
+    pub tier2_enabled: Option<bool>,
+    /// Overrides [`Config::tier3_enabled`].
+    pub tier3_enabled: Option<bool>,
+    /// Overrides [`Config::escalate_min_script_bytes`].
+    pub escalate_min_script_bytes: Option<usize>,
     /// Overrides [`Config::auth_basic`].
     pub auth_basic: Option<Secret>,
     /// Overrides [`Config::auth_digest`].
@@ -319,6 +341,18 @@ impl Config {
         }
         if let Some(v) = overrides.output_format {
             fig = fig.merge(Serialized::default("output_format", v));
+        }
+        if let Some(v) = overrides.tier1_enabled {
+            fig = fig.merge(Serialized::default("tier1_enabled", v));
+        }
+        if let Some(v) = overrides.tier2_enabled {
+            fig = fig.merge(Serialized::default("tier2_enabled", v));
+        }
+        if let Some(v) = overrides.tier3_enabled {
+            fig = fig.merge(Serialized::default("tier3_enabled", v));
+        }
+        if let Some(v) = overrides.escalate_min_script_bytes {
+            fig = fig.merge(Serialized::default("escalate_min_script_bytes", v));
         }
         if let Some(v) = overrides.auth_basic {
             fig = fig.merge(Serialized::default("auth_basic", v));
