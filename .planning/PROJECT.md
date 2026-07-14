@@ -1,96 +1,93 @@
-# Project: EvoCrawl
+# Project: EvoCrawl (Rust rewrite)
+
+> Working name; binary name TBD. A real product, not the research POC. The original
+> EvoCrawl (JS/Python, `.planning/reference/evocrawl-poc/`) is **reference for ideas only**
+> — we do not touch or ship it.
 
 ## What This Is
 
-EvoCrawl is a **research artifact**: an evolutionary-search web-application crawler and
-vulnerability scanner accompanying the paper *"EvoCrawl: Exploring Web Application Code and
-State using Evolutionary Search."* It drives a headless Chrome browser (a custom-forked
-TestCafe + rrweb + jsdom) over a target PHP web app and runs a **genetic algorithm over
-sequences of UI interactions** to maximize a fitness function combining code coverage,
-form-submission success, and confirmed database-input insertions — discovering deeper
-application state than a naïve crawler. The same engine detects **XSS** (injected sink
-oracle) and **IDOR** (differential access across privilege levels). It is orchestrated by
-Bash + a Python watchdog under pm2, with Kafka for cross-process page-queue sharing and
-MySQL binary-log parsing for the DB-insertion feedback signal.
+A fast, self-contained **security-testing web crawler** written in **Rust**, distributed as
+a single statically-linked binary. It crawls a target web application — reaching
+**authenticated** surface and, when needed, **JavaScript-rendered** surface — and enumerates
+the application's attack surface (reachable URLs, forms, inputs, parameters, endpoints) as
+structured output that a scanner layer can act on.
 
-Codebase: ~95 files, primarily Node.js + Bash + Python (no Go, despite the checkout path).
-License MIT. Full architecture in `.planning/codebase/`.
+It **borrows the ideas** proven in the EvoCrawl research POC — coverage/state-guided
+exploration, auth-aware crawling of real web apps, input exercising, and (later) XSS/IDOR
+detection — and turns them into a deployable, maintainable engineering product with none of
+the POC's reproducibility, packaging, or hygiene debt.
 
 ## Core Value
 
-**The evolutionary search finds application states and vulnerabilities a conventional
-crawler misses.** Everything else — orchestration, feedback loops, target harnesses —
-exists to serve that search and to make its results measurable and reproducible.
+**Reach the surface other crawlers can't — authenticated and JS-rendered — and do it as one
+fast, dependency-free binary.** A security crawler is only as good as the surface it can
+actually see; auth support and a browser fallback are what separate a toy from a tool. The
+single-static-binary constraint is what makes it deployable anywhere (CI, containers, air-
+gapped) without a runtime babysitter.
 
-For the **current milestone (v1.0 — Assess & Document)** the core value is narrower and
-concrete: **turn the inherited artifact into an honestly-documented, reproducible-from-a-
-clean-checkout system** — its true state mapped, its docs matching reality, and its known
-landmines triaged — so any future build milestone starts from ground truth instead of a
-divergent README.
+For **v1.0 (foundation milestone)** the core value is concrete and shippable: **an
+authenticated, hybrid (HTTP-first, browser-fallback) crawler that produces a complete,
+structured attack-surface inventory of a target app, as a single static Rust binary.** The
+evolutionary state-exploration and the active vuln detectors (XSS/IDOR) are the product
+vision built ON this foundation — later milestones.
+
+## Product Constraints (locked)
+
+- **Language:** Rust, async (tokio ecosystem).
+- **Distribution:** single **statically-linked binary** (`x86_64-unknown-linux-musl`); rustls, not native OpenSSL. Self-contained default build.
+- **Performance:** high-concurrency, memory-efficient crawling.
+- **Rendering:** **hybrid** — HTTP-first core; **opt-in** headless-browser fallback for JS-heavy pages (drives an external Chrome via CDP; gated behind a cargo feature, never breaks the default single-binary build).
+- **Authentication (first-class, all five):** form login (capture+reuse session cookies), HTTP Basic/Digest, Bearer token / API key, cookie/session import, OAuth2.
 
 ## Requirements
 
-### Validated (inferred from existing code — what the artifact already does)
+### Validated
 
-- ✓ Evolutionary/genetic search over per-page UI interaction sequences (`crawl/evolutionarycrawler.js`) — existing
-- ✓ Baseline BFS crawler that seeds the work queue (`crawl/simplecrawler.js`) — existing
-- ✓ Fitness feedback from coverage + form-success + DB-insertion signals — existing
-- ✓ Reflected/DOM XSS detection via injected sink oracle (`attack-js/event.js`, `xss_az`) — existing
-- ✓ IDOR detection via lock-step replay as a lower-privilege user + response diffing (`replay/`) — existing
-- ✓ MySQL binlog → token-match DB-insertion feedback (`inputs_detection/`) — existing
-- ✓ Per-app hardcoded TestCafe login for 12 target apps (`utils-evo/login.js`) — existing
-- ✓ Kafka-based cross-process page-queue sharing (`coordinator.js`, `pageurls-topic`) — existing
-- ✓ pm2 + `monit.py` orchestration with a ~24h watchdog (`start_process.sh`) — existing
-- ✓ Dockerized target-app harnesses (Kanboard, WordPress) with xdebug per-request coverage (`experiments/`) — existing
+(None yet — greenfield. Requirements are hypotheses until shipped and validated.)
 
-### Active (this milestone: v1.0 Assess & Document)
+### Active (v1.0 — Foundation crawler)
 
-- [ ] A complete, source-grounded, confidence-tagged architecture map of the inherited system
-- [ ] Project documentation (README + contributor docs) reconciled to actual code behavior
-- [ ] A clean checkout is reproducible: dependency versions pinned, all prerequisites listed, coverage-instrumentation sourcing resolved or documented
-- [ ] Silent-failure orchestration hardened and hardcoded environment coupling externalized (the cheap fix-tail)
-- [ ] Known dead/stale code and scientific-correctness smells documented and triaged (keep / fix-now / defer)
+- [ ] Async HTTP crawl engine: concurrent fetch, URL frontier + dedup, scope control, depth/limit control, politeness/rate-limiting, robots handling
+- [ ] HTML extraction: links, forms, inputs, parameters, endpoints (the attack surface)
+- [ ] Authentication subsystem covering all five mechanisms, with an auth-aware session that stays logged in during a crawl
+- [ ] Hybrid rendering: HTTP-first, opt-in headless-browser fallback (feature-gated; default build stays a single static binary)
+- [ ] Structured attack-surface output (machine-readable JSON + a human summary)
+- [ ] Single statically-linked musl binary produced by a reproducible build; CLI/config to drive a crawl
 
-### Out of Scope (this milestone)
+### Out of Scope for v1.0 (product vision — later milestones)
 
-- Algorithmic changes to the evolutionary search — this milestone documents/de-risks, it does not re-engineer the science
-- New vulnerability detectors or new target-app support — no feature growth
-- Porting/rewriting EvoCrawl in another language — the checkout path is incidental
-- Fixing *every* dead-code item or correctness smell — only triage + the cheap fix-tail; deep repair is a future milestone
-- Re-running the paper's 10-app experiments to reproduce results — reproducibility here means "a clean checkout can be built and started," not "paper numbers reproduced"
+- Evolutionary/genetic state-exploration search (EvoCrawl's core idea) — v2 foundation must exist first
+- Active vulnerability detection (XSS, IDOR, etc.) — v2/v3, built on the attack-surface output
+- Coverage-feedback fitness (needs target instrumentation) — later
+- Distributed/multi-node crawling, Kafka-style coordination — not needed for a single-binary v1
+- Windows/macOS release engineering — Linux musl static binary is the v1 target
 
 ## Key Decisions
 
 | Decision | Rationale | Outcome |
 |---|---|---|
-| First milestone is **Assess & Document**, not a feature build | Inherited research artifact with severe doc↔reality drift and no reproducible build; must establish ground truth before any build | Accepted |
-| Map the codebase **before** requirements/roadmap | Brownfield: requirements must be grounded in the real system, not assumptions | Done — `.planning/codebase/` |
-| Include a small **fix-tail** (make docs true, not aspirational) | Documenting a broken contract without the cheap fixes leaves the docs lying | Accepted — scoped to reproducibility + orchestration safety + env-externalization |
-| Deep algorithmic/correctness repair **deferred** | Large, risky, and not needed to make the artifact honest + runnable | Deferred to a future milestone |
+| Greenfield Rust rewrite, POC = reference only | POC is a non-reproducible research artifact; we borrow ideas, not code | Accepted |
+| v1.0 = crawler + auth + hybrid + attack-surface output; detection deferred | Risk-first: the scanner is worthless without a crawler that reaches the surface | Accepted |
+| Single static musl binary, rustls | Deployability + the user's headline constraint; avoids OpenSSL/C-lib coupling | Accepted |
+| Browser fallback is opt-in, feature-gated | A headless browser cannot be a self-contained single binary; default must stay static | Accepted |
+| Support all 5 auth mechanisms in v1 | Auth was the user's explicit headline requirement; auth surface is the whole point | Accepted |
 
 ## Context
 
-- **Regime:** brownfield. The codebase exists and is substantial; understanding precedes change.
-- **Substrate:** SMTC structural layer confirmed live on JS/Python (used to ground the map); LSP/Decision tier not verified this session — code-behavior claims are graded HIGH (structural/full-read) or MEDIUM (inference), never overclaimed.
-- **Config:** interactive mode, standard granularity, full quality gates (research + plan-check + verifier), planning docs committed to git. See `.planning/config.json`.
-- **Biggest risk surface:** the system is **not reproducible from a clean checkout** (no dependency manifest; coverage harness fetched off-repo from a likely-dead review URL; unstated prerequisites). See `.planning/codebase/STACK.md` and `LANDMINES.md`.
+- **Regime:** greenfield (Rust). The POC is idea-reference, not code to extend — the codebase-archaeologist is dormant until v1.0 close.
+- **Reference:** `.planning/reference/evocrawl-poc/` — the SMTC-grounded map of the original EvoCrawl (what its crawl engine, auth, feedback loop, and detectors actually do). Mine it for *ideas* (fitness signals, IDOR triad diffing, form/input exercising, per-app login) and for *anti-patterns to avoid* (no dep pinning, hardcoded env, silent-failure orchestration — see its LANDMINES.md).
+- **Config:** interactive mode, standard granularity, full quality gates (research + plan-check + verifier), planning docs committed. `.planning/config.json`.
+- **Substrate note:** SMTC first-classes Rust — code intelligence will be strong once source exists.
 
 ## Evolution
 
-This document evolves at phase transitions and milestone boundaries.
+Evolves at phase transitions and milestone boundaries.
 
-**After each phase transition:**
-1. Requirements invalidated? → move to Out of Scope with reason
-2. Requirements validated? → move to Validated with phase reference
-3. New requirements emerged? → add to Active
-4. Decisions to log? → add to Key Decisions
-5. "What This Is" still accurate? → update if drifted
+**After each phase transition:** requirements validated → move to Validated with phase ref;
+invalidated → Out of Scope with reason; new ones → Active; decisions → Key Decisions;
+"What This Is" drifted → update.
 
-**After each milestone:**
-1. Full review of all sections
-2. Core Value check — still the right priority?
-3. Audit Out of Scope — reasons still valid?
-4. Update Context with current state
+**After each milestone:** full review; Core Value still right?; audit Out of Scope; update Context.
 
 ---
-*Last updated: 2026-07-14 after initialization (brownfield, assess-and-document milestone)*
+*Last updated: 2026-07-14 after re-scope to greenfield Rust product (was: assess-and-document of POC)*
