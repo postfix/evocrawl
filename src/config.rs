@@ -83,6 +83,9 @@ pub struct Config {
     pub tier2_enabled: bool,
     /// Enable Tier 3 (deterministic client-side-pattern handlers) in the ladder (RENDER-03).
     pub tier3_enabled: bool,
+    /// Enable Tier 4 (bounded QuickJS execution) in the ladder (RENDER-04); effective only when the
+    /// `jstier4_qjs` feature is built.
+    pub tier4_enabled: bool,
     /// Escalation threshold: minimum inline-script bytes on a page to justify Tier 2 (RENDER-01).
     pub escalate_min_script_bytes: usize,
 
@@ -163,6 +166,7 @@ impl Default for Config {
             tier1_enabled: true,
             tier2_enabled: true,
             tier3_enabled: true,
+            tier4_enabled: true,
             escalate_min_script_bytes: 1,
             auth_basic: None,
             auth_digest: None,
@@ -231,6 +235,8 @@ pub struct ConfigOverrides {
     pub tier2_enabled: Option<bool>,
     /// Overrides [`Config::tier3_enabled`].
     pub tier3_enabled: Option<bool>,
+    /// Overrides [`Config::tier4_enabled`].
+    pub tier4_enabled: Option<bool>,
     /// Overrides [`Config::escalate_min_script_bytes`].
     pub escalate_min_script_bytes: Option<usize>,
     /// Overrides [`Config::auth_basic`].
@@ -350,6 +356,9 @@ impl Config {
         }
         if let Some(v) = overrides.tier3_enabled {
             fig = fig.merge(Serialized::default("tier3_enabled", v));
+        }
+        if let Some(v) = overrides.tier4_enabled {
+            fig = fig.merge(Serialized::default("tier4_enabled", v));
         }
         if let Some(v) = overrides.escalate_min_script_bytes {
             fig = fig.merge(Serialized::default("escalate_min_script_bytes", v));

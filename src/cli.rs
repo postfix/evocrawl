@@ -106,6 +106,10 @@ pub enum Command {
         #[arg(long = "no-tier3")]
         no_tier3: bool,
 
+        /// Disable Tier 4 (bounded QuickJS execution; requires the `jstier4_qjs` build).
+        #[arg(long = "no-tier4")]
+        no_tier4: bool,
+
         /// Escalation threshold: minimum inline-script bytes to justify escalating to Tier 2.
         #[arg(long = "escalate-min-script-bytes")]
         escalate_min_script_bytes: Option<usize>,
@@ -241,6 +245,7 @@ impl Cli {
             no_tier1,
             no_tier2,
             no_tier3,
+            no_tier4,
             escalate_min_script_bytes,
             auth_basic,
             auth_digest,
@@ -295,6 +300,7 @@ impl Cli {
             tier1_enabled: no_tier1.then_some(false),
             tier2_enabled: no_tier2.then_some(false),
             tier3_enabled: no_tier3.then_some(false),
+            tier4_enabled: no_tier4.then_some(false),
             escalate_min_script_bytes: *escalate_min_script_bytes,
             auth_basic: auth_basic.clone().map(Secret),
             auth_digest: auth_digest.clone().map(Secret),

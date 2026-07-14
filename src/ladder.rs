@@ -64,6 +64,8 @@ pub enum TierId {
     StaticJs,
     /// Tier 3 — deterministic client-side-pattern handlers.
     Handlers,
+    /// Tier 4 — bounded QuickJS execution (feature `jstier4_qjs`).
+    Qjs,
 }
 
 impl TierId {
@@ -73,6 +75,7 @@ impl TierId {
             TierId::Html => "tier1-html",
             TierId::StaticJs => "tier2-staticjs",
             TierId::Handlers => "tier3-handlers",
+            TierId::Qjs => "tier4-qjs",
         }
     }
 }
@@ -284,6 +287,9 @@ impl EscalationPolicy {
             }
             // Tier 3: a recognizable client-side pattern is present (manifest / data-attr / SPA).
             TierId::Handlers => s.spa_markers || s.route_manifest || s.data_endpoints,
+            // Tier 4: executable JS is present (a JS response or a scripted page). A pure-HTML page
+            // (no scripts) never pays for QuickJS execution — the tier runs only when justified.
+            TierId::Qjs => s.is_javascript || s.has_scripts,
         }
     }
 }
@@ -297,8 +303,17 @@ pub struct LadderConfig {
     pub tier2: bool,
     /// Enable Tier 3 (deterministic handlers).
     pub tier3: bool,
+    /// Enable Tier 4 (bounded QuickJS execution; feature `jstier4_qjs`). Ignored unless that
+    /// feature is built.
+    pub tier4: bool,
     /// Escalation threshold: minimum inline-script bytes to justify Tier 2.
     pub escalate_min_script_bytes: usize,
+    /// Tier-4 hard memory ceiling (bytes).
+    pub tier4_memory_bytes: usize,
+    /// Tier-4 hard JS stack size (bytes).
+    pub tier4_stack_bytes: usize,
+    /// Tier-4 wall-clock budget (milliseconds).
+    pub tier4_time_ms: u64,
 }
 
 impl Default for LadderConfig {
@@ -307,7 +322,11 @@ impl Default for LadderConfig {
             tier1: true,
             tier2: true,
             tier3: true,
+            tier4: true,
             escalate_min_script_bytes: 1,
+            tier4_memory_bytes: 16 * 1024 * 1024,
+            tier4_stack_bytes: 512 * 1024,
+            tier4_time_ms: 250,
         }
     }
 }
@@ -358,6 +377,16 @@ impl Ladder {
             id: TierId::Handlers,
             enabled: cfg.tier3,
             tier: Box::new(crate::handlers::HandlersTier),
+        });
+        #[cfg(feature = "jstier4_qjs")]
+        tiers.push(TierEntry {
+            id: TierId::Qjs,
+            enabled: cfg.tier4,
+            tier: Box::new(crate::qjs::QjsTier::new(crate::qjs::QjsBounds {
+                memory_bytes: cfg.tier4_memory_bytes,
+                stack_bytes: cfg.tier4_stack_bytes,
+                time: std::time::Duration::from_millis(cfg.tier4_time_ms),
+            })),
         });
         Self {
             tiers,

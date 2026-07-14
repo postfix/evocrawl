@@ -120,7 +120,9 @@ impl CrawlOptions {
                 tier1: cfg.tier1_enabled,
                 tier2: cfg.tier2_enabled,
                 tier3: cfg.tier3_enabled,
+                tier4: cfg.tier4_enabled,
                 escalate_min_script_bytes: cfg.escalate_min_script_bytes,
+                ..LadderConfig::default()
             },
         }
     }

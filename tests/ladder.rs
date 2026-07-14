@@ -260,6 +260,7 @@ async fn tier1_only_misses_js_endpoints() {
     let ladder = LadderConfig {
         tier2: false,
         tier3: false,
+        tier4: false,
         ..LadderConfig::default()
     };
     let report = crawl(&seed, base_opts(ladder)).await.unwrap();
