@@ -26,7 +26,7 @@ single-static-binary constraint is what makes it deployable anywhere (CI, contai
 gapped) without a runtime babysitter.
 
 For **v1.0 (foundation milestone)** the core value is concrete and shippable: **an
-authenticated, hybrid (HTTP-first, browser-fallback) crawler that produces a complete,
+authenticated crawler with a **tiered content-analysis ladder** (HTTP → static-JS → bounded QuickJS) that produces a complete,
 structured attack-surface inventory of a target app, as a single static Rust binary.** The
 evolutionary state-exploration and the active vuln detectors (XSS/IDOR) are the product
 vision built ON this foundation — later milestones.
@@ -36,7 +36,7 @@ vision built ON this foundation — later milestones.
 - **Language:** Rust, async (tokio ecosystem).
 - **Distribution:** single **statically-linked binary** (`x86_64-unknown-linux-musl`); rustls, not native OpenSSL. Self-contained default build.
 - **Performance:** high-concurrency, memory-efficient crawling.
-- **Rendering:** **hybrid** — HTTP-first core; **opt-in** headless-browser fallback for JS-heavy pages (drives an external Chrome via CDP; gated behind a cargo feature, never breaks the default single-binary build).
+- **Rendering:** a **tiered analysis ladder**, not a browser bolt-on — cheapest-first, escalate only when justified: (1) HTML extraction → (2) static JS analysis → (3) deterministic handlers → (4) **bounded QuickJS execution** (instrumented JS logic engine, hard memory/stack/time limits — not a browser; embeds statically). Tier 5 (Servo/WebKit full render + taint) is deferred to v2 and is the only tier that breaks single-binary self-containment.
 - **Authentication (first-class, all five):** form login (capture+reuse session cookies), HTTP Basic/Digest, Bearer token / API key, cookie/session import, OAuth2.
 
 ## Requirements
@@ -50,7 +50,7 @@ vision built ON this foundation — later milestones.
 - [ ] Async HTTP crawl engine: concurrent fetch, URL frontier + dedup, scope control, depth/limit control, politeness/rate-limiting, robots handling
 - [ ] HTML extraction: links, forms, inputs, parameters, endpoints (the attack surface)
 - [ ] Authentication subsystem covering all five mechanisms, with an auth-aware session that stays logged in during a crawl
-- [ ] Hybrid rendering: HTTP-first, opt-in headless-browser fallback (feature-gated; default build stays a single static binary)
+- [ ] Tiered content-analysis ladder: HTML → static JS analysis → deterministic handlers → bounded QuickJS execution (Tiers 1–4 stay a single static binary; Tier 5 rendering deferred)
 - [ ] Structured attack-surface output (machine-readable JSON + a human summary)
 - [ ] Single statically-linked musl binary produced by a reproducible build; CLI/config to drive a crawl
 
@@ -59,6 +59,7 @@ vision built ON this foundation — later milestones.
 - Evolutionary/genetic state-exploration search (EvoCrawl's core idea) — v2 foundation must exist first
 - Active vulnerability detection (XSS, IDOR, etc.) — v2/v3, built on the attack-surface output
 - Coverage-feedback fitness (needs target instrumentation) — later
+- Tier-5 full rendering (Servo/WebKit) + taint analysis — the only self-containment-breaker; deferred with the vuln-detection work
 - Distributed/multi-node crawling, Kafka-style coordination — not needed for a single-binary v1
 - Windows/macOS release engineering — Linux musl static binary is the v1 target
 
@@ -67,9 +68,9 @@ vision built ON this foundation — later milestones.
 | Decision | Rationale | Outcome |
 |---|---|---|
 | Greenfield Rust rewrite, POC = reference only | POC is a non-reproducible research artifact; we borrow ideas, not code | Accepted |
-| v1.0 = crawler + auth + hybrid + attack-surface output; detection deferred | Risk-first: the scanner is worthless without a crawler that reaches the surface | Accepted |
+| v1.0 = crawler + auth + tiered analysis (HTTP→static-JS→QuickJS) + attack-surface output; detection deferred | Risk-first: the scanner is worthless without a crawler that reaches the surface | Accepted |
 | Single static musl binary, rustls | Deployability + the user's headline constraint; avoids OpenSSL/C-lib coupling | Accepted |
-| Browser fallback is opt-in, feature-gated | A headless browser cannot be a self-contained single binary; default must stay static | Accepted |
+| Rendering is a cost-graduated ladder ending in bounded QuickJS, not a headless browser | Headless Chrome is slow/memory-hungry and breaks single-binary; QuickJS runs bounded JS logic and links statically. Full browser (Servo/WebKit) deferred to Tier 5/v2 | Accepted |
 | Support all 5 auth mechanisms in v1 | Auth was the user's explicit headline requirement; auth surface is the whole point | Accepted |
 
 ## Context

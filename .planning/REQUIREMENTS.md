@@ -29,10 +29,15 @@ REQ-ID format: `CATEGORY-NN`. Categories: CRAWL, EXTRACT, AUTH, RENDER, OUT, BUI
 - [ ] **AUTH-05**: OAuth2 — obtains a token via authorization-code (with PKCE) and client-credentials flows and attaches it to requests.
 - [ ] **AUTH-06**: Auth-aware session — detects loss of authentication (redirect to login / logout markers) and re-authenticates to stay logged in during a long crawl. *(POC: `logout_keywords`, `second_login`.)*
 
-### RENDER — Hybrid rendering
-- [ ] **RENDER-01**: HTTP-first rendering is the default and requires no browser.
-- [ ] **RENDER-02**: Opt-in headless-browser fallback renders JS-heavy pages and extracts links/forms from the live DOM (used per-page or per-rule, not globally).
-- [ ] **RENDER-03**: The default build has the browser feature OFF and is a single static binary; the browser is a cargo-feature-gated, runtime-optional dependency (external Chrome) that never breaks the default self-contained build.
+### RENDER — Tiered content-analysis ladder (escalate only when justified)
+> Replaces a headless-browser fallback with a cost-graduated escalation: cheapest-first,
+> higher tiers only when a rule/heuristic justifies. Tiers 1–4 remain a single static binary;
+> Tier 5 (Servo/WebKit + taint) is deferred to v2. Tier 1 = native HTML extraction (EXTRACT-*).
+- [ ] **RENDER-01**: A tiered analysis pipeline processes each response cheapest-first and escalates to a higher tier only when a rule/heuristic justifies it (scripts present, SPA markers, unresolved client routes). Tiers are pluggable and individually toggleable.
+- [ ] **RENDER-02**: Tier 2 — static JavaScript analysis: parses page + bundle JS **without executing** to extract routes, endpoints, and request templates into the frontier + attack surface. *(POC: JS event/route discovery.)*
+- [ ] **RENDER-03**: Tier 3 — deterministic built-in handlers recognize known client-side patterns/frameworks and synthesize endpoints/requests without execution.
+- [ ] **RENDER-04**: Tier 4 — bounded QuickJS execution (an instrumented JS **logic** engine, not a browser): executes request-construction, route registration, event handlers, validation, basic DOM manipulation, API-response processing, and simple state reducers under **enforced memory + stack + interrupt (time) limits**. Statically embeddable (`rquickjs`) — preserves the single-binary build.
+- [ ] **RENDER-05**: The default build (Tiers 1–4) is a single static musl binary; only the optional Tier-5 renderer would introduce an external/heavy dependency, and it is out of scope for v1.
 
 ### OUT — Output
 - [ ] **OUT-01**: Emits a structured, machine-readable (JSON) attack-surface report: discovered URLs, forms+inputs, parameters/endpoints, and per-URL auth state / status.
@@ -48,6 +53,7 @@ REQ-ID format: `CATEGORY-NN`. Categories: CRAWL, EXTRACT, AUTH, RENDER, OUT, BUI
 - Active vulnerability detection: XSS (injected-sink oracle) and IDOR (differential-access replay) *(POC: `attack-js/event.js`, `replay/`)*.
 - Coverage-feedback fitness (requires target instrumentation) *(POC: `experiments/` xdebug harness, `inputs_detection/` DB-insertion signal)*.
 - Distributed/multi-node crawling; additional OS release targets.
+- Tier-5 full rendering (Servo/WebKit) + **taint analysis** — the self-containment-breaking last resort; pairs naturally with active vuln detection (data-flow from source to sink through the rendered page).
 
 ## Out of Scope (v1.0, with reasoning)
 - **Vuln detection / evolutionary search** — the scanner is worthless without a crawler that reaches the surface; foundation first (risk-first).
