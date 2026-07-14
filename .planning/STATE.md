@@ -11,8 +11,8 @@ See: .planning/PROJECT.md (updated 2026-07-14)
 
 Phase: 1 of 8 (Foundation & static-binary proof)
 Plan: 0 of TBD
-Status: Roadmap drafted + independently red-teamed (SHIP-WITH-CHANGES, folded) — awaiting user approval before planning Phase 1
-Last activity: 2026-07-14 - re-scoped POC assessment → greenfield Rust product; PROJECT/REQUIREMENTS/ROADMAP + STACK authored; roadmap red-teamed
+Status: Roadmap RATIFIED (user-approved) — ready to plan Phase 1
+Last activity: 2026-07-14 - roadmap approved after independent red-team; project initialized
 
 Total Phases: 8
 Completed Phases: 0
