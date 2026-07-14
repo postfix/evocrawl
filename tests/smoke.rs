@@ -25,9 +25,10 @@ fn cli_parses_fetch_and_global_flags() {
     assert_eq!(cli.config.as_deref(), Some(Path::new("evo.toml")));
     // CLI overrides carry the log level forward into config resolution.
     assert_eq!(cli.overrides().log_level.as_deref(), Some("debug"));
-    match cli.command {
-        Command::Fetch { url } => assert_eq!(url, "https://example.com/"),
-    }
+    let Command::Fetch { url } = cli.command else {
+        panic!("expected fetch command");
+    };
+    assert_eq!(url, "https://example.com/");
 }
 
 #[test]
@@ -66,10 +67,10 @@ fn config_layering_precedence() {
         assert_eq!(c.log_level, "error");
         assert_eq!(c.timeout_secs, 5); // untouched by env
 
-        // 4. CLI override beats env + file.
         let ov = ConfigOverrides {
             log_level: Some("trace".to_string()),
             timeout_secs: Some(99),
+            ..Default::default()
         };
         let c = Config::load(Some(Path::new("evo.toml")), ov).unwrap();
         assert_eq!(c.log_level, "trace");

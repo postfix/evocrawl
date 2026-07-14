@@ -6,14 +6,19 @@ edition = "2024"
 [dependencies]
 anyhow = "1.0.103"
 clap = { version = "4.6.1", features = ["derive"] }
+dashmap = "6.2"
 figment = { version = "0.10.19", features = ["toml", "env"] }
+futures = "0.3"
+governor = "0.10"
 mimalloc = { version = "0.1.52", default-features = false, optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 rquickjs = { version = "0.12", default-features = false, features = ["loader", "futures", "parallel"], optional = true }
 rustls = { version = "0.23.42", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+scraper = "0.27"
 serde = { version = "1.0.228", features = ["derive"] }
+texting_robots = "0.2"
 thiserror = "2.0.18"
-tokio = { version = "1.52.3", default-features = false, features = ["rt-multi-thread", "macros", "net", "time", "signal"] }
+tokio = { version = "1.52.3", default-features = false, features = ["rt-multi-thread", "macros", "net", "time", "signal", "sync"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 url = "2.5.8"
@@ -41,3 +46,6 @@ strip         = "symbols"
 
 [dev-dependencies]
 figment = { version = "0.10.19", features = ["test"] }
+# Test-only: the integration test stands up an in-process HTTP/1.1 fixture server, which needs
+# io-util (AsyncRead/Write ext). Kept out of the release binary's tokio feature set.
+tokio = { version = "1.52.3", default-features = false, features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util"] }

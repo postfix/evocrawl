@@ -31,14 +31,109 @@ pub enum Command {
         /// The URL to fetch (http/https).
         url: String,
     },
+
+    /// Crawl a target within scope: concurrent frontier, limits, politeness, safety.
+    Crawl {
+        /// The seed URL to crawl (http/https).
+        url: String,
+
+        /// Max concurrent in-flight fetches.
+        #[arg(long)]
+        concurrency: Option<usize>,
+
+        /// Max crawl depth from the seed (seed = 0).
+        #[arg(long)]
+        max_depth: Option<usize>,
+
+        /// Max pages fetched before stopping.
+        #[arg(long)]
+        max_pages: Option<usize>,
+
+        /// Overall wall-clock budget in seconds (0 = unlimited).
+        #[arg(long)]
+        crawl_timeout: Option<u64>,
+
+        /// Additional in-scope host (repeatable). Bare host matches any port; `host:port` is exact.
+        #[arg(long = "scope-host")]
+        scope_host: Vec<String>,
+
+        /// URL must contain at least one include pattern, if any given (repeatable).
+        #[arg(long = "include")]
+        include: Vec<String>,
+
+        /// URL must not contain any exclude pattern (repeatable).
+        #[arg(long = "exclude")]
+        exclude: Vec<String>,
+
+        /// Per-host request rate (requests/second); 0 disables rate limiting.
+        #[arg(long)]
+        rate: Option<u32>,
+
+        /// Disable per-host rate limiting (equivalent to `--rate 0`).
+        #[arg(long = "no-rate-limit")]
+        no_rate_limit: bool,
+
+        /// Do not honor robots.txt.
+        #[arg(long = "no-robots")]
+        no_robots: bool,
+
+        /// Disable the destructive-action filter (follow logout/delete/... links).
+        #[arg(long = "no-destructive-filter")]
+        no_destructive_filter: bool,
+
+        /// Replace the destructive-action blocklist with these tokens (repeatable).
+        #[arg(long = "destructive")]
+        destructive: Vec<String>,
+    },
 }
 
 impl Cli {
-    /// Extract the CLI-supplied config overrides.
+    /// Base config overrides carried by the global flags.
     pub fn overrides(&self) -> ConfigOverrides {
         ConfigOverrides {
             log_level: self.log_level.clone(),
-            timeout_secs: None,
+            ..Default::default()
         }
+    }
+
+    /// Full config overrides for a `crawl` invocation: global flags + crawl-specific args. Returns
+    /// `None` when the command is not `crawl`.
+    pub fn crawl_overrides(&self) -> Option<ConfigOverrides> {
+        let Command::Crawl {
+            concurrency,
+            max_depth,
+            max_pages,
+            crawl_timeout,
+            scope_host,
+            include,
+            exclude,
+            rate,
+            no_rate_limit,
+            no_robots,
+            no_destructive_filter,
+            destructive,
+            ..
+        } = &self.command
+        else {
+            return None;
+        };
+
+        let rate_per_sec = if *no_rate_limit { Some(0) } else { *rate };
+
+        Some(ConfigOverrides {
+            log_level: self.log_level.clone(),
+            timeout_secs: None,
+            concurrency: *concurrency,
+            max_depth: *max_depth,
+            max_pages: *max_pages,
+            crawl_timeout_secs: *crawl_timeout,
+            scope_hosts: (!scope_host.is_empty()).then(|| scope_host.clone()),
+            include_patterns: (!include.is_empty()).then(|| include.clone()),
+            exclude_patterns: (!exclude.is_empty()).then(|| exclude.clone()),
+            rate_per_sec,
+            respect_robots: no_robots.then_some(false),
+            destructive_filter: no_destructive_filter.then_some(false),
+            destructive_blocklist: (!destructive.is_empty()).then(|| destructive.clone()),
+        })
     }
 }

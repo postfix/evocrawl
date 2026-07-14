@@ -10,8 +10,9 @@ use std::time::Duration;
 use crate::config::Config;
 use crate::error::Result;
 
-/// Build a reqwest client wired to rustls (ring provider + bundled webpki roots).
-pub fn build_client(cfg: &Config) -> Result<reqwest::Client> {
+/// Build the rustls `ClientConfig` (ring provider + bundled webpki roots) shared by every
+/// reqwest client in the crate — the lean, self-contained, OpenSSL-free TLS path.
+pub fn rustls_config() -> Result<rustls::ClientConfig> {
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
 
@@ -22,6 +23,13 @@ pub fn build_client(cfg: &Config) -> Result<reqwest::Client> {
     .map_err(|e| anyhow::anyhow!("rustls protocol version setup failed: {e}"))?
     .with_root_certificates(roots)
     .with_no_client_auth();
+
+    Ok(tls)
+}
+
+/// Build a reqwest client wired to rustls (ring provider + bundled webpki roots).
+pub fn build_client(cfg: &Config) -> Result<reqwest::Client> {
+    let tls = rustls_config()?;
 
     let redirect = if cfg.follow_redirects {
         reqwest::redirect::Policy::limited(cfg.max_redirects)

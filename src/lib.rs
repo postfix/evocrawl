@@ -6,8 +6,16 @@
 
 pub mod cli;
 pub mod config;
+pub mod crawl;
+pub mod destructive;
 pub mod error;
+pub mod extract;
 pub mod fetch;
+pub mod frontier;
+pub mod normalize;
+pub mod ratelimit;
+pub mod robots;
+pub mod scope;
 
 #[cfg(feature = "jstier4_qjs")]
 pub mod qjs;

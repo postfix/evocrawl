@@ -6,6 +6,7 @@ use tracing_subscriber::EnvFilter;
 
 use evocrawl::cli::{Cli, Command};
 use evocrawl::config::Config;
+use evocrawl::crawl::{self, CrawlOptions};
 use evocrawl::fetch;
 
 // Optional throughput allocator (feature `perf-alloc`). Static C dep; off by default.
@@ -29,7 +30,8 @@ async fn main() -> Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     let cli = Cli::parse();
-    let cfg = Config::load(cli.config.as_deref(), cli.overrides())?;
+    let overrides = cli.crawl_overrides().unwrap_or_else(|| cli.overrides());
+    let cfg = Config::load(cli.config.as_deref(), overrides)?;
     init_logging(&cfg.log_level);
     tracing::debug!(?cfg, "configuration loaded");
 
@@ -40,6 +42,12 @@ async fn main() -> Result<()> {
             let outcome = fetch::fetch(&client, url).await?;
             println!("status: {}", outcome.status);
             println!("final_url: {}", outcome.final_url);
+        }
+        Command::Crawl { url, .. } => {
+            tracing::info!(%url, "crawling");
+            let opts = CrawlOptions::from_config(&cfg);
+            let report = crawl::crawl(url, opts).await?;
+            println!("{}", report.summary());
         }
     }
 
