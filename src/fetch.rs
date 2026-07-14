@@ -46,6 +46,29 @@ pub fn build_client(cfg: &Config) -> Result<reqwest::Client> {
     Ok(client)
 }
 
+/// Build a crawl reqwest client: rustls (ring) TLS, **no automatic redirects** (SEC-01 requires
+/// manual scope-checked redirect handling), a shared cookie provider (`cookie_provider`) so
+/// captured + imported cookies are origin-scoped (AUTH-04 / SEC-02), and the configured user-agent
+/// + timeout. The `cookie_provider` is generic so the caller can wrap the jar in an origin gate.
+pub fn build_crawl_client<C>(
+    user_agent: &str,
+    request_timeout: Duration,
+    cookie_provider: std::sync::Arc<C>,
+) -> Result<reqwest::Client>
+where
+    C: reqwest::cookie::CookieStore + 'static,
+{
+    let tls = rustls_config()?;
+    let client = reqwest::Client::builder()
+        .use_preconfigured_tls(tls)
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(user_agent.to_string())
+        .timeout(request_timeout)
+        .cookie_provider(cookie_provider)
+        .build()?;
+    Ok(client)
+}
+
 /// The result of a single fetch: the final HTTP status and the final URL after redirects.
 #[derive(Debug, Clone)]
 pub struct FetchOutcome {

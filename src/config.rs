@@ -11,6 +11,27 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
 
+/// A secret string (password, token, API-key value) whose `Debug` is **redacted** so it never
+/// reaches a log line — even though the enclosing [`Config`] derives `Debug` and is logged at
+/// `debug` level. `Deref`s to `str` so call sites read the value transparently; serde is
+/// transparent so figment layering (TOML / `EVOCRAWL_*` env / CLI) sees a plain string.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+impl std::ops::Deref for Secret {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
 /// Resolved runtime configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
@@ -54,6 +75,22 @@ pub struct Config {
     pub output: Option<String>,
     /// Report format for `output`: `json` (default) or `ndjson`.
     pub output_format: String,
+
+    // --- authentication (Phase 4) ---
+    /// HTTP Basic credentials as `user:pass` (AUTH-02). Secret — never logged.
+    pub auth_basic: Option<Secret>,
+    /// HTTP Digest credentials as `user:pass` (AUTH-02). Secret — never logged.
+    pub auth_digest: Option<Secret>,
+    /// Bearer token (AUTH-03). Secret — never logged.
+    pub auth_bearer: Option<Secret>,
+    /// API-key header as `Name: Value` (AUTH-03). Secret — never logged.
+    pub api_key: Option<Secret>,
+    /// Netscape `cookies.txt` file to import into the session jar (AUTH-04).
+    pub cookies_txt: Option<String>,
+    /// JSON cookie-export file to import into the session jar (AUTH-04).
+    pub cookies_json: Option<String>,
+    /// Extra-headers file (`Name: Value` per line) injected on in-origin requests (AUTH-04).
+    pub headers_file: Option<String>,
 }
 
 impl Default for Config {
@@ -77,6 +114,13 @@ impl Default for Config {
             user_agent: concat!("evocrawl/", env!("CARGO_PKG_VERSION")).to_string(),
             output: None,
             output_format: "json".to_string(),
+            auth_basic: None,
+            auth_digest: None,
+            auth_bearer: None,
+            api_key: None,
+            cookies_txt: None,
+            cookies_json: None,
+            headers_file: None,
         }
     }
 }
@@ -114,6 +158,20 @@ pub struct ConfigOverrides {
     pub output: Option<String>,
     /// Overrides [`Config::output_format`].
     pub output_format: Option<String>,
+    /// Overrides [`Config::auth_basic`].
+    pub auth_basic: Option<Secret>,
+    /// Overrides [`Config::auth_digest`].
+    pub auth_digest: Option<Secret>,
+    /// Overrides [`Config::auth_bearer`].
+    pub auth_bearer: Option<Secret>,
+    /// Overrides [`Config::api_key`].
+    pub api_key: Option<Secret>,
+    /// Overrides [`Config::cookies_txt`].
+    pub cookies_txt: Option<String>,
+    /// Overrides [`Config::cookies_json`].
+    pub cookies_json: Option<String>,
+    /// Overrides [`Config::headers_file`].
+    pub headers_file: Option<String>,
 }
 
 impl Config {
@@ -175,7 +233,53 @@ impl Config {
         if let Some(v) = overrides.output_format {
             fig = fig.merge(Serialized::default("output_format", v));
         }
+        if let Some(v) = overrides.auth_basic {
+            fig = fig.merge(Serialized::default("auth_basic", v));
+        }
+        if let Some(v) = overrides.auth_digest {
+            fig = fig.merge(Serialized::default("auth_digest", v));
+        }
+        if let Some(v) = overrides.auth_bearer {
+            fig = fig.merge(Serialized::default("auth_bearer", v));
+        }
+        if let Some(v) = overrides.api_key {
+            fig = fig.merge(Serialized::default("api_key", v));
+        }
+        if let Some(v) = overrides.cookies_txt {
+            fig = fig.merge(Serialized::default("cookies_txt", v));
+        }
+        if let Some(v) = overrides.cookies_json {
+            fig = fig.merge(Serialized::default("cookies_json", v));
+        }
+        if let Some(v) = overrides.headers_file {
+            fig = fig.merge(Serialized::default("headers_file", v));
+        }
 
         fig.extract().map_err(anyhow::Error::from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secret_debug_is_redacted_and_deref_exposes() {
+        let s = Secret("hunter2".to_string());
+        assert_eq!(format!("{s:?}"), "<redacted>");
+        assert_eq!(&*s, "hunter2"); // Deref exposes the value to call sites
+    }
+
+    #[test]
+    fn config_debug_never_prints_secret_values() {
+        let mut cfg = Config::default();
+        cfg.auth_basic = Some(Secret("admin:s3cr3t".into()));
+        cfg.auth_bearer = Some(Secret("bearer-token-xyz".into()));
+        cfg.api_key = Some(Secret("api-key-abc".into()));
+        let dbg = format!("{cfg:?}");
+        assert!(!dbg.contains("s3cr3t"), "basic secret leaked in Debug: {dbg}");
+        assert!(!dbg.contains("bearer-token-xyz"), "bearer leaked in Debug: {dbg}");
+        assert!(!dbg.contains("api-key-abc"), "api-key leaked in Debug: {dbg}");
+        assert!(dbg.contains("<redacted>"), "secrets should render as <redacted>");
     }
 }

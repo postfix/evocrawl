@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 
-use crate::config::ConfigOverrides;
+use crate::config::{ConfigOverrides, Secret};
 
 /// EvoCrawl — a fast, self-contained security-testing web crawler (foundation build).
 #[derive(Debug, Parser)]
@@ -92,6 +92,34 @@ pub enum Command {
         /// Output format for `--output`: `json` (default) or `ndjson`.
         #[arg(long)]
         format: Option<String>,
+
+        /// HTTP Basic credentials as `user:pass` (AUTH-02). Prefer `EVOCRAWL_AUTH_BASIC` for secrets.
+        #[arg(long = "auth-basic")]
+        auth_basic: Option<String>,
+
+        /// HTTP Digest credentials as `user:pass` (AUTH-02). Prefer `EVOCRAWL_AUTH_DIGEST` for secrets.
+        #[arg(long = "auth-digest")]
+        auth_digest: Option<String>,
+
+        /// Bearer token — sent as `Authorization: Bearer <token>` (AUTH-03). Prefer `EVOCRAWL_AUTH_BEARER`.
+        #[arg(long = "auth-bearer")]
+        auth_bearer: Option<String>,
+
+        /// API-key header as `Name: Value` — e.g. `X-API-Key: secret` (AUTH-03).
+        #[arg(long = "api-key")]
+        api_key: Option<String>,
+
+        /// Import cookies from a Netscape `cookies.txt` file into the session jar (AUTH-04).
+        #[arg(long = "cookies")]
+        cookies: Option<PathBuf>,
+
+        /// Import cookies from a JSON cookie-export file into the session jar (AUTH-04).
+        #[arg(long = "cookies-json")]
+        cookies_json: Option<PathBuf>,
+
+        /// Load extra request headers (`Name: Value` per line) from a file (AUTH-04).
+        #[arg(long = "headers-file")]
+        headers_file: Option<PathBuf>,
     },
 }
 
@@ -122,6 +150,13 @@ impl Cli {
             destructive,
             output,
             format,
+            auth_basic,
+            auth_digest,
+            auth_bearer,
+            api_key,
+            cookies,
+            cookies_json,
+            headers_file,
             ..
         } = &self.command
         else {
@@ -148,6 +183,13 @@ impl Cli {
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned()),
             output_format: format.clone(),
+            auth_basic: auth_basic.clone().map(Secret),
+            auth_digest: auth_digest.clone().map(Secret),
+            auth_bearer: auth_bearer.clone().map(Secret),
+            api_key: api_key.clone().map(Secret),
+            cookies_txt: cookies.as_ref().map(|p| p.to_string_lossy().into_owned()),
+            cookies_json: cookies_json.as_ref().map(|p| p.to_string_lossy().into_owned()),
+            headers_file: headers_file.as_ref().map(|p| p.to_string_lossy().into_owned()),
         })
     }
 }

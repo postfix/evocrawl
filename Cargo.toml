@@ -6,12 +6,15 @@ edition = "2024"
 [dependencies]
 anyhow = "1.0.103"
 clap = { version = "4.6.1", features = ["derive"] }
+cookie_store = "0.22"
 dashmap = "6.2"
+diqwest = { version = "3.2", default-features = false }
 figment = { version = "0.10.19", features = ["toml", "env"] }
 futures = "0.3"
 governor = "0.10"
 mimalloc = { version = "0.1.52", default-features = false, optional = true }
-reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "cookies"] }
+reqwest_cookie_store = "0.10"
 rquickjs = { version = "0.12", default-features = false, features = ["loader", "futures", "parallel"], optional = true }
 rustls = { version = "0.23.42", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 scraper = "0.27"
@@ -50,3 +53,7 @@ figment = { version = "0.10.19", features = ["test"] }
 # Test-only: the integration test stands up an in-process HTTP/1.1 fixture server, which needs
 # io-util (AsyncRead/Write ext). Kept out of the release binary's tokio feature set.
 tokio = { version = "1.52.3", default-features = false, features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util"] }
+# Test-only: server-side HTTP Digest verification in the auth integration test (proves diqwest
+# computed a correct challenge response, not just that it sent *something*).
+md-5 = "0.10"
+hex = "0.4"

@@ -4,6 +4,7 @@
 //! fetch, and — behind the `jstier4_qjs` feature — the QuickJS-bounding risk spike. Later
 //! phases build the crawl engine, extraction, auth, and the analysis ladder on this surface.
 
+pub mod auth;
 pub mod cli;
 pub mod config;
 pub mod crawl;

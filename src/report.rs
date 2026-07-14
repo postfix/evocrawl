@@ -27,9 +27,6 @@ pub struct PageEntry {
     pub auth_state: String,
 }
 
-/// The auth state stamped on every page this phase (no auth subsystem yet — Phase 4/5).
-const UNAUTHENTICATED: &str = "unauthenticated";
-
 /// The structured attack-surface report (OUT-01).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttackSurface {
@@ -82,7 +79,7 @@ impl AttackSurface {
             pages.push(PageEntry {
                 url: p.url.clone(),
                 status: p.status,
-                auth_state: UNAUTHENTICATED.to_string(),
+                auth_state: p.auth_state.clone(),
             });
         }
 
@@ -231,12 +228,12 @@ mod tests {
                 PageEntry {
                     url: "http://ex.com/".into(),
                     status: 200,
-                    auth_state: UNAUTHENTICATED.into(),
+                    auth_state: "unauthenticated".into(),
                 },
                 PageEntry {
                     url: "http://ex.com/item/1".into(),
                     status: 200,
-                    auth_state: UNAUTHENTICATED.into(),
+                    auth_state: "unauthenticated".into(),
                 },
             ],
             forms: vec![PageForm {

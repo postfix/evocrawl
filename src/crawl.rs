@@ -15,17 +15,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use reqwest::header::{CONTENT_TYPE, LOCATION};
+use reqwest::header::{CONTENT_TYPE, HeaderMap, LOCATION};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use url::Url;
 
+use crate::auth::{Auth, AuthContext, AuthScope, OriginScopedJar, build_jar, parse_headers_file};
 use crate::config::Config;
 use crate::destructive::{default_blocklist, is_destructive};
 use crate::error::{EvoError, Result};
 use crate::extract::extract_page;
-use crate::fetch::rustls_config;
+use crate::fetch::build_crawl_client;
 use crate::frontier::{Frontier, QueueItem};
 use crate::normalize::{Normalized, normalize};
 use crate::ratelimit::HostRateLimiter;
@@ -64,6 +65,14 @@ pub struct CrawlOptions {
     pub destructive_blocklist: Vec<String>,
     /// User-agent string (robots matching + request header).
     pub user_agent: String,
+    /// Authentication mechanism to apply to in-origin requests (AUTH-02/03/04).
+    pub auth: Auth,
+    /// Netscape `cookies.txt` file to import into the session jar (AUTH-04).
+    pub cookies_txt: Option<String>,
+    /// JSON cookie-export file to import into the session jar (AUTH-04).
+    pub cookies_json: Option<String>,
+    /// Extra-headers file to inject on in-origin requests (AUTH-04).
+    pub headers_file: Option<String>,
 }
 
 impl CrawlOptions {
@@ -89,6 +98,18 @@ impl CrawlOptions {
                 cfg.destructive_blocklist.clone()
             },
             user_agent: cfg.user_agent.clone(),
+            auth: Auth::resolve(
+                cfg.auth_basic.as_deref(),
+                cfg.auth_digest.as_deref(),
+                cfg.auth_bearer.as_deref(),
+                cfg.api_key.as_deref(),
+                cfg.cookies_txt.is_some()
+                    || cfg.cookies_json.is_some()
+                    || cfg.headers_file.is_some(),
+            ),
+            cookies_txt: cfg.cookies_txt.clone(),
+            cookies_json: cfg.cookies_json.clone(),
+            headers_file: cfg.headers_file.clone(),
         }
     }
 }
@@ -120,6 +141,8 @@ pub struct FetchedPage {
     pub depth: usize,
     /// Number of in-scope links discovered on the page.
     pub discovered: usize,
+    /// The auth state under which the page was reached (mechanism label, or `unauthenticated`).
+    pub auth_state: String,
 }
 
 /// A recorded (but not followed) off-scope redirect (SEC-01).
@@ -206,6 +229,7 @@ struct WorkerCtx {
     scope: Arc<Scope>,
     robots: Arc<RobotsCache>,
     rate: Arc<HostRateLimiter>,
+    auth: Arc<AuthContext>,
 }
 
 /// The output of one worker fetch attempt.
@@ -216,6 +240,7 @@ enum WorkerOutput {
         depth: usize,
         links: Vec<Normalized>,
         forms: Vec<Form>,
+        auth_state: &'static str,
     },
     SkippedRobots {
         url: Url,
@@ -236,18 +261,6 @@ enum WorkerOutput {
     },
 }
 
-/// Build the crawl reqwest client: rustls (ring) TLS, **no automatic redirects** (SEC-01 requires
-/// manual scope-checked redirect handling).
-fn build_crawl_client(opts: &CrawlOptions) -> Result<reqwest::Client> {
-    let tls = rustls_config()?;
-    let client = reqwest::Client::builder()
-        .use_preconfigured_tls(tls)
-        .redirect(reqwest::redirect::Policy::none())
-        .user_agent(opts.user_agent.clone())
-        .timeout(opts.request_timeout)
-        .build()?;
-    Ok(client)
-}
 
 /// Crawl from `seed` under `opts`, returning a flushed report.
 pub async fn crawl(seed: &str, opts: CrawlOptions) -> Result<CrawlReport> {
@@ -265,7 +278,26 @@ pub async fn crawl(seed: &str, opts: CrawlOptions) -> Result<CrawlReport> {
         &opts.includes,
         &opts.excludes,
     ));
-    let client = build_crawl_client(&opts)?;
+
+    // Build the auth context (AUTH-02/03/04) + credential-leak guard (SEC-02).
+    let auth_scope = AuthScope::new(&seed_url);
+    let jar = build_jar(
+        opts.cookies_txt.as_deref().map(std::path::Path::new),
+        opts.cookies_json.as_deref().map(std::path::Path::new),
+    )?;
+    let extra_headers = match opts.headers_file.as_deref() {
+        Some(path) => parse_headers_file(std::path::Path::new(path))?,
+        None => HeaderMap::new(),
+    };
+    let auth = Arc::new(AuthContext::new(
+        opts.auth.clone(),
+        auth_scope.clone(),
+        extra_headers,
+    ));
+
+    // Gate cookie sending on the authenticated origin too (cookie_store is port-blind) — SEC-02.
+    let cookie_provider = Arc::new(OriginScopedJar::new(Arc::clone(&jar), auth_scope));
+    let client = build_crawl_client(&opts.user_agent, opts.request_timeout, cookie_provider)?;
     let robots = Arc::new(RobotsCache::new(
         opts.respect_robots,
         opts.user_agent.clone(),
@@ -300,6 +332,7 @@ pub async fn crawl(seed: &str, opts: CrawlOptions) -> Result<CrawlReport> {
         scope: scope.clone(),
         robots,
         rate,
+        auth,
     };
 
     loop {
@@ -384,12 +417,14 @@ fn absorb(
             depth,
             links,
             forms,
+            auth_state,
         } => {
             report.fetched.push(FetchedPage {
                 url: url.to_string(),
                 status,
                 depth,
                 discovered: links.len(),
+                auth_state: auth_state.to_string(),
             });
             let page_url = url.to_string();
             for form in forms {
@@ -469,11 +504,18 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
         return WorkerOutput::SkippedRobots { url };
     }
 
-    if let Some(auth) = authority(&url) {
-        ctx.rate.wait(&auth).await;
+    if let Some(host_authority) = authority(&url) {
+        ctx.rate.wait(&host_authority).await;
     }
 
-    let resp = match ctx.client.get(url.clone()).send().await {
+    // The auth-state label for this page (mechanism when the URL is an authenticated origin, else
+    // `unauthenticated`). Computed before `url` is consumed by the output.
+    let auth_state = ctx.auth.state_for(&url);
+
+    // SEC-02: credentials are attached by the auth context ONLY when `url` is an authenticated
+    // origin; an off-origin request (incl. an in-scope redirect target on a different origin)
+    // carries no Authorization/API-key header. Cookies are domain-scoped by the jar itself.
+    let resp = match ctx.auth.send(ctx.client.get(url.clone()), &url).await {
         Ok(r) => r,
         Err(e) => {
             return WorkerOutput::Error {
@@ -499,6 +541,7 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
                 depth: item.depth,
                 links: Vec::new(),
                 forms: Vec::new(),
+                auth_state,
             };
         };
         let target = match url.join(&loc) {
@@ -560,6 +603,7 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
             depth: item.depth,
             links,
             forms,
+            auth_state,
         }
     } else {
         WorkerOutput::Fetched {
@@ -568,6 +612,7 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
             depth: item.depth,
             links: Vec::new(),
             forms: Vec::new(),
+            auth_state,
         }
     }
 }

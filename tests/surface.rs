@@ -157,6 +157,10 @@ fn base_opts() -> CrawlOptions {
         destructive_filter: true,
         destructive_blocklist: default_blocklist(),
         user_agent: "evocrawl-test/0.1".to_string(),
+        auth: evocrawl::auth::Auth::None,
+        cookies_txt: None,
+        cookies_json: None,
+        headers_file: None,
     }
 }
 
