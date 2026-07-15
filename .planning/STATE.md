@@ -1,9 +1,9 @@
 ---
 gsd_state_version: 1.0
-status: paused
-stopped_at: PAUSED after Phase 14 (context-clear requested). Phase 14 committed d239785. Resume the autonomous build at Phase 15 — `anvil-autonomous --from 15` (discovers phases 15-20 from ROADMAP) or `anvil-discuss-phase 15`. Stand up the standing team at phase-execution start; re-probe SMTC LSP (cap tiers if still cold); consider committing the uncommitted v2 source first.
-last_updated: "2026-07-15T16:11:36.767Z"
-last_activity: 2026-07-15 - Phase 14 complete (evo GA core, committed d239785).
+status: in_progress
+stopped_at: PAUSED at Phase 19 design fork (sidecar engine choice) for co-driver decision. Phase 18 complete (committed 6df3a47). Default no-browser path is feature-complete through P18. Chrome+chromium installed; podman vx-juiceshop present. Recommended engine chromiumoxide 0.9.1 (separate crate, JSON-over-stdio). Remaining: P19 (sidecar, may slip) + P20 (release/audit). SMTC LSP DOWN — cargo authoritative.
+last_updated: "2026-07-15T18:40:00.000Z"
+last_activity: 2026-07-15 - Phase 18 complete (detector wiring + honest output, committed 6df3a47).
 progress:
   total_phases: 0
   completed_phases: 0
@@ -23,15 +23,15 @@ See: .planning/PROJECT.md (updated 2026-07-15)
 
 ## Current Position
 
-Phase: 14 of 20 (v3.0) COMPLETE → next is Phase 15 (Default executor, guarded egress & harness extensions)
+Phase: 18 of 20 (v3.0) COMPLETE → next is Phase 19 (Opt-in Tier-5 browser sidecar) — PAUSED for co-driver design-fork decision (sidecar engine)
 Plan: -
-Status: PAUSED after Phase 14 for a context-window clear. Roadmap 14-20 locked; autonomous build in progress (1/7 v3 phases done).
-Last activity: 2026-07-15 - Phase 14 complete (evo GA core, committed d239785).
+Status: Autonomous build PAUSED at Phase 19 design fork. Roadmap 14-20 locked; 5/7 v3 phases done (14-18). Default path (no-browser) is FEATURE-COMPLETE through P18.
+Last activity: 2026-07-15 - Phase 18 complete (detector wiring + honest output, committed 6df3a47).
 
-Total Phases: v1.0 = 8 (shipped), v2.0 = 5 (9-13), v3.0 = 7 (14-20). v3.0: 1/7 complete (Phase 14).
-Completed Phases (all milestones): 14.
+Total Phases: v1.0 = 8 (shipped), v2.0 = 5 (9-13), v3.0 = 7 (14-20). v3.0: 5/7 complete (Phases 14-18).
+Completed Phases (all milestones): 14, 15, 16, 17, 18.
 
-Progress (v3.0): [█         ] 14% (1/7 phases)
+Progress (v3.0): [█████     ] 71% (5/7 phases)
 
 ## Performance Metrics
 

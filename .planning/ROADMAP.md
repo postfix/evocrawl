@@ -54,10 +54,10 @@ structurally isolated so it can slip without blocking the default milestone. Pha
 ## Phases
 
 - [x] **Phase 14: Evo foundation & GA core** - gene/sequence/population model + faithful GA operators over an abstract `Executor`, seeded ChaCha RNG; runs against a stub executor, deterministic + network-free. Isolates the stochastic core. **(Complete `d239785`: src/evo/, 23 new tests, ldd-clean, zero dep growth.)**
-- [ ] **Phase 15: Default executor, guarded multi-field egress & harness extensions** - no-browser `DefaultExecutor` (genes from forms + Tier-4 captures; value heuristics); NEW shared `Harness` multi-field form-submit method + `HarnessResult` header/final-URL retention; POST default-deny + `--evo-submit-forms`; gate-denied=NEUTRAL; `--evo-max-requests` sub-ceiling; evo send-monopoly SMTC spec + negative control.
-- [ ] **Phase 16: Black-box fitness, R_submit calibration gate & dependency tracking** - five proxy rewards (canary-echo primary for `R_submit`); down-weighted defaults; quantitative calibration gate + fallback on ≥2 fixture apps; dependency tracking + gene elimination.
-- [ ] **Phase 17: Crawl integration — scored frontier, enriched surface & value gate** - scored frontier (default insertion order) + ESM in the coordinator (barriered for determinism) + content-deduped URL feedback; `crawl --evo` reaches deeper state than BFS (quantified value gate + mini nodt ablation); frozen enriched `AttackSurface` → `run_scan` unchanged.
-- [ ] **Phase 18: Detector wiring, CLI & honest output** - evo surface finds XSS+IDOR on evo-only-reachable forms via the shipped v2 detectors (no detector changes); CLI/config; fidelity self-labelling (all proxies) + docs guard.
+- [x] **Phase 15: Default executor, guarded multi-field egress & harness extensions** - no-browser `DefaultExecutor` (genes from forms + Tier-4 captures; value heuristics); NEW shared `Harness` multi-field form-submit method + `HarnessResult` header/final-URL retention; POST default-deny + `--evo-submit-forms`; gate-denied=NEUTRAL; `--evo-max-requests` sub-ceiling; evo send-monopoly SMTC spec + negative control. **(Complete `6713f4c`: async Executor, submit_form_multi, DefaultExecutor, 176 tests, ldd-clean, zero dep growth.)**
+- [x] **Phase 16: Black-box fitness, R_submit calibration gate & dependency tracking** - five proxy rewards (canary-echo primary for `R_submit`); down-weighted defaults; quantitative calibration gate + fallback on ≥2 fixture apps; dependency tracking + gene elimination. **(Complete `b132115`: precision 0.750<0.80 → fallback engaged; ObservedRevealMap + gene-elim; 189 tests, ldd-clean.)**
+- [x] **Phase 17: Crawl integration — scored frontier, enriched surface & value gate** - scored frontier (default insertion order) + ESM in the coordinator (barriered for determinism) + content-deduped URL feedback; `crawl --evo` reaches deeper state than BFS (quantified value gate + mini nodt ablation); frozen enriched `AttackSurface` → `run_scan` unchanged. **(Complete `7dc51eb`: value gate reaches evo-only /deep; nodt multi-step delta=1 validates dep-tracking; 199 tests, ldd-clean, evo-off byte-identical.)**
+- [x] **Phase 18: Detector wiring, CLI & honest output** - evo surface finds XSS+IDOR on evo-only-reachable forms via the shipped v2 detectors (no detector changes); CLI/config; fidelity self-labelling (all proxies) + docs guard. **(Complete `6df3a47`: evo-only XSS /report CWE-79 + IDOR /record/{id} CWE-639 via unchanged detectors; report-layer fidelity; docs guard fireable; 206 tests. Juice Shop out-of-band 0 findings — SPA needs the P19 sidecar.)**
 - [ ] **Phase 19: Opt-in Tier-5 browser sidecar** - separate-crate out-of-process `SidecarExecutor` (faithful DOM genes + MutationObserver deps + execution XSS); hard CI gate keeps the default musl build browser/OpenSSL-free (with negative control). Plumbing parallelizable after 14; acceptance needs 15/17.
 - [ ] **Phase 20: Release, determinism suite & hardening** - full deterministic network-free suite incl. nodt ablation + fixture-state reset/canned responses; send-monopoly spec hardened; reproducible static musl release; docs.
 
@@ -171,10 +171,10 @@ plumbing (acceptance needs 15/17), landing before 20 if it ships. Critical path:
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 14. Evo foundation & GA core | 1/1 | Complete | 2026-07-15 |
-| 15. Default executor, guarded egress & harness extensions | 0/? | Not started | - |
-| 16. Black-box fitness, calibration gate & dependency tracking | 0/? | Not started | - |
-| 17. Crawl integration — scored frontier, enriched surface & value gate | 0/? | Not started | - |
-| 18. Detector wiring, CLI & honest output | 0/? | Not started | - |
+| 15. Default executor, guarded egress & harness extensions | 1/1 | Complete | 2026-07-15 |
+| 16. Black-box fitness, calibration gate & dependency tracking | 1/1 | Complete | 2026-07-15 |
+| 17. Crawl integration — scored frontier, enriched surface & value gate | 1/1 | Complete | 2026-07-15 |
+| 18. Detector wiring, CLI & honest output | 1/1 | Complete | 2026-07-15 |
 | 19. Opt-in Tier-5 browser sidecar | 0/? | Not started | - |
 | 20. Release, determinism suite & hardening | 0/? | Not started | - |
 
