@@ -1,80 +1,78 @@
-# Requirements: EvoCrawl (Rust) — v1.0 Foundation Crawler
+# Requirements: EvoCrawl (Rust) — v2.0 Scanner (active detection)
 
-Milestone type: **greenfield build**. Deliver an authenticated, hybrid security-testing
-crawler that produces a structured attack-surface inventory, as a single static Rust binary.
-Every requirement is **testable** and user/behavior-centric. Ideas borrowed from the POC are
-noted `(POC: …)` with a pointer to `.planning/reference/evocrawl-poc/`.
+Milestone type: **brownfield build** on the shipped v1.0 foundation. Turn the v1
+attack-surface crawler into a scanner that actively finds **reflected + stored XSS** and
+**IDOR**, after an independent security review hardens v1. Stays a single static musl binary.
 
-REQ-ID format: `CATEGORY-NN`. Categories: CRAWL, EXTRACT, AUTH, SEC, RENDER, OUT, BUILD.
+Every requirement is **testable** and user/behavior-centric. Detection design is grounded in
+`.planning/research/v2-SUMMARY.md` (+ `v2-XSS.md`, `v2-IDOR.md`, `v2-ENGINE.md`, `v2-STACK.md`).
 
-## v1.0 Requirements
+REQ-ID format: `CATEGORY-NN`. **New** categories: REVIEW, ENGINE, XSS, IDOR. **Extended** from
+v1: SEC (target-safety), OUT (output), BUILD (packaging). v1 numbers continue (SEC-03+, OUT-03+,
+BUILD-04+).
 
-### CRAWL — Crawl engine
-- [ ] **CRAWL-01**: Crawls a target concurrently with a bounded, configurable worker pool (async/tokio); throughput scales with the concurrency setting.
-- [ ] **CRAWL-02**: Maintains a URL frontier with normalization + dedup — the same canonical URL is never fetched twice in a run.
-- [ ] **CRAWL-03**: Enforces crawl scope — restricts to configured host(s) with include/exclude URL patterns; never fetches out-of-scope URLs. *(POC: `heavy_pages`/`logout_keywords` blocklists.)*
-- [ ] **CRAWL-04**: Honors depth, max-pages, and time limits, and stops gracefully (flushing output) on limit or signal.
-- [ ] **CRAWL-05**: Is polite — per-host rate limiting + robots.txt respect, both configurable/toggleable.
-- [ ] **CRAWL-06**: Default-denies destructive actions — does not follow logout / delete / obviously state-changing links, nor auto-submit destructive forms, by default; the destructive-action blocklist is configurable. *(POC: `logout_keywords`; avoids the POC's own self-logout/state-corruption footguns.)*
+> **v1.0 requirements (CRAWL / EXTRACT / AUTH×5 / SEC-01/02 / RENDER / OUT-01/02 / BUILD-01/03):
+> all 27 VALIDATED and SHIPPED** — see `.planning/MILESTONE-AUDIT.md` and `git` history of this
+> file. They are the foundation this milestone builds on and are not re-listed here.
 
-### EXTRACT — Attack-surface extraction
-- [ ] **EXTRACT-01**: Extracts navigable links from fetched HTML (anchors, form actions, etc.) and feeds them to the frontier within scope.
-- [ ] **EXTRACT-02**: Extracts forms with method, action, and each input's name/type — the form/input attack surface. *(POC: form/input exercising, `simplecrawler.js`/`evolutionarycrawler.js`.)*
-- [ ] **EXTRACT-03**: Builds a normalized parameter/endpoint inventory (query + path parameters) with dynamic-value normalization so near-duplicate URLs collapse. *(POC: `clusterURL`/`replaceRandom`, `random_names.json`.)*
+## v2.0 Requirements
 
-### AUTH — Authentication subsystem (headline; all five)
-- [ ] **AUTH-01**: Form login — submits credentials to a login form and captures + reuses the resulting session cookies for the rest of the crawl. *(POC: `utils-evo/login.js`.)*
-- [ ] **AUTH-02**: HTTP Basic and Digest authentication.
-- [ ] **AUTH-03**: Bearer token / API-key injection (Authorization header or custom header).
-- [ ] **AUTH-04**: Imports a pre-existing session — load cookies from a file (Netscape/JSON) and/or a headers file — and crawl as that session.
-- [ ] **AUTH-05**: OAuth2 — obtains a token via authorization-code (with PKCE) and client-credentials flows and attaches it to requests.
-- [ ] **AUTH-06**: Auth-aware session — detects loss of authentication (redirect to login / logout markers) and re-authenticates to stay logged in, with **bounded retries + backoff** (no unbounded re-login loop). *(POC: `logout_keywords`, `second_login`; avoids POC LANDMINES-D silent/unbounded-retry.)*
+### REVIEW — Independent security review of v1 (Phase 1; gates all detection work)
+- [ ] **REVIEW-01**: An independent, adversarial threat model + source→sink taint audit of v1 is produced covering, each with a `PASS`/`gaps_found` verdict + evidence tier: the **SEC-02 credential origin gate** (all 5 auth mechanisms), **SEC-01 redirect scope / SSRF**, the **QuickJS Tier-4 sandbox** (resource bounds + host-binding escape surface + `rust-alloc` OFF + rquickjs CVE currency), **secret non-leak to logs/output**, and **parser/resource exhaustion**.
+- [ ] **REVIEW-02**: Every Critical/High finding is either remediated (with a regression test proving the fix) or explicitly risk-accepted by the co-driver, **before** detector work proceeds — the review verdict gates the milestone.
+- [ ] **REVIEW-03**: The SEC-01 / SEC-02 / QuickJS taint checks from the review are captured as **re-runnable** checks (SMTC analyzer specs and/or tests) so they can be re-run against the new scanner code as a later-phase gate.
 
-### SEC — Tool target-safety (a security tool must not be a liability)
-- [ ] **SEC-01**: Redirects are validated against crawl scope — an off-scope / cross-origin redirect is not auto-followed (recorded, not crawled); a redirect chain cannot pull the crawler out of scope (SSRF/target-safety).
-- [ ] **SEC-02**: Authentication material (Authorization headers, cookies, bearer/OAuth tokens) is **never** sent to a host outside the authenticated origin/scope — credentials do not leak across a redirect to an attacker-influenced host.
+### ENGINE — Detection engine + shared injection harness
+- [ ] **ENGINE-01**: A pluggable detector framework runs detection over the crawler's attack-surface output **without re-crawling**; detectors are registered and individually toggled from the CLI/config (e.g. `--scan xss,idor`), mirroring the v1 analysis-ladder idiom.
+- [ ] **ENGINE-02**: **Every** detector request funnels through one shared injection harness that enforces, by construction, scope (SEC-01), the destructive-action guard (stricter than crawling), per-host rate limiting, and the SEC-02 credential origin gate — no detector issues its own unguarded request.
+- [ ] **ENGINE-03**: A hard injection budget (configurable total + per-endpoint request caps) bounds every scan and stops it **cleanly**, flushing partial findings, when exhausted.
+- [ ] **ENGINE-04**: Detection runs as a separate pass over a **frozen** attack surface (crawl → inject) with a re-observation pass for stored findings; injection responses never re-enter the crawl frontier.
 
-### RENDER — Tiered content-analysis ladder (escalate only when justified)
-> Replaces a headless-browser fallback with a cost-graduated escalation: cheapest-first,
-> higher tiers only when a rule/heuristic justifies. Tiers 1–4 remain a single static binary;
-> Tier 5 (Servo/WebKit + taint) is deferred to v2. Tier 1 = native HTML extraction (EXTRACT-*).
-- [ ] **RENDER-01**: A tiered analysis pipeline processes each response cheapest-first and escalates to a higher tier only when a rule/heuristic justifies it (scripts present, SPA markers, unresolved client routes). Tiers are pluggable and individually toggleable.
-- [ ] **RENDER-02**: Tier 2 — static JavaScript analysis: parses page + bundle JS **without executing** to extract routes, endpoints, and request templates into the frontier + attack surface. *(POC: JS event/route discovery.)*
-- [ ] **RENDER-03**: Tier 3 — deterministic built-in handlers recognize known client-side patterns/frameworks and synthesize endpoints/requests without execution.
-- [ ] **RENDER-04**: Tier 4 — bounded QuickJS execution (an instrumented JS **logic** engine, not a browser): executes request-construction, route registration, event handlers, validation, basic DOM manipulation, API-response processing, and simple state reducers under **enforced memory + stack + interrupt (time) limits**. Statically embeddable (`rquickjs`) — preserves the single-binary build.
-- [ ] **RENDER-05**: The default build (Tiers 1–4) is a single static musl binary; only the optional Tier-5 renderer would introduce an external/heavy dependency, and it is out of scope for v1.
+### XSS — Active reflected + stored XSS detection (no live browser)
+- [ ] **XSS-01**: Reflected-XSS detection injects a unique high-entropy canary into each candidate input/parameter and, only when the canary reflects, classifies the reflection's HTML context (text / quoted+unquoted attribute / `<script>` / URL / comment / CSS) and issues a context-fitted breakout probe.
+- [ ] **XSS-02**: The reflected-XSS oracle reports a finding **only** when breakout metacharacters survive **unencoded** such that a re-parse of the response shows injected live markup (structural oracle, not substring match), labeling the reflection context and a `Firm`/`Tentative` confidence. It asserts injectability, not execution.
+- [ ] **XSS-03**: Stored-XSS detection tracks injected markers across pages — a marker injected at one endpoint and later observed (as an unencoded breakout) on a re-crawled page is reported with **both** its injection-point and observation-point.
+- [ ] **XSS-04**: XSS probes are inert self-identifying markers (no destructive or persistent live payloads), deduplicated per `(endpoint, param, context)`, and bounded per parameter.
 
-### OUT — Output
-- [ ] **OUT-01**: Emits a structured, machine-readable (JSON) attack-surface report: discovered URLs, forms+inputs, parameters/endpoints, and per-URL auth state / status.
-- [ ] **OUT-02**: Emits a concise human-readable summary (counts + notable findings) to the terminal.
+### IDOR — IDOR / broken-object-level-authorization detection
+- [ ] **IDOR-01**: IDOR detection accepts a **second identity** (and supports an **anonymous** identity) configured via any existing auth mechanism, and selects object-referencing endpoints (normalized `{id}` templates / id-like params from the v1 surface) as candidates.
+- [ ] **IDOR-02**: For each candidate, the detector replays one identity's request as another identity (and/or with another identity's object id) and classifies by status + response similarity against an owner-baseline and a denied-baseline; it reports a finding when a cross-identity request succeeds and returns another identity's object.
+- [ ] **IDOR-03**: IDOR replay is **read-only (GET) by default**; mutating replay (PUT/POST/DELETE) requires explicit `--allow-destructive` and always respects the destructive-action guard.
+- [ ] **IDOR-04**: IDOR false positives are controlled — a public-resource guard (via the anonymous leg), a distinctness precondition, and similarity-not-equality comparison with nonce/timestamp normalization.
 
-### BUILD — Packaging, CLI, quality
-- [ ] **BUILD-01**: Produces a single statically-linked `x86_64-unknown-linux-musl` binary (rustls, no OpenSSL/C-lib runtime deps) via a documented, reproducible build.
-- [ ] **BUILD-02**: Driven by a CLI + optional config file (target, auth config, scope, concurrency/limits, output path, render mode).
-- [ ] **BUILD-03**: Has a deterministic, network-free test suite (unit + integration against a bundled local test server) that a maintainer can run to verify behavior.
+### SEC — Scanner target-safety (extends v1 SEC-01/02)
+- [ ] **SEC-03**: The scanner never sends an injection out of scope and never leaks credentials on an injected request or in output — SEC-01 and SEC-02 hold for detection exactly as for crawling — verified by test (including a same-host-different-port and a redirect case).
+- [ ] **SEC-04**: The scanner default-denies destructive/state-changing injection (mutating methods on destructive targets; auto-submit of destructive forms); any such action requires an explicit `--allow-destructive` opt-in.
 
-## v2.0+ (Deferred — the product vision on this foundation)
-- Evolutionary/genetic state-exploration search over interaction sequences *(POC: `evolutionarycrawler.js` — genes, fitness, crossover/mutate)*.
-- Active vulnerability detection: XSS (injected-sink oracle) and IDOR (differential-access replay) *(POC: `attack-js/event.js`, `replay/`)*.
-- Coverage-feedback fitness (requires target instrumentation) *(POC: `experiments/` xdebug harness, `inputs_detection/` DB-insertion signal)*.
-- Distributed/multi-node crawling; additional OS release targets.
-- Tier-5 full rendering (Servo/WebKit) + **taint analysis** — the self-containment-breaking last resort; pairs naturally with active vuln detection (data-flow from source to sink through the rendered page).
+### OUT — Findings output (extends v1 OUT-01/02)
+- [ ] **OUT-03**: Findings are emitted as structured records (detector type, severity, confidence, CWE, endpoint/param, payload, evidence) alongside the existing attack-surface report (JSON + NDJSON), and summarized by severity in the human-readable summary.
+- [ ] **OUT-04**: Each finding carries a reproducible request record + `curl`-equivalent with credentials **redacted by default** (reusing v1's secret-redaction discipline).
+- [ ] **OUT-05**: Findings can be exported as **SARIF 2.1.0** for CI ingestion (GitHub code-scanning / GitLab / DefectDojo).
 
-## Out of Scope (v1.0, with reasoning)
-- **Vuln detection / evolutionary search** — the scanner is worthless without a crawler that reaches the surface; foundation first (risk-first).
-- **Reproducing the paper's experiments** — this is a new product, not a replication.
-- **Non-Linux release engineering** — musl static binary is the v1 deliverable.
+### BUILD — Packaging & quality (extends v1 BUILD)
+- [ ] **BUILD-04**: The scanner ships in the **same single statically-linked musl binary** — no new C/OpenSSL/second-TLS/HTTP or browser dependency; the single-binary invariant is preserved (verified on the release build).
+- [ ] **BUILD-05**: Detection has a deterministic, network-free test suite (unit oracles with canned responses + integration against the bundled local test server extended with intentionally-vulnerable endpoints for XSS and IDOR).
+
+## v3.0+ (Deferred — the product vision beyond this milestone)
+- **DOM-based / blind XSS** — needs a real DOM + JS engine + live-DOM taint; pairs with the Tier-5 render tier. Requires an out-of-band collaborator server for blind XSS.
+- **Tier-5 real-DOM rendering** (WPE-WebKit / Servo out-of-process sidecar) + live-DOM taint — the only self-containment-breaker.
+- **Evolutionary/genetic state-exploration search** + **coverage-feedback fitness** (needs target instrumentation).
+- WAF-evasion payload mutation; automated account provisioning; sequential-id brute-forcing at volume.
+- redb/persist resumable frontier; non-Linux release targets; distributed/multi-node crawling.
+
+## Out of Scope (v2.0, with reasoning)
+- **DOM/blind XSS & any real-DOM rendering** — no browser this milestone; detection is limited to server-observable (reflected/stored) contexts. This is what keeps v2.0 a single static binary. Deferred to v3 with Tier-5.
+- **Evolutionary search / coverage feedback** — needs instrumentation; orthogonal to active detection; v3.
+- **Execution confirmation of XSS** — impossible black-box without a DOM; we assert injectability (unencoded breakout), honestly labeled, and defer execution-proof to v3.
+- **Mutating/write attacks by default** — an active scanner must not damage the target; write-IDOR and destructive injection are opt-in only.
 
 ## Traceability
 *(Phase mapping filled in by ROADMAP.md.)*
 
 | REQ-ID | Phase |
 |---|---|
-| BUILD-02, BUILD-03 (scaffold), BUILD-01 (proof) | 1 |
-| CRAWL-01, CRAWL-02, CRAWL-03, CRAWL-04, CRAWL-05, CRAWL-06, EXTRACT-01, SEC-01 | 2 |
-| EXTRACT-02, EXTRACT-03, OUT-01, OUT-02 | 3 |
-| AUTH-02, AUTH-03, AUTH-04, SEC-02 | 4 |
-| AUTH-01, AUTH-05, AUTH-06 | 5 |
-| RENDER-01, RENDER-02, RENDER-03 | 6 |
-| RENDER-04, RENDER-05 | 7 |
-| BUILD-01 (final), BUILD-03 (final) | 8 |
+| REVIEW-01, REVIEW-02, REVIEW-03 | (roadmap) |
+| ENGINE-01, ENGINE-02, ENGINE-03, ENGINE-04, SEC-03, SEC-04, OUT-03, OUT-04 | (roadmap) |
+| XSS-01, XSS-02, XSS-03, XSS-04 | (roadmap) |
+| IDOR-01, IDOR-02, IDOR-03, IDOR-04 | (roadmap) |
+| OUT-05, BUILD-04, BUILD-05 | (roadmap) |
