@@ -1,14 +1,25 @@
 //! EvoCrawl binary entrypoint.
 
+use std::io::Write;
+use std::sync::atomic::AtomicUsize;
+use std::sync::Arc;
+
 use anyhow::Result;
 use clap::Parser;
 use tracing_subscriber::EnvFilter;
+use url::Url;
 
 use evocrawl::cli::{Cli, Command};
 use evocrawl::config::Config;
 use evocrawl::crawl::{self, CrawlOptions};
+use evocrawl::destructive::default_blocklist;
+use evocrawl::detect::{self, DetectorRegistry};
+use evocrawl::auth::{build_jar, parse_headers_file, Auth, AuthScope};
+use evocrawl::detect::harness::{Identity, ScanConfig};
 use evocrawl::fetch;
+use evocrawl::ratelimit::HostRateLimiter;
 use evocrawl::report::{AttackSurface, ReportFormat};
+use evocrawl::scope::Scope;
 
 // Optional throughput allocator (feature `perf-alloc`). Static C dep; off by default.
 #[cfg(feature = "perf-alloc")]
@@ -21,7 +32,39 @@ fn init_logging(level: &str) {
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_target(true)
+        .with_writer(std::io::stderr)
         .init();
+}
+
+/// Build a scan [`Identity`] from a bundle of credential flags (SEC-02: scope = seed origin).
+///
+/// Supports the stateless mechanisms (basic/digest/bearer/api-key) and imported sessions
+/// (cookies.txt / JSON cookie export / extra headers file). Form-login and OAuth2 sessions are
+/// configured via their exported cookies, satisfying "any existing auth mechanism" (IDOR-01)
+/// without an async per-identity login step at scan time.
+#[allow(clippy::too_many_arguments)]
+fn build_scan_identity(
+    label: &str,
+    seed: &Url,
+    basic: Option<&str>,
+    digest: Option<&str>,
+    bearer: Option<&str>,
+    api_key: Option<&str>,
+    cookies: Option<&std::path::Path>,
+    cookies_json: Option<&std::path::Path>,
+    headers_file: Option<&std::path::Path>,
+) -> Result<Arc<Identity>> {
+    let scope = AuthScope::new(seed);
+    let has_import = cookies.is_some() || cookies_json.is_some() || headers_file.is_some();
+    let auth = Auth::resolve(basic, digest, bearer, api_key, has_import);
+    let headers = match headers_file {
+        Some(hf) => parse_headers_file(hf)?,
+        None => reqwest::header::HeaderMap::new(),
+    };
+    let jar = build_jar(cookies, cookies_json)?;
+    Ok(Arc::new(Identity::authenticated_with_jar(
+        label, auth, scope, headers, jar,
+    )?))
 }
 
 #[tokio::main]
@@ -43,6 +86,7 @@ async fn main() -> Result<()> {
             println!("status: {}", outcome.status);
             println!("final_url: {}", outcome.final_url);
         }
+
         Command::Crawl { url, .. } => {
             tracing::info!(%url, "crawling");
             let opts = CrawlOptions::from_config(&cfg);
@@ -56,6 +100,146 @@ async fn main() -> Result<()> {
                 tracing::info!(%path, ?format, "attack-surface report written");
             }
             print!("{}", surface.summary());
+        }
+
+        Command::Scan {
+            surface,
+            scan,
+            allow_destructive,
+            injection_budget,
+            format,
+            output,
+            auth_basic,
+            auth_digest,
+            auth_bearer,
+            api_key,
+            cookies,
+            cookies_json,
+            headers_file,
+            idor_auth_bearer,
+            idor_auth_basic,
+            idor_api_key,
+            idor_cookies,
+            idor_cookies_json,
+            idor_headers_file,
+        } => {
+            tracing::info!(?surface, "scanning attack surface");
+
+            // 1. Read surface JSON from file.
+            let data = std::fs::read_to_string(surface)?;
+            let attack_surface: AttackSurface = serde_json::from_str(&data)?;
+
+            // 2. Build ScanConfig — scope seeded from surface.seed, default blocklist.
+            let seed_url = Url::parse(&attack_surface.seed)?;
+            let scope = Scope::new(&seed_url, &[], &[], &[]);
+            let budget_max = *injection_budget;
+            let initial_budget = if budget_max == 0 { usize::MAX } else { budget_max };
+            let config = Arc::new(ScanConfig {
+                scope,
+                allow_destructive: *allow_destructive,
+                destructive_blocklist: default_blocklist(),
+                rate_limiter: HostRateLimiter::new(0), // unlimited; Phase 12 wires config
+                budget: Arc::new(AtomicUsize::new(initial_budget)),
+                budget_max,
+            });
+
+            // 3. Build the owner identity from the owner auth flags (SEC-02: scope = seed origin).
+            let identity = build_scan_identity(
+                "owner",
+                &seed_url,
+                auth_basic.as_deref(),
+                auth_digest.as_deref(),
+                auth_bearer.as_deref(),
+                api_key.as_deref(),
+                cookies.as_deref(),
+                cookies_json.as_deref(),
+                headers_file.as_deref(),
+            )?;
+
+            // 4. Build the optional IDOR second identity from the `--idor-*` flags. Only present
+            //    when at least one is set; otherwise IDOR has nothing to differentiate (no-op).
+            let any_idor_flag = idor_auth_bearer.is_some()
+                || idor_auth_basic.is_some()
+                || idor_api_key.is_some()
+                || idor_cookies.is_some()
+                || idor_cookies_json.is_some()
+                || idor_headers_file.is_some();
+            let idor_second: Option<Arc<Identity>> = if any_idor_flag {
+                Some(build_scan_identity(
+                    "other",
+                    &seed_url,
+                    idor_auth_basic.as_deref(),
+                    None,
+                    idor_auth_bearer.as_deref(),
+                    idor_api_key.as_deref(),
+                    idor_cookies.as_deref(),
+                    idor_cookies_json.as_deref(),
+                    idor_headers_file.as_deref(),
+                )?)
+            } else {
+                None
+            };
+
+            let idor_requested = scan
+                .as_deref()
+                .map(|s| s.split(',').any(|n| n.trim() == "idor"))
+                .unwrap_or(true);
+            if idor_requested && idor_second.is_none() {
+                tracing::warn!(
+                    "IDOR detection needs a second identity; supply --idor-auth-bearer \
+                     (or --idor-auth-basic/--idor-api-key/--idor-cookies/--idor-cookies-json/\
+                     --idor-headers-file). Without one, IDOR is a no-op."
+                );
+            }
+
+            // 5. Build detector registry. XssDetector (Phase 11) + IdorDetector (Phase 12).
+            let mut registry = DetectorRegistry::new();
+            registry.register(Box::new(crate::detect::xss::XssDetector::new()));
+            let others = idor_second.into_iter().collect::<Vec<_>>();
+            registry.register(Box::new(crate::detect::idor::IdorDetector::new(
+                others,
+                Arc::new(Identity::anonymous()?),
+            )));
+            if let Some(scan_list) = scan {
+                let names: Vec<&str> = scan_list.split(',').map(str::trim).collect();
+                registry = registry.filter_by_names(&names);
+            }
+
+            // 6. Run scan.
+            let report = detect::run_scan(attack_surface, registry, config, identity).await?;
+
+            // 7. Serialize and output.
+            let fmt_str = format.as_deref().unwrap_or("json");
+            let scan_fmt = ReportFormat::parse(fmt_str)?;
+
+            let mut out: Box<dyn Write> = match output {
+                Some(path) => Box::new(std::fs::File::create(path)?),
+                None => Box::new(std::io::stdout()),
+            };
+
+            match scan_fmt {
+                ReportFormat::Json => {
+                    let json = serde_json::to_string_pretty(&report)?;
+                    writeln!(out, "{json}")?;
+                }
+                ReportFormat::Ndjson => {
+                    report.surface.write_ndjson(&mut out)?;
+                    for finding in &report.findings {
+                        let mut v = serde_json::to_value(finding)?;
+                        if let serde_json::Value::Object(m) = &mut v {
+                            m.insert(
+                                "kind".to_string(),
+                                serde_json::Value::String("finding".to_string()),
+                            );
+                        }
+                        writeln!(out, "{}", serde_json::to_string(&v)?)?;
+                    }
+                }
+                ReportFormat::Sarif => {
+                    let v = detect::sarif::to_sarif(&report);
+                    writeln!(out, "{}", serde_json::to_string_pretty(&v)?)?;
+                }
+            }
         }
     }
 

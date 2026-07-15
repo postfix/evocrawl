@@ -52,15 +52,18 @@ pub enum ReportFormat {
     Json,
     /// Newline-delimited JSON: one tagged record per line, streamed (large-run friendly).
     Ndjson,
+    /// SARIF 2.1.0 static-analysis log (scan reports only; OUT-05).
+    Sarif,
 }
 
 impl ReportFormat {
-    /// Parse a format name (`json`/`ndjson`), case-insensitively.
+    /// Parse a format name (`json`/`ndjson`/`sarif`), case-insensitively.
     pub fn parse(s: &str) -> Result<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "json" => Ok(Self::Json),
             "ndjson" | "jsonl" => Ok(Self::Ndjson),
-            other => anyhow::bail!("unknown output format: {other} (expected json|ndjson)"),
+            "sarif" => Ok(Self::Sarif),
+            other => anyhow::bail!("unknown output format: {other} (expected json|ndjson|sarif)"),
         }
     }
 }
@@ -135,6 +138,9 @@ impl AttackSurface {
                 w.write_all(b"\n")?;
             }
             ReportFormat::Ndjson => self.write_ndjson(&mut w)?,
+            ReportFormat::Sarif => {
+                anyhow::bail!("sarif format applies to `scan` findings, not the crawl surface")
+            }
         }
         w.flush()?;
         Ok(())

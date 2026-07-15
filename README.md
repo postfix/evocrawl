@@ -10,9 +10,10 @@ runtime `.so`), so you can drop it onto a box and run it with zero dependencies.
 headless browser, EvoCrawl uses a **cost-graduated analysis ladder** (Tiers 1–4) that escalates from
 cheap HTML parsing up to a bounded QuickJS logic engine only when a page justifies it.
 
-> **v1.0 — foundation crawler.** This is the crawler + attack-surface + auth foundation. Evolutionary
-> state-exploration search and active vulnerability detection (XSS/IDOR) are the v2 vision built on
-> top; see `.planning/REQUIREMENTS.md`.
+> **v2.0 — crawler + active detection.** The crawl + attack-surface + auth foundation (v1.0) now
+> carries **active vulnerability detection**: reflected/stored **XSS** and **IDOR/BOLA** detectors
+> run against the frozen surface behind the safety harness, and findings export as JSON, NDJSON, or
+> **SARIF 2.1.0** for code-scanning ingestion. See `.planning/REQUIREMENTS.md`.
 >
 > The JavaScript/Python files at the repository root are a **research POC (reference only)** — not the
 > product, not built by Cargo. Its analysis lives under `.planning/reference/evocrawl-poc/`.
@@ -34,8 +35,12 @@ cheap HTML parsing up to a bounded QuickJS logic engine only when a page justifi
   - **Auth-aware re-login** — detects auth loss and re-authenticates with **bounded** retries + backoff
 - **Attack-surface extraction** — every form (method/action/typed inputs) and a normalized
   parameter/endpoint inventory that collapses dynamic-value duplicates (`?id=1` / `?id=2`).
+- **Active detection (v2)** — pluggable detectors run against the *frozen* surface behind a safety
+  harness (scope → method → destructive → budget → rate gates): reflected/stored **XSS** (CWE-79)
+  and cross-identity **IDOR/BOLA** (CWE-639). See [Scanning](#scanning).
 - **Analysis ladder (Tiers 1–4)** — see [The analysis ladder](#the-analysis-ladder).
-- **Structured output** — a machine-readable JSON (or NDJSON) report plus a terminal summary.
+- **Structured output** — a machine-readable JSON (or NDJSON) surface report plus a terminal
+  summary; scan findings additionally export as **SARIF 2.1.0** for code-scanning tools.
 
 ## Install / build
 
@@ -115,6 +120,7 @@ evocrawl [--config <file>] [--log-level <lvl>] <COMMAND>
 
   fetch <URL>            One rustls HTTPS GET; prints status + final URL (connectivity smoke test).
   crawl <URL> [OPTIONS]  Crawl within scope and emit the attack-surface report.
+  scan <surface.json>    Run active detection over a surface report; emit findings (json|ndjson|sarif).
 ```
 
 Selected `crawl` options (run `evocrawl crawl --help` for the full list):
@@ -135,6 +141,50 @@ Selected `crawl` options (run `evocrawl crawl --help` for the full list):
 Config is layered **defaults → TOML (`--config`) → `EVOCRAWL_*` env → CLI flags** (later wins).
 Secrets should be supplied via env (`EVOCRAWL_AUTH_BASIC`, `EVOCRAWL_AUTH_BEARER`,
 `EVOCRAWL_OAUTH_CLIENT_SECRET`, `EVOCRAWL_FORM_PASSWORD`, …); the `Secret` type redacts on debug.
+
+## Scanning
+
+Detection is a **separate pass over a frozen surface**: `crawl` first (no re-crawl happens during a
+scan), then `scan` the resulting report. Every injection flows through the safety harness — scope →
+method → destructive → budget → rate — so a scan never escapes the seed origin or fires destructive
+requests unless you explicitly allow them.
+
+```sh
+# 1. crawl → attack surface
+"$EVOCRAWL" crawl https://app.example.com/ -o surface.json
+
+# 2. scan the surface → SARIF findings for code scanning
+"$EVOCRAWL" scan surface.json --scan xss,idor --format sarif -o findings.sarif
+```
+
+The scan writes a `ScanReport` (the original surface + a `findings[]` array). Each finding carries a
+`kind` (`xss`/`idor`), `severity`, `confidence`, an optional `cwe`, the injectable `endpoint`/`param`,
+the triggering `payload`, an `evidence` snippet, and a fully **credential-redacted** reproducible
+request (method, URL, headers, `curl`). Diagnostics go to **stderr**, so machine output on stdout
+stays clean for `| jq`.
+
+### `scan` options
+
+| Area | Flags |
+|---|---|
+| Detectors | `--scan <csv>` — which detectors to run (e.g. `xss,idor`); default: all registered |
+| Safety | `--allow-destructive` (permit POST/PUT/PATCH/DELETE injection), `--injection-budget <n>` (max injection requests, `0` = unlimited; default `500`) |
+| Output | `--format json\|ndjson\|sarif`, `-o/--output <file>` (stdout if omitted) |
+| Owner identity | `--auth-basic`, `--auth-digest`, `--auth-bearer`, `--api-key`, `--cookies`, `--cookies-json`, `--headers-file` |
+| IDOR 2nd identity | `--idor-auth-bearer`, `--idor-auth-basic`, `--idor-api-key`, `--idor-cookies`, `--idor-cookies-json`, `--idor-headers-file` |
+
+**Identities & IDOR.** The owner-identity flags authenticate the primary scan (SEC-02: credentials
+are scoped to the seed origin only). **IDOR/BOLA needs a second identity** — supply at least one
+`--idor-*` flag; the detector then replays each id-bearing request as owner / other / anonymous and
+reports only when a *different* authenticated identity retrieves the owner's non-public object. With
+no `--idor-*` flag, IDOR is a documented no-op (a warning is logged). Form-login / OAuth2 sessions
+drive an identity via their **exported cookies** (`--cookies` / `--idor-cookies`).
+
+**SARIF.** `--format sarif` emits a SARIF 2.1.0 log: one `run` whose `tool.driver.rules` are deduped
+by finding kind, one `result` per finding with `ruleId`, a `level` (`error`/`warning`/`note` from
+severity), a `security-severity` string, `cwe`, `confidence`, and a stable `partialFingerprints`
+hash (`kind|endpoint|param`) so CI de-dupes across re-runs. It ingests directly into GitHub code
+scanning and other SARIF consumers.
 
 ## The analysis ladder
 
@@ -170,7 +220,8 @@ statically via cc; no runtime `.so`). `persist` (on-disk resumable frontier / re
 ## Testing
 
 The test suite is fully **deterministic and network-free** — integration tests stand up an
-in-process HTTP fixture server; there are no external calls.
+in-process HTTP fixture server (with XSS/IDOR vuln endpoints for the detectors); there are no
+external calls. XSS/IDOR detection, the CLI identity wiring, and SARIF export are covered end to end.
 
 ```sh
 cargo test                          # default feature set

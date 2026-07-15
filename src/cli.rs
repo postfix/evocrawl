@@ -213,6 +213,73 @@ pub enum Command {
         #[arg(long = "relogin-marker")]
         relogin_marker: Vec<String>,
     },
+
+    /// Run active detection over an existing attack-surface report produced by `crawl`.
+    Scan {
+        /// Path to a JSON attack-surface report produced by `crawl`.
+        surface: std::path::PathBuf,
+
+        /// Detectors to run, comma-separated (e.g. `xss,idor`). Default: all registered.
+        #[arg(long)]
+        scan: Option<String>,
+
+        /// Permit injection into non-idempotent (POST/PUT/PATCH/DELETE) endpoints.
+        #[arg(long)]
+        allow_destructive: bool,
+
+        /// Max total injection requests before stopping (0 = unlimited).
+        #[arg(long, default_value = "500")]
+        injection_budget: usize,
+
+        /// Output format: `json`, `ndjson`, or `sarif` (SARIF 2.1.0).
+        #[arg(long, default_value = "json")]
+        format: Option<String>,
+
+        /// Write findings output to file (stdout if omitted).
+        #[arg(short = 'o', long)]
+        output: Option<std::path::PathBuf>,
+
+        /// Owner-identity HTTP Basic credentials `user:pass` (SEC-02: sent only to the seed origin).
+        #[arg(long = "auth-basic")]
+        auth_basic: Option<String>,
+        /// Owner-identity HTTP Digest credentials `user:pass`.
+        #[arg(long = "auth-digest")]
+        auth_digest: Option<String>,
+        /// Owner-identity Bearer token.
+        #[arg(long = "auth-bearer")]
+        auth_bearer: Option<String>,
+        /// Owner-identity API key header `Name: Value`.
+        #[arg(long = "api-key")]
+        api_key: Option<String>,
+        /// Owner-identity cookies from a Netscape cookies.txt.
+        #[arg(long = "cookies")]
+        cookies: Option<PathBuf>,
+        /// Owner-identity cookies from a JSON cookie export.
+        #[arg(long = "cookies-json")]
+        cookies_json: Option<PathBuf>,
+        /// Owner-identity extra headers file (`Name: Value` per line).
+        #[arg(long = "headers-file")]
+        headers_file: Option<PathBuf>,
+
+        /// IDOR second-identity Bearer token (differential replay vs the owner).
+        #[arg(long = "idor-auth-bearer")]
+        idor_auth_bearer: Option<String>,
+        /// IDOR second-identity HTTP Basic `user:pass`.
+        #[arg(long = "idor-auth-basic")]
+        idor_auth_basic: Option<String>,
+        /// IDOR second-identity API key header `Name: Value`.
+        #[arg(long = "idor-api-key")]
+        idor_api_key: Option<String>,
+        /// IDOR second-identity cookies from a Netscape cookies.txt.
+        #[arg(long = "idor-cookies")]
+        idor_cookies: Option<PathBuf>,
+        /// IDOR second-identity cookies from a JSON cookie export.
+        #[arg(long = "idor-cookies-json")]
+        idor_cookies_json: Option<PathBuf>,
+        /// IDOR second-identity extra headers file.
+        #[arg(long = "idor-headers-file")]
+        idor_headers_file: Option<PathBuf>,
+    },
 }
 
 impl Cli {

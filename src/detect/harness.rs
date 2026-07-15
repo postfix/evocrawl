@@ -1,0 +1,539 @@
+//! Shared injection harness (ENGINE-02, SEC-03, SEC-04, MAJOR-2).
+//!
+//! **Send monopoly**: this is the ONLY file under `src/detect/` that may import `reqwest` or call
+//! `.send()`/`.execute()` directly (ENGINE-02 / REVIEW-03). All other detect modules go through
+//! [`Harness::inject`].
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use url::Url;
+
+use crate::auth::{Auth, AuthContext, AuthScope, OriginScopedJar, build_jar};
+use crate::destructive::is_destructive;
+use crate::fetch::rustls_config;
+use crate::ratelimit::HostRateLimiter;
+use crate::scope::{authority, Scope};
+
+use super::candidate::{Candidate, Locus};
+use super::findings::ReproducibleRequest;
+
+// ── Identity ─────────────────────────────────────────────────────────────────
+
+/// An isolated scan identity: its own reqwest client, cookie jar, and auth context (MAJOR-2).
+///
+/// Each identity is provably isolated: it has its own `OriginScopedJar` so cookies from one
+/// identity never contaminate another, and its `AuthContext` only attaches credentials to URLs
+/// that match the configured `AuthScope`.
+pub struct Identity {
+    /// Human-readable label (`"anonymous"`, `"owner"`, `"other"`, …).
+    pub label: String,
+    /// Own reqwest client — no redirects (SEC-01), with origin-scoped cookie jar.
+    pub client: reqwest::Client,
+    /// Auth context for this identity (SEC-02: credentials gated on `AuthScope`).
+    pub auth_ctx: AuthContext,
+}
+
+impl Identity {
+    /// Build an **anonymous** identity: no credentials, empty cookie jar, dummy scope that never
+    /// allows any origin (proves no cookies or auth headers can be sent accidentally).
+    pub fn anonymous() -> anyhow::Result<Self> {
+        let tls = rustls_config()?;
+        let jar = build_jar(None, None)?;
+        // AuthScope::none() → origin is None → allows() always returns false → jar never serves
+        // cookies and no Authorization header is ever attached (even if jar were seeded).
+        let scope = AuthScope::none();
+        let scoped_jar = Arc::new(OriginScopedJar::new(jar, scope.clone()));
+        let client = reqwest::Client::builder()
+            .use_preconfigured_tls(tls)
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .cookie_provider(scoped_jar)
+            .build()?;
+        let auth_ctx = AuthContext::new(Auth::None, scope, Default::default(), None);
+        Ok(Self {
+            label: "anonymous".to_string(),
+            client,
+            auth_ctx,
+        })
+    }
+
+    /// Build an **authenticated** identity from an explicit `Auth` + `AuthScope`.
+    pub fn authenticated(
+        label: impl Into<String>,
+        auth: Auth,
+        scope: AuthScope,
+        extra_headers: reqwest::header::HeaderMap,
+        oauth_token: Option<Arc<parking_lot::RwLock<String>>>,
+    ) -> anyhow::Result<Self> {
+        let tls = rustls_config()?;
+        let jar = build_jar(None, None)?;
+        let scoped_jar = Arc::new(OriginScopedJar::new(jar, scope.clone()));
+        let client = reqwest::Client::builder()
+            .use_preconfigured_tls(tls)
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .cookie_provider(scoped_jar)
+            .build()?;
+        let auth_ctx = AuthContext::new(auth, scope, extra_headers, oauth_token);
+        Ok(Self {
+            label: label.into(),
+            client,
+            auth_ctx,
+        })
+    }
+
+    /// Build an authenticated identity with a PRE-SEEDED cookie jar (for imported sessions).
+    ///
+    /// Same isolation as [`Identity::authenticated`] (own client + own `OriginScopedJar`), but the
+    /// jar is seeded from imported cookie files so a logged-in session — including one established
+    /// out of band by form-login / OAuth2 and exported to a cookie file — can drive an identity.
+    pub fn authenticated_with_jar(
+        label: impl Into<String>,
+        auth: Auth,
+        scope: AuthScope,
+        extra_headers: reqwest::header::HeaderMap,
+        jar: Arc<reqwest_cookie_store::CookieStoreMutex>,
+    ) -> anyhow::Result<Self> {
+        let tls = rustls_config()?;
+        let scoped_jar = Arc::new(OriginScopedJar::new(jar, scope.clone()));
+        let client = reqwest::Client::builder()
+            .use_preconfigured_tls(tls)
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .cookie_provider(scoped_jar)
+            .build()?;
+        let auth_ctx = AuthContext::new(auth, scope, extra_headers, None);
+        Ok(Self {
+            label: label.into(),
+            client,
+            auth_ctx,
+        })
+    }
+}
+
+// ── Harness gates ─────────────────────────────────────────────────────────────
+
+/// Reasons the harness may reject an injection before sending any request.
+#[derive(Debug)]
+pub enum HarnessError {
+    /// URL is outside the configured crawl scope (SEC-01 / SEC-03).
+    OutOfScope(String),
+    /// Non-idempotent method blocked without `allow_destructive` (SEC-04).
+    MethodDenied { method: String },
+    /// URL matched a destructive-action blocklist token (SEC-04).
+    DestructiveUrl(String),
+    /// The injection budget (`budget_max`) was reached; scan should stop.
+    BudgetExhausted,
+    /// The underlying reqwest call failed.
+    Request(anyhow::Error),
+}
+
+impl std::fmt::Display for HarnessError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            HarnessError::OutOfScope(u) => write!(f, "out of scope: {u}"),
+            HarnessError::MethodDenied { method } => write!(f, "method denied: {method}"),
+            HarnessError::DestructiveUrl(u) => write!(f, "destructive URL: {u}"),
+            HarnessError::BudgetExhausted => write!(f, "injection budget exhausted"),
+            HarnessError::Request(e) => write!(f, "request error: {e}"),
+        }
+    }
+}
+
+/// The result of one injection attempt.
+#[derive(Debug)]
+pub struct HarnessResult {
+    /// HTTP status code.
+    pub status: u16,
+    /// Response body as UTF-8 text.
+    pub body: String,
+    /// Fully-redacted reproducible request snapshot (for findings output).
+    pub request: ReproducibleRequest,
+}
+
+/// Shared, immutable scan configuration threaded through all injections.
+pub struct ScanConfig {
+    /// Allowed URL scope — injections outside this scope are rejected.
+    pub scope: Scope,
+    /// If false, POST/PUT/PATCH/DELETE candidates are denied by the method gate.
+    pub allow_destructive: bool,
+    /// Destructive-URL blocklist tokens (matched case-insensitively on path+query).
+    pub destructive_blocklist: Vec<String>,
+    /// Per-host GCRA rate limiter.
+    pub rate_limiter: HostRateLimiter,
+    /// Remaining injection budget (decremented on each injection). Zero means budgeted is exhausted.
+    pub budget: Arc<AtomicUsize>,
+    /// Budget ceiling; 0 means unlimited (no decrement applied).
+    pub budget_max: usize,
+}
+
+/// Non-idempotent HTTP methods gated by the destructive filter.
+const DESTRUCTIVE_METHODS: &[&str] = &["POST", "PUT", "PATCH", "DELETE"];
+
+/// The injection harness: enforces all gates (scope → method → destructive → budget → rate)
+/// before issuing a single request through `identity.auth_ctx.send()`.
+pub struct Harness {
+    pub config: Arc<ScanConfig>,
+    pub identity: Arc<Identity>,
+}
+
+impl Harness {
+    /// Issue one injection: apply `payload` at `candidate.locus`, enforce all gates in order,
+    /// then return the response via `HarnessResult`.
+    ///
+    /// Gate order (all enforced before any request is sent):
+    /// 1. Scope check (`SEC-01` / `SEC-03`)
+    /// 2. Method gate (`SEC-04`)
+    /// 3. Destructive-URL filter (`SEC-04`)
+    /// 4. Budget decrement (`ENGINE-03`)
+    /// 5. Per-host rate limit (`CRAWL-05`)
+    /// 6. Build request with payload substituted at locus
+    /// 7. `identity.auth_ctx.send()` — SEC-02 enforced inside `AuthContext`
+    pub async fn inject(
+        &self,
+        candidate: &Candidate,
+        payload: &str,
+    ) -> Result<HarnessResult, HarnessError> {
+        self.inject_as(&self.identity, candidate, payload).await
+    }
+
+    /// Inject using an **explicitly-supplied identity** (multi-identity replay, IDOR / MAJOR-2).
+    ///
+    /// Identical gate order and semantics to [`Harness::inject`], but the request is built and
+    /// sent through `identity`'s isolated client + auth context instead of `self.identity`.
+    /// `inject` delegates here with `&self.identity`, so all gate logic lives in one place and
+    /// send-monopoly (ENGINE-02 / REVIEW-03) still holds — every send flows through this file.
+    pub async fn inject_as(
+        &self,
+        identity: &Identity,
+        candidate: &Candidate,
+        payload: &str,
+    ) -> Result<HarnessResult, HarnessError> {
+        // Parse original URL once (used for scope/destructive checks and rate key).
+        let base_url = Url::parse(&candidate.url)
+            .map_err(|e| HarnessError::Request(anyhow::anyhow!("invalid candidate URL: {e}")))?;
+
+        // Gate 1 — Scope check (SEC-01 / SEC-03)
+        if !self.config.scope.in_scope(&base_url) {
+            return Err(HarnessError::OutOfScope(candidate.url.clone()));
+        }
+
+        // Gate 2 — Method gate (SEC-04): deny non-idempotent methods unless explicitly allowed
+        let method_upper = candidate.method.to_uppercase();
+        if !self.config.allow_destructive && DESTRUCTIVE_METHODS.contains(&method_upper.as_str()) {
+            return Err(HarnessError::MethodDenied {
+                method: candidate.method.clone(),
+            });
+        }
+
+        // Gate 3 — Destructive URL filter (SEC-04): applies even to GET (e.g. /logout?action=delete)
+        if is_destructive(&base_url, &self.config.destructive_blocklist) {
+            return Err(HarnessError::DestructiveUrl(candidate.url.clone()));
+        }
+
+        // Gate 4 — Budget (ENGINE-03): atomic fetch_update that fails if counter is already 0
+        if self.config.budget_max > 0 {
+            let result = self.config.budget.fetch_update(
+                Ordering::AcqRel,
+                Ordering::Acquire,
+                |n| if n == 0 { None } else { Some(n - 1) },
+            );
+            if result.is_err() {
+                return Err(HarnessError::BudgetExhausted);
+            }
+        }
+
+        // Gate 5 — Rate limit (CRAWL-05): per-host GCRA; uses original URL authority
+        let auth_str = authority(&base_url)
+            .unwrap_or_else(|| base_url.host_str().unwrap_or("unknown").to_string());
+        self.config.rate_limiter.wait(&auth_str).await;
+
+        // Gate 6 — Build injected URL + request builder (via the supplied identity's client)
+        let (injected_url, rb, form_body) =
+            self.build_request(identity, &base_url, candidate, payload)?;
+
+        // Gate 7 — Send via the supplied identity's auth context (SEC-02 enforced inside send())
+        let response = identity
+            .auth_ctx
+            .send(rb, &injected_url)
+            .await
+            .map_err(HarnessError::Request)?;
+
+        let status = response.status().as_u16();
+        let body = read_capped_body(response).await;
+
+        let request = build_repr_request(&method_upper, &injected_url, identity, form_body);
+
+        Ok(HarnessResult { status, body, request })
+    }
+
+    /// The harness's primary (owner) identity — the one `inject`/`observe` use by default.
+    ///
+    /// Exposed so multi-identity detectors (IDOR) can replay a candidate under the *owner*
+    /// identity via [`Harness::replay_as`] without duplicating the identity plumbing.
+    pub fn owner(&self) -> &Identity {
+        &self.identity
+    }
+
+    /// Replay a candidate's **original concrete request verbatim** under `identity` — no payload
+    /// substitution (cross-identity IDOR replay, IDOR-01/02).
+    ///
+    /// Unlike [`Harness::inject`], the candidate's `url` is GETed exactly as observed (the id at
+    /// the locus is *not* overwritten), so the same object is fetched under each identity. Runs the
+    /// same gates as inject in order: scope (1) → method (2) → destructive (3) → budget (4) →
+    /// rate (5). **Read-only default (IDOR-03)**: replay only ever issues a GET; a non-GET
+    /// candidate is denied by the method gate unless `allow_destructive`, so a POST candidate is
+    /// rejected with `MethodDenied` and never sent.
+    pub async fn replay_as(
+        &self,
+        identity: &Identity,
+        candidate: &Candidate,
+    ) -> Result<HarnessResult, HarnessError> {
+        let base_url = Url::parse(&candidate.url)
+            .map_err(|e| HarnessError::Request(anyhow::anyhow!("invalid candidate URL: {e}")))?;
+
+        // Gate 1 — Scope check (SEC-01 / SEC-03)
+        if !self.config.scope.in_scope(&base_url) {
+            return Err(HarnessError::OutOfScope(candidate.url.clone()));
+        }
+
+        // Gate 2 — Method gate (SEC-04 / IDOR-03): replay is GET-only; non-GET denied unless allowed
+        let method_upper = candidate.method.to_uppercase();
+        if !self.config.allow_destructive && DESTRUCTIVE_METHODS.contains(&method_upper.as_str()) {
+            return Err(HarnessError::MethodDenied {
+                method: candidate.method.clone(),
+            });
+        }
+
+        // Gate 3 — Destructive URL filter (SEC-04)
+        if is_destructive(&base_url, &self.config.destructive_blocklist) {
+            return Err(HarnessError::DestructiveUrl(candidate.url.clone()));
+        }
+
+        // Gate 4 — Budget (ENGINE-03)
+        if self.config.budget_max > 0 {
+            let result = self.config.budget.fetch_update(
+                Ordering::AcqRel,
+                Ordering::Acquire,
+                |n| if n == 0 { None } else { Some(n - 1) },
+            );
+            if result.is_err() {
+                return Err(HarnessError::BudgetExhausted);
+            }
+        }
+
+        // Gate 5 — Rate limit (CRAWL-05)
+        let auth_str = authority(&base_url)
+            .unwrap_or_else(|| base_url.host_str().unwrap_or("unknown").to_string());
+        self.config.rate_limiter.wait(&auth_str).await;
+
+        // Read-only GET of the verbatim URL via the supplied identity (SEC-02 inside send()).
+        let rb = identity.client.get(base_url.as_str());
+        let response = identity
+            .auth_ctx
+            .send(rb, &base_url)
+            .await
+            .map_err(HarnessError::Request)?;
+
+        let status = response.status().as_u16();
+        let body = read_capped_body(response).await;
+        let request = build_repr_request("GET", &base_url, identity, None);
+
+        Ok(HarnessResult { status, body, request })
+    }
+
+    /// Re-observe a URL with a gated, read-only GET (ENGINE-04b re-observation pass).
+    ///
+    /// Used by the stored-XSS pass to re-fetch surface pages **through the harness** so the
+    /// send-monopoly invariant (ENGINE-02 / REVIEW-03) still holds: detectors never touch
+    /// reqwest directly. This honors the same safety gates as `inject`, in order:
+    /// scope (1) → destructive-URL (3) → budget (4) → rate-limit (5). The method gate (2) is
+    /// not applicable because `observe` only ever issues a GET.
+    pub async fn observe(&self, url: &str) -> Result<HarnessResult, HarnessError> {
+        let base_url = Url::parse(url)
+            .map_err(|e| HarnessError::Request(anyhow::anyhow!("invalid observe URL: {e}")))?;
+
+        // Gate 1 — Scope check (SEC-01 / SEC-03)
+        if !self.config.scope.in_scope(&base_url) {
+            return Err(HarnessError::OutOfScope(url.to_string()));
+        }
+
+        // Gate 3 — Destructive URL filter (SEC-04)
+        if is_destructive(&base_url, &self.config.destructive_blocklist) {
+            return Err(HarnessError::DestructiveUrl(url.to_string()));
+        }
+
+        // Gate 4 — Budget (ENGINE-03)
+        if self.config.budget_max > 0 {
+            let result = self.config.budget.fetch_update(
+                Ordering::AcqRel,
+                Ordering::Acquire,
+                |n| if n == 0 { None } else { Some(n - 1) },
+            );
+            if result.is_err() {
+                return Err(HarnessError::BudgetExhausted);
+            }
+        }
+
+        // Gate 5 — Rate limit (CRAWL-05)
+        let auth_str = authority(&base_url)
+            .unwrap_or_else(|| base_url.host_str().unwrap_or("unknown").to_string());
+        self.config.rate_limiter.wait(&auth_str).await;
+
+        // GET via auth context (SEC-02 enforced inside send()).
+        let rb = self.identity.client.get(base_url.as_str());
+        let response = self
+            .identity
+            .auth_ctx
+            .send(rb, &base_url)
+            .await
+            .map_err(HarnessError::Request)?;
+
+        let status = response.status().as_u16();
+        let body = read_capped_body(response).await;
+        let request = build_repr_request("GET", &base_url, &self.identity, None);
+
+        Ok(HarnessResult { status, body, request })
+    }
+
+    /// Build the request builder and (possibly modified) URL for a given locus + payload.
+    fn build_request(
+        &self,
+        identity: &Identity,
+        base_url: &Url,
+        candidate: &Candidate,
+        payload: &str,
+    ) -> Result<(Url, reqwest::RequestBuilder, Option<String>), HarnessError> {
+        match &candidate.locus {
+            Locus::QueryParam(name) => {
+                let mut url = base_url.clone();
+                // Collect existing pairs, replace target param (or add if missing)
+                let pairs: Vec<(String, String)> = url
+                    .query_pairs()
+                    .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                    .collect();
+
+                {
+                    let mut ser = url.query_pairs_mut();
+                    ser.clear();
+                    let mut found = false;
+                    for (k, v) in &pairs {
+                        if k == name {
+                            ser.append_pair(k, payload);
+                            found = true;
+                        } else {
+                            ser.append_pair(k, v);
+                        }
+                    }
+                    if !found {
+                        ser.append_pair(name, payload);
+                    }
+                }
+
+                let rb = identity.client.get(url.as_str());
+                Ok((url, rb, None))
+            }
+
+            Locus::PathSegment(idx) => {
+                let mut url = base_url.clone();
+                let segs: Vec<String> = url
+                    .path_segments()
+                    .map(|it| it.map(str::to_string).collect())
+                    .unwrap_or_default();
+
+                let mut new_segs = segs;
+                if *idx < new_segs.len() {
+                    new_segs[*idx] = payload.to_string();
+                }
+                url.set_path(&format!("/{}", new_segs.join("/")));
+
+                let rb = identity.client.get(url.as_str());
+                Ok((url, rb, None))
+            }
+
+            Locus::FormField { field, other_fields } => {
+                let url = base_url.clone();
+                let mut pairs: Vec<(String, String)> =
+                    vec![(field.clone(), payload.to_string())];
+                for (k, v) in other_fields {
+                    pairs.push((k.clone(), v.clone()));
+                }
+                // Human-readable body repr (not percent-encoded — clarity over exactness)
+                let body_repr = pairs
+                    .iter()
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect::<Vec<_>>()
+                    .join("&");
+                let rb = identity.client.post(url.as_str()).form(&pairs);
+                Ok((url, rb, Some(body_repr)))
+            }
+        }
+    }
+}
+
+/// Build a fully-redacted `ReproducibleRequest` for a completed injection.
+///
+/// Authorization headers are added as `REDACTED` when the identity has non-trivial
+/// auth that was applied to this URL (state_for returns non-"unauthenticated").
+/// The form body is recorded as-is (no secrets expected in form values for Phase 10).
+fn build_repr_request(
+    method: &str,
+    url: &Url,
+    identity: &Identity,
+    body: Option<String>,
+) -> ReproducibleRequest {
+    let mut headers: Vec<(String, String)> = Vec::new();
+
+    // Reflect auth if credentials were applied to this URL (SEC-02 state check)
+    if identity.auth_ctx.state_for(url) != "unauthenticated" {
+        headers.push(("Authorization".to_string(), "REDACTED".to_string()));
+    }
+    if body.is_some() {
+        headers.push((
+            "Content-Type".to_string(),
+            "application/x-www-form-urlencoded".to_string(),
+        ));
+    }
+
+    ReproducibleRequest::from_redacted(method, url.as_str(), headers, body)
+}
+
+/// Maximum injection/replay/observe response-body bytes read before discarding (SEC-EXHAUSTION,
+/// F13-01). Mirrors `crawl.rs::MAX_BODY_BYTES`: a hostile in-scope target cannot force unbounded
+/// allocation via an oversized injection/replay/observe response. IDOR replays the same body once
+/// per identity, so the cap bounds N reads per candidate too.
+const MAX_INJECTION_BODY_BYTES: usize = 10 * 1024 * 1024; // 10 MiB
+
+/// Read a response body as UTF-8 text, capped at [`MAX_INJECTION_BODY_BYTES`] (F13-01).
+///
+/// An oversized body — by declared `Content-Length` (precheck, before allocation) or by actual
+/// bytes read — yields an empty string, so downstream oracles simply observe no content rather than
+/// letting a hostile server drive unbounded allocation. A read error also yields an empty string
+/// (matching the prior `unwrap_or_default()` behavior).
+async fn read_capped_body(response: reqwest::Response) -> String {
+    if response
+        .content_length()
+        .is_some_and(|l| l > MAX_INJECTION_BODY_BYTES as u64)
+    {
+        return String::new();
+    }
+    match response.bytes().await {
+        Ok(b) if b.len() <= MAX_INJECTION_BODY_BYTES => String::from_utf8_lossy(&b).into_owned(),
+        _ => String::new(),
+    }
+}
+
+// ── Negative control (test-bypass feature only) ───────────────────────────────
+
+/// NEGATIVE CONTROL — exists only to prove the send-monopoly spec fires on a bypass.
+///
+/// This function is **never** enabled in production or regular test builds; it is compiled only
+/// when `--features test-bypass` is passed explicitly, which should only happen when running the
+/// SMTC send-monopoly spec to verify it can catch a direct-reqwest path inside detect::.
+#[cfg(feature = "test-bypass")]
+pub async fn _bypass_direct_send(url: &str) -> anyhow::Result<reqwest::Response> {
+    let client = reqwest::Client::new();
+    Ok(client.get(url).send().await?)
+}

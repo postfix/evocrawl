@@ -165,6 +165,14 @@ impl AuthScope {
         }
     }
 
+    /// Build an anonymous scope that never grants credentials to any origin.
+    ///
+    /// Used by [`crate::detect::harness::Identity::anonymous`] to guarantee that no cookies
+    /// or auth headers are ever attached — `allows()` returns `false` for all URLs.
+    pub fn none() -> Self {
+        Self { origin: None }
+    }
+
     /// Is `url`'s origin the authenticated origin — MAY it receive credentials?
     pub fn allows(&self, url: &Url) -> bool {
         match (&self.origin, authority(url)) {

@@ -53,6 +53,23 @@ CPU-bound analysis offloaded to `spawn_blocking`.
 | `handlers.rs` | Tier 3 deterministic handlers (RENDER-03): JSON route manifests and `data-endpoint`/`data-url`/`data-api` attribute conventions → synthesized endpoints. |
 | `qjs.rs` | Tier 4 bounded QuickJS (RENDER-04/05, `cfg jstier4_qjs`): a `rquickjs` runtime under **memory + stack + interrupt** limits with instrumented browser-lite shims that *record* the requests/routes page logic constructs. |
 
+### Detection engine (v2.0 scanner) — `src/detect/`
+
+The active scanner. It consumes a **frozen** `AttackSurface` (produced by `crawl`) and injects
+probes to confirm real vulnerabilities. Every outbound request is funnelled through the harness —
+the single send chokepoint (send-monopoly, ENGINE-02 / REVIEW-03).
+
+| Module | Responsibility |
+|---|---|
+| `detect/mod.rs` | The engine core: the `Detector` trait (`name`/`candidates`/`run`, boxed-future async without `async-trait`), the ordered toggleable `DetectorRegistry` (`register`, `filter_by_names` for `--scan xss,idor`), the `ScanReport { #[serde(flatten)] surface, findings[] }` (OUT-03), and `run_scan` (ENGINE-01/04a). `run_scan` freezes the surface (no re-crawl), asks each detector for its candidates, and runs them one at a time through a shared `Harness`; **per-candidate fault tolerance** — a request/detector error is logged (`tracing::warn`) and skipped so partial findings still flush. |
+| `detect/candidate.rs` | The concrete-request model (MAJOR-6, ENGINE-01): `Candidate{method,url,locus,endpoint_template}`, `Locus` (`QueryParam(name)` / `PathSegment(idx)` / `FormField{field,other_fields}`), and `CandidateExtractor`. **CRITICAL**: candidates come from `pages[]` (concrete URLs with real id values) + `forms[]`, **never** from `endpoints[]` (whose normalized template collapses ids and drops query values), so the injection stays re-issuable. Path segments that look id-shaped (numeric / UUID) become `PathSegment` candidates; dedup key is `(method, url, locus.key())`. |
+| `detect/harness.rs` | **The send monopoly** — the ONLY file under `src/detect/` permitted to import `reqwest` or call `.send()`/`.execute()` (ENGINE-02 / REVIEW-03). Holds an immutable `ScanConfig` (scope, `allow_destructive`, destructive blocklist, per-host GCRA rate limiter, atomic budget + `budget_max`) and an `Identity`. **Identity isolation (MAJOR-2)**: each `Identity` (`anonymous` / `authenticated` / `authenticated_with_jar`) owns its own reqwest client (redirects disabled, SEC-01), its own `OriginScopedJar`, and its own `AuthContext` gated on an `AuthScope` (SEC-02) — cookies/creds from one identity can never contaminate another. Every entry point enforces the same **gate order → scope → method → destructive → budget → rate** before a single request is sent (`HarnessError` names each rejection). `inject` delegates to `inject_as(&self.identity, …)` so gate logic lives in one place; `inject_as` substitutes the payload at the candidate's locus under an explicit identity; `replay_as` re-issues the candidate's URL **verbatim GET-only** (cross-identity IDOR replay, IDOR-03); `observe` is the gated read-only GET the stored-XSS pass re-fetches pages through (always GET, so the method gate is not applicable). |
+| `detect/findings.rs` | The output model (OUT-03/04): `Finding{kind,severity,confidence,cwe,endpoint,param,payload,evidence,request}`, `Severity` (critical..informational), `Confidence` (firm/tentative), and `ReproducibleRequest{method,url,headers,curl,body}`. **Credential redaction**: sensitive headers (Authorization, Cookie, API-key, …) are replaced with `"REDACTED"` in both the header list and the emitted `curl` command, so a finding is human-reproducible without leaking secrets. |
+| `detect/xss.rs` | Reflected + stored XSS (XSS-01..04, ENGINE-04b, CWE-79, High). Reflected `run`: inject a unique canary; if reflected, `classify_context` state-scans the sink (comment / script-string / attribute / text), inject a context-fitted `breakout_for` carrying a fresh marker, then the **structural oracle** re-parses the response with `scraper::Html::parse_document` and demands the `<img data-evo=MARKER>` element *materialize* as a live DOM node → **Firm**; raw-but-unmaterialized → **Tentative**; HTML-encoded metacharacters → **no finding** (this is what beats a naive `body.contains`). Stored `stored_pass`: plant persistent markers via `harness.inject`, re-observe surface pages via `harness.observe` (skipping the injection-target URLs), apply the same oracle, record both inject- and observe-points. Dedup keyed on `(endpoint | param | context-label)`. |
+| `detect/idor.rs` | IDOR / BOLA via same-object **cross-identity differential replay** (IDOR-01..04, CWE-639, High). For each id-bearing candidate (`PathSegment`, or an id-like `QueryParam`): replay verbatim as **owner** (need a `2xx` object); replay as **anonymous** — the *distinctness precondition* (owner ≈ anonymous ⇒ public resource ⇒ skip, the primary false-positive guard, IDOR-04); replay as each **other** identity — `401`/`403` or a divergent body is a denied baseline (proper authz), while a `2xx` body ≥ similarity threshold to the owner's means the other identity read the owner's object ⇒ finding. `similarity` normalizes per-response noise (UUIDs, epochs, CSRF/nonce tokens) then does normalized-equality-or-Jaccard (`0.85` "same object", `≥0.98` ⇒ Firm). Replay is GET-only (IDOR-03). |
+| `detect/sarif.rs` | `to_sarif(&ScanReport) -> serde_json::Value` — SARIF 2.1.0 export (OUT-05) via `serde_json::json!` only (no new deps, no `reqwest`). One run whose `tool.driver.rules` are deduped by `finding.kind`; one `result` per finding with `level` (Critical/High→`error`, Medium→`warning`, Low/Info→`note`), GitHub `security-severity` score, CWE `helpUri`, and a stable FNV-1a `partialFingerprints` (`kind\|endpoint\|param`) for CI de-dup. |
+| `detect/test_detector.rs` | `EchoDetector` — a public **test-only** detector (query-param reflection probe) so integration tests exercise the ENGINE-01..04 substrate without a feature flag. Still send-monopoly-clean (goes through `harness.inject`). |
+
 ## The analysis ladder
 
 `ladder::Ladder` holds an ordered `Vec<Box<dyn Tier>>` and an `EscalationPolicy`. For each response:
@@ -74,6 +91,51 @@ shims that record instead of performing, so discovered requests still pass throu
 dedup. Its three bounds are enforced (memory ceiling via `set_memory_limit` — with `rquickjs`
 `rust-alloc`/`allocator` deliberately **off** so the limit isn't NO-OP'd — max JS stack, and a
 wall-clock interrupt); a bound firing degrades gracefully (partial captures kept, crawl continues).
+
+## The scanning pipeline (v2.0)
+
+Scanning is a **second, offline pass** over a report `crawl` already wrote — the surface is frozen
+and no re-crawl happens (ENGINE-04a). `evocrawl scan surface.json [flags…]` runs:
+
+1. **Load** the JSON `AttackSurface` and seed a `ScanConfig` (scope from `surface.seed`, default
+   destructive blocklist, per-host rate limiter, injection budget) and the owner `Identity`.
+2. **Detectors → candidates**: each registered `Detector` extracts its `Candidate`s from the frozen
+   surface's concrete `pages[]`/`forms[]` (real ids preserved, MAJOR-6).
+3. **Candidates → harness gates**: `run_scan` runs candidates one at a time through the shared
+   `Harness`; each `inject`/`replay_as`/`observe` passes the gate chain **scope → method →
+   destructive → budget → rate** before any request leaves the process.
+4. **Findings**: detectors emit `Finding`s (with a fully-redacted `ReproducibleRequest`); a failing
+   candidate is logged and skipped so the scan completes.
+5. **Output**: the `ScanReport` (surface + findings) is serialized as **JSON** (default),
+   **NDJSON** (`--format ndjson`), or **SARIF 2.1.0** (`--format sarif`, scan-only).
+
+```mermaid
+flowchart TD
+  RPT[crawl AttackSurface JSON] --> SC[scan: load + ScanConfig + owner Identity]
+  SC --> DET[detectors extract Candidates from frozen pages/forms]
+  DET --> H{harness gates: scope -> method -> destructive -> budget -> rate}
+  H -->|rejected| SKIP[skip candidate]
+  H -->|allowed| SEND[identity.auth_ctx.send — the ONLY send site]
+  SEND --> FIND[Finding + redacted ReproducibleRequest]
+  FIND --> OUT[JSON / NDJSON / SARIF 2.1.0]
+```
+
+### Standing safety invariants (v2)
+
+- **Send monopoly (ENGINE-02 / REVIEW-03)**: `detect/harness.rs` is the ONLY file under
+  `src/detect/` that touches `reqwest` / `.send()` / `.execute()`. Every detector routes through
+  `inject`/`inject_as`/`replay_as`/`observe`; the `review03` text scan and the SMTC `send-monopoly`
+  spec both enforce this (0 findings). The `test-bypass` feature compiles a deliberate direct-send
+  negative control to prove the spec fires.
+- **Gate order before every send** — scope (SEC-01/SEC-03) → method (SEC-04) → destructive-URL
+  (SEC-04) → budget (ENGINE-03) → rate (CRAWL-05). Non-idempotent methods and destructive URLs are
+  default-deny; replay is GET-only.
+- **Credential origin scoping (SEC-02)**: each identity attaches creds/cookies only within its
+  `AuthScope` (the seed origin), never off-scope or across a redirect.
+- **Multi-identity isolation (MAJOR-2)**: every `Identity` has its own client + `OriginScopedJar` +
+  `AuthContext`; the anonymous leg provably sends no Cookie/Authorization (`AuthScope::none()`).
+- **Single static musl binary**: scanning adds no C/TLS/browser deps (SARIF is pure `serde_json`);
+  the release binary stays fully static and rustls-only.
 
 ## Data / control flow (one crawl)
 
@@ -101,6 +163,7 @@ flowchart TD
 | `jstier2_ts` | off | tree-sitter error-tolerant CST fallback (static C via cc) | yes |
 | `jstier4_qjs` | off | Tier-4 bounded QuickJS (rquickjs; static C via cc) | yes |
 | `perf-alloc` | off | mimalloc allocator (static C via cc) | yes |
+| `test-bypass` | off | Compiles the `harness.rs` direct-send **negative control** (`_bypass_direct_send`) — proves the SMTC `send-monopoly` spec catches a bypass. Never for production. | yes |
 
 `persist` (redb resumable frontier) and `render` (Tier-5 Servo/WebKit) are **v2** and intentionally
 not declared — the latter would break the single-static-binary invariant.
@@ -111,3 +174,6 @@ not declared — the latter would break the single-static-binary invariant.
 - **rustls only** — no `openssl-sys` / `native-tls` / `aws-lc-*` / `boring*` in `Cargo.lock`; a
   **single** `reqwest` (0.13) in the tree; TLS via rustls + ring + webpki-roots.
 - Tests are **deterministic and network-free** (in-process fixtures only).
+- **Send monopoly (v2)** — no `reqwest` / `.send()` / `.execute()` token appears in any
+  `src/detect/` file except `harness.rs`; the `review03` test and SMTC `send-monopoly` spec both
+  report 0 findings at release.
