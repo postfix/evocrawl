@@ -3,7 +3,7 @@ author: architect
 responsible: architect
 kind: milestone-audit
 milestone: v1.0 — Foundation Crawler
-verdict: PASS (foundation complete; security review pending)
+verdict: PASS — v1.0 SHIPPED (independent security review deferred to v2 per co-driver)
 date: 2026-07-14
 grounding: HIGH — architect re-verified the built system from HEAD (build + full test suite + live E2E), not from phase summaries
 ---
@@ -47,11 +47,13 @@ search + active vuln detection deliberately deferred to v2.
 
 ## Residual v2 debt (tracked, not blocking)
 - Evolutionary/genetic state-exploration search; active XSS/IDOR detection; coverage-feedback fitness (POC ideas, deferred by design).
+- **Independent security review of v1.0** — deferred to v2 per co-driver decision at close; do it before relying on the tool against untrusted targets (auth/credential taint, SEC-01/02, QuickJS sandbox, redirect/SSRF).
 - Tier-5 full rendering (Servo/WebKit) + taint — the only self-containment-breaker; v2 sidecar.
 - `persist`/redb resumable frontier — declared v2-optional, not implemented.
 - Non-Linux release targets.
 
 ## Verdict
-**v1.0 foundation is COMPLETE and matches milestone intent.** Remaining close steps: an
-independent **security review** (a security tool must be audited before it ships) and a final
-docs currency check. Recommend proceeding to the security review before declaring v1.0 shipped.
+**v1.0 foundation is COMPLETE, matches milestone intent, and is SHIPPED** (commit `6a0a398`; audit
+grounded in build + 106 tests + live E2E). Per co-driver decision the independent **security review
+is deferred to v2** (tracked in v2 debt above and MILESTONES.md) — recommended before the tool is
+run against untrusted targets. Docs (README + `docs/`) shipped in Phase 8 and are current to HEAD.

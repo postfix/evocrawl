@@ -1,6 +1,6 @@
 # Milestones — EvoCrawl (Rust)
 
-## 🚧 v1.0 — Foundation Crawler (build complete 2026-07-14; close in progress)
+## ✅ v1.0 — Foundation Crawler (SHIPPED 2026-07-14)
 
 **Goal:** an authenticated, single-static-binary Rust security crawler with a tiered
 content-analysis ladder, emitting a structured attack-surface inventory.
@@ -15,10 +15,14 @@ content-analysis ladder, emitting a structured attack-surface inventory.
 - P7 Bounded QuickJS Tier 4 (`9a8039d`) — rquickjs, hard memory/stack/interrupt limits
 - P8 Release & hardening (`6a0a398`) — reproducible stripped static musl release, feature matrix, tests, docs
 
-**Evidence:** 27/27 requirements met; 106 tests green; static binary 5.46 MB; MILESTONE-AUDIT.md = PASS (HIGH grounding: build + full suite + live E2E). debt=0.
+**Evidence:** 27/27 requirements met; 106 tests green; static binary 5.46 MB; MILESTONE-AUDIT.md = PASS
+(HIGH grounding: build + full suite + live E2E). debt=0.
 
-**Remaining close steps:** independent security review · final docs currency check · mark shipped.
+**Close decision (co-driver):** shipped with the independent **security review deferred to v2** (tracked debt below).
 
-## 📋 v2.0 — Scanner (planned)
-Evolutionary/genetic state-exploration search; active XSS + IDOR detection; coverage-feedback
-fitness; Tier-5 Servo/WebKit render + taint (sidecar); persist/redb resumable frontier.
+## 📋 v2.0 — Scanner + Security Review (planned)
+- **Independent security review of v1.0** (deferred from v1.0 close): threat model + source→sink
+  taint of auth/credential handling, SEC-01/02 enforcement, the QuickJS sandbox, redirect/SSRF
+  safety. **Do this before relying on the tool against untrusted targets.**
+- Evolutionary/genetic state-exploration search; active XSS + IDOR detection; coverage-feedback fitness.
+- Tier-5 Servo/WebKit render + taint (sidecar); persist/redb resumable frontier; non-Linux targets.
