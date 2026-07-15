@@ -1,81 +1,167 @@
-# Requirements: EvoCrawl (Rust) — v2.0 Scanner (active detection)
+# Requirements: EvoCrawl (Rust) — v3.0 Evolutionary Crawl (paper-grounded)
 
-Milestone type: **brownfield build** on the shipped v1.0 foundation. Turn the v1
-attack-surface crawler into a scanner that actively finds **reflected + stored XSS** and
-**IDOR**, after an independent security review hardens v1. Stays a single static musl binary.
+Milestone type: **brownfield build** on the shipped v1.0 + v2.0 foundation. Bring the NDSS 2025
+**EvoCrawl** paper's core contribution — **evolutionary/genetic search over sequences of web
+interactions, guided by a fitness function** — into the product, under two locked co-driver
+decisions:
 
-Every requirement is **testable** and user/behavior-centric. Detection design is grounded in
-`.planning/research/v2-SUMMARY.md` (+ `v2-XSS.md`, `v2-IDOR.md`, `v2-ENGINE.md`, `v2-STACK.md`).
+1. **Hybrid substrate.** The DEFAULT build stays ONE static `x86_64-unknown-linux-musl` binary
+   (evo over HTTP-form + Tier-4 bounded-QuickJS interaction sequences, no browser). An **opt-in
+   Tier-5 browser sidecar** (out-of-process, isolated crate, never linked into the default binary)
+   unlocks the paper's faithful DOM-interaction search + execution-confirmed XSS.
+2. **Black-box fitness only.** NEVER instrument the target. The paper's grey-box signals
+   (DB-binlog form-submission reward, Xdebug/Coverband coverage) are OUT OF SCOPE; we use
+   observable black-box proxies and label results honestly.
 
-REQ-ID format: `CATEGORY-NN`. **New** categories: REVIEW, ENGINE, XSS, IDOR. **Extended** from
-v1: SEC (target-safety), OUT (output), BUILD (packaging). v1 numbers continue (SEC-03+, OUT-03+,
-BUILD-04+).
+Every requirement is **testable** and behavior-centric. Design is grounded in
+`.planning/research/v3-SUMMARY.md` (+ per-dimension files) and the paper
+`.planning/reference/paper/2025-366-paper.pdf` (§III–IV). **The independent red-team
+(`.planning/ROADMAP-REDTEAM.md`, verdict SHIP-WITH-CHANGES) is folded in** — see the `[RT:…]` tags.
 
-> **v1.0 requirements (CRAWL / EXTRACT / AUTH×5 / SEC-01/02 / RENDER / OUT-01/02 / BUILD-01/03):
-> all 27 VALIDATED and SHIPPED** — see `.planning/MILESTONE-AUDIT.md` and `git` history of this
-> file. They are the foundation this milestone builds on and are not re-listed here.
+REQ-ID format: `CATEGORY-NN`. **New** category: EVO. **Extended** from v1/v2: OUT, SEC, BUILD.
 
-## v2.0 Requirements
+> **v1.0 (27 reqs) + v2.0 (23 reqs) — all VALIDATED and SHIPPED.** See `.planning/MILESTONE-AUDIT.md`
+> and `MILESTONES.md`. Not re-listed here.
 
-### REVIEW — Independent security review of v1 (Phase 1; gates all detection work)
-- [ ] **REVIEW-01**: An independent, adversarial threat model + source→sink taint audit of v1 is produced covering, each with a `PASS`/`gaps_found` verdict + evidence tier: the **SEC-02 credential origin gate** (all 5 auth mechanisms), **SEC-01 redirect scope / SSRF**, the **QuickJS Tier-4 sandbox** (resource bounds + host-binding escape surface + `rust-alloc` OFF + rquickjs CVE currency), **secret non-leak to logs/output**, and **parser/resource exhaustion**.
-- [ ] **REVIEW-02**: Every Critical/High finding is either remediated (with a regression test proving the fix) or explicitly risk-accepted by the co-driver, **before** detector work proceeds — the review verdict gates the milestone.
-- [ ] **REVIEW-03**: The SEC-01 / SEC-02 / QuickJS taint checks from the review are captured as **re-runnable** checks (SMTC analyzer specs and/or tests) so they can be re-run against the new scanner code as a later-phase gate.
+## v3.0 Requirements
 
-### ENGINE — Detection engine + shared injection harness
-- [ ] **ENGINE-01**: A pluggable detector framework runs detection over the crawler's attack-surface output **without re-crawling**; detectors are registered and individually toggled from the CLI/config (e.g. `--scan xss,idor`), mirroring the v1 analysis-ladder idiom.
-- [ ] **ENGINE-02**: **Every** detector request funnels through one shared injection harness that enforces, by construction, scope (SEC-01), the destructive-action guard (stricter than crawling — see SEC-04), per-host rate limiting, and the SEC-02 credential origin gate — no detector issues its own unguarded request. This send-monopoly is enforced by a **whole-crate architectural/taint check** that fails if any symbol under `detect::` except the harness reaches request-send / imports the HTTP client (see REVIEW-03), proven fireable by a negative control.
-- [ ] **ENGINE-03**: A hard injection budget (configurable total + per-endpoint request caps) bounds every scan and stops it **cleanly**, flushing partial findings, when exhausted.
-- [ ] **ENGINE-04a**: Detection runs as a separate pass over a **frozen** attack surface (crawl → inject); injection responses never re-enter the crawl frontier.
-- [ ] **ENGINE-04b**: A re-observation (re-crawl) pass exists for stored findings — after injection, response bodies are re-scanned for registered markers, tying each observation back to its injection point.
+### EVO — Evolutionary search engine (paper §III)
 
-### XSS — Active reflected + stored XSS detection (no live browser)
-- [ ] **XSS-01**: Reflected-XSS detection injects a unique high-entropy canary into each candidate input/parameter and, only when the canary reflects, classifies the reflection's HTML context (text / quoted+unquoted attribute / `<script>` / URL / comment / CSS) and issues a context-fitted breakout probe.
-- [ ] **XSS-02**: The reflected-XSS oracle reports a finding **only** when breakout metacharacters survive **unencoded** such that a re-parse of the response shows injected live markup (structural oracle, not substring match), labeling the reflection context and a `Firm`/`Tentative` confidence. It asserts injectability, not execution.
-- [ ] **XSS-03**: Stored-XSS detection tracks injected markers across pages — a marker injected at one endpoint and later observed (as an unencoded breakout) on a re-crawled page is reported with **both** its injection-point and observation-point.
-- [ ] **XSS-04**: XSS probes are inert self-identifying markers (no destructive or persistent live payloads), deduplicated per `(endpoint, param, context)`, and bounded per parameter.
+- [ ] **EVO-01**: The engine models the paper's genetic representation — **gene = (element, action)
+  pair**, **chromosome = ordered gene sequence** (submit genes last), **population = {sequence,
+  fitness}** — over an abstract `Executor` trait so the same GA drives both the default and sidecar
+  backends.
+- [ ] **EVO-02**: Sequence generation implements the paper's operators faithfully — **crossover**
+  (concat high-fitness parents), **mutation** (dependency-ordered), **random combination** — and is
+  unit-tested for the documented shapes. The GA algorithm is FAITHFUL to the paper in both paths.
+- [ ] **EVO-03**: The stochastic search is **deterministic under a fixed seed AND fixed/canned
+  responses** — a given seed + canned responses yields a byte-identical sequence/decision log — so
+  v1/v2's network-free deterministic suite extends to the engine. Live runs are **replayable-after-
+  the-fact via the logged seed (best-effort), not bit-reproducible**, and this limit is documented.
+  Seeded `ChaCha` RNG (portable) threaded through config; sorted-generation barrier neutralizes
+  scheduling nondeterminism. `[RT:MAJOR-6 — scope to canned responses; document live-run limit]`
+- [ ] **EVO-04**: A no-browser **DefaultExecutor** builds genes from the v1/v2 surface (HTML
+  `Form`/`Input` + Tier-4 `qjs` captured requests), generates input values via the paper's heuristics
+  (`value`/`placeholder`, URL/email keyword inference, else a unique-tagged `esm{i}` default), and
+  evaluates a sequence by issuing real HTTP requests. **This requires two harness extensions inside
+  the send monopoly, both scheduled in this phase:** (a) a NEW shared `Harness` method for
+  **multi-field form-fill + submit** (existing `inject` is single-locus only) `[RT:BLOCKER-2]`; and
+  (b) extend `HarnessResult` to retain response **headers** (typed subset: `Location`, `Set-Cookie`,
+  `Content-Type`, `Content-Length`) + **final/redirect URL** — the signals `R_submit`/`R_state` need,
+  which the current struct discards `[RT:BLOCKER-1]`.
+- [ ] **EVO-09**: **Every** evo-driven request funnels through the shared **send-monopoly gate chain**
+  (`scope → method → destructive → budget → rate`) in the harness. Form submission (POST) is
+  **default-deny** behind an explicit `--evo-submit-forms`; the destructive-URL blocklist is always
+  enforced; evo never auto-submits destructive forms (SEC-04 holds). A **gate-denied submission**
+  (destructive / out-of-scope / budget-exhausted) is a **distinct NEUTRAL fitness outcome — never
+  rewarded, never penalized as mis-ordering, and never fed into the dependency map** (proven by a
+  negative-control test: a destructive form is offered → no request sent AND fitness unchanged)
+  `[RT:BLOCKER-3]`. Evo gets a **distinct `--evo-max-requests` sub-ceiling** so it cannot starve the
+  detection pass `[RT:MAJOR-12]`. The **send-monopoly SMTC spec is extended to `evo::` egress in this
+  phase** (the moment the new egress method lands), with a negative control `[RT:BLOCKER-2/MAJOR-2]`.
+- [ ] **EVO-05**: Fitness uses **black-box proxy rewards only** (no target instrumentation):
+  `R_submit` (**inferred** submission — **primary signal = canary-echo**, a high-entropy per-input
+  marker reflected in the post-submit response with a **full-token** match, POC LANDMINE #34;
+  plus POST→3xx / success-indicator / created-surface) `[RT:MAJOR-4]`; `R_fill` (filled inputs;
+  **file uploads are OUT OF SCOPE for v3** — no multipart send path, deferred `[RT:MAJOR-11]`);
+  `R_surface` (new URLs/endpoints/params/forms); `R_state` (response-novelty vs baseline, deduped via
+  `idor::normalize`); `P_invalid` (interacting with an unreachable element). Weights are **seeded
+  config whose DEFAULTS down-weight the noisy `R_submit` relative to `R_surface`/`R_state`** until
+  calibration justifies otherwise — defaults do NOT blindly mirror the paper's w1=40 `[RT:MAJOR-5]`.
+  **`R_submit` is calibrated on ≥2 fixture apps against manually-observed ground truth with a
+  quantitative pass bar (precision ≥ target) AND an explicit fallback**: if the bar isn't met,
+  `R_submit` is down-weighted/gated and `R_surface`+`R_state` carry the search. Results are always
+  labelled *inferred* `[RT:MAJOR-4]`.
+- [ ] **EVO-06**: The engine performs **dependency tracking + gene elimination** — it builds a
+  reveal-map (which genes expose new elements) that drives dependency-ordered mutation, and a gene
+  that navigates away is recorded to the frontier and **eliminated** from the current page's gene pool.
+- [ ] **EVO-07**: The **Page-Collection ↔ ESM** interplay is wired into the crawl loop — a scored
+  frontier (default = insertion order so v1/v2 behavior/determinism is unchanged when evo is off) +
+  a per-page ESM in the coordinator, with ESM-discovered URLs fed back to the frontier and
+  **content-deduped via `idor::normalize`** before enqueue (evo amplifies near-duplicate URLs)
+  `[RT:MINOR-3]`. Determinism holds under fixed seed + canned responses — **the generation-sorted
+  barrier extends to the coordinator's ESM `JoinSet`** (buffer each generation, sort by stable key,
+  then enqueue) `[RT:MAJOR-6]`. Known-session-token-in-URL apps may yield some invalid seeds (paper
+  §IV: "slows down, does not break") — documented `[RT:MINOR-2]`. **A `crawl --evo` run reaches
+  deeper server-side state than plain BFS on a dependency-gated fixture — QUANTIFIED as a value gate,
+  with a mini dependency-tracking-on/off ablation run HERE** so a "default-path evo ≈ BFS" outcome
+  redirects effort to the sidecar early, not at release `[RT:MAJOR-10]`.
+- [ ] **EVO-08a**: Evo emits a **frozen, additively-enriched `AttackSurface`** (new
+  `pages[]`/`forms[]`/`discovered_endpoints[]` with evo provenance; serde back-compatible) that
+  round-trips and that `detect::run_scan` consumes **byte-for-byte unchanged** (ENGINE-04a preserved).
+- [ ] **EVO-08b**: An end-to-end run (`crawl --evo` → `scan`) reports an XSS **and** an IDOR finding
+  on a form/endpoint **only reachable via an evolved interaction sequence** — proving the wiring via
+  the existing `CandidateExtractor` with **no detector-engine changes** (v3 adds wiring, not detectors).
+- [ ] **EVO-10**: An **opt-in Tier-5 browser sidecar** (out-of-process `Executor`) unlocks the paper's
+  faithful behavior when present — DOM-interaction genes (click/typeText/JS events), real
+  MutationObserver dependency tracking, and **execution-confirmed XSS** (the paper's XVD) — and is
+  **never linked into or required by the default binary**.
+- [ ] **EVO-11**: The CLI/config exposes evo controls mirroring the v1/v2 idiom: `--evo`, seed,
+  generations, sequence length, `--evo-submit-forms`, `--evo-max-requests`, and `--sidecar`.
 
-### IDOR — IDOR / broken-object-level-authorization detection
-- [ ] **IDOR-01**: IDOR detection accepts a **second identity** (and supports an **anonymous** identity) configured via any existing auth mechanism, and selects object-referencing endpoints (normalized `{id}` templates / id-like params from the v1 surface) as candidates. **Each identity presents an isolated client + cookie jar** so the legs are truly distinct — the anonymous leg provably sends no session cookie (SEC-02 cookie-gating is client-level via `OriginScopedJar`, so a second `AuthContext` alone is not sufficient).
-- [ ] **IDOR-02**: For each candidate, the detector replays the **same object request under a different identity** (owner vs other-identity vs anonymous) and classifies by status + response similarity against an owner-baseline and a denied-baseline; it reports a finding when a cross-identity request succeeds and returns the owner's object. *(Cross-object-id probing — requesting identity-B's ids as identity-A — needs a second identity's crawl surface and is deferred to v3.)*
-- [ ] **IDOR-03**: IDOR replay is **read-only (GET) by default**; mutating replay (PUT/POST/DELETE) requires explicit `--allow-destructive` and always respects the destructive-action guard.
-- [ ] **IDOR-04**: IDOR false positives are controlled — a public-resource guard (via the anonymous leg), a distinctness precondition, and similarity-not-equality comparison with nonce/timestamp normalization.
+### OUT — Honest findings output (extends v1/v2 OUT)
 
-### SEC — Scanner target-safety (extends v1 SEC-01/02)
-- [ ] **SEC-03**: The scanner never sends an injection out of scope and never leaks credentials on an injected request or in output — SEC-01 and SEC-02 hold for detection exactly as for crawling — verified by test (including a same-host-different-port and a redirect case).
-- [ ] **SEC-04**: The scanner default-denies destructive/state-changing injection: any **non-idempotent method** (POST/PUT/PATCH/DELETE) is denied independent of the URL, `destructive::is_destructive` is applied as an *additional* URL-token filter (it is method-blind on its own), and destructive forms are never auto-submitted; any such action requires an explicit `--allow-destructive` opt-in.
+- [ ] **OUT-06**: Every evo run + evo-derived finding **self-labels its fidelity** in JSON + summary.
+  The label vocabulary marks **ALL proxy-derived signals as observed/inferred**, not only submission
+  and XSS (e.g. `submission: inferred`, `xss: structural|execution`, `state/surface: observed`) so a
+  reader never mistakes a proxy for server-truth `[RT:MINOR-4]`. A **docs guard** ensures prose/README
+  never restate the paper's grey-box headline numbers (59% coverage / 5× form submission).
 
-### OUT — Findings output (extends v1 OUT-01/02)
-- [ ] **OUT-03**: Findings are emitted as structured records (detector type, severity, confidence, CWE, endpoint/param, payload, evidence) alongside the existing attack-surface report (JSON + NDJSON), and summarized by severity in the human-readable summary.
-- [ ] **OUT-04**: Each finding carries a reproducible request record + `curl`-equivalent with credentials **redacted by default** (reusing v1's secret-redaction discipline).
-- [ ] **OUT-05**: Findings can be exported as **SARIF 2.1.0** for CI ingestion (GitHub code-scanning / GitLab / DefectDojo).
+### SEC — Scanner safety under evolutionary exploration (extends v1/v2 SEC)
 
-### BUILD — Packaging & quality (extends v1 BUILD)
-- [ ] **BUILD-04**: The scanner ships in the **same single statically-linked musl binary** — no new C/OpenSSL/second-TLS/HTTP or browser dependency; the single-binary invariant is preserved (verified on the release build).
-- [ ] **BUILD-05**: Detection has a deterministic, network-free test suite (unit oracles with canned responses + integration against the bundled local test server extended with intentionally-vulnerable endpoints for XSS and IDOR).
+- [ ] **SEC-05**: The **send-monopoly whole-crate SMTC spec** (introduced for `evo::` egress in
+  Phase 15, EVO-09) is **hardened and re-run**: it fails if any `evo::` symbol reaches request-send
+  outside the shared gate module, is proven fireable by a negative control, and a test demonstrates
+  scope/rate/destructive/budget guards hold under **high-throughput evo** (many sequences/requests).
 
-## v3.0+ (Deferred — the product vision beyond this milestone)
-- **DOM-based / blind XSS** — needs a real DOM + JS engine + live-DOM taint; pairs with the Tier-5 render tier. Requires an out-of-band collaborator server for blind XSS.
-- **Tier-5 real-DOM rendering** (WPE-WebKit / Servo out-of-process sidecar) + live-DOM taint — the only self-containment-breaker.
-- **Evolutionary/genetic state-exploration search** + **coverage-feedback fitness** (needs target instrumentation).
-- WAF-evasion payload mutation; automated account provisioning; sequential-id brute-forcing at volume; cross-object-id IDOR probing (needs a second identity's crawl surface).
-- redb/persist resumable frontier; non-Linux release targets; distributed/multi-node crawling.
+### BUILD — Packaging & quality (extends v1/v2 BUILD)
 
-## Out of Scope (v2.0, with reasoning)
-- **DOM/blind XSS & any real-DOM rendering** — no browser this milestone; detection is limited to server-observable (reflected/stored) contexts. This is what keeps v2.0 a single static binary. Deferred to v3 with Tier-5.
-- **Evolutionary search / coverage feedback** — needs instrumentation; orthogonal to active detection; v3.
-- **Execution confirmation of XSS** — impossible black-box without a DOM; we assert injectability (unencoded breakout), honestly labeled, and defer execution-proof to v3.
-- **Mutating/write attacks by default** — an active scanner must not damage the target; write-IDOR and destructive injection are opt-in only.
+- [ ] **BUILD-06**: The default `x86_64-unknown-linux-musl` build remains a **single static binary
+  with ZERO browser / OpenSSL / native-tls / `*-sys` linkage**. The Tier-5 sidecar ships as a
+  **separate `evocrawl-sidecar` crate** (workspace member) the default binary **never lists** — the
+  physically-disjoint dependency graph, not a feature-gated `[[bin]]` in the core crate `[RT:MAJOR-9]`.
+  A concrete CI gate enforces it: `ldd` = "not a dynamic executable" on the musl release **with
+  default features**, plus `cargo tree` asserting zero browser/OpenSSL/native-tls/`*-sys` in the
+  default graph, **with a negative control** (adding a browser dep to the default graph makes CI fail).
+- [ ] **BUILD-07**: v3 has a **deterministic, network-free test suite** — seeded GA unit tests +
+  integration against the bundled server extended with **dependency-gated / multi-step-form** fixtures
+  — including a **full EvoCrawl-nodt ablation** (dependency tracking on/off) proving the mechanism
+  earns its keep. Because evo **mutates server state**, the integration suite either **resets fixture
+  state per run OR drives evo off canned/recorded responses** so runs are reproducible independent of
+  the seed `[RT:MAJOR-7]`. The static musl release is reproducible. **Fixtures are built in the phases
+  that first need them** (calibration apps in Phase 16, dependency-gated/multi-step in Phase 17); this
+  phase only *extends* the suite `[RT:MAJOR-1]`.
+
+## v4.0+ (Deferred — the product vision beyond this milestone)
+- **Grey-box / instrumented lab-mode fitness** — the paper's true DB-binlog submission reward +
+  Xdebug/Coverband coverage fitness + coverage-benchmark parity (requires instrumenting the target).
+- **File-upload interaction / multipart submission** (the paper's w3 reward) — no send path in v3.
+- **Cross-object IDOR** (object-enumeration BOLA; a genuine third same-privilege identity / userC).
+- **Full live-DOM XSS taint** beyond the sidecar's execution oracle; blind XSS (out-of-band collaborator).
+- **redb/persist resumable frontier** (durable seed queue; the POC used Kafka — dropped by single-binary).
+- WAF-evasion / sanitizer-bypass payload evolution (the paper scopes this out); non-Linux targets;
+  distributed/multi-node crawling.
+
+## Out of Scope (v3.0, with reasoning)
+- **Reading the target DB/binlog or requiring coverage instrumentation** — grey-box; banned. `R_submit`
+  is *inferred* (canary-echo primary), honestly labelled. Lab-mode grey-box is v4.
+- **A browser in the default build** — breaks single-static-musl; the sidecar is out-of-process + opt-in.
+- **File uploads / multipart** — no send path; dropped from `R_fill`, deferred to v4 `[RT:MAJOR-11]`.
+- **Kafka / external durable queue; redb resumable frontier** — single-binary constraint; deferred.
+- **New XSS/IDOR detector engines** — v3 *wires* evo surface into the shipped v2 detectors;
+  execution-XSS rides the opt-in sidecar. Cross-object IDOR deferred.
+- **Promising the paper's headline coverage/submission numbers** — grey-box-measured; dishonest for black-box.
 
 ## Traceability
-*(Phase mapping filled in by ROADMAP.md.)*
 
 | REQ-ID | Phase |
 |---|---|
-| REVIEW-01, REVIEW-02, REVIEW-03 | 9 |
-| ENGINE-01, ENGINE-02, ENGINE-03, ENGINE-04a, SEC-03, SEC-04, OUT-03, OUT-04 | 10 |
-| XSS-01, XSS-02, XSS-03, XSS-04, ENGINE-04b | 11 |
-| IDOR-01, IDOR-02, IDOR-03, IDOR-04 | 12 |
-| OUT-05, BUILD-04, BUILD-05 | 13 |
+| EVO-01, EVO-02, EVO-03 | 14 |
+| EVO-04, EVO-09 | 15 |
+| EVO-05, EVO-06 | 16 |
+| EVO-07, EVO-08a | 17 |
+| EVO-08b, EVO-11, OUT-06 | 18 |
+| EVO-10, BUILD-06 | 19 |
+| SEC-05, BUILD-07 | 20 |
 
-_All 23 v2.0 requirements mapped (REVIEW 3, ENGINE 5, XSS 4, IDOR 4, SEC 2, OUT 3, BUILD 2). Coverage: 100%._
+_All 16 v3.0 requirements mapped (EVO 12 incl. the EVO-08a/08b split, OUT 1, SEC 1, BUILD 2). Coverage: 100%._

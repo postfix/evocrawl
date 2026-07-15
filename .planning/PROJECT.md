@@ -76,6 +76,7 @@ vision built ON this foundation — later milestones.
 - **Cross-object IDOR** (object-enumeration BOLA across identities' surfaces) — deferred
 - **redb/persist resumable frontier** — deferred (pairs with large evo runs)
 - **Full live-DOM XSS taint beyond the opt-in sidecar's execution oracle** — deferred
+- **File-upload interaction / multipart submission** (the paper's w3 reward) — no send path in the harness; dropped from the fill reward, deferred (red-team MAJOR-11)
 - Windows/macOS / non-Linux release engineering — Linux musl static default remains the target
 
 ## Key Decisions
