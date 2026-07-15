@@ -1,0 +1,11 @@
+name: send-monopoly
+description: "ENGINE-02 send-monopoly: no symbol under detect:: except the harness reaches reqwest send/execute. Phase 9 baseline: PASS (no detect/ module yet). REVIEW-03 whole-crate spec. Negative control: create src/detect/probe.rs with reqwest import -> FAIL."
+version: "1"
+kind: taint_query
+severity: critical
+sources:
+  - "detect"
+  - "Detector"
+sinks:
+  - "send"
+  - "execute"

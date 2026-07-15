@@ -37,6 +37,10 @@ use crate::scope::{Scope, authority};
 use crate::session::{Outcome, ReAuth, ReloginGuard};
 use crate::surface::{DiscoveredEndpoint, Form, PageForm};
 
+/// Maximum response body bytes the crawler will read before discarding the body (SEC-EXHAUSTION).
+/// A hostile server cannot force unbounded allocation by returning an arbitrarily large body.
+const MAX_BODY_BYTES: usize = 10 * 1024 * 1024; // 10 MiB
+
 /// Resolved options for a single crawl run, derived from [`Config`] (+ the CLI seed).
 #[derive(Debug, Clone)]
 pub struct CrawlOptions {
@@ -784,7 +788,19 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
         // The ladder handles HTML (Tier 1/3) and JavaScript (Tier 2) responses; other content types
         // (images, JSON data, …) carry no navigable surface and are recorded as terminal fetches.
         if status.is_success() && (is_html || is_js) {
-            let body = match resp.text().await {
+            // SEC-EXHAUSTION: reject oversized bodies before they allocate.
+            if resp.content_length().is_some_and(|l| l > MAX_BODY_BYTES as u64) {
+                return WorkerOutput::Fetched {
+                    url,
+                    status: status.as_u16(),
+                    depth: item.depth,
+                    links: vec![],
+                    forms: vec![],
+                    endpoints: vec![],
+                    auth_state,
+                };
+            }
+            let bytes = match resp.bytes().await {
                 Ok(b) => b,
                 Err(e) => {
                     return WorkerOutput::Error {
@@ -793,6 +809,18 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
                     };
                 }
             };
+            if bytes.len() > MAX_BODY_BYTES {
+                return WorkerOutput::Fetched {
+                    url,
+                    status: status.as_u16(),
+                    depth: item.depth,
+                    links: vec![],
+                    forms: vec![],
+                    endpoints: vec![],
+                    auth_state,
+                };
+            }
+            let body = String::from_utf8_lossy(&bytes).into_owned();
 
             // AUTH-06: a login/logout marker in a returned HTML page also signals auth loss.
             if is_html

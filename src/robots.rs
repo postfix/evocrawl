@@ -11,6 +11,9 @@ use dashmap::DashMap;
 use texting_robots::Robot;
 use url::Url;
 
+/// Maximum robots.txt body bytes to read (avoids unbounded allocation on hostile servers).
+const MAX_ROBOTS_BYTES: usize = 512 * 1024; // 512 KiB — robots.txt is conventionally tiny
+
 /// Per-origin robots.txt cache.
 pub struct RobotsCache {
     enabled: bool,
@@ -64,6 +67,9 @@ impl RobotsCache {
             return None;
         }
         let body = resp.bytes().await.ok()?;
+        if body.len() > MAX_ROBOTS_BYTES {
+            return None; // oversized — treat as allow-all
+        }
         Robot::new(&self.user_agent, &body).ok()
     }
 }

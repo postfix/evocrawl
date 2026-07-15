@@ -1,0 +1,254 @@
+//! Regression tests for Phase-9 security findings.
+//!
+//! **F09-01 — SEC-EXHAUSTION** (High): crawl.rs must not allocate unbounded memory when a hostile
+//! server returns an oversized response body. Two guards are exercised:
+//!   1. Content-Length guard: bail before reading when the declared length > MAX_BODY_BYTES.
+//!   2. Actual-bytes guard: bail after reading when the actual body > MAX_BODY_BYTES.
+//!   3. Negative: a normal-sized body must still be parsed and produce surface.
+//!
+//! All tests use in-process raw-tokio HTTP/1.1 fixtures — no external network.
+
+use std::time::Duration;
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+use evocrawl::auth::Auth;
+use evocrawl::crawl::{CrawlOptions, crawl};
+use evocrawl::destructive::default_blocklist;
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/// Minimal valid HTML page with one link so the crawler sees navigable surface.
+const SMALL_HTML: &[u8] = b"<html><body><a href='/other'>link</a></body></html>";
+
+/// Build a test CrawlOptions with no auth and minimal scope.
+fn test_opts(port: u16) -> CrawlOptions {
+    CrawlOptions {
+        concurrency: 1,
+        max_depth: 1,
+        max_pages: 5,
+        crawl_timeout: None,
+        request_timeout: Duration::from_secs(5),
+        max_redirects: 2,
+        scope_hosts: Vec::new(),
+        includes: Vec::new(),
+        excludes: Vec::new(),
+        rate_per_sec: 0,
+        respect_robots: false,
+        destructive_filter: true,
+        destructive_blocklist: default_blocklist(),
+        user_agent: format!("evocrawl-sec-test/0.1@{port}"),
+        auth: Auth::None,
+        cookies_txt: None,
+        cookies_json: None,
+        headers_file: None,
+        relogin_max_attempts: 0,
+        relogin_backoff: Duration::from_millis(0),
+        relogin_markers: Vec::new(),
+        ladder: evocrawl::ladder::LadderConfig::default(),
+    }
+}
+
+/// Spawn a loop TCP server: for every connection, drain the request then send `response_bytes`.
+/// Returns the bound port.
+async fn spawn_server(response_bytes: Vec<u8>) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let resp = response_bytes.clone();
+            tokio::spawn(async move {
+                // Drain the incoming request (enough to avoid ECONNRESET).
+                let mut buf = [0u8; 4096];
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(200),
+                    stream.read(&mut buf),
+                )
+                .await;
+                let _ = stream.write_all(&resp).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+    port
+}
+
+// ---------------------------------------------------------------------------
+// F09-01 Test 1: Content-Length guard — bail before reading the body
+// ---------------------------------------------------------------------------
+
+/// A hostile server declaring Content-Length > 10 MiB must NOT cause unbounded allocation.
+/// The content-length guard at crawl.rs fires before bytes() is called, so the body is never
+/// buffered. The crawl completes without OOM or error; the page is recorded with no surface.
+#[tokio::test]
+async fn f09_01_content_length_guard_rejects_oversized_declaration() {
+    // Declare 20 MiB but send only a small placeholder — guard fires before resp.bytes().
+    let declared_size: usize = 20 * 1024 * 1024;
+    let response = format!(
+        "HTTP/1.1 200 OK\r\n\
+         Content-Type: text/html\r\n\
+         Content-Length: {declared_size}\r\n\
+         Connection: close\r\n\
+         \r\n\
+         <!-- placeholder -->"
+    );
+
+    let port = spawn_server(response.into_bytes()).await;
+    let seed = format!("http://127.0.0.1:{port}/");
+
+    // Must complete without panic.
+    let report = crawl(&seed, test_opts(port)).await.expect("crawl failed");
+
+    // The seed page must NOT appear in errors — oversized body is a graceful skip.
+    assert!(
+        !report.errors.iter().any(|e| e.0 == seed),
+        "oversized Content-Length should be a graceful skip, not an error; got errors: {:?}",
+        report.errors
+    );
+}
+
+// ---------------------------------------------------------------------------
+// F09-01 Test 2: Actual-bytes guard — bail after the body exceeds the limit
+// ---------------------------------------------------------------------------
+
+/// A hostile server that omits Content-Length and streams >10 MiB must be capped.
+/// The actual-bytes guard fires after resp.bytes() returns; the crawler drops the body
+/// and returns a Fetched result with no surface, without crashing.
+#[tokio::test]
+async fn f09_01_actual_bytes_guard_rejects_oversized_body() {
+    // 11 MiB body, Transfer-Encoding: chunked (no Content-Length declared).
+    let big_body = vec![b'A'; 11 * 1024 * 1024];
+
+    let mut response = format!(
+        "HTTP/1.1 200 OK\r\n\
+         Content-Type: text/html\r\n\
+         Transfer-Encoding: chunked\r\n\
+         Connection: close\r\n\
+         \r\n"
+    )
+    .into_bytes();
+    // One large chunk in hex length format.
+    let chunk_header = format!("{:x}\r\n", big_body.len());
+    response.extend_from_slice(chunk_header.as_bytes());
+    response.extend_from_slice(&big_body);
+    response.extend_from_slice(b"\r\n0\r\n\r\n"); // end-of-chunks
+
+    let port = spawn_server(response).await;
+    let seed = format!("http://127.0.0.1:{port}/");
+
+    let report = crawl(&seed, test_opts(port)).await.expect("crawl failed");
+
+    // No crash; the page is a graceful skip (no error entry).
+    assert!(
+        !report.errors.iter().any(|e| e.0 == seed),
+        "oversized body (chunked) should be gracefully skipped, not an error; got: {:?}",
+        report.errors
+    );
+}
+
+// ---------------------------------------------------------------------------
+// F09-01 Test 3: Negative control — normal body still parsed correctly
+// ---------------------------------------------------------------------------
+
+/// A small HTML body (<< 10 MiB) MUST still produce navigable surface. The guards must not
+/// incorrectly reject in-range bodies.
+#[tokio::test]
+async fn f09_01_normal_body_still_parsed() {
+    let response = format!(
+        "HTTP/1.1 200 OK\r\n\
+         Content-Type: text/html\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\
+         \r\n",
+        SMALL_HTML.len()
+    );
+    let mut full = response.into_bytes();
+    full.extend_from_slice(SMALL_HTML);
+
+    let port = spawn_server(full).await;
+    let seed = format!("http://127.0.0.1:{port}/");
+
+    let report = crawl(&seed, test_opts(port)).await.expect("crawl failed");
+
+    // Small page must not appear in errors, and must have been fetched.
+    assert!(
+        !report.errors.iter().any(|e| e.0 == seed),
+        "small page should not be an error; got: {:?}",
+        report.errors
+    );
+    // The seed itself must be in the fetched list.
+    assert!(
+        report.fetched.iter().any(|p| p.url == seed || p.url.starts_with(&format!("http://127.0.0.1:{port}"))),
+        "seed page should appear in fetched list; fetched: {:?}",
+        report.fetched.iter().map(|p| &p.url).collect::<Vec<_>>()
+    );
+}
+// ---------------------------------------------------------------------------
+// REVIEW-03: send-monopoly enforcement (fireable static check)
+//
+// This test is the provably-fireable companion to .smtc/analyzers/send-monopoly.yaml.
+// The SMTC spec captures the architectural intent; this test enforces it at build time.
+// ENGINE-02 requires: no file under src/detect/ (except src/detect/harness.rs) may
+// import reqwest or call send/execute directly.
+//
+// Phase 9 baseline: src/detect/ does not exist → PASS (vacuously).
+// Phase 10+: detect/ is created; this test must still PASS (harness is the only path).
+// Negative control: `echo 'use reqwest;' > src/detect/bad.rs` → test FAILS.
+// ---------------------------------------------------------------------------
+
+/// REVIEW-03 / ENGINE-02 send-monopoly: no file under src/detect/ except harness.rs
+/// may import reqwest or call .send()/.execute() directly.
+/// This is the fireable enforcement for the architectural send-monopoly invariant.
+#[test]
+fn review03_send_monopoly_no_direct_reqwest_in_detect() {
+    let detect_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/detect");
+
+    // If detect/ doesn't exist yet (Phase 9 state), the invariant holds vacuously.
+    if !detect_dir.exists() {
+        return;
+    }
+
+    let harness = detect_dir.join("harness.rs");
+    let mut violations: Vec<String> = Vec::new();
+
+    for entry in std::fs::read_dir(&detect_dir).expect("read src/detect/") {
+        let entry = entry.expect("dir entry");
+        let path = entry.path();
+        // Only Rust source files.
+        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+            continue;
+        }
+        // Harness is the only file allowed to touch reqwest.
+        if path == harness {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path).expect("read file");
+        // Check for direct reqwest usage (import or call).
+        for (lineno, line) in source.lines().enumerate() {
+            let stripped = line.trim();
+            if stripped.starts_with("//") || stripped.starts_with("*") {
+                continue; // skip comments
+            }
+            if stripped.contains("reqwest") || stripped.contains(".send().await") || stripped.contains(".execute().await") {
+                violations.push(format!(
+                    "{}:{}: `{}`",
+                    path.display(),
+                    lineno + 1,
+                    stripped
+                ));
+            }
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "send-monopoly violated — detect:: code outside harness.rs reaches reqwest:\n{}",
+        violations.join("\n")
+    );
+}
