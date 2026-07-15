@@ -37,6 +37,20 @@ pub struct RevealEdge {
     pub revealed: Vec<String>,
 }
 
+/// An execution-confirmed XSS observation surfaced by the opt-in Tier-5 browser sidecar (EVO-10,
+/// the `xss: execution` tier). Report-layer mirror of `evo::sidecar_executor::ExecutionXss`: the
+/// core report crate must not depend on the browser sidecar types, so `crawl.rs` maps the executor
+/// observation 1:1 into this serde-friendly record. Present only when the sidecar actually confirmed
+/// real JS execution — the DEFAULT no-browser path never produces it, so it is `skip`-omitted and
+/// evo-off / default-path output stays byte-identical.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecutionXssRecord {
+    /// The page URL the sidecar drove when the payload executed.
+    pub url: String,
+    /// The fired sentinel tag(s) / dialog message(s) proving REAL JS execution (not reflection).
+    pub detail: Vec<String>,
+}
+
 /// Additive, serde-back-compatible evo-provenance (EVO-08a). Carries what the ESM discovered that
 /// plain BFS did not — kept in a distinct sub-struct so the pre-P17 surface fields are byte-for-byte
 /// unchanged and `detect::run_scan`/`CandidateExtractor` consume the surface as before. Empty when
@@ -53,6 +67,10 @@ pub struct EvoProvenance {
     /// Reveal edges observed by the ESM (EVO-06).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reveal_edges: Vec<RevealEdge>,
+    /// Execution-confirmed XSS observations from the opt-in Tier-5 sidecar (EVO-10). Empty on the
+    /// DEFAULT no-browser path, so it is `skip`-omitted and evo-off / default output is byte-identical.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub execution_xss: Vec<ExecutionXssRecord>,
 }
 
 impl EvoProvenance {
@@ -61,6 +79,7 @@ impl EvoProvenance {
         self.discovered_forms.is_empty()
             && self.discovered_endpoints.is_empty()
             && self.reveal_edges.is_empty()
+            && self.execution_xss.is_empty()
     }
 }
 
@@ -103,17 +122,24 @@ pub struct EvoRunFidelity {
 }
 
 impl EvoRunFidelity {
-    /// The honest DEFAULT-path evo-run fidelity: submission inferred; state/surface observed; xss
-    /// structural. Returns `Some` only for an evo-derived surface (non-empty [`EvoProvenance`]).
+    /// The honest evo-run fidelity: submission inferred; state/surface observed. The XSS tier is
+    /// `Structural` on the DEFAULT no-browser path and is promoted to `Execution` only when the
+    /// opt-in Tier-5 sidecar actually confirmed real JS execution (a non-empty `execution_xss`).
+    /// Returns `Some` only for an evo-derived surface (non-empty [`EvoProvenance`]).
     pub fn for_surface(evo: &EvoProvenance) -> Option<Self> {
         if evo.is_empty() {
             return None;
         }
+        let xss = if evo.execution_xss.is_empty() {
+            SignalFidelity::Structural
+        } else {
+            SignalFidelity::Execution
+        };
         Some(Self {
             submission: SignalFidelity::Inferred,
             state: SignalFidelity::Observed,
             surface: SignalFidelity::Observed,
-            xss: SignalFidelity::Structural,
+            xss,
         })
     }
 }
@@ -145,7 +171,13 @@ impl FindingFidelity {
     pub fn derive(kind: &str, endpoint: &str, request_url: &str, evo: &EvoProvenance) -> Self {
         let evo_derived = evo_path_match(request_url, evo) || evo_path_match(endpoint, evo);
         let confirmation = if kind == "xss" {
-            SignalFidelity::Structural
+            // Promote to `Execution` when the sidecar confirmed real JS execution on this finding's
+            // page (path match against an `execution_xss` record); else the default `Structural` tier.
+            if evo_xss_execution_match(request_url, evo) || evo_xss_execution_match(endpoint, evo) {
+                SignalFidelity::Execution
+            } else {
+                SignalFidelity::Structural
+            }
         } else {
             SignalFidelity::Observed
         };
@@ -181,6 +213,15 @@ fn evo_path_match(url_or_endpoint: &str, evo: &EvoProvenance) -> bool {
             .discovered_forms
             .iter()
             .any(|f| url_path(&f.form.action) == p || url_path(&f.url) == p)
+}
+
+/// Whether `url_or_endpoint`'s path matches a page the sidecar confirmed execution-XSS on.
+fn evo_xss_execution_match(url_or_endpoint: &str, evo: &EvoProvenance) -> bool {
+    let p = url_path(url_or_endpoint);
+    if p.is_empty() {
+        return false;
+    }
+    evo.execution_xss.iter().any(|x| url_path(&x.url) == p)
 }
 
 /// The structured attack-surface report (OUT-01).
@@ -399,9 +440,14 @@ impl AttackSurface {
         }
 
         if let Some(fid) = &self.evo_fidelity {
+            let xss_note = if fid.xss == SignalFidelity::Execution {
+                "xss EXECUTION-confirmed (Tier-5 sidecar)"
+            } else {
+                "xss structural — not execution"
+            };
             s.push_str(&format!(
                 "  evo fidelity: submission={:?} state={:?} surface={:?} xss={:?} \
-                 (black-box proxy signals; submission inferred, xss structural — not execution)\n",
+                 (black-box proxy signals; submission inferred, {xss_note})\n",
                 fid.submission, fid.state, fid.surface, fid.xss,
             ));
         }
@@ -527,6 +573,7 @@ mod tests {
                 trigger: "submit#0".into(),
                 revealed: vec!["token".into()],
             }],
+            execution_xss: Vec::new(),
         };
         let json = s.to_json_pretty().unwrap();
         assert!(json.contains("\"evo\""));
@@ -557,5 +604,73 @@ mod tests {
         assert!(out.contains("pages:      2"));
         assert!(out.contains("forms:      1 (2 inputs)"));
         assert!(out.contains("endpoints:  1 (1 params)"));
+    }
+
+    #[test]
+    fn evo_run_fidelity_default_path_is_structural() {
+        // A default-path evo surface (some provenance, NO execution_xss) labels xss as structural.
+        let evo = EvoProvenance {
+            discovered_endpoints: vec![DiscoveredEndpoint {
+                url: "http://ex.com/deep".into(),
+                method: "GET".into(),
+                source: "evo:reveal".into(),
+            }],
+            ..Default::default()
+        };
+        let fid = EvoRunFidelity::for_surface(&evo).expect("evo surface has fidelity");
+        assert_eq!(fid.xss, SignalFidelity::Structural);
+    }
+
+    #[test]
+    fn evo_run_fidelity_promotes_to_execution_with_sidecar_xss() {
+        // A non-empty execution_xss (sidecar-confirmed) promotes the run-level xss tier to execution.
+        let evo = EvoProvenance {
+            execution_xss: vec![ExecutionXssRecord {
+                url: "http://ex.com/render".into(),
+                detail: vec!["sentinel:pwned".into()],
+            }],
+            ..Default::default()
+        };
+        let fid = EvoRunFidelity::for_surface(&evo).expect("evo surface has fidelity");
+        assert_eq!(fid.xss, SignalFidelity::Execution);
+    }
+
+    #[test]
+    fn finding_fidelity_xss_execution_only_on_confirmed_page() {
+        // The sidecar confirmed execution on /render but not /reflect; both are evo-discovered forms.
+        let evo = EvoProvenance {
+            discovered_forms: vec![
+                PageForm {
+                    url: "http://ex.com/render".into(),
+                    form: Form {
+                        method: "POST".into(),
+                        action: "http://ex.com/render".into(),
+                        inputs: vec![],
+                    },
+                },
+                PageForm {
+                    url: "http://ex.com/reflect".into(),
+                    form: Form {
+                        method: "POST".into(),
+                        action: "http://ex.com/reflect".into(),
+                        inputs: vec![],
+                    },
+                },
+            ],
+            execution_xss: vec![ExecutionXssRecord {
+                url: "http://ex.com/render".into(),
+                detail: vec!["sentinel:pwned".into()],
+            }],
+            ..Default::default()
+        };
+        let confirmed = FindingFidelity::derive("xss", "/render", "http://ex.com/render", &evo);
+        assert_eq!(confirmed.confirmation, SignalFidelity::Execution);
+        assert!(confirmed.evo_derived);
+        // A reflected-only page (no execution confirmation) stays structural even though evo-derived.
+        let structural = FindingFidelity::derive("xss", "/reflect", "http://ex.com/reflect", &evo);
+        assert_eq!(structural.confirmation, SignalFidelity::Structural);
+        // IDOR is unaffected (observed).
+        let idor = FindingFidelity::derive("idor", "/render", "http://ex.com/render", &evo);
+        assert_eq!(idor.confirmation, SignalFidelity::Observed);
     }
 }

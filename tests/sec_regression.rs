@@ -315,20 +315,47 @@ fn scan_evo_file(path: &std::path::Path) -> (Vec<String>, Vec<String>) {
     (real, control)
 }
 
-/// EVO-09 / ENGINE-02: no file under src/evo/ reaches reqwest directly except the test-bypass
-/// control. Fireable: `--features test-bypass` makes this FAIL.
+/// Recursively collect every `.rs` file under `dir` (hardened P20: covers ALL of `src/evo/**`,
+/// including any future subdirectory, not just the top level).
+fn collect_rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).expect("read evo dir") {
+        let path = entry.expect("dir entry").path();
+        if path.is_dir() {
+            collect_rs_files(&path, out);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// EVO-09 / ENGINE-02 (HARDENED P20): no file anywhere under `src/evo/**` reaches reqwest directly
+/// or calls `.send(`/`.execute(` except the `test-bypass` control — INCLUDING `sidecar_executor.rs`,
+/// which must drive the browser purely via `tokio::process` IPC and never touch an HTTP client.
+/// Fireable: `--features test-bypass` makes this FAIL.
 #[test]
 fn evo_send_monopoly_no_direct_reqwest_in_evo() {
     let evo_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/evo");
+    let mut files: Vec<std::path::PathBuf> = Vec::new();
+    collect_rs_files(&evo_dir, &mut files);
+
+    // Coverage assertion (HARDEN): the scan MUST include the load-bearing egress paths — the shared
+    // default executor AND the Tier-5 sidecar executor (the P19 IPC boundary). If either file is
+    // renamed/moved out of src/evo/, this fails loudly rather than silently un-covering it.
+    let scanned: std::collections::BTreeSet<String> = files
+        .iter()
+        .filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(String::from))
+        .collect();
+    for required in ["sidecar_executor.rs", "default_executor.rs", "execute.rs"] {
+        assert!(
+            scanned.contains(required),
+            "send-monopoly scan must cover src/evo/**/{required} (found: {scanned:?})"
+        );
+    }
+
     let mut real: Vec<String> = Vec::new();
     let mut control: Vec<String> = Vec::new();
-
-    for entry in std::fs::read_dir(&evo_dir).expect("read src/evo/") {
-        let path = entry.expect("dir entry").path();
-        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
-            continue;
-        }
-        let (r, c) = scan_evo_file(&path);
+    for path in &files {
+        let (r, c) = scan_evo_file(path);
         real.extend(r);
         control.extend(c);
     }

@@ -138,6 +138,7 @@ Selected `crawl` options (run `evocrawl crawl --help` for the full list):
 | OAuth2 | `--oauth-flow`, `--oauth-client-id`, `--oauth-client-secret`, `--oauth-token-url`, `--oauth-auth-url`, `--oauth-redirect-url`, `--oauth-scope`, `--oauth-code`, `--oauth-pkce-verifier` |
 | Re-login | `--relogin-max-attempts`, `--relogin-backoff-ms`, `--relogin-marker` |
 | Evolutionary (ESM) | `--evo`, `--evo-seed`, `--evo-generations`, `--evo-seq-len`, `--evo-submit-forms`, `--evo-max-requests` — see [Evolutionary crawling](#evolutionary-crawling---evo) |
+| Tier-5 sidecar | `--sidecar`, `--sidecar-bin` (opt-in real-Chrome browser worker; requires `--evo`) — see [Tier-5 browser sidecar](#tier-5-browser-sidecar---sidecar) |
 
 Config is layered **defaults → TOML (`--config`) → `EVOCRAWL_*` env → CLI flags** (later wins).
 Secrets should be supplied via env (`EVOCRAWL_AUTH_BASIC`, `EVOCRAWL_AUTH_BEARER`,
@@ -243,14 +244,43 @@ summary, and the labels never overstate what was proven:
   canary-echo), never a DB-confirmed write.
 - **`state: observed`, `surface: observed`** — reached state and discovered surface are directly
   observed in the HTTP exchange.
-- **`xss: structural`** — reflected XSS is confirmed by structural re-parse (the injected element
-  materializes as a live DOM node) — injectability, **not** execution. Execution-confirmed XSS is
-  the opt-in Tier-5 browser sidecar (a later milestone), where the label becomes `xss: execution`.
+- **`xss: structural`** — on the **default** no-browser path, reflected XSS is confirmed by
+  structural re-parse (the injected element materializes as a live DOM node) — injectability,
+  **not** execution. When you run the opt-in Tier-5 sidecar (below) and a real Chrome actually
+  executes the payload, the run + finding are promoted to **`xss: execution`** (the report layer
+  surfaces the sidecar's execution confirmation; the detectors are untouched).
 
 This is deliberate: the EvoCrawl paper's headline coverage / form-submission figures were measured
 **grey-box** (server-side coverage instrumentation + a DB binlog on instrumented targets). v3 does
 not have those signals and does **not** restate those figures as its own — a docs guard test keeps
 this prose honest.
+
+## Tier-5 browser sidecar (`--sidecar`)
+
+`crawl --evo --sidecar` drives the evolved genes through an **opt-in, out-of-process** browser
+worker (`evocrawl-sidecar`) that runs a **real Chrome** over CDP. It adds three things the default
+no-browser path cannot reach: faithful DOM-interaction genes, real `MutationObserver` dependency
+tracking, and **execution-confirmed XSS** (`xss: execution`, above). The sidecar is a **separate
+binary** — the default `evocrawl` musl binary never links a browser; it only spawns the sidecar and
+exchanges JSON over its stdio, so every egress request still crosses the sidecar's own
+scope/rate/destructive policy (mirrored over the wire from the crawl scope). Client-side
+instrumentation is ours; the target is never instrumented (still black-box).
+
+```sh
+cargo build -p evocrawl-sidecar --release      # build the separate browser artifact (gnu)
+"$EVOCRAWL" crawl https://app.example.com/ --evo --evo-submit-forms --sidecar \
+    --sidecar-bin target/release/evocrawl-sidecar -o surface.json
+```
+
+| Flag | Effect |
+|---|---|
+| `--sidecar` | Route evo genes through the Tier-5 browser sidecar (requires `--evo`). Falls back to the default no-browser executor if the sidecar cannot be spawned. |
+| `--sidecar-bin <path>` | Path to the `evocrawl-sidecar` binary (else `EVOCRAWL_SIDECAR_BIN`, else `evocrawl-sidecar` on `PATH`). |
+
+**Isolation invariant:** the two binaries are a physically-disjoint dependency graph. The default
+`evocrawl` build (`cargo tree -p evocrawl`) carries **no** browser/OpenSSL/native-tls/`*-sys` crate
+and `ldd`-checks as `not a dynamic executable`; the browser lives only in `evocrawl-sidecar`. A CI
+gate (`scripts/isolation-gate.sh`) enforces this and is proven fireable by a negative control.
 
 ## Feature flags
 

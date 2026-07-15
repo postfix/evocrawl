@@ -32,7 +32,7 @@ use crate::login::{self, FormLogin};
 use crate::normalize::{Normalized, normalize};
 use crate::oauth::{self, OAuth2Grant, OAuth2Settings};
 use crate::ratelimit::HostRateLimiter;
-use crate::report::{EvoProvenance, RevealEdge};
+use crate::report::{EvoProvenance, ExecutionXssRecord, RevealEdge};
 use crate::robots::RobotsCache;
 use crate::scope::{Scope, authority};
 use crate::session::{Outcome, ReAuth, ReloginGuard};
@@ -421,6 +421,9 @@ struct EsmOutput {
     discovered_forms: Vec<Form>,
     /// Reveal edges observed by the ESM (EVO-06; evo provenance).
     reveal_edges: Vec<RevealEdge>,
+    /// Execution-confirmed XSS observations from the opt-in Tier-5 sidecar (EVO-10); empty on the
+    /// DEFAULT no-browser path.
+    execution_xss: Vec<ExecutionXssRecord>,
 }
 
 /// Run one per-page ESM task (EVO-07): evolve fill→submit→reveal sequences over `forms` for
@@ -435,6 +438,7 @@ async fn run_esm(evo: EvoCtx, forms: Vec<Form>, page_url: String, depth: usize) 
         seed_urls: Vec::new(),
         discovered_forms: Vec::new(),
         reveal_edges: Vec::new(),
+        execution_xss: Vec::new(),
     };
 
     // Opt-in Tier-5 sidecar path (EVO-10): drive faithful DOM-interaction genes + MutationObserver
@@ -468,6 +472,14 @@ async fn run_esm(evo: EvoCtx, forms: Vec<Form>, page_url: String, depth: usize) 
                         count = exec.execution_xss().len(),
                         "sidecar confirmed EXECUTION-confirmed XSS (fidelity: xss=execution)"
                     );
+                    out.execution_xss = exec
+                        .execution_xss()
+                        .iter()
+                        .map(|x| ExecutionXssRecord {
+                            url: x.url.clone(),
+                            detail: x.detail.clone(),
+                        })
+                        .collect();
                 }
                 if exec.failed() {
                     tracing::warn!(page = %page_url, "sidecar reported a mid-run failure; partial evo result");
@@ -584,6 +596,11 @@ fn apply_esm_batch(
         for edge in esm.reveal_edges {
             if !report.evo.reveal_edges.contains(&edge) {
                 report.evo.reveal_edges.push(edge);
+            }
+        }
+        for x in esm.execution_xss {
+            if !report.evo.execution_xss.contains(&x) {
+                report.evo.execution_xss.push(x);
             }
         }
     }

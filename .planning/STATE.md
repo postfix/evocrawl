@@ -1,9 +1,9 @@
 ---
 gsd_state_version: 1.0
 status: in_progress
-stopped_at: PAUSED at Phase 19 design fork (sidecar engine choice) for co-driver decision. Phase 18 complete (committed 6df3a47). Default no-browser path is feature-complete through P18. Chrome+chromium installed; podman vx-juiceshop present. Recommended engine chromiumoxide 0.9.1 (separate crate, JSON-over-stdio). Remaining: P19 (sidecar, may slip) + P20 (release/audit). SMTC LSP DOWN — cargo authoritative.
-last_updated: "2026-07-15T18:40:00.000Z"
-last_activity: 2026-07-15 - Phase 18 complete (detector wiring + honest output, committed 6df3a47).
+stopped_at: Autonomous build in progress. Phase 19 complete (committed 9438025). Next = Phase 20 (release, determinism suite & hardening) + milestone close (security review, docs refresh, MILESTONE-AUDIT). Sidecar shipped (chromiumoxide, execution-XSS REAL). SMTC LSP DOWN — cargo authoritative.
+last_updated: "2026-07-15T19:40:00.000Z"
+last_activity: 2026-07-15 - Phase 19 complete (opt-in Tier-5 sidecar, committed 9438025).
 progress:
   total_phases: 0
   completed_phases: 0
@@ -23,15 +23,15 @@ See: .planning/PROJECT.md (updated 2026-07-15)
 
 ## Current Position
 
-Phase: 18 of 20 (v3.0) COMPLETE → next is Phase 19 (Opt-in Tier-5 browser sidecar) — PAUSED for co-driver design-fork decision (sidecar engine)
+Phase: 19 of 20 (v3.0) COMPLETE → next is Phase 20 (Release, determinism suite & hardening) + milestone close
 Plan: -
-Status: Autonomous build PAUSED at Phase 19 design fork. Roadmap 14-20 locked; 5/7 v3 phases done (14-18). Default path (no-browser) is FEATURE-COMPLETE through P18.
-Last activity: 2026-07-15 - Phase 18 complete (detector wiring + honest output, committed 6df3a47).
+Status: Autonomous build in progress. Roadmap 14-20 locked; 6/7 v3 phases done (14-19). Sidecar shipped.
+Last activity: 2026-07-15 - Phase 19 complete (opt-in Tier-5 sidecar, committed 9438025).
 
-Total Phases: v1.0 = 8 (shipped), v2.0 = 5 (9-13), v3.0 = 7 (14-20). v3.0: 5/7 complete (Phases 14-18).
-Completed Phases (all milestones): 14, 15, 16, 17, 18.
+Total Phases: v1.0 = 8 (shipped), v2.0 = 5 (9-13), v3.0 = 7 (14-20). v3.0: 6/7 complete (Phases 14-19).
+Completed Phases (all milestones): 14, 15, 16, 17, 18, 19.
 
-Progress (v3.0): [█████     ] 71% (5/7 phases)
+Progress (v3.0): [██████    ] 86% (6/7 phases)
 
 ## Performance Metrics
 

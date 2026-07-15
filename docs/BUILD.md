@@ -1,8 +1,10 @@
 # EvoCrawl — Building & Testing
 
-The v2.0 deliverable is a **single statically-linked `x86_64-unknown-linux-musl` binary** — rustls,
-no OpenSSL, no runtime `.so` — carrying both the v1 crawler and the v2 active scanner. This document
-covers the pinned toolchain, the reproducible static-musl build, the feature matrix, and the test suite.
+The default deliverable is a **single statically-linked `x86_64-unknown-linux-musl` binary** — rustls,
+no OpenSSL, no runtime `.so` — carrying the v1 crawler, the v2 active scanner, and the v3
+evolutionary crawl engine. The v3 Tier-5 **browser sidecar** is a physically-separate opt-in artifact
+that never touches this static-musl invariant. This document covers the pinned toolchain, the
+reproducible static-musl build (+ the separate sidecar), the feature matrix, and the test suite.
 
 ## Toolchain
 
@@ -41,8 +43,11 @@ cargo install --locked cargo-zigbuild     # needs `zig` on PATH
 
 ## Reproducible release build
 
+The shipped default artifact is the **core `evocrawl` musl binary**. Scope the build to `-p evocrawl`
+so the workspace's opt-in Tier-5 sidecar (which pulls a browser) is never dragged into the musl graph:
+
 ```sh
-cargo zigbuild --release --target x86_64-unknown-linux-musl
+cargo zigbuild -p evocrawl --release --target x86_64-unknown-linux-musl
 ```
 
 `[profile.release]` (in `Cargo.toml`) is size-optimized and stripped:
@@ -64,8 +69,23 @@ $ ldd  target/x86_64-unknown-linux-musl/release/evocrawl
 	not a dynamic executable
 ```
 
-For bit-for-bit reproducibility across machines also pass `--remap-path-prefix` and set
-`SOURCE_DATE_EPOCH`.
+**Reproducibility.** The pinned `1.96.0` toolchain + committed `Cargo.lock` + the deterministic
+release profile (`codegen-units = 1`, fat LTO) make the artifact stable across rebuilds on the same
+toolchain. For bit-for-bit reproducibility across machines also pass `--remap-path-prefix` and set
+`SOURCE_DATE_EPOCH` (the residual non-determinism source is absolute build paths embedded by rustc).
+
+### Tier-5 browser sidecar (separate artifact)
+
+The opt-in sidecar is a **separate workspace member** built on the host **GNU** target (it carries a
+real browser via `chromiumoxide`, so it is deliberately NOT part of the static-musl core):
+
+```sh
+cargo build -p evocrawl-sidecar --release      # → target/release/evocrawl-sidecar (gnu, dynamic)
+```
+
+The two graphs are physically disjoint: `cargo tree -p evocrawl` lists no browser/OpenSSL/`*-sys`
+crate, and `scripts/isolation-gate.sh` enforces it (`cargo tree` forbidden-crate scan + `ldd`), with
+a `--negative-control` mode proving the gate fires when a browser dep is grafted onto the core.
 
 ## Feature matrix
 
@@ -88,24 +108,32 @@ pure Rust (no feature flag, no new C/TLS dep) so the default static-musl binary 
 `test-bypass` is a **non-shipping negative-control** flag (see below), not part of the release
 matrix; it adds only `harness.rs::_bypass_direct_send`, no dependency and negligible size.
 
-`persist` (redb) and `render` (Tier-5) are **v2+** and not part of the matrix; the latter would break
-the single-binary invariant.
+`persist` (redb resumable frontier) is a **v4** non-goal. The **Tier-5 browser sidecar** is NOT a
+feature flag of the core — it is a **separate workspace member** (`evocrawl-sidecar`, built on gnu),
+so it can carry a real browser without touching the single-static-musl invariant of the default
+`evocrawl` binary.
 
 ## Tests
 
-The suite is **deterministic and network-free** — integration tests stand up an in-process HTTP/1.1
-fixture server; there are no external network calls. Tests run against the host target (fast); they do
-not require the musl toolchain.
+The default suite is **deterministic and network-free** — integration tests stand up an in-process
+HTTP/1.1 fixture server; there are no external network calls. Tests run against the host target
+(fast); they do not require the musl toolchain.
 
 ```sh
-cargo test                          # default feature set          (135 tests)
-cargo test --features jstier4_qjs   # + Tier-4 QuickJS bound tests (146 tests)
-cargo test --features jstier2_ts    # + tree-sitter CST fallback
+cargo test -p evocrawl                       # default feature set               (221 tests)
+cargo test -p evocrawl --features jstier4_qjs # + Tier-4 QuickJS bound tests
+cargo test -p evocrawl --features jstier2_ts  # + tree-sitter CST fallback
 ```
 
-The default suite (135) includes the v2 scanner integration tests: `detect_integration`,
-`xss_integration`, `idor_integration`, `idor_cli`, and `sarif_export` (the last two drive the real
-binary via `env!("CARGO_BIN_EXE_evocrawl")`).
+The default suite includes the v2 scanner integration tests (`detect_integration`, `xss_integration`,
+`idor_integration`, `idor_cli`, `sarif_export`) and the v3 evolutionary + isolation tests:
+`evo_value_gate` (the value gate, the coordinator-determinism regression, the **full EvoCrawl-nodt
+ablation** as a release metric, and the deterministic **`xss: execution`** end-to-end proof via the
+stub sidecar), `evo_egress` (the **high-throughput gate** test — scope/method/destructive/budget/rate
+hold under concurrent evo egress), `sidecar_ipc` (the JSON-over-stdio protocol against a stub sidecar),
+and `sec_regression` (the hardened send-monopoly source-scan over all of `src/evo/**` + the BUILD-06
+browser-isolation source guards). The **real-Chrome** sidecar acceptance (`sidecar_exec_xss`) is
+`#[ignore]` + `--features sidecar` and runs **out-of-band**, never in the deterministic gate.
 
 Lint / format:
 
@@ -132,17 +160,30 @@ behavior and are run manually / in CI, never in the deterministic gate:
 ## Invariant checks (run at release)
 
 ```sh
-# single reqwest, no forbidden TLS stacks
+# single reqwest, no forbidden TLS stacks (the sidecar reuses the same reqwest — deduped, count stays 1)
 grep -c 'name = "reqwest"' Cargo.lock                                   # → 1
 grep -Ei 'name = "(openssl-sys|native-tls|aws-lc-rs|boring)"' Cargo.lock # → (no output)
 
 # static default + jstier4_qjs binaries
 ldd target/x86_64-unknown-linux-musl/release/evocrawl                    # → not a dynamic executable
 
-# send-monopoly (v2): no direct reqwest outside detect/harness.rs
-cargo test --test sec_regression                                        # review03 green
-smtc spec run --spec-file .smtc/analyzers/send-monopoly.yaml            # → 0 finding(s)
+# browser isolation (v3): the DEFAULT graph is browser/OpenSSL/*-sys-free + static (the load-bearing
+# invariant — the workspace Cargo.lock DOES include the sidecar's chromiumoxide, which is expected)
+cargo tree -p evocrawl --target x86_64-unknown-linux-musl -e no-dev \
+  | grep -iE 'chromiumoxide|native-tls|openssl-sys|[a-z0-9_]+-sys'       # → (only pure-Rust openssl-probe)
+scripts/isolation-gate.sh                                               # → PASS (exit 0)
+
+# send-monopoly (v2 + v3): no direct reqwest outside detect/harness.rs, nor anywhere under src/evo/**
+cargo test -p evocrawl --test sec_regression                            # review03 + evo_send_monopoly green
+cargo test -p evocrawl --features test-bypass --test sec_regression evo_send_monopoly # → FAILS (control fires)
+smtc spec run --spec-file "$(pwd)/.smtc/analyzers/send-monopoly.yaml"   # structural spec (see note)
 ```
+
+> **SMTC note (this build):** the `send-monopoly` spec runs but its sink resolver may report
+> `find_sinks matched=0` while the SMTC LSP/indexer is degraded — i.e. it does not resolve the Rust
+> `send`/`execute` call-sites. When that happens the **fireable source-scan tests**
+> (`review03_send_monopoly_no_direct_reqwest_in_detect`, `evo_send_monopoly_no_direct_reqwest_in_evo`)
+> are the load-bearing enforcement; both PASS on a clean tree and FAIL under `--features test-bypass`.
 
 ### Send-monopoly negative control (`test-bypass`)
 
@@ -174,3 +215,31 @@ Key flags (see `evocrawl scan --help`): `--scan xss,idor` (select detectors; def
 `--idor-*` flags (`--idor-auth-bearer`, `--idor-auth-basic`, `--idor-api-key`, `--idor-cookies`,
 `--idor-cookies-json`, `--idor-headers-file`); without one, IDOR is a logged no-op. Diagnostics go to
 **stderr** and machine output to **stdout**, so `scan --format sarif | jq` stays clean.
+
+## Evolutionary crawl + Tier-5 sidecar (v3.0)
+
+`crawl --evo` runs the seeded evolutionary search module (fill→submit→reveal) during the crawl; its
+egress is a distinct sub-budget through the same shared gate chain as detect (send-monopoly holds):
+
+```sh
+# Default no-browser evo path (deterministic via --evo-seed; fidelity floor is xss: structural).
+evocrawl crawl https://target.test --evo --evo-submit-forms --evo-seed 42 \
+  --evo-generations 8 --evo-seq-len 6 --evo-max-requests 200 -o surface.json
+
+# Opt-in Tier-5 sidecar (real Chrome, out-of-process): faithful DOM genes, MutationObserver deps,
+# and EXECUTION-confirmed XSS → surface labels `xss: execution`. Build the sidecar first.
+cargo build -p evocrawl-sidecar --release
+evocrawl crawl https://target.test --evo --evo-submit-forms --sidecar \
+  --sidecar-bin target/release/evocrawl-sidecar -o surface.json
+```
+
+Evo flags (see `evocrawl crawl --help`): `--evo` (enable; off ⇒ byte-identical to a plain crawl),
+`--evo-seed <n>` (RNG seed — the sole source of reproducibility), `--evo-generations <n>`,
+`--evo-seq-len <n>`, `--evo-submit-forms` (permit POST/form submission — **default-deny**),
+`--evo-max-requests <n>` (evo egress sub-ceiling, distinct from the crawl page budget so evo cannot
+starve detect; `0` = unlimited). Sidecar flags: `--sidecar` (route genes through the browser worker;
+requires `--evo`, falls back to the no-browser executor on spawn failure) and `--sidecar-bin <path>`
+(else `EVOCRAWL_SIDECAR_BIN`, else `evocrawl-sidecar` on `PATH`). All evo/finding output
+**self-labels its fidelity** (honest black-box labelling): `submission: inferred`, `state`/`surface:
+observed`, `xss: structural` on the default path, promoted to `xss: execution` only when the sidecar
+confirms real JS execution.

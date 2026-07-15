@@ -58,7 +58,7 @@ structurally isolated so it can slip without blocking the default milestone. Pha
 - [x] **Phase 16: Black-box fitness, R_submit calibration gate & dependency tracking** - five proxy rewards (canary-echo primary for `R_submit`); down-weighted defaults; quantitative calibration gate + fallback on ≥2 fixture apps; dependency tracking + gene elimination. **(Complete `b132115`: precision 0.750<0.80 → fallback engaged; ObservedRevealMap + gene-elim; 189 tests, ldd-clean.)**
 - [x] **Phase 17: Crawl integration — scored frontier, enriched surface & value gate** - scored frontier (default insertion order) + ESM in the coordinator (barriered for determinism) + content-deduped URL feedback; `crawl --evo` reaches deeper state than BFS (quantified value gate + mini nodt ablation); frozen enriched `AttackSurface` → `run_scan` unchanged. **(Complete `7dc51eb`: value gate reaches evo-only /deep; nodt multi-step delta=1 validates dep-tracking; 199 tests, ldd-clean, evo-off byte-identical.)**
 - [x] **Phase 18: Detector wiring, CLI & honest output** - evo surface finds XSS+IDOR on evo-only-reachable forms via the shipped v2 detectors (no detector changes); CLI/config; fidelity self-labelling (all proxies) + docs guard. **(Complete `6df3a47`: evo-only XSS /report CWE-79 + IDOR /record/{id} CWE-639 via unchanged detectors; report-layer fidelity; docs guard fireable; 206 tests. Juice Shop out-of-band 0 findings — SPA needs the P19 sidecar.)**
-- [ ] **Phase 19: Opt-in Tier-5 browser sidecar** - separate-crate out-of-process `SidecarExecutor` (faithful DOM genes + MutationObserver deps + execution XSS); hard CI gate keeps the default musl build browser/OpenSSL-free (with negative control). Plumbing parallelizable after 14; acceptance needs 15/17.
+- [x] **Phase 19: Opt-in Tier-5 browser sidecar** - separate-crate out-of-process `SidecarExecutor` (faithful DOM genes + MutationObserver deps + execution XSS); hard CI gate keeps the default musl build browser/OpenSSL-free (with negative control). **(Complete `9438025`: chromiumoxide sidecar crate; execution-XSS REAL via Chrome; isolation gate + negative control fire; default graph clean; 215 tests.)**
 - [ ] **Phase 20: Release, determinism suite & hardening** - full deterministic network-free suite incl. nodt ablation + fixture-state reset/canned responses; send-monopoly spec hardened; reproducible static musl release; docs.
 
 ## Phase Details
@@ -175,7 +175,7 @@ plumbing (acceptance needs 15/17), landing before 20 if it ships. Critical path:
 | 16. Black-box fitness, calibration gate & dependency tracking | 1/1 | Complete | 2026-07-15 |
 | 17. Crawl integration — scored frontier, enriched surface & value gate | 1/1 | Complete | 2026-07-15 |
 | 18. Detector wiring, CLI & honest output | 1/1 | Complete | 2026-07-15 |
-| 19. Opt-in Tier-5 browser sidecar | 0/? | Not started | - |
+| 19. Opt-in Tier-5 browser sidecar | 1/1 | Complete | 2026-07-15 |
 | 20. Release, determinism suite & hardening | 0/? | Not started | - |
 
 ## Requirement → Phase traceability

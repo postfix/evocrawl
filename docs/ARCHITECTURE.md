@@ -163,9 +163,28 @@ Because the tool is **black-box** (no target DB / coverage), every evo run + evo
 self-labels fidelity at report emission (`report::SignalFidelity` / `EvoRunFidelity` /
 `FindingFidelity`; computed in `AttackSurface::from_report` + `detect::run_scan`, the detectors
 untouched): `submission: inferred` (proxy, never DB-confirmed), `state`/`surface: observed`, and
-default-path `xss: structural` (re-parse injectability, not execution — execution is the future
-Tier-5 sidecar). A **docs guard** (`tests/docs_guard.rs`) keeps shipped prose from restating the
+default-path `xss: structural` (re-parse injectability, not execution). When the opt-in Tier-5
+sidecar (below) confirms real JS execution, the report layer promotes the run + finding to
+`xss: execution` (`EvoProvenance::execution_xss` → `EvoRunFidelity`/`FindingFidelity`; detectors
+still untouched). A **docs guard** (`tests/docs_guard.rs`) keeps shipped prose from restating the
 paper's grey-box headline figures as ours (fireable, mirroring the send-monopoly control).
+
+### Tier-5 browser sidecar — hybrid substrate (v3.0, opt-in)
+
+`crawl --evo --sidecar` swaps the per-page ESM executor for `evo::SidecarExecutor`, which drives an
+**out-of-process** `evocrawl-sidecar` worker (a real Chrome over CDP, `chromiumoxide`). The two are
+a **physically-disjoint dependency graph** (the hybrid substrate, RT:MAJOR-9): the default
+`evocrawl` core is a **musl** binary that links no browser and speaks only JSON-over-stdio to the
+sidecar (`proto::` = the dep-free wire crate); the browser and its GNU/OpenSSL-adjacent deps live
+**only** in the separate `evocrawl-sidecar` artifact. The sidecar implements the **same `Executor`
+trait** as the default no-browser path, so the coordinator, fitness, determinism barrier, and
+report plumbing are identical — it just returns faithful DOM-interaction outcomes, real
+`MutationObserver` reveal edges, and **execution-confirmed XSS**. Egress crosses the sidecar's own
+CDP `Fetch` interception (scope host allowlist → destructive-URL blocklist → POST/destructive
+default-deny → per-host rate), built from the crawl scope and mirrored over `proto::WirePolicy`, so
+the black-box + gated invariants hold across the wire. Spawn failure degrades gracefully to the
+default executor (never a panic). The default binary graph is enforced browser/OpenSSL/`*-sys`-free
+by `scripts/isolation-gate.sh` (`cargo tree` + `ldd`) with a fireable negative control.
 
 ## Data / control flow (one crawl)
 
@@ -195,15 +214,22 @@ flowchart TD
 | `perf-alloc` | off | mimalloc allocator (static C via cc) | yes |
 | `test-bypass` | off | Compiles the `harness.rs` direct-send **negative control** (`_bypass_direct_send`) — proves the SMTC `send-monopoly` spec catches a bypass. Never for production. | yes |
 
-`persist` (redb resumable frontier) and `render` (Tier-5 Servo/WebKit) are **v2** and intentionally
-not declared — the latter would break the single-static-binary invariant.
+The **Tier-5 browser sidecar** ships as a **separate workspace member** (`evocrawl-sidecar`, a
+GNU-target binary carrying `chromiumoxide`), NOT a feature of the core — so the default `evocrawl`
+graph never links a browser (BUILD-06). `persist` (redb resumable frontier) is a **v4** non-goal.
 
 ## Invariants (held every phase, re-verified at release)
 
 - The default **and** `jstier4_qjs` musl builds are **fully static** (`ldd` → not a dynamic executable).
 - **rustls only** — no `openssl-sys` / `native-tls` / `aws-lc-*` / `boring*` in `Cargo.lock`; a
   **single** `reqwest` (0.13) in the tree; TLS via rustls + ring + webpki-roots.
-- Tests are **deterministic and network-free** (in-process fixtures only).
-- **Send monopoly (v2)** — no `reqwest` / `.send()` / `.execute()` token appears in any
-  `src/detect/` file except `harness.rs`; the `review03` test and SMTC `send-monopoly` spec both
-  report 0 findings at release.
+- **Browser isolation (v3)** — the default `evocrawl` graph (`cargo tree -p evocrawl`) carries no
+  browser/OpenSSL/native-tls/`*-sys` crate (only pure-Rust `openssl-probe`); the browser lives only
+  in the separate `evocrawl-sidecar` artifact. Enforced by `scripts/isolation-gate.sh` + two source
+  guards, proven fireable by a negative control.
+- Tests are **deterministic and network-free** (in-process fixtures only; the real-Chrome sidecar
+  acceptance is out-of-band, `#[ignore]` + `--features sidecar`).
+- **Send monopoly (v2/v3)** — no `reqwest` / `.send()` / `.execute()` token appears in any
+  `src/detect/` file except `harness.rs`, nor anywhere under `src/evo/**` (incl. `sidecar_executor.rs`,
+  which uses `tokio::process` IPC only) except the `test-bypass` control; the `review03` /
+  `evo_send_monopoly` tests and SMTC `send-monopoly` spec enforce it at release.

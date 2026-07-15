@@ -308,3 +308,154 @@ async fn new_form_in_response_is_new_surface_and_reveals() {
     // The reveal-map recorded the trigger→revealed edge (EVO-06).
     assert!(!exec.reveal_map().is_empty(), "reveal-map accumulated the observed edge");
 }
+
+// ── High-throughput send-monopoly gate test (SEC-05, P20) ────────────────────────
+//
+// Drives concurrent/high-volume evo egress through the shared `Harness` gate chain
+// (`submit_form_multi`) and asserts scope → method → destructive → budget → rate ALL hold under
+// load: no bypass, no budget overrun, out-of-scope/destructive denied without sending, and the
+// per-host rate limiter serializes concurrent submits. Deterministic (canned 200 responses + a
+// fixed concurrency); the server hit-counter is the ground truth for "did a request escape a gate".
+
+/// Build a shared allow-/deny-destructive harness over `seed`'s origin with an explicit budget and
+/// per-host rate. One `Arc<Harness>` shared across all concurrent tasks (its `budget` is the single
+/// atomic that bounds TOTAL egress — RT:MAJOR-12).
+fn shared_harness(seed: &Url, allow_destructive: bool, budget: usize, rate: u32) -> Arc<Harness> {
+    let scope = Scope::new(seed, &[], &[], &[]);
+    let egress = EvoEgressConfig {
+        submit_forms: allow_destructive,
+        max_requests: budget,
+    };
+    let cfg = egress.to_scan_config(scope, default_blocklist(), HostRateLimiter::new(rate));
+    Arc::new(Harness {
+        config: Arc::new(cfg),
+        identity: Arc::new(Identity::anonymous().unwrap()),
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn high_throughput_egress_all_gates_hold_under_load() {
+    let server = FixtureServer::new().await;
+    let base = server.base_url();
+    let seed = Url::parse(&base).unwrap();
+    let (hits, _seen) = record_route(&server, "/submit");
+    let target = format!("{base}/submit");
+    let fields = vec![("q".to_string(), "v".to_string())];
+
+    // ── Gate 4 (budget) under concurrency: fire FAR more submits than the budget allows. ──
+    const BUDGET: usize = 50;
+    const LOAD: usize = 400;
+    let harness = shared_harness(&seed, true, BUDGET, 0);
+    let mut tasks = Vec::with_capacity(LOAD);
+    for _ in 0..LOAD {
+        let h = harness.clone();
+        let url = target.clone();
+        let f = fields.clone();
+        tasks.push(tokio::spawn(async move {
+            h.submit_form_multi(h.owner(), &url, "GET", &f).await.is_ok()
+        }));
+    }
+    let mut ok = 0usize;
+    for t in tasks {
+        if t.await.unwrap() {
+            ok += 1;
+        }
+    }
+    let sent = hits.load(Ordering::SeqCst);
+    // EXACTLY the budget succeeds — the atomic budget gate never overruns under concurrent load,
+    // and the server (ground truth) received exactly that many requests: no gate was bypassed.
+    assert_eq!(ok, BUDGET, "exactly the budget of concurrent submits may succeed");
+    assert_eq!(sent, BUDGET, "server hit-count must equal the budget — no budget overrun/bypass");
+
+    // ── Gate 1 (scope): a burst of OUT-OF-SCOPE submits is denied, sends nothing. ──
+    let scope_h = shared_harness(&seed, true, 0, 0); // unlimited budget so scope is the ONLY gate
+    let before = hits.load(Ordering::SeqCst);
+    let mut scope_tasks = Vec::new();
+    for _ in 0..100 {
+        let h = scope_h.clone();
+        let f = fields.clone();
+        // A different host — outside the seed origin scope.
+        scope_tasks.push(tokio::spawn(async move {
+            h.submit_form_multi(h.owner(), "http://192.0.2.1:9/submit", "GET", &f)
+                .await
+                .is_err()
+        }));
+    }
+    for t in scope_tasks {
+        assert!(t.await.unwrap(), "every out-of-scope submit must be denied");
+    }
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        before,
+        "out-of-scope submits must send NOTHING to the in-scope server"
+    );
+
+    // ── Gate 2 (method) + Gate 3 (destructive-URL): denied without sending, budget untouched. ──
+    let deny_h = shared_harness(&seed, false, 0, 0); // allow_destructive = false
+    let before = hits.load(Ordering::SeqCst);
+    let mut method_tasks = Vec::new();
+    for _ in 0..100 {
+        let h = deny_h.clone();
+        let url = target.clone();
+        let f = fields.clone();
+        method_tasks.push(tokio::spawn(async move {
+            h.submit_form_multi(h.owner(), &url, "POST", &f).await.is_err()
+        }));
+    }
+    for t in method_tasks {
+        assert!(t.await.unwrap(), "every default-deny POST must be method-denied");
+    }
+    // Destructive-URL blocklist (a GET to a blocklisted path) also denied.
+    let del_url = format!("{base}/account/delete");
+    assert!(
+        deny_h.submit_form_multi(deny_h.owner(), &del_url, "GET", &fields).await.is_err(),
+        "a destructive-URL GET must be blocked by the destructive filter"
+    );
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        before,
+        "method/destructive-denied submits must send NOTHING"
+    );
+
+    // ── Gate 5 (rate): a finite per-host rate serializes concurrent in-scope submits. ──
+    let (rate_hits, _s) = record_route(&server, "/rated");
+    let rate_url = format!("{base}/rated");
+    const RATE: u32 = 50; // 50/sec ⇒ ~20ms spacing per host, burst 1
+    const RATE_LOAD: usize = 20;
+    let rate_h = shared_harness(&seed, true, RATE_LOAD, RATE);
+    let start = std::time::Instant::now();
+    let mut rate_tasks = Vec::new();
+    for _ in 0..RATE_LOAD {
+        let h = rate_h.clone();
+        let url = rate_url.clone();
+        let f = fields.clone();
+        rate_tasks.push(tokio::spawn(async move {
+            h.submit_form_multi(h.owner(), &url, "GET", &f).await.is_ok()
+        }));
+    }
+    let mut rate_ok = 0usize;
+    for t in rate_tasks {
+        if t.await.unwrap() {
+            rate_ok += 1;
+        }
+    }
+    let elapsed = start.elapsed();
+    assert_eq!(rate_ok, RATE_LOAD, "all in-budget rated submits succeed");
+    assert_eq!(rate_hits.load(Ordering::SeqCst), RATE_LOAD, "rated submits all reached the server");
+    // Conservative lower bound: (RATE_LOAD-1) submits spaced at 1/RATE cannot finish faster than the
+    // GCRA spacing allows — proving the limiter genuinely throttled the concurrent burst (not flaky:
+    // a slower machine only makes `elapsed` larger).
+    let min_ms = ((RATE_LOAD as u64 - 1) * 1000 / RATE as u64) / 2; // half the ideal spacing = slack
+    assert!(
+        elapsed.as_millis() as u64 >= min_ms,
+        "rate limiter must serialize the concurrent burst (elapsed {}ms < min {}ms)",
+        elapsed.as_millis(),
+        min_ms
+    );
+
+    eprintln!(
+        "HIGH-THROUGHPUT GATE: budget {LOAD}→{ok}/{BUDGET} sent={sent}; scope+method+destructive denied 0-sent; \
+         rate {RATE_LOAD}@{RATE}/s in {}ms (>= {min_ms}ms)",
+        elapsed.as_millis()
+    );
+}

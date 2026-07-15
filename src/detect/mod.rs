@@ -128,9 +128,14 @@ impl ScanReport {
             n = self.findings.len(),
         ));
         if let Some(fid) = &self.surface.evo_fidelity {
+            let xss_note = if fid.xss == crate::report::SignalFidelity::Execution {
+                "xss EXECUTION-confirmed (Tier-5 sidecar)"
+            } else {
+                "xss STRUCTURAL not execution"
+            };
             s.push_str(&format!(
                 "  evo-run fidelity: submission={:?} state={:?} surface={:?} xss={:?} \
-                 (black-box proxies; submission INFERRED, xss STRUCTURAL not execution)\n",
+                 (black-box proxies; submission INFERRED, {xss_note})\n",
                 fid.submission, fid.state, fid.surface, fid.xss,
             ));
         }

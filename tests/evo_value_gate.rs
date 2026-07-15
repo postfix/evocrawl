@@ -524,6 +524,7 @@ async fn candidate_extractor_ignores_evo_provenance() {
             trigger: "submit#0".to_string(),
             revealed: vec!["item".to_string()],
         }],
+        execution_xss: Vec::new(),
     };
     let after: Vec<(String, String, String)> = CandidateExtractor::extract(&surface)
         .iter()
@@ -531,4 +532,165 @@ async fn candidate_extractor_ignores_evo_provenance() {
         .collect();
 
     assert_eq!(before, after, "evo provenance must NOT change extracted candidates");
+}
+
+// ── xss:execution surfaced end-to-end via the stub sidecar (P20, EVO-10) ─────────
+
+/// Path to a committed test fixture.
+fn fixture_path(name: &str) -> std::path::PathBuf {
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
+/// A DETERMINISTIC end-to-end proof that the sidecar's execution-confirmed XSS surfaces into the
+/// report/finding fidelity as `xss: execution` — driven by the committed STUB sidecar (NOT Chrome),
+/// so it runs in the default `cargo test` gate. `stub_response.json` reports `xss_execution: true`;
+/// `crawl --evo --sidecar=<stub> → scan` must therefore label the run `execution`, while the DEFAULT
+/// no-browser path over the same fixture stays `structural`. This is the report-layer plumbing added
+/// in P20 (detectors untouched); the REAL-Chrome confirmation is the out-of-band `sidecar_exec_xss`.
+#[tokio::test]
+async fn xss_execution_surfaces_end_to_end_via_stub_sidecar() {
+    use evocrawl::report::SignalFidelity;
+
+    let server = gated_fixture().await;
+    let base = server.base_url();
+
+    let stub = fixture_path("stub_sidecar.sh");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perm = std::fs::metadata(&stub).unwrap().permissions();
+        perm.set_mode(0o755);
+        std::fs::set_permissions(&stub, perm).unwrap();
+    }
+
+    // DEFAULT no-browser evo path: the fidelity floor is `structural`.
+    let mut default_opts = base_opts();
+    default_opts.evo = Some(evo_cfg(42));
+    let default_run = crawl(&base, default_opts).await.unwrap();
+    let default_surface = AttackSurface::from_report(&default_run);
+    let default_fid = default_surface
+        .evo_fidelity
+        .expect("evo run has a fidelity self-label");
+    assert_eq!(
+        default_fid.xss,
+        SignalFidelity::Structural,
+        "DEFAULT no-browser path must stay structural"
+    );
+    assert!(
+        default_surface.evo.execution_xss.is_empty(),
+        "DEFAULT path never produces execution-confirmed XSS"
+    );
+
+    // Sidecar path via the stub (canned xss_execution=true): fidelity promotes to `execution`.
+    let mut sidecar_cfg = evo_cfg(42);
+    sidecar_cfg.sidecar_bin = Some(stub.to_str().unwrap().to_string());
+    let mut sidecar_opts = base_opts();
+    sidecar_opts.evo = Some(sidecar_cfg);
+    let sidecar_run = crawl(&base, sidecar_opts).await.unwrap();
+    let sidecar_surface = AttackSurface::from_report(&sidecar_run);
+
+    assert!(
+        !sidecar_surface.evo.execution_xss.is_empty(),
+        "sidecar path must record the stub's execution-confirmed XSS"
+    );
+    let sidecar_fid = sidecar_surface
+        .evo_fidelity
+        .expect("sidecar evo run has a fidelity self-label");
+    assert_eq!(
+        sidecar_fid.xss,
+        SignalFidelity::Execution,
+        "sidecar-confirmed execution must promote the run fidelity to `execution`"
+    );
+
+    // The scan layer flattens the surface, so the ScanReport carries the same execution label
+    // (an empty registry suffices — the run-level fidelity rides the surface unchanged).
+    use evocrawl::detect::harness::ScanConfig;
+    use evocrawl::detect::DetectorRegistry;
+    let scope = Scope::new(&url::Url::parse(&base).unwrap(), &[], &[], &[]);
+    let scan_config = Arc::new(ScanConfig {
+        scope,
+        allow_destructive: false,
+        destructive_blocklist: default_blocklist(),
+        rate_limiter: HostRateLimiter::new(0),
+        budget: Arc::new(std::sync::atomic::AtomicUsize::new(10)),
+        budget_max: 10,
+    });
+    let scan = evocrawl::detect::run_scan(
+        sidecar_surface.clone(),
+        DetectorRegistry::new(),
+        scan_config,
+        Arc::new(evocrawl::detect::harness::Identity::anonymous().unwrap()),
+    )
+    .await
+    .unwrap();
+    let scan_fid = scan
+        .surface
+        .evo_fidelity
+        .expect("scan surface carries the evo fidelity block");
+    assert_eq!(
+        scan_fid.xss,
+        SignalFidelity::Execution,
+        "crawl --evo --sidecar → scan surfaces xss: execution end-to-end"
+    );
+
+    eprintln!(
+        "XSS:EXECUTION E2E — default xss={:?}, sidecar xss={:?}, execution_xss records={}",
+        default_fid.xss,
+        scan_fid.xss,
+        sidecar_surface.evo.execution_xss.len()
+    );
+}
+
+// ── Full EvoCrawl-nodt ablation as a release metric (BUILD-07, RT:MAJOR-7/10) ─────
+
+/// The FULL dependency-tracking (nodt) ablation reported as a RELEASE METRIC, extending P17's mini
+/// ablation. It runs both the single-step and the multi-step dependency fixtures ON (dep-tracking)
+/// vs OFF (dep-blind), records the ON/OFF/delta for each, and — critically — asserts REPEATABILITY:
+/// because the fixtures are STATELESS (each handler is a pure function of the request body — the
+/// "canned/recorded responses" arm of RT:MAJOR-7) and the GA is fixed-seeded, a second run of every
+/// arm yields byte-identical counts. The multi-step delta > 0 is where dep-tracking earns its keep.
+#[tokio::test]
+async fn full_nodt_ablation_release_metric_is_repeatable() {
+    // Single-step fixture: the deep link is revealed by the first filled submit regardless of the
+    // reveal-map loop, so ON ≈ OFF (an honest, expected null result — recorded, not hidden).
+    let single = gated_fixture().await;
+    let single_base = single.base_url();
+    let single_on_1 = esm_reached_deep(&single_base, true).await;
+    let single_on_2 = esm_reached_deep(&single_base, true).await;
+    let single_off_1 = esm_reached_deep(&single_base, false).await;
+    let single_off_2 = esm_reached_deep(&single_base, false).await;
+
+    // Multi-step fixture: /deep2 needs dependency-ordered mutation to inject the revealed `token`
+    // gene after its submit trigger — dep-blind OFF structurally cannot form the second-step submit.
+    let multi = multistep_fixture().await;
+    let multi_base = multi.base_url();
+    let multi_on_1 = esm_reached_deep2(&multi_base, true).await;
+    let multi_on_2 = esm_reached_deep2(&multi_base, true).await;
+    let multi_off_1 = esm_reached_deep2(&multi_base, false).await;
+    let multi_off_2 = esm_reached_deep2(&multi_base, false).await;
+
+    // REPEATABILITY (RT:MAJOR-7): the stateless fixtures + fixed seed make every arm byte-identical.
+    assert_eq!(single_on_1, single_on_2, "single-step ON arm must be repeatable");
+    assert_eq!(single_off_1, single_off_2, "single-step OFF arm must be repeatable");
+    assert_eq!(multi_on_1, multi_on_2, "multi-step ON arm must be repeatable");
+    assert_eq!(multi_off_1, multi_off_2, "multi-step OFF arm must be repeatable");
+
+    let single_delta = single_on_1 as i64 - single_off_1 as i64;
+    let multi_delta = multi_on_1 as i64 - multi_off_1 as i64;
+
+    eprintln!(
+        "FULL NODT ABLATION (release metric):\n\
+         \tsingle-step: ON={single_on_1} OFF={single_off_1} delta={single_delta} (repeat ON={single_on_2} OFF={single_off_2})\n\
+         \tmulti-step : ON={multi_on_1} OFF={multi_off_1} delta={multi_delta} (repeat ON={multi_on_2} OFF={multi_off_2})"
+    );
+
+    // The release claim: dependency tracking demonstrably earns its keep on the multi-step fixture
+    // (ON reaches the reveal-ordered deep state the dep-blind arm cannot), reproducibly.
+    assert!(multi_on_1 >= 1, "dep-tracking ON must reach /deep2");
+    assert!(
+        multi_delta >= 1,
+        "the full ablation's headline metric: multi-step delta must be >= 1 (dep-tracking value)"
+    );
 }
