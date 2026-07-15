@@ -1,9 +1,9 @@
 ---
 gsd_state_version: 1.0
-status: in-progress
-stopped_at: "v3.0 kickoff complete — PROJECT/REQUIREMENTS/ROADMAP + 4-dimension research + folded red-team committed. Next is Phase 14 (Evo foundation & GA core): `anvil-discuss-phase 14` then `anvil-plan-phase 14`. Stand up the standing team at phase-execution start; warm-check SMTC LSP on a real Rust symbol early (cap cert tiers if cold)."
-last_updated: "2026-07-15T15:02:41.740Z"
-last_activity: 2026-07-15 - v3.0 kickoff complete; roadmap + red-team done.
+status: paused
+stopped_at: PAUSED after Phase 14 (context-clear requested). Phase 14 committed d239785. Resume the autonomous build at Phase 15 — `anvil-autonomous --from 15` (discovers phases 15-20 from ROADMAP) or `anvil-discuss-phase 15`. Stand up the standing team at phase-execution start; re-probe SMTC LSP (cap tiers if still cold); consider committing the uncommitted v2 source first.
+last_updated: "2026-07-15T16:11:36.767Z"
+last_activity: 2026-07-15 - Phase 14 complete (evo GA core, committed d239785).
 progress:
   total_phases: 0
   completed_phases: 0
@@ -19,43 +19,45 @@ progress:
 See: .planning/PROJECT.md (updated 2026-07-15)
 
 **Core value:** Reach the surface other crawlers can't — authenticated + JS-derived — as one fast static Rust binary.
-**Current focus:** v3.0 Evolutionary Crawl — bring the EvoCrawl paper's evolutionary/coverage-feedback search into the product. Hybrid substrate (single-static default + opt-in Tier-5 sidecar), black-box fitness only. Roadmap complete; ready to build Phase 14.
+**Current focus:** v3.0 Evolutionary Crawl — paper-grounded evolutionary search. Hybrid substrate (single-static default + opt-in Tier-5 sidecar), black-box fitness only. Phase 14 done; Phase 15 next.
 
 ## Current Position
 
-Phase: 14 of 20 (v3.0) — Not started (ready to discuss/plan)
+Phase: 14 of 20 (v3.0) COMPLETE → next is Phase 15 (Default executor, guarded egress & harness extensions)
 Plan: -
-Status: v3.0 roadmap complete (phases 14-20) + red-team folded. Ready to begin Phase 14 (Evo foundation & GA core).
-Last activity: 2026-07-15 - v3.0 kickoff complete; roadmap + red-team done.
+Status: PAUSED after Phase 14 for a context-window clear. Roadmap 14-20 locked; autonomous build in progress (1/7 v3 phases done).
+Last activity: 2026-07-15 - Phase 14 complete (evo GA core, committed d239785).
 
-Total Phases: v1.0 = 8 (shipped), v2.0 = 5 (shipped, 9-13), v3.0 = 7 (14-20, not started).
-Completed Phases: 13 (all v1.0 + v2.0 shipped).
+Total Phases: v1.0 = 8 (shipped), v2.0 = 5 (9-13), v3.0 = 7 (14-20). v3.0: 1/7 complete (Phase 14).
+Completed Phases (all milestones): 14.
 
-Progress (v3.0): [          ] 0% (0/7 phases)
+Progress (v3.0): [█         ] 14% (1/7 phases)
 
 ## Performance Metrics
 
-- v1.0: 8/8 first-time-pass. v2.0: 5/5 shipped; independent v1 security review (1 High F13-01 remediated); 137/148 tests, static musl (ldd-clean), send-monopoly + sec02 SMTC specs 0 findings, MILESTONE-AUDIT PASS. debt=0.
-- v3.0 kickoff: 4-dimension research + synthesis; independent roadmap red-team SHIP-WITH-CHANGES (3 blockers + 12 majors + 4 minors, all folded).
+- v1.0: 8/8 first-time-pass. v2.0: 5/5 shipped (MILESTONE-AUDIT PASS). v3.0 kickoff: 4-dim research + synthesis; roadmap red-team SHIP-WITH-CHANGES (3B/12M/4m all folded).
+- v3.0 Phase 14: passed first-time; 160 tests (137 baseline + 23 new evo), 0 regressions; ldd-clean static musl; zero new dependency graph growth.
 
 ## Accumulated Context
 
 ### Decisions
 
-Full log in PROJECT.md. v1.0: greenfield Rust; tiered ladder (HTML→static-JS→handlers→bounded QuickJS); single static musl (rustls) standing invariant; auth stateless/stateful; OAuth2. v2.0: independent v1 security review first (gating) + active reflected/stored XSS + IDOR; single-static held. **v3.0: paper-grounded evolutionary crawl (NDSS 2025 EvoCrawl). HYBRID substrate (single-static default over HTTP + Tier-4 QuickJS interaction sequences; opt-in Tier-5 browser sidecar as a SEPARATE crate for faithful DOM genes + execution XSS) + BLACK-BOX fitness proxies only (canary-echo primary for inferred submission; never read target DB/coverage). Deferred to v4: grey-box lab-mode fitness, cross-object IDOR, redb frontier, file-upload/multipart, non-Linux, full live-DOM XSS taint. Red-team folded: harness must extend HarnessResult (headers+final-URL) + a multi-field-submit method (both P15); gate-denied submission = NEUTRAL fitness; R_submit is a calibration GATE not a measurement; determinism scoped to canned responses + coordinator barrier + fixture-state reset.**
+Full log in PROJECT.md. v1.0/v2.0 as before. **v3.0: paper-grounded evolutionary crawl (NDSS 2025 EvoCrawl). HYBRID substrate (single-static default over HTTP + Tier-4 QuickJS interaction sequences; opt-in Tier-5 browser sidecar as a SEPARATE crate for faithful DOM genes + execution XSS) + BLACK-BOX fitness proxies only (canary-echo primary for inferred submission; never read target DB/coverage). Deferred to v4: grey-box lab-mode fitness, cross-object IDOR, redb frontier, file-upload/multipart, non-Linux, full live-DOM XSS taint. Red-team folds: harness extensions (HarnessResult headers+final-URL, multi-field-submit method) in P15; gate-denied submission = NEUTRAL fitness; R_submit is a calibration GATE; determinism scoped to canned responses + coordinator barrier + fixture reset; sidecar = separate crate + CI negative control; value gate + nodt ablation in P17.**
+
+- **Phase 14 decisions:** Executor trait kept SYNCHRONOUS for P14 (no egress); default fitness Weights down-weight submission vs surface (RT:MAJOR-5). Phase-15 follow-ups (from P14 SUMMARY): decide Executor sync-vs-async for real HTTP; enrich SequenceOutcome with retained headers/final-URL; populate real RevealMap + gene elimination (P16); input-value heuristics are P15/EVO-04.
 
 ### Pending Todos
 
-None.
+None (v3 build todos tracked in the autonomous loop; next = Phase 15).
 
 ### Blockers/Concerns
 
-- Permanent fidelity tension: default (no-browser) path is "inspired by" the paper (FAITHFUL GA algorithm, APPROXIMATED black-box signals); full fidelity lives only in the opt-in Tier-5 sidecar. The dominant reward (form submission) is inferred black-box in both paths — honestly labelled, never claimed as confirmed.
-- Value risk (surfaced early by design): if default-path evo ≈ BFS (Tier-4 stubs the DOM, so dependency tracking is weakest there), Phase 17's quantified value gate + mini nodt ablation redirects effort to the sidecar rather than discovering it at release.
-- Deferred to v4 (tracked): grey-box/instrumented lab-mode fitness + coverage-benchmark parity, cross-object IDOR, file-upload/multipart, redb resumable frontier, non-Linux, full live-DOM XSS taint / blind XSS.
+- **REPO HYGIENE (needs co-driver decision):** the entire v2.0 scanner source — `src/detect/`, `tests/{common,detect_integration,idor_*}`, `.planning/phases/10-13/`, `.planning/codebase/`, `.smtc/memories/`, and modified `src/{auth,cli,main,report}.rs` + docs — is UNCOMMITTED/untracked in git. v2 was shipped on disk but its commits only captured planning docs. Not lost by a context clear (files persist on disk), but git history does not contain the v2 scanner. Decide whether to commit it (recommended) before/after resuming v3.
+- **SMTC LSP DOWN this session:** semantic layer fails init (service stopped); rust-analyzer is installed but SMTC can't hold it. Cap SMTC-derived claims at Structural tier; rely on cargo build/test/clippy (authoritative for Rust). Re-probe at next session start.
+- Permanent fidelity tension: default (no-browser) path is paper-grounded (faithful GA, approximated black-box signals); full fidelity only in the opt-in sidecar. Value risk surfaced early (P17 quantified value gate + nodt ablation).
 
 ## Session Continuity
 
 Last session: 2026-07-15
-Stopped at: v3.0 kickoff complete — PROJECT/REQUIREMENTS/ROADMAP + 4-dimension research + folded red-team committed. Next is Phase 14 (Evo foundation & GA core): `anvil-discuss-phase 14` then `anvil-plan-phase 14`. Stand up the standing team at phase-execution start; warm-check SMTC LSP on a real Rust symbol early (cap cert tiers if cold).
+Stopped at: PAUSED after Phase 14 (context-clear requested). Phase 14 committed d239785. Resume the autonomous build at Phase 15 — `anvil-autonomous --from 15` (discovers phases 15-20 from ROADMAP) or `anvil-discuss-phase 15`. Stand up the standing team at phase-execution start; re-probe SMTC LSP (cap tiers if still cold); consider committing the uncommitted v2 source first.
 Resume file: None

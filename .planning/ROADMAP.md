@@ -53,7 +53,7 @@ structurally isolated so it can slip without blocking the default milestone. Pha
 
 ## Phases
 
-- [ ] **Phase 14: Evo foundation & GA core** - gene/sequence/population model + faithful GA operators over an abstract `Executor`, seeded ChaCha RNG; runs against a stub executor, deterministic + network-free. Isolates the stochastic core.
+- [x] **Phase 14: Evo foundation & GA core** - gene/sequence/population model + faithful GA operators over an abstract `Executor`, seeded ChaCha RNG; runs against a stub executor, deterministic + network-free. Isolates the stochastic core. **(Complete `d239785`: src/evo/, 23 new tests, ldd-clean, zero dep growth.)**
 - [ ] **Phase 15: Default executor, guarded multi-field egress & harness extensions** - no-browser `DefaultExecutor` (genes from forms + Tier-4 captures; value heuristics); NEW shared `Harness` multi-field form-submit method + `HarnessResult` header/final-URL retention; POST default-deny + `--evo-submit-forms`; gate-denied=NEUTRAL; `--evo-max-requests` sub-ceiling; evo send-monopoly SMTC spec + negative control.
 - [ ] **Phase 16: Black-box fitness, R_submit calibration gate & dependency tracking** - five proxy rewards (canary-echo primary for `R_submit`); down-weighted defaults; quantitative calibration gate + fallback on ≥2 fixture apps; dependency tracking + gene elimination.
 - [ ] **Phase 17: Crawl integration — scored frontier, enriched surface & value gate** - scored frontier (default insertion order) + ESM in the coordinator (barriered for determinism) + content-deduped URL feedback; `crawl --evo` reaches deeper state than BFS (quantified value gate + mini nodt ablation); frozen enriched `AttackSurface` → `run_scan` unchanged.
@@ -170,7 +170,7 @@ plumbing (acceptance needs 15/17), landing before 20 if it ships. Critical path:
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 14. Evo foundation & GA core | 0/? | Not started | - |
+| 14. Evo foundation & GA core | 1/1 | Complete | 2026-07-15 |
 | 15. Default executor, guarded egress & harness extensions | 0/? | Not started | - |
 | 16. Black-box fitness, calibration gate & dependency tracking | 0/? | Not started | - |
 | 17. Crawl integration — scored frontier, enriched surface & value gate | 0/? | Not started | - |
