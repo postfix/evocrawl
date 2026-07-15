@@ -10,6 +10,7 @@ pub mod config;
 pub mod crawl;
 pub mod destructive;
 pub mod error;
+pub mod evo;
 pub mod extract;
 pub mod fetch;
 pub mod frontier;
@@ -24,6 +25,7 @@ pub mod robots;
 pub mod scope;
 pub mod session;
 pub mod surface;
+pub mod detect;
 
 #[cfg(feature = "jstier4_qjs")]
 pub mod qjs;

@@ -1,0 +1,500 @@
+//! Evolutionary Search Module (ESM) — the paper's genetic search over interaction sequences.
+//!
+//! This is the v3 stochastic core, built and proven **in isolation** against a stub executor
+//! (Phase 14). It implements the NDSS 2025 EvoCrawl paper §III-B faithfully over the abstract
+//! [`Executor`] contract:
+//!
+//! - **Crossover** (§III-B-1): concatenate the first half of the top parent A with the last
+//!   half of the top parent B, then place submit genes last.
+//! - **Mutation** (§III-B-2): dependency-ordered — insert each revealed element's gene
+//!   immediately after the trigger that reveals it (via an injected [`RevealMap`]), plus a
+//!   random point insertion for diversity.
+//! - **Random combination** (§III design): fresh random sequences maintain diversity.
+//! - **Selection**: fitness-ranked top-k (elitist), so high-fitness parents drive breeding.
+//!
+//! **Determinism (EVO-03).** All randomness flows from a single seeded
+//! [`rand_chacha::ChaCha8Rng`] threaded through [`Engine`] — `ChaCha8Rng::seed_from_u64(seed)`,
+//! NOT `StdRng` (documented non-portable). A **sorted-generation barrier**
+//! ([`sort_population`]) imposes a deterministic total order on the population before every
+//! RNG-driven step, so results never depend on evaluation/scheduling order. A fixed seed + the
+//! stub executor therefore yields a byte-identical population/decision log across runs.
+//!
+//! Live runs are replayable-after-the-fact via the logged seed (best-effort), **not**
+//! bit-reproducible — only seed + canned/stub responses are (RT:MAJOR-6).
+
+pub mod deps;
+pub mod execute;
+pub mod fitness;
+pub mod gene;
+
+use rand::Rng;
+use rand::SeedableRng;
+use rand_chacha::ChaCha8Rng;
+use serde::{Deserialize, Serialize};
+
+pub use deps::{NoReveal, RevealMap, StaticRevealMap};
+pub use execute::{EchoExecutor, Executor, SequenceOutcome};
+pub use fitness::{Fitness, WeightedFitness, Weights};
+pub use gene::{Action, ElementRef, Gene, Population, Scored, Sequence};
+
+// ── Engine configuration ────────────────────────────────────────────────────────
+
+/// Seeded, tunable configuration for one ESM run.
+///
+/// `seed` is the sole source of stochastic reproducibility (EVO-03). All other fields are
+/// GA hyperparameters mirroring the paper's tunable-parameters stance (§VII).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct EngineConfig {
+    /// RNG seed — a fixed seed + canned responses ⇒ a byte-identical run log.
+    pub seed: u64,
+    /// Target population size per generation.
+    pub population_size: usize,
+    /// Number of generations to evolve.
+    pub generations: usize,
+    /// Maximum genes in a randomly-combined sequence.
+    pub max_sequence_len: usize,
+    /// Top-k survivors kept by selection (also the breeding parent pool). Clamped `1..=pop`.
+    pub top_k: usize,
+    /// Probability a crossover child is further mutated.
+    pub mutation_rate: f64,
+    /// Probability an offspring slot is filled by random combination instead of crossover.
+    pub random_combo_rate: f64,
+    /// Fitness objective weights.
+    pub weights: Weights,
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        Self {
+            seed: 0,
+            population_size: 12,
+            generations: 5,
+            max_sequence_len: 6,
+            top_k: 4,
+            mutation_rate: 0.5,
+            random_combo_rate: 0.3,
+            weights: Weights::default(),
+        }
+    }
+}
+
+// ── Run log (the deterministic decision/population record) ──────────────────────
+
+/// One generation's decision + score record.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GenerationLog {
+    /// Zero-based generation index.
+    pub index: usize,
+    /// Sorted-barrier population fitness scores (descending) for this generation.
+    pub scores: Vec<f64>,
+    /// The RNG-driven offspring decisions made building the next generation, in order.
+    pub decisions: Vec<String>,
+}
+
+/// The full, deterministic record of an ESM run — the artifact the determinism test compares.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RunLog {
+    /// The seed the run used.
+    pub seed: u64,
+    /// Per-generation logs, in order.
+    pub generations: Vec<GenerationLog>,
+    /// The final scored population, after the sorted-generation barrier.
+    pub final_population: Population,
+}
+
+// ── GA operators (standalone + unit-testable) ───────────────────────────────────
+
+/// **Crossover** (paper §III-B-1): concatenate the first half of `a` with the last half of
+/// `b`; [`Sequence::new`] then places submit genes last, guaranteeing a submit lands last when
+/// either half carries one.
+pub fn crossover(a: &Sequence, b: &Sequence) -> Sequence {
+    let a_genes = a.genes();
+    let b_genes = b.genes();
+    let a_mid = a_genes.len() / 2;
+    let b_mid = b_genes.len() / 2;
+
+    let mut child = Vec::with_capacity(a_mid + (b_genes.len() - b_mid));
+    child.extend_from_slice(&a_genes[..a_mid]);
+    child.extend_from_slice(&b_genes[b_mid..]);
+    Sequence::new(child)
+}
+
+/// **Dependency-ordered insertion** (paper §III-B-2): for each gene, insert a gene for every
+/// element the [`RevealMap`] says it reveals immediately after it (unless that element already
+/// appears in the sequence). Deterministic — the RNG-free half of mutation. Submit-last is
+/// re-enforced by [`Sequence::new`].
+pub fn dependency_ordered(seq: &Sequence, reveal: &dyn RevealMap) -> Sequence {
+    let mut out: Vec<Gene> = Vec::with_capacity(seq.len());
+    for gene in seq.genes() {
+        out.push(gene.clone());
+        for revealed in reveal.revealed_by(gene) {
+            let already_present = seq.genes().iter().any(|g| g.element_ref == revealed)
+                || out.iter().any(|g| g.element_ref == revealed);
+            if !already_present {
+                // A revealed element becomes a fillable gene, ordered right after its trigger.
+                out.push(Gene::new(revealed, Action::TypeText, Some("esm".to_string())));
+            }
+        }
+    }
+    Sequence::new(out)
+}
+
+/// **Mutation** (paper §III-B-2): dependency-ordered insertion (deterministic) followed by one
+/// random point insertion drawn from `pool` for diversity. Submit-last re-enforced.
+pub fn mutate(
+    seq: &Sequence,
+    pool: &[Gene],
+    reveal: &dyn RevealMap,
+    rng: &mut ChaCha8Rng,
+) -> Sequence {
+    let dep = dependency_ordered(seq, reveal);
+    let mut genes = dep.into_genes();
+    if !pool.is_empty() {
+        let pick = pool[rng.random_range(0..pool.len())].clone();
+        let at = rng.random_range(0..=genes.len());
+        genes.insert(at, pick);
+    }
+    Sequence::new(genes)
+}
+
+/// **Random combination** (paper §III design): a fresh sequence of `1..=max_len` genes drawn
+/// uniformly from `pool`, for population diversity. Submit-last enforced.
+pub fn random_combination(pool: &[Gene], max_len: usize, rng: &mut ChaCha8Rng) -> Sequence {
+    if pool.is_empty() || max_len == 0 {
+        return Sequence::default();
+    }
+    let len = rng.random_range(1..=max_len);
+    let genes = (0..len)
+        .map(|_| pool[rng.random_range(0..pool.len())].clone())
+        .collect();
+    Sequence::new(genes)
+}
+
+/// A deterministic, total ordering key for a sequence (the sorted-barrier tiebreak).
+fn canonical_key(seq: &Sequence) -> String {
+    seq.genes()
+        .iter()
+        .map(|g| {
+            format!(
+                "{}\u{1f}{:?}\u{1f}{}",
+                g.element_ref.as_str(),
+                g.action,
+                g.value.as_deref().unwrap_or("")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\u{1e}")
+}
+
+/// **Sorted-generation barrier** (EVO-03): order a population by fitness descending, breaking
+/// ties by a deterministic canonical key, so downstream RNG-driven ops never depend on the
+/// (potentially non-deterministic) evaluation order.
+pub fn sort_population(pop: &mut Population) {
+    pop.sort_by(|x, y| {
+        y.fitness
+            .partial_cmp(&x.fitness)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| canonical_key(&x.item).cmp(&canonical_key(&y.item)))
+    });
+}
+
+/// **Selection**: keep the top `k` sequences by fitness (elitist), after the sorted barrier.
+pub fn select_top_k(pop: &Population, k: usize) -> Population {
+    let mut sorted = pop.clone();
+    sort_population(&mut sorted);
+    sorted.truncate(k);
+    sorted
+}
+
+// ── The engine ──────────────────────────────────────────────────────────────────
+
+/// The evolutionary search engine: owns the single seeded RNG and runs the generation loop.
+pub struct Engine {
+    cfg: EngineConfig,
+    rng: ChaCha8Rng,
+}
+
+impl Engine {
+    /// Construct an engine, seeding the RNG from `cfg.seed` via the portable ChaCha stream.
+    pub fn new(cfg: EngineConfig) -> Self {
+        let rng = ChaCha8Rng::seed_from_u64(cfg.seed);
+        Self { cfg, rng }
+    }
+
+    /// Evaluate every sequence and pair it with its fitness (no barrier applied yet).
+    fn evaluate(
+        &self,
+        sequences: &[Sequence],
+        executor: &mut dyn Executor,
+        fitness: &dyn Fitness,
+    ) -> Population {
+        sequences
+            .iter()
+            .map(|s| {
+                let outcome = executor.evaluate(s);
+                Scored::new(s.clone(), fitness.score(&outcome))
+            })
+            .collect()
+    }
+
+    /// Run the generation loop over `pool` (the page's interactable genes), driving the given
+    /// backend + fitness + reveal-map. Returns the deterministic [`RunLog`].
+    pub fn run(
+        &mut self,
+        pool: &[Gene],
+        executor: &mut dyn Executor,
+        fitness: &dyn Fitness,
+        reveal: &dyn RevealMap,
+    ) -> RunLog {
+        let mut log = RunLog {
+            seed: self.cfg.seed,
+            ..Default::default()
+        };
+
+        // Initial population: random combinations for diversity.
+        let mut sequences: Vec<Sequence> = (0..self.cfg.population_size)
+            .map(|_| random_combination(pool, self.cfg.max_sequence_len, &mut self.rng))
+            .collect();
+
+        for gen_idx in 0..self.cfg.generations {
+            // Evaluate, then impose the sorted-generation barrier (determinism).
+            let mut pop = self.evaluate(&sequences, executor, fitness);
+            sort_population(&mut pop);
+
+            let mut glog = GenerationLog {
+                index: gen_idx,
+                scores: pop.iter().map(|s| s.fitness).collect(),
+                decisions: Vec::new(),
+            };
+
+            // Selection: elitist top-k parents (clamped to a sane, non-empty range).
+            let k = self.cfg.top_k.clamp(1, pop.len().max(1));
+            let parents = select_top_k(&pop, k);
+
+            // Build the next generation: carry survivors (elitism), then breed to fill.
+            let mut next: Vec<Sequence> = parents.iter().map(|s| s.item.clone()).collect();
+            while next.len() < self.cfg.population_size {
+                let roll: f64 = self.rng.random();
+                let child = if roll < self.cfg.random_combo_rate {
+                    glog.decisions.push("random_combination".to_string());
+                    random_combination(pool, self.cfg.max_sequence_len, &mut self.rng)
+                } else {
+                    let a = &parents[0].item;
+                    let b = parents.get(1).map(|s| &s.item).unwrap_or(a);
+                    let mut child = crossover(a, b);
+                    let mut decision = String::from("crossover");
+                    if self.rng.random_bool(self.cfg.mutation_rate) {
+                        child = mutate(&child, pool, reveal, &mut self.rng);
+                        decision.push_str("+mutate");
+                    }
+                    glog.decisions.push(decision);
+                    child
+                };
+                next.push(child);
+            }
+
+            log.generations.push(glog);
+            sequences = next;
+        }
+
+        // Final evaluation + barrier: the run's kept output population.
+        let mut final_pop = self.evaluate(&sequences, executor, fitness);
+        sort_population(&mut final_pop);
+        log.final_population = final_pop;
+        log
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn el(name: &str) -> ElementRef {
+        ElementRef::new(name)
+    }
+
+    fn typed(name: &str, v: &str) -> Gene {
+        Gene::new(el(name), Action::TypeText, Some(v.to_string()))
+    }
+
+    fn submit(name: &str) -> Gene {
+        Gene::new(el(name), Action::Submit, None)
+    }
+
+    fn sample_pool() -> Vec<Gene> {
+        vec![
+            typed("user", "esm0"),
+            typed("email", "esm1"),
+            Gene::new(el("opt"), Action::Select, Some("a".to_string())),
+            submit("go"),
+        ]
+    }
+
+    // ── Crossover shape (EVO-02) ────────────────────────────────────────────────
+    #[test]
+    fn crossover_concats_first_half_a_and_last_half_b() {
+        let a = Sequence::new(vec![
+            typed("a1", "1"),
+            typed("a2", "2"),
+            typed("a3", "3"),
+            typed("a4", "4"),
+        ]);
+        let b = Sequence::new(vec![
+            typed("b1", "1"),
+            typed("b2", "2"),
+            typed("b3", "3"),
+            typed("b4", "4"),
+        ]);
+        // first half A = [a1,a2]; last half B = [b3,b4]
+        let child = crossover(&a, &b);
+        let names: Vec<&str> = child.genes().iter().map(|g| g.element_ref.as_str()).collect();
+        assert_eq!(names, vec!["a1", "a2", "b3", "b4"]);
+    }
+
+    #[test]
+    fn crossover_keeps_submit_last() {
+        // B's last half carries a submit → crossover output must place it last.
+        let a = Sequence::new(vec![typed("a1", "1"), typed("a2", "2")]);
+        let b = Sequence::new(vec![typed("b1", "1"), typed("b2", "2"), submit("bs"), typed("b3", "3")]);
+        let child = crossover(&a, &b);
+        assert!(child.submit_last_holds());
+        assert_eq!(child.genes().last().unwrap().action, Action::Submit);
+    }
+
+    // ── Mutation: dependency-ordered shape (EVO-02) ─────────────────────────────
+    #[test]
+    fn dependency_ordered_inserts_revealed_after_trigger() {
+        let reveal = StaticRevealMap::new().reveal("trigger", &["revealed"]);
+        let seq = Sequence::new(vec![
+            Gene::new(el("trigger"), Action::Click, None),
+            typed("other", "x"),
+        ]);
+        let out = dependency_ordered(&seq, &reveal);
+        let names: Vec<&str> = out.genes().iter().map(|g| g.element_ref.as_str()).collect();
+        // "revealed" is inserted immediately AFTER its trigger.
+        assert_eq!(names, vec!["trigger", "revealed", "other"]);
+        assert!(out.submit_last_holds());
+    }
+
+    #[test]
+    fn dependency_ordered_skips_already_present_reveals() {
+        let reveal = StaticRevealMap::new().reveal("trigger", &["other"]);
+        let seq = Sequence::new(vec![
+            Gene::new(el("trigger"), Action::Click, None),
+            typed("other", "x"),
+        ]);
+        let out = dependency_ordered(&seq, &reveal);
+        // "other" already exists → not duplicated.
+        assert_eq!(out.len(), 2);
+    }
+
+    #[test]
+    fn mutate_applies_dependencies_and_preserves_submit_last() {
+        let reveal = StaticRevealMap::new().reveal("trigger", &["revealed"]);
+        let pool = sample_pool();
+        let mut rng = ChaCha8Rng::seed_from_u64(42);
+        let seq = Sequence::new(vec![Gene::new(el("trigger"), Action::Click, None), submit("go")]);
+        let out = mutate(&seq, &pool, &reveal, &mut rng);
+        // Dependency insertion happened (revealed present) and submit is still last.
+        assert!(out.genes().iter().any(|g| g.element_ref.as_str() == "revealed"));
+        assert!(out.submit_last_holds());
+        assert_eq!(out.genes().last().unwrap().action, Action::Submit);
+    }
+
+    // ── Random combination shape (EVO-02) ───────────────────────────────────────
+    #[test]
+    fn random_combination_within_bounds_and_from_pool() {
+        let pool = sample_pool();
+        let mut rng = ChaCha8Rng::seed_from_u64(7);
+        for _ in 0..50 {
+            let seq = random_combination(&pool, 6, &mut rng);
+            assert!(!seq.is_empty() && seq.len() <= 6);
+            for g in seq.genes() {
+                assert!(pool.iter().any(|p| p.element_ref == g.element_ref));
+            }
+            assert!(seq.submit_last_holds());
+        }
+    }
+
+    #[test]
+    fn random_combination_empty_pool_is_empty() {
+        let mut rng = ChaCha8Rng::seed_from_u64(1);
+        assert!(random_combination(&[], 6, &mut rng).is_empty());
+    }
+
+    // ── Selection keeps top-k (EVO-02) ──────────────────────────────────────────
+    #[test]
+    fn select_top_k_keeps_highest_fitness_in_order() {
+        let pop: Population = vec![
+            Scored::new(Sequence::new(vec![typed("a", "1")]), 3.0),
+            Scored::new(Sequence::new(vec![typed("b", "1")]), 9.0),
+            Scored::new(Sequence::new(vec![typed("c", "1")]), 1.0),
+            Scored::new(Sequence::new(vec![typed("d", "1")]), 7.0),
+        ];
+        let top = select_top_k(&pop, 2);
+        assert_eq!(top.len(), 2);
+        assert_eq!(top[0].fitness, 9.0);
+        assert_eq!(top[1].fitness, 7.0);
+    }
+
+    #[test]
+    fn sorted_barrier_is_order_independent() {
+        let mk = |names_scores: &[(&str, f64)]| -> Population {
+            names_scores
+                .iter()
+                .map(|(n, s)| Scored::new(Sequence::new(vec![typed(n, "1")]), *s))
+                .collect()
+        };
+        let mut p1 = mk(&[("a", 5.0), ("b", 5.0), ("c", 1.0)]);
+        let mut p2 = mk(&[("c", 1.0), ("b", 5.0), ("a", 5.0)]);
+        sort_population(&mut p1);
+        sort_population(&mut p2);
+        // Same members regardless of input order → identical barrier output (tie broken by key).
+        assert_eq!(p1, p2);
+        assert_eq!(p1[0].item.genes()[0].element_ref.as_str(), "a"); // tie: "a" < "b"
+    }
+
+    // ── Determinism regression (EVO-03) ─────────────────────────────────────────
+    fn run_once(seed: u64) -> RunLog {
+        let cfg = EngineConfig {
+            seed,
+            ..Default::default()
+        };
+        let mut engine = Engine::new(cfg);
+        let pool = sample_pool();
+        let mut executor = EchoExecutor::new();
+        let fitness = WeightedFitness::default();
+        let reveal = StaticRevealMap::new().reveal("user", &["user_extra"]);
+        engine.run(&pool, &mut executor, &fitness, &reveal)
+    }
+
+    #[test]
+    fn fixed_seed_yields_byte_identical_run_log() {
+        let a = run_once(12345);
+        let b = run_once(12345);
+        // Structural equality...
+        assert_eq!(a, b);
+        // ...and byte-identical serialization (the EVO-03 "byte-identical decision log" bar).
+        let ja = serde_json::to_string(&a).unwrap();
+        let jb = serde_json::to_string(&b).unwrap();
+        assert_eq!(ja, jb);
+    }
+
+    #[test]
+    fn different_seeds_diverge() {
+        let a = serde_json::to_string(&run_once(1)).unwrap();
+        let b = serde_json::to_string(&run_once(2)).unwrap();
+        assert_ne!(a, b, "different seeds should produce different run logs");
+    }
+
+    #[test]
+    fn engine_produces_full_population_and_logs() {
+        let log = run_once(99);
+        assert_eq!(log.generations.len(), EngineConfig::default().generations);
+        assert_eq!(log.final_population.len(), EngineConfig::default().population_size);
+        // Final population is sorted descending by fitness (barrier held).
+        for w in log.final_population.windows(2) {
+            assert!(w[0].fitness >= w[1].fitness);
+        }
+    }
+}

@@ -22,7 +22,13 @@ oxc_parser = { version = "0.140", optional = true }
 oxc_span = { version = "0.140", optional = true }
 oauth2 = { version = "5.0", default-features = false }
 parking_lot = "0.12"
-reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "cookies"] }
+# Evolutionary search RNG (Phase 14). Both already resolved transitively in Cargo.lock
+# (rand 0.9.5 / rand_chacha 0.9.0); promoting to direct deps pins intent and does NOT grow
+# the graph. Pure-Rust (ppv-lite86, no C) → musl-static clean. rand_chacha gives the portable,
+# reproducible ChaCha stream (StdRng is documented non-portable, unfit for reproducible runs).
+rand = "0.9"
+rand_chacha = "0.9"
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "cookies", "form"] }
 reqwest_cookie_store = "0.10"
 rquickjs = { version = "0.12", default-features = false, features = ["loader", "futures", "parallel"], optional = true }
 rustls = { version = "0.23.42", default-features = false, features = ["ring", "std", "tls12", "logging"] }
@@ -54,6 +60,9 @@ jstier2_ts  = ["jstier2", "dep:tree-sitter", "dep:tree-sitter-javascript"]
 perf-alloc  = ["dep:mimalloc"]       # throughput allocator (mimalloc, static C via cc)
 jstier4_qjs = ["dep:rquickjs"]       # Tier-4 bounded QuickJS (rquickjs, static C via cc)
 # NOTE: never enable rquickjs "rust-alloc"/"allocator" — it silently NO-OPs set_memory_limit.
+# Negative-control feature: compile src/detect/harness.rs::_bypass_direct_send to prove
+# the send-monopoly SMTC spec can detect a direct reqwest call in detect::. Never for prod.
+test-bypass = []
 # persist (redb) remains a v2-optional/experimental flag — intentionally not declared here.
 
 # STACK release profile: size-optimized, single-codegen-unit, fat-LTO, abort-on-panic, stripped.
