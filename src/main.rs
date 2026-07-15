@@ -287,6 +287,12 @@ async fn main() -> Result<()> {
                     writeln!(out, "{}", serde_json::to_string_pretty(&v)?)?;
                 }
             }
+
+            // Honest fidelity self-labelling (OUT-06): for an evo-derived run, print the run +
+            // per-finding fidelity block to STDERR (machine output on stdout stays clean for `| jq`).
+            if report.surface.evo_fidelity.is_some() {
+                eprint!("{}", report.summary());
+            }
         }
     }
 

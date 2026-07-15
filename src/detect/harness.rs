@@ -111,6 +111,39 @@ impl Identity {
             auth_ctx,
         })
     }
+
+    /// Build an evo identity that **shares the live crawl session** (P18, EVO-11 / SEC-02).
+    ///
+    /// The evolutionary search module submits forms behind the same login the BFS workers use, so
+    /// its identity must carry the crawl's credentials: the crawl's shared cookie jar (a form-login
+    /// / OAuth2 `Set-Cookie` captured DURING the crawl authenticates evo egress too), the crawl's
+    /// `Auth` mechanism + extra headers, and its OAuth token cell — all gated on the same
+    /// origin-scoped `AuthScope` (SEC-02: credentials never leave the seed origin). Isolation is
+    /// preserved exactly as [`Identity::authenticated_with_jar`] (own client + own `OriginScopedJar`
+    /// wrapping the shared store); only the *session state* is shared, by design.
+    pub fn from_crawl_session(
+        label: impl Into<String>,
+        auth: Auth,
+        scope: AuthScope,
+        extra_headers: reqwest::header::HeaderMap,
+        jar: Arc<reqwest_cookie_store::CookieStoreMutex>,
+        oauth_token: Option<Arc<parking_lot::RwLock<String>>>,
+    ) -> anyhow::Result<Self> {
+        let tls = rustls_config()?;
+        let scoped_jar = Arc::new(OriginScopedJar::new(jar, scope.clone()));
+        let client = reqwest::Client::builder()
+            .use_preconfigured_tls(tls)
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .cookie_provider(scoped_jar)
+            .build()?;
+        let auth_ctx = AuthContext::new(auth, scope, extra_headers, oauth_token);
+        Ok(Self {
+            label: label.into(),
+            client,
+            auth_ctx,
+        })
+    }
 }
 
 // ── Harness gates ─────────────────────────────────────────────────────────────

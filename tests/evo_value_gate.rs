@@ -498,6 +498,7 @@ async fn candidate_extractor_ignores_evo_provenance() {
         endpoints: vec![],
         discovered_endpoints: vec![],
         evo: EvoProvenance::default(),
+        evo_fidelity: None,
     };
 
     // Candidates from the plain (evo-empty) surface.

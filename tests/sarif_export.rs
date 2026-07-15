@@ -16,6 +16,7 @@ fn empty_surface(seed: &str) -> AttackSurface {
         endpoints: vec![],
         discovered_endpoints: vec![],
         evo: Default::default(),
+        evo_fidelity: None,
     }
 }
 
@@ -43,6 +44,7 @@ fn report_with(findings: Vec<Finding>) -> ScanReport {
     ScanReport {
         surface: empty_surface("https://example.test/"),
         findings,
+        finding_fidelity: Vec::new(),
     }
 }
 
@@ -170,6 +172,7 @@ fn sarif_cli_smoke() {
         endpoints: vec![],
         discovered_endpoints: vec![],
         evo: Default::default(),
+        evo_fidelity: None,
     };
     let dir = std::env::temp_dir();
     let path = dir.join(format!("evocrawl_sarif_smoke_{}.json", std::process::id()));

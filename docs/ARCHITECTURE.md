@@ -137,6 +137,36 @@ flowchart TD
 - **Single static musl binary**: scanning adds no C/TLS/browser deps (SARIF is pure `serde_json`);
   the release binary stays fully static and rustls-only.
 
+## Evolutionary crawling — ESM (v3.0)
+
+`crawl --evo` runs the **evolutionary search module** as a second `JoinSet` inside the crawl
+coordinator (`crawl.rs`): a fetched page with forms spawns a per-page ESM task (`run_esm`) that
+evolves `fill → submit → reveal` sequences (`evo::Engine` over `evo::DefaultExecutor`, seeded
+`ChaCha`). ESM egress reuses the crawl's **authenticated session** — the evo `Harness` identity is
+built via `Identity::from_crawl_session` (shared cookie jar + `Auth` + headers + OAuth cell,
+origin-scoped), so it submits forms behind the same login the BFS workers use. Every evo request
+still flows through `detect::harness` (send monopoly) and the `scope → method → destructive →
+budget → rate` gate chain; form submission is default-deny behind `--evo-submit-forms`, and a
+gate-denied submit is a NEUTRAL fitness outcome (never sent, never rewarded).
+
+ESM outputs are folded into the frontier + surface at a **determinism barrier** (buffer → sort by
+stable `page_url` → enqueue), so a fixed seed + canned responses ⇒ byte-identical surface. The
+enriched surface is **additive** (`report::EvoProvenance`, `#[serde(default, skip_serializing_if)]`)
+— evo-off output is byte-identical to pre-v3, and `detect::run_scan`/`CandidateExtractor` consume
+the surface **unchanged** (the two-pass seam, ENGINE-04a). The payoff: the shipped XSS/IDOR
+detectors find bugs on form/endpoint surface only reachable via an evolved sequence, with no
+detector-engine changes.
+
+### Honest fidelity self-labelling (OUT-06)
+
+Because the tool is **black-box** (no target DB / coverage), every evo run + evo-derived finding
+self-labels fidelity at report emission (`report::SignalFidelity` / `EvoRunFidelity` /
+`FindingFidelity`; computed in `AttackSurface::from_report` + `detect::run_scan`, the detectors
+untouched): `submission: inferred` (proxy, never DB-confirmed), `state`/`surface: observed`, and
+default-path `xss: structural` (re-parse injectability, not execution — execution is the future
+Tier-5 sidecar). A **docs guard** (`tests/docs_guard.rs`) keeps shipped prose from restating the
+paper's grey-box headline figures as ours (fireable, mirroring the send-monopoly control).
+
 ## Data / control flow (one crawl)
 
 ```mermaid

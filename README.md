@@ -137,6 +137,7 @@ Selected `crawl` options (run `evocrawl crawl --help` for the full list):
 | Form login | `--form-login-url`, `--form-user-field`, `--form-pass-field`, `--form-username`, `--form-password` |
 | OAuth2 | `--oauth-flow`, `--oauth-client-id`, `--oauth-client-secret`, `--oauth-token-url`, `--oauth-auth-url`, `--oauth-redirect-url`, `--oauth-scope`, `--oauth-code`, `--oauth-pkce-verifier` |
 | Re-login | `--relogin-max-attempts`, `--relogin-backoff-ms`, `--relogin-marker` |
+| Evolutionary (ESM) | `--evo`, `--evo-seed`, `--evo-generations`, `--evo-seq-len`, `--evo-submit-forms`, `--evo-max-requests` — see [Evolutionary crawling](#evolutionary-crawling---evo) |
 
 Config is layered **defaults → TOML (`--config`) → `EVOCRAWL_*` env → CLI flags** (later wins).
 Secrets should be supplied via env (`EVOCRAWL_AUTH_BASIC`, `EVOCRAWL_AUTH_BEARER`,
@@ -202,6 +203,54 @@ client routes) — a plain HTML page never pays for JS parsing. Each tier is ind
 Tier 4 is a *logic sandbox*, not a renderer: network/navigation calls are instrumented to **record**
 (not perform) requests, which then flow through the crawler's normal scope/robots/rate/dedup path.
 Tier 5 (full render + taint) is intentionally deferred to v2 — it would break the single-binary build.
+
+## Evolutionary crawling (`--evo`)
+
+`crawl --evo` turns on the **evolutionary search module (ESM)**: a seeded genetic search over
+`fill → submit → reveal` interaction sequences that reaches server-side state a breadth-first crawl
+never does (a form whose deep links appear only after it is filled and submitted). ESM-discovered
+URLs feed back into the same frontier, so the frozen attack surface `crawl` emits (and `scan`
+consumes unchanged) carries that deeper surface — the shipped XSS/IDOR detectors then find bugs on
+form/endpoint surface only reachable via an evolved sequence, with **no detector changes**.
+
+```sh
+# Evolve fill→submit→reveal (form submission is default-deny — opt in explicitly), then scan.
+"$EVOCRAWL" crawl https://app.example.com/ --evo --evo-submit-forms --evo-seed 42 -o surface.json
+"$EVOCRAWL" scan surface.json --scan xss,idor --idor-auth-bearer "$OTHER_TOKEN"
+```
+
+| Flag | Meaning |
+|---|---|
+| `--evo` | Enable the ESM during the crawl (off ⇒ byte-identical to a plain crawl). |
+| `--evo-seed <n>` | RNG seed — the sole source of stochastic reproducibility (a fixed seed + fixed target ⇒ a replayable decision log; live runs are replayable-via-seed, not bit-reproducible). |
+| `--evo-generations <n>` | Generations to evolve per page. |
+| `--evo-seq-len <n>` | Maximum interaction-sequence length. |
+| `--evo-submit-forms` | Permit evo form submission (POST/form-fill). **Default-deny.** |
+| `--evo-max-requests <n>` | Evo egress sub-ceiling, distinct from the crawl page budget so evo cannot starve the crawl/scan (0 = unlimited). |
+
+Evo egress inherits the crawl's authenticated session (its cookie jar + `Auth` + headers, all
+origin-scoped), so it submits forms **behind a login**; every evo request still flows through the
+same `scope → method → destructive → budget → rate` gate chain as the rest of the tool (a
+gate-denied submit is neutral — never sent, never rewarded).
+
+### Honest fidelity (self-labelled)
+
+EvoCrawl is a **black-box** scanner: it never reads the target's database or code coverage. So every
+evo run and evo-derived finding **self-labels its fidelity** in both the JSON report and the human
+summary, and the labels never overstate what was proven:
+
+- **`submission: inferred`** — the form-submission signal is a black-box proxy (status / redirect /
+  canary-echo), never a DB-confirmed write.
+- **`state: observed`, `surface: observed`** — reached state and discovered surface are directly
+  observed in the HTTP exchange.
+- **`xss: structural`** — reflected XSS is confirmed by structural re-parse (the injected element
+  materializes as a live DOM node) — injectability, **not** execution. Execution-confirmed XSS is
+  the opt-in Tier-5 browser sidecar (a later milestone), where the label becomes `xss: execution`.
+
+This is deliberate: the EvoCrawl paper's headline coverage / form-submission figures were measured
+**grey-box** (server-side coverage instrumentation + a DB binlog on instrumented targets). v3 does
+not have those signals and does **not** restate those figures as its own — a docs guard test keeps
+this prose honest.
 
 ## Feature flags
 

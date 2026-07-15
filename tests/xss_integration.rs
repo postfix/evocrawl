@@ -58,6 +58,7 @@ fn surface_from_urls(seed: &str, pages: &[&str]) -> AttackSurface {
         endpoints: vec![],
         discovered_endpoints: vec![],
         evo: Default::default(),
+        evo_fidelity: None,
     }
 }
 

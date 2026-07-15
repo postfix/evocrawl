@@ -64,6 +64,125 @@ impl EvoProvenance {
     }
 }
 
+/// Fidelity vocabulary for an evolutionary-crawl run's proxy-derived signals (OUT-06, RT:MINOR-4).
+///
+/// Every signal the black-box ESM produces is self-labelled so a report never overstates what was
+/// proven. The honesty floor is a HARD requirement: `Inferred` is never `Observed`, and default-path
+/// `Structural` XSS is never `Execution` (execution confirmation is the opt-in Tier-5 sidecar, P19).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SignalFidelity {
+    /// Directly observed in the HTTP exchange (reached state / discovered surface / cross-identity
+    /// differential read).
+    Observed,
+    /// Inferred from a black-box proxy, never confirmed against the target (DB/coverage). The
+    /// form-submission reward is ALWAYS inferred.
+    Inferred,
+    /// XSS proven by structural re-parse (the injected element materializes as a live DOM node) —
+    /// injectability, NOT execution. The default-path XSS tier.
+    Structural,
+    /// XSS proven by real JS execution — only via the opt-in Tier-5 browser sidecar (P19).
+    Execution,
+}
+
+/// Top-level fidelity self-label for an evolutionary-crawl RUN (OUT-06). Present only when the
+/// surface carries evo provenance; a non-evo (plain BFS) run has no proxy signals to label, so this
+/// is omitted entirely (evo-off output stays byte-identical).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvoRunFidelity {
+    /// Form-submission reward: ALWAYS `Inferred` (black-box proxy — status/redirect/canary-echo —
+    /// never a DB-confirmed write).
+    pub submission: SignalFidelity,
+    /// Reached server-side state: `Observed` (the deep page was actually fetched).
+    pub state: SignalFidelity,
+    /// Discovered surface (forms/endpoints): `Observed`.
+    pub surface: SignalFidelity,
+    /// XSS confirmation tier on the DEFAULT path: `Structural` (re-parse injectability). Execution
+    /// confirmation is the P19 sidecar.
+    pub xss: SignalFidelity,
+}
+
+impl EvoRunFidelity {
+    /// The honest DEFAULT-path evo-run fidelity: submission inferred; state/surface observed; xss
+    /// structural. Returns `Some` only for an evo-derived surface (non-empty [`EvoProvenance`]).
+    pub fn for_surface(evo: &EvoProvenance) -> Option<Self> {
+        if evo.is_empty() {
+            return None;
+        }
+        Some(Self {
+            submission: SignalFidelity::Inferred,
+            state: SignalFidelity::Observed,
+            surface: SignalFidelity::Observed,
+            xss: SignalFidelity::Structural,
+        })
+    }
+}
+
+/// Per-finding fidelity self-label (OUT-06), computed at report emission from (a) whether the
+/// finding's endpoint lies on evo-discovered surface and (b) the finding kind. The `Detector` impls
+/// are UNTOUCHED — this is a report-layer annotation derived from the finding + the surface.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FindingFidelity {
+    /// The finding's endpoint template (correlates 1:1 with the aligned `findings[]` entry).
+    pub endpoint: String,
+    /// The finding kind (`xss`/`idor`).
+    pub kind: String,
+    /// True when the finding's endpoint was reached on evo-discovered surface (its path matches an
+    /// [`EvoProvenance`] discovered endpoint/form) — i.e. an evo-derived finding.
+    pub evo_derived: bool,
+    /// This finding's confirmation tier: `xss → structural` (default path; execution is P19),
+    /// `idor → observed` (cross-identity differential read is directly observed).
+    pub confirmation: SignalFidelity,
+    /// For an evo-derived finding, the reach path used the black-box submission proxy — always
+    /// `Inferred`. `None` for a BFS-reached (non-evo) finding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reached_via_submission: Option<SignalFidelity>,
+}
+
+impl FindingFidelity {
+    /// Derive a finding's fidelity from its `kind`/`endpoint`/concrete `request_url` and the surface
+    /// evo provenance. `confirmation` is `structural` for XSS (default path), else `observed`.
+    pub fn derive(kind: &str, endpoint: &str, request_url: &str, evo: &EvoProvenance) -> Self {
+        let evo_derived = evo_path_match(request_url, evo) || evo_path_match(endpoint, evo);
+        let confirmation = if kind == "xss" {
+            SignalFidelity::Structural
+        } else {
+            SignalFidelity::Observed
+        };
+        Self {
+            endpoint: endpoint.to_string(),
+            kind: kind.to_string(),
+            evo_derived,
+            confirmation,
+            reached_via_submission: evo_derived.then_some(SignalFidelity::Inferred),
+        }
+    }
+}
+
+/// The URL path of `s` as an owned string (best-effort). Parses via [`Url`]; falls back to the
+/// substring before `?` (already-templated endpoints like `/record/{id}` have no scheme).
+fn url_path(s: &str) -> String {
+    match Url::parse(s) {
+        Ok(u) => u.path().to_string(),
+        Err(_) => s.split('?').next().unwrap_or(s).to_string(),
+    }
+}
+
+/// Whether `url_or_endpoint`'s path matches any evo-discovered endpoint or form-action path.
+fn evo_path_match(url_or_endpoint: &str, evo: &EvoProvenance) -> bool {
+    let p = url_path(url_or_endpoint);
+    if p.is_empty() {
+        return false;
+    }
+    evo.discovered_endpoints
+        .iter()
+        .any(|e| url_path(&e.url) == p)
+        || evo
+            .discovered_forms
+            .iter()
+            .any(|f| url_path(&f.form.action) == p || url_path(&f.url) == p)
+}
+
 /// The structured attack-surface report (OUT-01).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttackSurface {
@@ -84,6 +203,11 @@ pub struct AttackSurface {
     /// to pre-P17). `detect::run_scan`/`CandidateExtractor` ignore it (consume the surface unchanged).
     #[serde(default, skip_serializing_if = "EvoProvenance::is_empty")]
     pub evo: EvoProvenance,
+    /// Top-level fidelity self-label for an evo run (OUT-06); `Some` only when `evo` is non-empty,
+    /// so it is omitted from JSON for evo-off crawls (byte-identical to pre-P18). Because
+    /// [`crate::detect::ScanReport`] flattens the surface, the scan JSON carries this block too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evo_fidelity: Option<EvoRunFidelity>,
 }
 
 /// Machine-readable output encoding for the report file.
@@ -153,6 +277,7 @@ impl AttackSurface {
             discovered_endpoints: report.discovered_endpoints.clone(),
             // Additive evo provenance carried through verbatim (EVO-08a); the pre-P17 fields above
             // are untouched, so detect consumes the surface byte-for-byte unchanged.
+            evo_fidelity: EvoRunFidelity::for_surface(&report.evo),
             evo: report.evo.clone(),
         }
     }
@@ -273,6 +398,14 @@ impl AttackSurface {
             }
         }
 
+        if let Some(fid) = &self.evo_fidelity {
+            s.push_str(&format!(
+                "  evo fidelity: submission={:?} state={:?} surface={:?} xss={:?} \
+                 (black-box proxy signals; submission inferred, xss structural — not execution)\n",
+                fid.submission, fid.state, fid.surface, fid.xss,
+            ));
+        }
+
         s
     }
 }
@@ -336,6 +469,7 @@ mod tests {
                 source: "jstier2:fetch".into(),
             }],
             evo: EvoProvenance::default(),
+            evo_fidelity: None,
         }
     }
 

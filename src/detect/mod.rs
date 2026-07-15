@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::report::AttackSurface;
+use crate::report::{AttackSurface, FindingFidelity};
 
 pub mod candidate;
 pub mod findings;
@@ -100,6 +100,10 @@ impl Default for DetectorRegistry {
 // ── ScanReport ────────────────────────────────────────────────────────────────
 
 /// The full scan report: original attack surface + all findings from all detectors (OUT-03).
+///
+/// The flattened `surface` carries the top-level evo-run fidelity block (`evo_fidelity`, OUT-06)
+/// when the run was evo-derived; `finding_fidelity` adds the per-finding self-label, aligned by
+/// index with `findings`. Both are report-layer annotations — the `Detector` impls are untouched.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ScanReport {
     /// The frozen attack surface (all surface fields inlined at the top level in JSON output).
@@ -107,6 +111,47 @@ pub struct ScanReport {
     pub surface: AttackSurface,
     /// All findings emitted by all registered detectors.
     pub findings: Vec<Finding>,
+    /// Per-finding fidelity self-labelling (OUT-06), aligned by index with `findings`. Populated
+    /// only for an evo-derived run (empty ⇒ omitted, so non-evo scan JSON is byte-identical).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub finding_fidelity: Vec<FindingFidelity>,
+}
+
+impl ScanReport {
+    /// A concise human-readable scan summary (OUT-06): finding counts + the honest evo-run fidelity
+    /// block + each finding's per-finding fidelity self-label. Empty of fidelity for a non-evo run.
+    pub fn summary(&self) -> String {
+        let mut s = String::new();
+        s.push_str(&format!(
+            "scan of {seed} — {n} finding(s)\n",
+            seed = self.surface.seed,
+            n = self.findings.len(),
+        ));
+        if let Some(fid) = &self.surface.evo_fidelity {
+            s.push_str(&format!(
+                "  evo-run fidelity: submission={:?} state={:?} surface={:?} xss={:?} \
+                 (black-box proxies; submission INFERRED, xss STRUCTURAL not execution)\n",
+                fid.submission, fid.state, fid.surface, fid.xss,
+            ));
+        }
+        for (f, ff) in self.findings.iter().zip(self.finding_fidelity.iter()) {
+            let via = ff
+                .reached_via_submission
+                .map(|v| format!(" via-submission={v:?}"))
+                .unwrap_or_default();
+            s.push_str(&format!(
+                "  - {kind} {endpoint} [{sev:?}/{conf:?}] fidelity: confirmation={confirm:?} \
+                 evo_derived={evo}{via}\n",
+                kind = f.kind,
+                endpoint = f.endpoint,
+                sev = f.severity,
+                conf = f.confidence,
+                confirm = ff.confirmation,
+                evo = ff.evo_derived,
+            ));
+        }
+        s
+    }
 }
 
 // ── run_scan ──────────────────────────────────────────────────────────────────
@@ -148,5 +193,21 @@ pub async fn run_scan(
         }
     }
 
-    Ok(ScanReport { surface, findings })
+    // Per-finding fidelity self-labelling (OUT-06), computed HERE at report emission — the
+    // detectors are untouched. Only for an evo-derived run (non-empty provenance); a plain BFS
+    // scan gets an empty vec (omitted from JSON ⇒ byte-identical to pre-P18).
+    let finding_fidelity: Vec<FindingFidelity> = if surface.evo.is_empty() {
+        Vec::new()
+    } else {
+        findings
+            .iter()
+            .map(|f| FindingFidelity::derive(&f.kind, &f.endpoint, &f.request.url, &surface.evo))
+            .collect()
+    };
+
+    Ok(ScanReport {
+        surface,
+        findings,
+        finding_fidelity,
+    })
 }

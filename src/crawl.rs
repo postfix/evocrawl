@@ -593,6 +593,21 @@ pub async fn crawl(seed: &str, opts: CrawlOptions) -> Result<CrawlReport> {
         _ => ReAuth::None,
     };
 
+    // Capture the crawl session for AUTHENTICATED evo egress (P18) BEFORE these pieces are moved
+    // into the crawl's own AuthContext / cookie provider below. The evo harness identity is built
+    // from the SAME credentials the BFS workers use (Auth + extra headers + OAuth cell) sharing the
+    // SAME cookie jar, so a form-login/OAuth `Set-Cookie` captured during the crawl authenticates
+    // evo form-submission too (SEC-02 origin-scoped). Only allocated when evo is enabled.
+    let evo_session = opts.evo.as_ref().map(|_| {
+        (
+            opts.auth.clone(),
+            auth_scope.clone(),
+            extra_headers.clone(),
+            Arc::clone(&jar),
+            oauth_token.clone(),
+        )
+    });
+
     let auth = Arc::new(AuthContext::new(
         opts.auth.clone(),
         auth_scope.clone(),
@@ -631,16 +646,23 @@ pub async fn crawl(seed: &str, opts: CrawlOptions) -> Result<CrawlReport> {
             frontier.enable_scored();
             // ONE shared harness across ALL ESM tasks: its `budget_max` sub-ceiling therefore bounds
             // TOTAL evo egress (RT:MAJOR-12); it reuses the crawl scope + destructive blocklist and a
-            // per-host rate limiter at the crawl's rate. Identity is anonymous in P17 (the value-gate
-            // fixture is unauthenticated); authenticated evo egress (session sharing) is P18.
+            // per-host rate limiter at the crawl's rate. The evo identity is built from the crawl's
+            // session (P18): it shares the crawl cookie jar + Auth + extra headers + OAuth cell, so
+            // evo submits forms behind the same login (SEC-02 origin-scoped credentials); the send
+            // monopoly is unchanged (all egress still flows through `submit_form_multi`).
             let scan_cfg = evo_cfg.egress.to_scan_config(
                 (*scope).clone(),
                 opts.destructive_blocklist.clone(),
                 HostRateLimiter::new(opts.rate_per_sec),
             );
+            let (evo_auth, evo_scope, evo_headers, evo_jar, evo_oauth) =
+                evo_session.expect("evo_session is Some whenever opts.evo is Some");
+            let identity = Identity::from_crawl_session(
+                "evo", evo_auth, evo_scope, evo_headers, evo_jar, evo_oauth,
+            )?;
             let harness = Arc::new(Harness {
                 config: Arc::new(scan_cfg),
-                identity: Arc::new(Identity::anonymous()?),
+                identity: Arc::new(identity),
             });
             Some(EvoCtx {
                 harness,

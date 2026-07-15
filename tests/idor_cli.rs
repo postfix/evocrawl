@@ -47,6 +47,7 @@ fn write_surface(base: &str, page: &str) -> std::path::PathBuf {
         endpoints: vec![],
         discovered_endpoints: vec![],
         evo: Default::default(),
+        evo_fidelity: None,
     };
     let json = serde_json::to_string(&surface).unwrap();
     let path = std::env::temp_dir().join(format!(
