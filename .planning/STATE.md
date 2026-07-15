@@ -9,15 +9,15 @@ See: .planning/PROJECT.md (updated 2026-07-14)
 
 ## Current Position
 
-Phase: Not started (defining v2.0 requirements)
+Phase: 9 of 13 (v2.0) — Not started
 Plan: -
-Status: v2.0 milestone started — defining requirements & roadmap
-Last activity: 2026-07-15 - v2.0 Scanner kickoff; scope confirmed (security review + reflected/stored XSS + IDOR); detection-domain research in progress
+Status: v2.0 kickoff COMPLETE — requirements + roadmap defined, red-teamed, committed. Ready to start Phase 9.
+Last activity: 2026-07-15 - v2.0 Scanner kickoff done: research (4 dims) → 23 requirements → 5-phase roadmap (9-13) → red-team folded (SHIP-WITH-CHANGES). All committed (193500f).
 
-Total Phases (v1.0): 8 — complete
-Completed Phases: 8
+Total Phases (v2.0): 5 (phases 9-13)
+Completed Phases: 0 (v1.0's 8 all shipped)
 
-Progress: v2.0 — [░░░░░░░░░░] 0% (requirements/roadmap in progress)
+Progress: v2.0 — [░░░░░░░░░░] 0/5 phases — kickoff complete, build not started
 
 ## Performance Metrics
 
@@ -38,5 +38,5 @@ None.
 ## Session Continuity
 
 Last session: 2026-07-15
-Stopped at: v2.0 kickoff — scope confirmed, research running; next is REQUIREMENTS.md then roadmap.
+Stopped at: v2.0 kickoff COMPLETE (requirements + roadmap committed, 193500f). Resume by starting Phase 9 (independent security review of v1 — the gate): `/anvil-discuss-phase 9` then `/anvil-plan-phase 9`. Stand up the standing team (engineer, qa, security-engineer, codebase-archaeologist) at phase-execution start. Warm-check SMTC LSP taint on a real Rust symbol early in P9 (cap cert tiers if cold).
 Resume file: None
