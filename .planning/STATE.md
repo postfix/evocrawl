@@ -1,9 +1,9 @@
 ---
 gsd_state_version: 1.0
-status: in_progress
-stopped_at: Autonomous build in progress. Phase 19 complete (committed 9438025). Next = Phase 20 (release, determinism suite & hardening) + milestone close (security review, docs refresh, MILESTONE-AUDIT). Sidecar shipped (chromiumoxide, execution-XSS REAL). SMTC LSP DOWN — cargo authoritative.
-last_updated: "2026-07-15T19:40:00.000Z"
-last_activity: 2026-07-15 - Phase 19 complete (opt-in Tier-5 sidecar, committed 9438025).
+status: milestone_complete
+stopped_at: v3.0 SHIPPED — all 7 phases (14-20) complete; MILESTONE-AUDIT = PASS (HIGH grounding); security review DONE (no High/Critical). Default no-browser path + opt-in Tier-5 sidecar both ship. Awaiting co-driver close confirmation / next milestone. SMTC LSP was DOWN all milestone (source-scan tests load-bearing).
+last_updated: "2026-07-15T20:15:00.000Z"
+last_activity: 2026-07-15 - v3.0 Evolutionary Crawl SHIPPED (Phase 20 committed 5779795; close PASS).
 progress:
   total_phases: 0
   completed_phases: 0
@@ -23,15 +23,15 @@ See: .planning/PROJECT.md (updated 2026-07-15)
 
 ## Current Position
 
-Phase: 19 of 20 (v3.0) COMPLETE → next is Phase 20 (Release, determinism suite & hardening) + milestone close
+Phase: 20 of 20 (v3.0) COMPLETE → v3.0 Evolutionary Crawl SHIPPED (7/7 phases). MILESTONE-AUDIT PASS.
 Plan: -
-Status: Autonomous build in progress. Roadmap 14-20 locked; 6/7 v3 phases done (14-19). Sidecar shipped.
-Last activity: 2026-07-15 - Phase 19 complete (opt-in Tier-5 sidecar, committed 9438025).
+Status: v3.0 SHIPPED. Roadmap 14-20 all complete. Default no-browser path + opt-in Tier-5 sidecar ship. Security review PASS (no High/Critical). Awaiting co-driver.
+Last activity: 2026-07-15 - v3.0 SHIPPED (Phase 20 committed 5779795; close PASS).
 
-Total Phases: v1.0 = 8 (shipped), v2.0 = 5 (9-13), v3.0 = 7 (14-20). v3.0: 6/7 complete (Phases 14-19).
-Completed Phases (all milestones): 14, 15, 16, 17, 18, 19.
+Total Phases: v1.0 = 8 (shipped), v2.0 = 5 (9-13, shipped), v3.0 = 7 (14-20, SHIPPED). v3.0: 7/7 complete.
+Completed Phases (all milestones): 14, 15, 16, 17, 18, 19, 20 (v3 complete).
 
-Progress (v3.0): [██████    ] 86% (6/7 phases)
+Progress (v3.0): [██████████] 100% (7/7 phases) — SHIPPED
 
 ## Performance Metrics
 

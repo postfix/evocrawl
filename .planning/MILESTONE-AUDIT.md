@@ -2,10 +2,74 @@
 author: architect
 responsible: architect
 kind: milestone-audit
-milestone: v2.0 — Scanner (active detection)
-verdict: PASS — v2.0 SHIPPED (independent security review DONE this milestone; 1 High remediated with test)
+milestone: v3.0 — Evolutionary Crawl (paper-grounded)
+verdict: PASS — v3.0 SHIPPED (7/7 phases; security review DONE this milestone, no High/Critical; 1 architect gap-closure routed + closed)
 date: 2026-07-15
-grounding: HIGH — architect re-verified the built system from HEAD (build + full test suite both feature sets + static musl binary + specs + live scan), not from phase summaries. v1.0 audit retained below.
+grounding: HIGH — architect re-ran the built system from HEAD (default 221 + jstier4_qjs 233 tests, static musl release binary, isolation gate + negative control, send-monopoly source-scan + firing bypass, REAL execution-XSS via headless Chrome), not from phase summaries. v2.0/v1.0 audits retained below.
+---
+
+# Milestone Audit — EvoCrawl (Rust) v3.0 "Evolutionary Crawl (paper-grounded)"
+
+## Milestone intent (from PROJECT.md / REQUIREMENTS.md / ROADMAP.md)
+Bring the NDSS 2025 EvoCrawl paper's core — **evolutionary/genetic search over sequences of web
+interactions, guided by a fitness function** — into the shipped v1/v2 product, under a locked
+**hybrid substrate** (single-static-musl default + opt-in Tier-5 browser sidecar) and **black-box
+fitness** only (no target instrumentation). Risk-first: prove the stochastic core in isolation,
+then land guarded egress, then the highest-risk fitness/calibration, then crawl integration + the
+make-or-break value gate, then detector payoff + honest labelling, then the differentiator sidecar,
+then release/hardening.
+
+## Refinement check — does the concrete system satisfy the abstract intent?
+**Yes.** Verified by independent re-read + re-run from HEAD (not by trusting SUMMARYs):
+
+| Evidence | Result |
+|---|---|
+| Default test suite (native) | **221 passed / 0 failed** |
+| `--features jstier4_qjs` suite | **233 passed / 0 failed** |
+| Static release binary | `x86_64-unknown-linux-musl` release: `ldd` → **"not a dynamic executable"**, statically linked, stripped (~5.75 MB) |
+| Isolation invariant (BUILD-06) | `cargo tree -p evocrawl --target musl` browser/OpenSSL/`*-sys`-free (only pure-Rust `openssl-probe`); `scripts/isolation-gate.sh` PASS; **negative control FIRES** (grafted chromiumoxide → gate exit 1) |
+| Send-monopoly (evo, SEC-05) | source-scan over ALL `src/evo/**` (incl. sidecar_executor) → PASS; **bypass FIRES** under `--features test-bypass`; high-throughput gate holds (scope/method/destructive/budget/rate under load) |
+| Value gate (make-or-break) | `crawl --evo` reaches evo-only `/deep` BFS cannot; **nodt ablation multi-step delta=1** (dependency tracking earns its keep on the default path) |
+| Detector payoff (EVO-08b) | evo-only **XSS (/report, CWE-79) + IDOR (/record/{id}, CWE-639)** via the SHIPPED v2 detectors, NO detector-engine changes; BFS-only control finds neither |
+| Tier-5 sidecar (EVO-10) | **execution-confirmed XSS REAL** (headless Chrome, sentinel fired) + real MutationObserver reveal edge, out-of-band; separate `evocrawl-sidecar` crate, disjoint graph |
+| Honesty (OUT-06) | fidelity self-labelling (submission:inferred, state/surface:observed, xss:structural|execution); docs guard fireable on paper grey-box headline numbers |
+
+## Requirement coverage (16/16 v3 requirements, per-phase VERIFICATION + independent re-verify)
+- **EVO-01/02/03** (P14): gene/sequence/population model + faithful GA operators over an abstract async `Executor`; seeded ChaCha determinism (byte-identical run log) — PASS.
+- **EVO-04/09** (P15): `DefaultExecutor` (forms + Tier-4 captures, unique per-input canary tags); shared `Harness::submit_form_multi` (same gate chain); POST default-deny + `--evo-submit-forms`; gate-denied=NEUTRAL; `--evo-max-requests` sub-ceiling; evo send-monopoly spec + negative control — PASS.
+- **EVO-05/06** (P16): five black-box proxies (canary-echo primary R_submit; R_fill; R_surface; R_state via `idor::normalize`; P_invalid); down-weighted R_submit; **calibration GATE** (precision 0.750<0.80 → fallback engaged, an honest measured decision); dependency tracking (ObservedRevealMap) + gene elimination — PASS.
+- **EVO-07/08a** (P17): scored frontier (default FIFO) + ESM in the coordinator (barriered for determinism) + content-deduped feedback; value gate (evo-only /deep) + mini nodt ablation; frozen additively-enriched `AttackSurface` consumed byte-for-byte unchanged by `run_scan` — PASS. (Architect routed a gap-closure: the mini nodt was inconclusive single-step → added a multi-step fixture showing delta=1.)
+- **EVO-08b/11/OUT-06** (P18): evo-only XSS+IDOR via unchanged detectors; documented `--evo` CLI; report-layer fidelity self-labelling; fireable docs guard — PASS. (Juice Shop out-of-band: 0 findings — Angular SPA exposes no HTML forms to the no-browser path — an honest ceiling motivating P19.)
+- **EVO-10/BUILD-06** (P19): opt-in chromiumoxide `SidecarExecutor` (execution XSS + MutationObserver deps, REAL); hard isolation CI gate + firing negative control; core stays browser-dep-free — PASS.
+- **SEC-05/BUILD-07** (P20): send-monopoly hardened + high-throughput gate; full deterministic suite + full nodt ablation + fixture reset; reproducible static musl release + separate sidecar artifact; docs — PASS.
+
+## Findings routed & closed this milestone
+- **P17 nodt-ablation gap** (found by architect at P17 verify): the mini ablation ran on a single-step fixture (delta=0, inconclusive about dependency tracking's value). Routed as a gap-closure → multi-step dependency fixture showing **delta=1** (dep-tracking validated on the default path). **Closed.**
+- **R_submit calibration below bar** (P16, expected/flagged): precision 0.750 < 0.80 → the calibration GATE's **fallback** engaged (R_submit down-weighted; R_surface+R_state carry the search). Not a defect — the gate forced an honest measured decision, exactly its purpose. Canary-echo-alone precision = 1.000. **Accepted (by design).**
+- **Security review (SEC-05):** no High/Critical; one Info (S7: non-http(s) schemes bypass the sidecar host allowlist — low risk, documented). See `.planning/phases/20/SECURITY-REVIEW-v3.md`. **Closed.**
+
+## Honest grade & notes
+- **Grade: HIGH.** Rests on an actual re-run from HEAD — both full suites (221 / 233), the static musl release binary, the isolation gate + firing negative control, the send-monopoly source-scan + firing bypass, and a first-hand re-run of the REAL headless-Chrome execution-XSS. Correctness grounding is the compiler + deterministic tests + fireable negative controls (strong, empirical — not a formal proof).
+- **SMTC caveat (honest, all-milestone):** the SMTC semantic (LSP) layer was DOWN the entire milestone; the send-monopoly `.smtc` spec runs only structurally (`find_sinks matched=0`). The **fireable cargo source-scan tests are the load-bearing send-monopoly enforcement**, and they pass + fire on a bypass. Every SMTC-derived claim this milestone was capped at Structural and cross-checked against cargo (authoritative for Rust).
+- **Refusal-rate note:** this milestone did NOT pass frictionlessly — the R_submit calibration honestly fell to its fallback, and architect verification caught the nodt-ablation gap (routed + closed with a multi-step fixture). The verification spine was exercised, not rubber-stamped.
+
+## Residual v4 debt (tracked, not blocking)
+- Grey-box lab-mode fitness (DB-binlog/coverage), cross-object IDOR, redb resumable frontier,
+  file-upload/multipart, non-Linux targets, full live-DOM XSS taint.
+- Report-layer parity for the sidecar's discovered forms/nav observations; trusted CDP clicks
+  (vs dispatched DOM events); a Juice Shop SPA demo via the sidecar.
+- Re-run the send-monopoly `.smtc` spec with a warm LSP once the daemon is healthy (source-scan
+  carries enforcement meanwhile).
+
+## Verdict
+**v3.0 Evolutionary Crawl is COMPLETE, matches milestone intent, and is SHIPPABLE** — all 16
+requirements satisfied and independently re-verified from HEAD (221 + 233 tests, static musl binary,
+isolation gate + negative control, send-monopoly source-scan + firing bypass, REAL execution-XSS).
+The paper's core (evolutionary sequence search + black-box proxy fitness + dependency tracking) is
+faithfully ported under the locked hybrid substrate; the default path is a single static musl binary
+and the faithful browser path is the opt-in, isolated sidecar. Honesty is a first-class output
+(fidelity labels + docs guard). Security review DONE this milestone (no High/Critical).
+
 ---
 
 # Milestone Audit — EvoCrawl (Rust) v2.0 "Scanner (active detection)"

@@ -76,3 +76,53 @@ compiles `harness.rs::_bypass_direct_send` as a negative control to prove the sp
   owner/second identities → registry → `run_scan` → JSON/NDJSON/SARIF (diagnostics to stderr).
 - `src/report.rs` — `ReportFormat::{Json,Ndjson,Sarif}` (`parse`); SARIF rejected for crawl surfaces.
 - `src/auth.rs` — `AuthScope::none()` (zero-credential anonymous identity, MAJOR-2 isolation leg).
+
+---
+
+# v3.0 addendum — Evolutionary Crawl (`src/evo/`, `sidecar/`, `proto/`)
+
+The v3 milestone adds paper-grounded evolutionary interaction-sequence search under a **hybrid
+substrate**: a single-static-musl default path + an opt-in out-of-process Tier-5 browser sidecar.
+Black-box fitness only.
+
+## Workspace shape
+Root `Cargo.toml` is now a **workspace root** with members `["proto", "sidecar"]`. The default
+`evocrawl` binary **never depends on** `sidecar/` or chromiumoxide — the two graphs are physically
+disjoint (BUILD-06). `Cargo.lock` includes sidecar deps (expected; the invariant is the default
+BINARY graph, proven clean by `cargo tree -p evocrawl` + `ldd` + `scripts/isolation-gate.sh`).
+
+## `src/evo/` (default, musl-clean — the ESM)
+- `gene.rs` — `Gene{element_ref,action,value}`, `Sequence` (submit-last), `Scored<T>`, `Population`.
+- `execute.rs` — async `Executor` trait (boxed-future, mirrors `detect::Detector`), `SequenceOutcome`
+  (five-proxy observation vector + `SubmitSignals`), `EchoExecutor` stub, `test-bypass` negative control.
+- `fitness.rs` — `Weights` (w_submit down-weighted below surface+state), `WeightedFitness` (linear sum).
+- `deps.rs` — `RevealMap` trait + `NoReveal`/`StaticRevealMap`/`ObservedRevealMap` (dependency tracking).
+- `default_executor.rs` — `DefaultExecutor` (forms + Tier-4 captures → genes; unique canary tags;
+  guarded multi-field submit via `Harness::submit_form_multi`; black-box oracle: canary-echo/redirect/
+  novelty via `idor::normalize`). `EvoEgressConfig`, `ValueGen`.
+- `sidecar_executor.rs` — `SidecarExecutor`: musl-clean IPC client (tokio::process + JSON-over-stdio,
+  NO browser dep) implementing `Executor`; spawns the sidecar; maps wire responses; execution-XSS.
+- `mod.rs` — `Engine` (seeded ChaCha), GA operators, generation loop (prefers `observed_reveal()`),
+  `eliminate_navigating_genes` (gene elimination).
+
+## `proto/` = `evocrawl-sidecar-proto`
+Dep-free (serde-only) JSON-over-stdio wire types (`SidecarRequest/Response`, `WireGene`, `WirePolicy`,
+`WireRevealEdge`). The core MAY depend on it (no browser code). Re-exported as `evocrawl::sidecar_proto`.
+
+## `sidecar/` = `evocrawl-sidecar` (gnu, opt-in — the ONLY self-containment breaker)
+`chromiumoxide 0.9.1` (no fetcher). Drives a user-provided Chrome over CDP: faithful DOM genes,
+MutationObserver dependency tracking, execution-confirmed XSS. Enforces scope/destructive/method
+egress policy client-side via CDP Fetch interception (`request_allowed`, mirrors the core gate order).
+
+## Wiring beyond `src/evo/`
+- `src/crawl.rs` — `CrawlOptions.evo: Option<EvoRunConfig>`; scored frontier + a second ESM `JoinSet`
+  (determinism barrier: buffer → sort → enqueue, content-deduped via `idor::normalize`); `--sidecar`
+  selects `SidecarExecutor`.
+- `src/frontier.rs` — optional scored ordering (default FIFO; evo-off byte-identical).
+- `src/report.rs` — additive `EvoProvenance` on `AttackSurface` (serde-default; detect consumes
+  unchanged); fidelity vocabulary (`submission:inferred`, `state/surface:observed`, `xss:structural|execution`).
+- `src/cli.rs`/`src/main.rs` — `--evo`, `--evo-seed/-generations/-seq-len`, `--evo-submit-forms`,
+  `--evo-max-requests`, `--sidecar`/`--sidecar-bin`.
+- Safety: `.smtc/analyzers/send-monopoly.yaml` (sources `[detect,evo]`) + the fireable source-scan
+  test (`evo_send_monopoly_no_direct_reqwest_in_evo`, load-bearing while SMTC LSP is down);
+  `scripts/isolation-gate.sh` (+ `--negative-control`).

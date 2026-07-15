@@ -20,11 +20,37 @@ content-analysis ladder, emitting a structured attack-surface inventory.
 
 **Close decision (co-driver):** shipped with the independent **security review deferred to v2** (tracked debt below).
 
-## 📋 v2.0 — Scanner + Security Review (planned)
-- **Independent security review of v1.0** (deferred from v1.0 close): threat model + source→sink
-  taint of auth/credential handling, SEC-01/02 enforcement, the QuickJS sandbox, redirect/SSRF
-  safety. **Do this before relying on the tool against untrusted targets.**
-- Evolutionary/genetic state-exploration search; active XSS + IDOR detection; coverage-feedback fitness.
-- **Tier-5 heavy real-DOM tier** (replaces the old Servo-only placeholder): a **lazy, out-of-process browser-engine worker** — real DOM + JS engine + HTML/CSS/event semantics + React/Vue/Angular compat + one reusable ephemeral page (spun only on escalation past Tier-4/QuickJS, warm-reused, reset per target). QuickJS is a bounded *logic* engine and cannot do a real DOM — this tier is required for true SPA surface. **Engine = v2 design-fork: WPE WebKit (JavaScriptCore) *or* Servo (Rust/SpiderMonkey).** System WebKit is dynamically linked, so this tier stays a **sidecar** — the only self-containment-breaker; the default crawler binary remains single+static.
-  - **DOM-XSS via taint (the payoff):** both WPE (JavaScriptCore) and Servo permit instrumenting JS to track taint **source→sink through the live DOM** — so Tier-5 is also the substrate for the v2 **DOM-based XSS** detector, not merely SPA surface discovery. Taint-instrumentation hook quality is therefore a primary criterion in the WPE-vs-Servo fork.
-- persist/redb resumable frontier; non-Linux release targets.
+## ✅ v2.0 — Scanner (active detection) (SHIPPED 2026-07-15)
+
+**Goal:** turn the v1 attack-surface crawler into a scanner that actively finds reflected + stored
+XSS and IDOR, after an independent v1 security review, staying a single static musl binary.
+
+**Shipped (Phases 9–13):** independent v1 security review (1 High remediated); `Detector` trait +
+toggleable registry over a frozen surface; shared injection harness (send monopoly, scope/method/
+destructive/budget/rate gates); reflected + stored XSS (structural oracle) + IDOR (cross-identity
+differential replay); JSON/NDJSON + SARIF 2.1.0 output.
+
+**Evidence:** 23/23 requirements; 137 (default) / 148 (jstier4_qjs) tests; static musl binary;
+MILESTONE-AUDIT = PASS (HIGH grounding); send-monopoly + SEC-02 SMTC specs; live SARIF scan.
+
+## ✅ v3.0 — Evolutionary Crawl (paper-grounded) (SHIPPED 2026-07-15)
+
+**Goal:** bring the NDSS 2025 EvoCrawl paper's evolutionary/genetic interaction-sequence search +
+fitness into the product, under a hybrid substrate (single-static-musl default + opt-in Tier-5
+browser sidecar) with black-box fitness only.
+
+**Shipped (Phases 14–20):**
+- P14 Evo foundation & GA core (`d239785`) — gene/sequence/population + faithful GA operators, seeded ChaCha determinism
+- P15 Default executor & guarded egress (`6713f4c`) — async Executor, `submit_form_multi`, gate-denied=NEUTRAL, evo send-monopoly spec
+- P16 Black-box fitness & calibration gate (`b132115`) — five proxies (canary-echo primary), calibration gate (fallback engaged), dependency tracking + gene elimination
+- P17 Crawl integration & value gate (`7dc51eb`) — scored frontier, ESM in coordinator, enriched surface; value gate + nodt ablation (multi-step delta=1)
+- P18 Detector wiring & honest output (`6df3a47`) — evo-only XSS+IDOR via unchanged detectors; fidelity self-labelling; docs guard
+- P19 Opt-in Tier-5 sidecar (`9438025`) — chromiumoxide `SidecarExecutor` (REAL execution XSS + MutationObserver deps); isolation CI gate + negative control
+- P20 Release, determinism & hardening (`5779795`) — hardened send-monopoly + high-throughput gate; full nodt ablation; reproducible static musl release + separate sidecar artifact; docs
+
+**Evidence:** 16/16 requirements; 221 (default) / 233 (jstier4_qjs) tests; static musl binary
+(~5.75 MB, ldd-clean); isolation gate + firing negative control; MILESTONE-AUDIT = PASS (HIGH
+grounding); security review DONE this milestone (no High/Critical, 1 Info accepted). debt=0.
+
+**Deferred to v4:** grey-box lab fitness, cross-object IDOR, redb resumable frontier, uploads/
+multipart, non-Linux targets, full live-DOM XSS taint.
