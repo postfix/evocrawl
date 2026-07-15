@@ -37,8 +37,8 @@ pub use default_executor::{
     CapturedEndpoint, DefaultExecutor, EvoEgressConfig, RetainedResponse, ValueGen,
     log_run_ceilings,
 };
-pub use deps::{NoReveal, RevealMap, StaticRevealMap};
-pub use execute::{EchoExecutor, Executor, SequenceOutcome};
+pub use deps::{NoReveal, ObservedRevealMap, RevealMap, StaticRevealMap};
+pub use execute::{EchoExecutor, Executor, SequenceOutcome, SubmitSignals};
 pub use fitness::{Fitness, WeightedFitness, Weights};
 pub use gene::{Action, ElementRef, Gene, Population, Scored, Sequence};
 
@@ -209,6 +209,78 @@ pub fn select_top_k(pop: &Population, k: usize) -> Population {
     sort_population(&mut sorted);
     sorted.truncate(k);
     sorted
+}
+
+// ── Gene elimination (paper §III-B-3) ─────────────────────────────────────────────
+
+/// A per-gene navigation observation: did interacting via `gene` navigate away (a 3xx / new
+/// document / URL change that resets page state), and what URL did it discover?
+///
+/// The caller distills this from an executor outcome, e.g. `navigated =
+/// outcome.submit_signals.redirect_3xx || final_url != request_url`, `discovered_url =
+/// Location/final URL`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NavObservation {
+    /// The gene whose interaction was observed.
+    pub gene: Gene,
+    /// Whether it navigated (reset page state).
+    pub navigated: bool,
+    /// The URL discovered when it navigated (fed to the frontier; `None` when unknown).
+    pub discovered_url: Option<String>,
+}
+
+/// The result of [`eliminate_navigating_genes`]: the pruned pool + surviving sequences + the URLs
+/// discovered via navigating genes (the frontier-feed sink; live wiring is Phase 17).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EliminationResult {
+    /// The pool with every navigating gene removed (source order preserved — deterministic).
+    pub pruned_pool: Vec<Gene>,
+    /// Sequences that contained NO navigating gene (survivors; order preserved).
+    pub pruned_sequences: Vec<Sequence>,
+    /// URLs discovered via navigating genes, deduped in first-seen order (Phase-17 frontier feed).
+    pub discovered_urls: Vec<String>,
+}
+
+/// **Gene elimination** (paper §III-B-3): a gene that navigates (yields a 3xx / new document / URL
+/// change) resets page state, so it is removed from the current page's search space — both from the
+/// `pool` and from every `sequences` entry that contains it — and its discovered URL is recorded to
+/// the frontier-feed sink. Non-navigating genes are retained. Deterministic: source order is
+/// preserved and discovered URLs are deduped in first-seen order.
+pub fn eliminate_navigating_genes(
+    pool: &[Gene],
+    sequences: &[Sequence],
+    observations: &[NavObservation],
+) -> EliminationResult {
+    // Element refs of navigating genes (the identity the pool/sequences are pruned by).
+    let mut navigating: Vec<ElementRef> = Vec::new();
+    let mut discovered_urls: Vec<String> = Vec::new();
+    for obs in observations {
+        if !obs.navigated {
+            continue;
+        }
+        if !navigating.contains(&obs.gene.element_ref) {
+            navigating.push(obs.gene.element_ref.clone());
+        }
+        if let Some(url) = &obs.discovered_url
+            && !discovered_urls.contains(url)
+        {
+            discovered_urls.push(url.clone());
+        }
+    }
+
+    let is_navigating = |g: &Gene| navigating.contains(&g.element_ref);
+    let pruned_pool: Vec<Gene> = pool.iter().filter(|g| !is_navigating(g)).cloned().collect();
+    let pruned_sequences: Vec<Sequence> = sequences
+        .iter()
+        .filter(|s| !s.genes().iter().any(is_navigating))
+        .cloned()
+        .collect();
+
+    EliminationResult {
+        pruned_pool,
+        pruned_sequences,
+        discovered_urls,
+    }
 }
 
 // ── The engine ──────────────────────────────────────────────────────────────────
@@ -503,5 +575,77 @@ mod tests {
         for w in log.final_population.windows(2) {
             assert!(w[0].fitness >= w[1].fitness);
         }
+    }
+
+    // ── Gene elimination (EVO-06, paper §III-B-3) ───────────────────────────────
+    #[test]
+    fn eliminate_prunes_navigating_gene_records_url_and_drops_sequences() {
+        let nav = Gene::new(el("goto"), Action::Click, None);
+        let stay = typed("keep", "esm0");
+        let pool = vec![nav.clone(), stay.clone(), submit("go")];
+        let sequences = vec![
+            Sequence::new(vec![nav.clone(), submit("go")]), // contains navigating gene → dropped
+            Sequence::new(vec![stay.clone(), submit("go")]), // survives
+        ];
+        let obs = vec![
+            NavObservation {
+                gene: nav.clone(),
+                navigated: true,
+                discovered_url: Some("http://ex.com/next".to_string()),
+            },
+            NavObservation {
+                gene: stay.clone(),
+                navigated: false,
+                discovered_url: None,
+            },
+        ];
+        let res = eliminate_navigating_genes(&pool, &sequences, &obs);
+        // Navigating gene pruned from the pool; non-navigating genes retained (order preserved).
+        let pool_names: Vec<&str> = res.pruned_pool.iter().map(|g| g.element_ref.as_str()).collect();
+        assert_eq!(pool_names, vec!["keep", "go"]);
+        // Its URL was recorded to the frontier-feed sink.
+        assert_eq!(res.discovered_urls, vec!["http://ex.com/next".to_string()]);
+        // Every sequence containing the navigating gene is dropped.
+        assert_eq!(res.pruned_sequences.len(), 1);
+        assert!(
+            res.pruned_sequences[0]
+                .genes()
+                .iter()
+                .all(|g| g.element_ref.as_str() != "goto")
+        );
+    }
+
+    #[test]
+    fn eliminate_is_noop_without_navigation() {
+        let pool = sample_pool();
+        let sequences = vec![Sequence::new(vec![typed("user", "esm0"), submit("go")])];
+        let obs = vec![NavObservation {
+            gene: typed("user", "esm0"),
+            navigated: false,
+            discovered_url: None,
+        }];
+        let res = eliminate_navigating_genes(&pool, &sequences, &obs);
+        assert_eq!(res.pruned_pool, pool);
+        assert_eq!(res.pruned_sequences, sequences);
+        assert!(res.discovered_urls.is_empty());
+    }
+
+    #[test]
+    fn eliminate_dedupes_discovered_urls_deterministically() {
+        let nav = Gene::new(el("goto"), Action::Click, None);
+        let obs = vec![
+            NavObservation {
+                gene: nav.clone(),
+                navigated: true,
+                discovered_url: Some("http://ex.com/a".to_string()),
+            },
+            NavObservation {
+                gene: nav.clone(),
+                navigated: true,
+                discovered_url: Some("http://ex.com/a".to_string()), // duplicate
+            },
+        ];
+        let res = eliminate_navigating_genes(&[nav], &[], &obs);
+        assert_eq!(res.discovered_urls, vec!["http://ex.com/a".to_string()]);
     }
 }

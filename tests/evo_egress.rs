@@ -93,10 +93,11 @@ async fn allowed_multi_field_submit_sends_all_fields() {
     let seq = Sequence::new(genes);
     let outcome = exec.evaluate(&seq).await;
 
-    // The submit "took": 3 fields + submit gene applied, nothing invalid.
+    // The submit "took": 3 fields filled, nothing invalid, submission inferred.
     assert!(outcome.submitted, "allowed POST submit must report submitted");
-    assert_eq!(outcome.applied_genes, 4, "3 fields + 1 submit applied");
-    assert_eq!(outcome.invalid_genes, 0);
+    assert!(outcome.submit_signals.any(), "200-without-error infers R_submit");
+    assert_eq!(outcome.filled, 3, "3 fields filled");
+    assert_eq!(outcome.invalid, 0);
 
     // Exactly one request reached the fixture, carrying every field in the POST body.
     assert_eq!(hits.load(Ordering::SeqCst), 1, "one submit request sent");
@@ -189,4 +190,121 @@ async fn destructive_url_submit_sends_no_request_and_is_neutral() {
         evocrawl::evo::SequenceOutcome::default(),
         "destructive-URL denial must be a neutral outcome"
     );
+}
+
+// ── Phase-16 R_submit oracle (EVO-05) ─────────────────────────────────────────────
+
+/// Submit one form at `path` through an allow-destructive executor; return `(exec, outcome)`.
+async fn submit_one(
+    server: &FixtureServer,
+    path: &str,
+) -> (DefaultExecutor, evocrawl::evo::SequenceOutcome) {
+    let seed = Url::parse(&server.base_url()).unwrap();
+    let action = format!("{}{path}", server.base_url());
+    let form = Form {
+        method: "POST".to_string(),
+        action,
+        inputs: vec![input("comment", "text")],
+    };
+    let egress = EvoEgressConfig { submit_forms: true, max_requests: 0 };
+    let mut exec = build_executor(&seed, egress, form);
+    let genes = exec.gene_pool(&[]);
+    let seq = Sequence::new(genes);
+    let out = exec.evaluate(&seq).await;
+    (exec, out)
+}
+
+#[tokio::test]
+async fn reflected_canary_infers_submission() {
+    let server = FixtureServer::new().await;
+    // Reflect the received POST body → the minted `esm{n}` canary appears in the response.
+    server.register(
+        "/reflect",
+        Arc::new(|req: &FixtureRequest| {
+            (
+                200,
+                "text/html".to_string(),
+                format!("<html><body><pre>{}</pre></body></html>", req.body),
+            )
+        }),
+    );
+    let (_exec, out) = submit_one(&server, "/reflect").await;
+    assert!(out.submitted);
+    assert!(out.submit_signals.canary_echo, "reflected canary must set canary_echo (PRIMARY)");
+    assert!(out.submit_signals.any(), "R_submit inferred");
+}
+
+#[tokio::test]
+async fn redirect_after_post_infers_submission() {
+    let server = FixtureServer::new().await;
+    server.register(
+        "/prg",
+        Arc::new(|_req: &FixtureRequest| {
+            (302, "text/html".to_string(), "<html>see other</html>".to_string())
+        }),
+    );
+    let (_exec, out) = submit_one(&server, "/prg").await;
+    assert!(out.submit_signals.redirect_3xx, "302 must set redirect_3xx");
+    assert!(!out.submit_signals.canary_echo, "no reflection → no canary");
+    assert!(!out.submit_signals.success_2xx, "3xx is not a 2xx success");
+}
+
+#[tokio::test]
+async fn nonce_only_body_is_not_novel_after_first() {
+    let server = FixtureServer::new().await;
+    let n = Arc::new(AtomicUsize::new(0));
+    let nc = n.clone();
+    // Only a CSRF token differs between renders — `idor::normalize` strips it, so the two
+    // normalized bodies are identical.
+    server.register(
+        "/state",
+        Arc::new(move |_req: &FixtureRequest| {
+            let i = nc.fetch_add(1, Ordering::SeqCst);
+            (
+                200,
+                "text/html".to_string(),
+                format!("<html><body>account view token={i}</body></html>"),
+            )
+        }),
+    );
+    let seed = Url::parse(&server.base_url()).unwrap();
+    let action = format!("{}/state", server.base_url());
+    let form = Form {
+        method: "POST".to_string(),
+        action,
+        inputs: vec![input("comment", "text")],
+    };
+    let egress = EvoEgressConfig { submit_forms: true, max_requests: 0 };
+    let mut exec = build_executor(&seed, egress, form);
+    let genes = exec.gene_pool(&[]);
+    let seq = Sequence::new(genes);
+    let first = exec.evaluate(&seq).await;
+    let second = exec.evaluate(&seq).await;
+    assert!(first.state_novel, "first response body is novel (R_state)");
+    assert!(!second.state_novel, "nonce-only-differing body is NOT novel after first");
+}
+
+#[tokio::test]
+async fn new_form_in_response_is_new_surface_and_reveals() {
+    let server = FixtureServer::new().await;
+    server.register(
+        "/create",
+        Arc::new(|_req: &FixtureRequest| {
+            (
+                200,
+                "text/html".to_string(),
+                r#"<html><body>created<form action="/reply" method="post"><input name="msg"></form></body></html>"#
+                    .to_string(),
+            )
+        }),
+    );
+    let (exec, out) = submit_one(&server, "/create").await;
+    assert!(out.new_surface > 0, "a new form in the response is new surface (R_surface)");
+    assert!(out.submit_signals.created_surface, "new surface implies created_surface");
+    assert!(
+        out.revealed.iter().any(|e| e.as_str() == "msg"),
+        "the new form's field is revealed"
+    );
+    // The reveal-map recorded the trigger→revealed edge (EVO-06).
+    assert!(!exec.reveal_map().is_empty(), "reveal-map accumulated the observed edge");
 }

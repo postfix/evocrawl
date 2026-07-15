@@ -266,7 +266,10 @@ static CSRF_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 /// Strip per-response noise (UUIDs, epochs, CSRF/nonce tokens) so two renderings of the *same*
 /// object compare equal even when they carry fresh anti-CSRF tokens or timestamps.
-fn normalize(s: &str) -> String {
+///
+/// `pub(crate)` so the evo executor's R_state novelty set (Phase 16) dedupes response bodies
+/// through the **same** normalizer — no second normalizer (reuse, per the P16 contract).
+pub(crate) fn normalize(s: &str) -> String {
     let s = UUID_RE.replace_all(s, "UUID");
     let s = EPOCH_RE.replace_all(&s, "TS");
     let s = CSRF_RE.replace_all(&s, "$1=TOKEN");

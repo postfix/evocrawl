@@ -17,21 +17,30 @@
 //! fully neutral outcome (nothing submitted / revealed) with no request sent, so a denied
 //! submission is never rewarded or penalized and never enters the Phase-16 dependency map.
 //!
-//! **No fitness here (Phase 16).** `evaluate` produces raw `SequenceOutcome` signals only; the
-//! retained response headers / final URL are stashed on the executor for the Phase-16 oracle.
+//! **Black-box R_submit oracle (Phase 16, EVO-05).** `evaluate` produces the raw five-proxy
+//! [`SequenceOutcome`] observation vector — canary-echo (PRIMARY), redirect_3xx, success_2xx,
+//! R_surface (novel forms/links, reusing [`extract_forms`]/[`extract_links`]) and R_state
+//! (normalized-body novelty via the shared [`idor::normalize`]) — from the retained response.
+//! Weighting into a scalar lives in [`super::fitness`]; all submission evidence is *inferred*
+//! (black-box only — never the target DB/coverage).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 
+use url::Url;
+
 use crate::detect::harness::{Harness, ScanConfig};
+use crate::detect::idor;
+use crate::extract::{extract_forms, extract_links};
 use crate::ratelimit::HostRateLimiter;
 use crate::scope::Scope;
 use crate::surface::{Form, Input};
 
-use super::execute::{Executor, SequenceOutcome};
+use super::deps::ObservedRevealMap;
+use super::execute::{Executor, SequenceOutcome, SubmitSignals};
 use super::gene::{Action, ElementRef, Gene, Sequence};
 
 // ── Egress policy ───────────────────────────────────────────────────────────────
@@ -194,8 +203,8 @@ struct SubmitTarget {
     url: String,
 }
 
-/// Response signals retained after a successful submit — stashed for the Phase-16 fitness/reveal
-/// oracle. NOT used to compute fitness in Phase 15.
+/// Response signals retained after a successful submit — the input to the Phase-16 R_submit /
+/// reveal oracle. Black-box only (status / headers / final URL / body); never DB or coverage.
 #[derive(Debug, Clone, Default)]
 pub struct RetainedResponse {
     /// HTTP status of the submit response.
@@ -204,6 +213,8 @@ pub struct RetainedResponse {
     pub headers: Vec<(String, String)>,
     /// Final request URL (see [`crate::detect::harness::HarnessResult::final_url`]).
     pub final_url: String,
+    /// Response body (needed for canary-echo, R_surface extraction, and R_state novelty).
+    pub body: String,
 }
 
 /// The no-browser executor: builds genes from forms/captures and drives multi-field form submits
@@ -214,8 +225,14 @@ pub struct DefaultExecutor {
     value_gen: ValueGen,
     /// submit-gene ref → (method, url), populated by [`DefaultExecutor::gene_pool`].
     submit_targets: HashMap<String, SubmitTarget>,
-    /// Last successful submit's retained response (stash for Phase 16).
+    /// Last successful submit's retained response (stash for the oracle).
     last_response: Option<RetainedResponse>,
+    /// Run-scoped surface-novelty set (form/URL keys already seen this run) → R_surface.
+    seen_surface: HashSet<String>,
+    /// Run-scoped state-novelty set (normalized response bodies seen this run) → R_state.
+    seen_bodies: HashSet<String>,
+    /// Reveal-map accumulated from observed side-effects (EVO-06), populated during evaluation.
+    reveal_map: ObservedRevealMap,
 }
 
 impl DefaultExecutor {
@@ -228,6 +245,9 @@ impl DefaultExecutor {
             value_gen: ValueGen::new(),
             submit_targets: HashMap::new(),
             last_response: None,
+            seen_surface: HashSet::new(),
+            seen_bodies: HashSet::new(),
+            reveal_map: ObservedRevealMap::new(),
         }
     }
 
@@ -282,9 +302,46 @@ impl DefaultExecutor {
         genes
     }
 
-    /// The last successful submit's retained response signals (Phase-16 stash), if any.
+    /// The last successful submit's retained response signals (oracle stash), if any.
     pub fn last_response(&self) -> Option<&RetainedResponse> {
         self.last_response.as_ref()
+    }
+
+    /// The reveal-map accumulated from observed side-effects this run (EVO-06). Feeds
+    /// [`super::dependency_ordered`]/[`super::mutate`]; live PM↔ESM wiring is Phase 17.
+    pub fn reveal_map(&self) -> &ObservedRevealMap {
+        &self.reveal_map
+    }
+
+    /// R_surface: extract forms + links from a response `body` (reusing the shared
+    /// [`extract_forms`]/[`extract_links`] harvesters — no second extractor) and count those not
+    /// yet in the run-scoped `seen_surface` set. Returns `(new_surface, revealed)` where `revealed`
+    /// is the newly-appeared interactable elements (new forms' named inputs) — the reveal-map edge.
+    fn observe_surface(&mut self, body: &str, base: &Url) -> (usize, Vec<ElementRef>) {
+        let mut new_surface = 0usize;
+        let mut revealed: Vec<ElementRef> = Vec::new();
+
+        for form in extract_forms(body, base) {
+            let key = format!("form\u{1f}{}\u{1f}{}", form.method, form.action);
+            if self.seen_surface.insert(key) {
+                new_surface += 1;
+                for input in &form.inputs {
+                    if input.name.is_empty() {
+                        continue;
+                    }
+                    let er = ElementRef::new(input.name.clone());
+                    if !revealed.contains(&er) {
+                        revealed.push(er);
+                    }
+                }
+            }
+        }
+        for link in extract_links(body, base) {
+            if self.seen_surface.insert(format!("url\u{1f}{}", link.key)) {
+                new_surface += 1;
+            }
+        }
+        (new_surface, revealed)
     }
 }
 
@@ -295,18 +352,14 @@ impl Executor for DefaultExecutor {
     ) -> Pin<Box<dyn Future<Output = SequenceOutcome> + Send + 'a>> {
         Box::pin(async move {
             let mut fields: Vec<(String, String)> = Vec::new();
-            let mut applied = 0usize;
             let mut invalid = 0usize;
             let mut submit_ref: Option<String> = None;
 
             for gene in seq.genes() {
                 match gene.action {
                     Action::TypeText | Action::Select => match &gene.value {
-                        Some(v) => {
-                            fields.push((gene.element_ref.as_str().to_string(), v.clone()));
-                            applied += 1;
-                        }
-                        // A value-less type/select is an invalid interaction (paper's w5 proxy).
+                        Some(v) => fields.push((gene.element_ref.as_str().to_string(), v.clone())),
+                        // A value-less type/select is an invalid interaction (P_invalid proxy).
                         None => invalid += 1,
                     },
                     Action::Submit => {
@@ -314,17 +367,18 @@ impl Executor for DefaultExecutor {
                             submit_ref = Some(gene.element_ref.as_str().to_string());
                         }
                     }
-                    Action::Click => applied += 1,
+                    // A click is navigational, not a fill (no R_fill credit).
+                    Action::Click => {}
                 }
             }
+            let filled = fields.len();
 
             // No submit gene → nothing is sent; report the fills as raw signal only.
             let Some(sref) = submit_ref else {
                 return SequenceOutcome {
-                    applied_genes: applied,
-                    submitted: false,
-                    revealed: Vec::new(),
-                    invalid_genes: invalid,
+                    filled,
+                    invalid,
+                    ..Default::default()
                 };
             };
 
@@ -339,17 +393,55 @@ impl Executor for DefaultExecutor {
                 .await
             {
                 Ok(res) => {
-                    // Retain raw response signals for the Phase-16 oracle (no fitness here).
+                    // Base for surface resolution: the final URL, falling back to the submit target.
+                    let base = Url::parse(&res.final_url)
+                        .or_else(|_| Url::parse(&target.url))
+                        .ok();
+
+                    // R_submit evidence bag (all INFERRED, black-box; canary-echo is PRIMARY).
+                    let sent: Vec<&str> = fields.iter().map(|(_, v)| v.as_str()).collect();
+                    let canary_echo = canary_echo(&sent, &res.body);
+                    let redirect_3xx = (300..400).contains(&res.status)
+                        || res.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("location"));
+                    let success_2xx =
+                        (200..300).contains(&res.status) && !has_validation_error(&res.body);
+
+                    // R_surface + the reveal-map edge (novel forms/links vs the run-scoped set).
+                    let (new_surface, revealed) = match &base {
+                        Some(b) => self.observe_surface(&res.body, b),
+                        None => (0, Vec::new()),
+                    };
+                    let created_surface = new_surface > 0;
+
+                    // R_state: normalized-body novelty, deduped via the shared idor::normalize.
+                    let state_novel = self.seen_bodies.insert(idor::normalize(&res.body));
+
+                    // Record the observed reveal edge (trigger submit gene → revealed elements).
+                    if !revealed.is_empty() {
+                        self.reveal_map
+                            .observe(&ElementRef::new(sref.clone()), &revealed);
+                    }
+
                     self.last_response = Some(RetainedResponse {
                         status: res.status,
                         headers: res.headers,
                         final_url: res.final_url,
+                        body: res.body,
                     });
+
                     SequenceOutcome {
-                        applied_genes: applied + 1, // the submit gene applied too
+                        filled,
                         submitted: true,
-                        revealed: Vec::new(), // real reveal-map is Phase 16
-                        invalid_genes: invalid,
+                        submit_signals: SubmitSignals {
+                            canary_echo,
+                            redirect_3xx,
+                            success_2xx,
+                            created_surface,
+                        },
+                        new_surface,
+                        state_novel,
+                        invalid,
+                        revealed,
                     }
                 }
                 // ANY gate denial (scope/method/destructive/budget) → fully NEUTRAL (RT:BLOCKER-3).
@@ -357,6 +449,47 @@ impl Executor for DefaultExecutor {
             }
         })
     }
+}
+
+// ── Black-box R_submit oracle helpers ─────────────────────────────────────────────
+
+/// Split `s` into tokens on any char that is NOT alphanumeric / `_` / `@` / `.` — the canary match
+/// boundary. Keeps `esm3@example.com` and `esm3` whole so a reflected canary matches as a FULL
+/// token, never a raw substring (avoids partial-echo false positives).
+fn canary_tokens(s: &str) -> impl Iterator<Item = &str> {
+    s.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '@' || c == '.'))
+        .filter(|t| !t.is_empty())
+}
+
+/// Whether `token` carries a minted [`ValueGen`] canary marker: the literal `esm` immediately
+/// followed by an ASCII digit. Numeric-only / preset values carry no marker and are deliberately
+/// excluded (low-entropy → false-positive prone).
+fn is_canary_marker(token: &str) -> bool {
+    let bytes = token.as_bytes();
+    token
+        .match_indices("esm")
+        .any(|(i, _)| bytes.get(i + 3).is_some_and(u8::is_ascii_digit))
+}
+
+/// canary-echo (PRIMARY R_submit signal): a minted per-input tag among `sent` values appears as a
+/// full token in the response `body`. Full-token match only — never a substring.
+fn canary_echo(sent: &[&str], body: &str) -> bool {
+    let body_tokens: HashSet<&str> = canary_tokens(body).collect();
+    sent.iter().any(|v| {
+        canary_tokens(v).any(|t| is_canary_marker(t) && body_tokens.contains(t))
+    })
+}
+
+/// Case-insensitive validation-error markers that suppress the `success_2xx` inference: a 2xx body
+/// carrying one of these is treated as a *rejected* submit, not a success. A small, documented list
+/// (over-broad markers deliberately avoided — `success_2xx` is already the noisiest signal).
+const VALIDATION_ERROR_MARKERS: &[&str] =
+    &["invalid", "required", "error", "failed", "not allowed", "denied"];
+
+/// Whether `body` contains any validation-error marker (case-insensitive).
+fn has_validation_error(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    VALIDATION_ERROR_MARKERS.iter().any(|m| lower.contains(m))
 }
 
 // ── Run-header ceilings (criterion 5) ────────────────────────────────────────────
@@ -510,5 +643,28 @@ mod tests {
         assert_eq!(genes.len(), 1);
         assert_eq!(genes[0].action, Action::Submit);
         assert_eq!(genes[0].element_ref.as_str(), "capture#0");
+    }
+    // ── Black-box oracle helpers (EVO-05) ───────────────────────────────────────
+    #[test]
+    fn canary_echo_matches_full_token_not_substring() {
+        // Exact minted tag reflected as a full token → echo.
+        assert!(canary_echo(&["esm0"], "<p>esm0</p>"));
+        // Email/URL canaries carry the marker and match when reflected whole.
+        assert!(canary_echo(&["esm3@example.com"], "value=esm3@example.com"));
+        assert!(canary_echo(&["http://example.com/esm7"], "go to esm7 now"));
+        // Partial/embedded reflection is NOT a match (avoids partial-echo false positives).
+        assert!(!canary_echo(&["esm0"], "<p>esm0extra</p>"));
+        assert!(!canary_echo(&["esm0"], "<p>xesm0</p>"));
+        // Low-entropy values (numeric / preset, no marker) never fire the canary.
+        assert!(!canary_echo(&["2"], "count is 2"));
+        assert!(!canary_echo(&["preset"], "you sent preset"));
+    }
+
+    #[test]
+    fn validation_error_markers_suppress_success() {
+        assert!(has_validation_error("Error: field is required"));
+        assert!(has_validation_error("INVALID input"));
+        assert!(has_validation_error("permission denied"));
+        assert!(!has_validation_error("thanks, your comment was posted"));
     }
 }

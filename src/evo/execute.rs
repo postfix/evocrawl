@@ -17,21 +17,51 @@ use serde::{Deserialize, Serialize};
 
 use super::gene::{Action, ElementRef, Sequence};
 
-/// The observable result of executing one [`Sequence`] against a backend.
+/// The observable result of executing one [`Sequence`] — the paper's objective vector `oᵢ`
+/// (§III-B-4): the FIVE black-box proxies' RAW observations. [`super::fitness`] weights them.
 ///
-/// Deliberately a small, backend-agnostic signal bag for Phase 14 — enough to drive the
-/// fitness *skeleton* and keep the GA core backend-blind. Phase 16 enriches this (retained
-/// response headers / final URL / canary-echo) once the default executor + egress exist.
+/// Every field is a pure function of (seed + canned/stub responses), so a fixed seed yields a
+/// byte-identical outcome (EVO-03). All submission evidence is **inferred** — black-box only,
+/// never the target DB/coverage; the honesty label is a hard requirement, not a footnote.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SequenceOutcome {
-    /// Count of genes the executor actually applied (proxy for the paper's "filled inputs").
-    pub applied_genes: usize,
-    /// Whether a submit gene was executed and inferred to "take" (Phase 16 refines the oracle).
+    /// `R_fill` — count of inputs actually filled (client-side action; uploads out of scope).
+    pub filled: usize,
+    /// Whether a submit was actually sent (gate-passed). `false` on gate denial / no submit gene.
     pub submitted: bool,
-    /// Element refs revealed by executing the sequence (feeds the reveal-map + surface reward).
+    /// `R_submit` evidence bag — the inferred-submission signals (canary-echo is PRIMARY).
+    pub submit_signals: SubmitSignals,
+    /// `R_surface` — count of novel URLs/forms/endpoints in the response not seen earlier this run.
+    pub new_surface: usize,
+    /// `R_state` — the normalized response body was never seen before this run (novelty).
+    pub state_novel: bool,
+    /// `P_invalid` — count of invalid interactions (element not currently reachable in the model).
+    pub invalid: usize,
+    /// Element refs revealed by executing the sequence (feeds the reveal-map + dependency mutation).
     pub revealed: Vec<ElementRef>,
-    /// Count of genes that targeted an unreachable element (invalid-interaction penalty proxy).
-    pub invalid_genes: usize,
+}
+
+/// The `R_submit` evidence bag: the black-box signals that *infer* a submission "took".
+///
+/// `R_submit` fires when [`SubmitSignals::any`] holds; **`canary_echo` is the PRIMARY** signal (a
+/// high-entropy per-input tag reflected post-submit — the strongest evidence). All flags inferred.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct SubmitSignals {
+    /// PRIMARY: a minted per-input canary tag reflected as a full token in the response body.
+    pub canary_echo: bool,
+    /// The submit response was a 3xx redirect (or carried a `location` header) — the PRG pattern.
+    pub redirect_3xx: bool,
+    /// 2xx status with no validation-error marker in the body.
+    pub success_2xx: bool,
+    /// The submit response introduced new surface (created a resource / new form/endpoint).
+    pub created_surface: bool,
+}
+
+impl SubmitSignals {
+    /// Whether a submission is **inferred** — any signal fires (canary-echo is primary).
+    pub fn any(&self) -> bool {
+        self.canary_echo || self.redirect_3xx || self.success_2xx || self.created_surface
+    }
 }
 
 /// A backend the ESM can drive. The ESM talks **only** through this trait.
@@ -74,7 +104,7 @@ impl Executor for EchoExecutor {
     ) -> Pin<Box<dyn Future<Output = SequenceOutcome> + Send + 'a>> {
         Box::pin(async move {
             self.calls += 1;
-            let mut applied = 0usize;
+            let mut filled = 0usize;
             let mut invalid = 0usize;
             let mut submitted = false;
             let mut revealed = Vec::new();
@@ -83,14 +113,13 @@ impl Executor for EchoExecutor {
                 match gene.action {
                     Action::Submit => {
                         submitted = true;
-                        applied += 1;
                     }
                     Action::TypeText | Action::Select => {
                         // A value-less type/select is treated as an invalid interaction (proxy
-                        // for interacting with an unreachable/empty element, the paper's w5).
+                        // for interacting with an unreachable/empty element, the paper's P_invalid).
                         if gene.value.is_some() {
-                            applied += 1;
-                            // Canned reveal: a typed field deterministically "reveals" a
+                            filled += 1;
+                            // Canned reveal: a filled field deterministically "reveals" a
                             // derived element — a stand-in surface signal for the GA.
                             revealed
                                 .push(ElementRef::new(format!("{}#echo", gene.element_ref.as_str())));
@@ -98,17 +127,29 @@ impl Executor for EchoExecutor {
                             invalid += 1;
                         }
                     }
-                    Action::Click => {
-                        applied += 1;
-                    }
+                    // A click is navigational, not a fill (no R_fill credit).
+                    Action::Click => {}
                 }
             }
 
+            // Deterministic stub proxies (no real response): revealed count stands in for new
+            // surface, and a sent submit is treated as a 2xx "success" + a state transition so the
+            // fitness skeleton still differentiates sequences under the stub executor.
+            let new_surface = revealed.len();
+            let submit_signals = SubmitSignals {
+                canary_echo: false,
+                redirect_3xx: false,
+                success_2xx: submitted,
+                created_surface: submitted && new_surface > 0,
+            };
             SequenceOutcome {
-                applied_genes: applied,
+                filled,
                 submitted,
+                submit_signals,
+                new_surface,
+                state_novel: submitted,
+                invalid,
                 revealed,
-                invalid_genes: invalid,
             }
         })
     }
@@ -137,17 +178,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn echo_counts_applied_submitted_invalid_and_revealed() {
+    async fn echo_counts_filled_submitted_invalid_and_revealed() {
         let seq = Sequence::new(vec![
-            typed("user", Some("esm0")),   // applied + revealed
+            typed("user", Some("esm0")),   // filled + revealed
             typed("empty", None),          // invalid
-            Gene::new(ElementRef::new("go"), Action::Submit, None), // submitted + applied
+            Gene::new(ElementRef::new("go"), Action::Submit, None), // submitted
         ]);
         let mut ex = EchoExecutor::new();
         let out = ex.evaluate(&seq).await;
-        assert_eq!(out.applied_genes, 2);
-        assert_eq!(out.invalid_genes, 1);
+        assert_eq!(out.filled, 1); // only "user" carried a value; submit is not a fill
+        assert_eq!(out.invalid, 1);
         assert!(out.submitted);
+        assert_eq!(out.new_surface, 1); // one canned reveal
+        assert!(out.state_novel); // stub: a sent submit is a state transition
+        assert!(out.submit_signals.any()); // stub: submitted ⇒ success_2xx
         assert_eq!(out.revealed, vec![ElementRef::new("user#echo")]);
         assert_eq!(ex.calls, 1);
     }

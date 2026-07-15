@@ -64,6 +64,56 @@ impl RevealMap for StaticRevealMap {
     }
 }
 
+/// A reveal-map **built up from observed executor side-effects** (Phase 16, EVO-06).
+///
+/// When executing a sequence surfaces new interactable elements (new form fields / endpoints in
+/// the response) after a trigger gene, [`ObservedRevealMap::observe`] records the `trigger →
+/// revealed` edge. Feeding the accumulated map into [`super::dependency_ordered`]/[`super::mutate`]
+/// then drives the paper's dependency-ordered mutation from real observations rather than a canned
+/// table. Accumulation is order-preserving + deduped, so a fixed seed + canned responses yields a
+/// deterministic map (EVO-03).
+#[derive(Debug, Default, Clone)]
+pub struct ObservedRevealMap {
+    table: HashMap<ElementRef, Vec<ElementRef>>,
+}
+
+impl ObservedRevealMap {
+    /// Empty map.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Record that interacting via `trigger` revealed `revealed` (accumulate; dedup, preserving
+    /// first-seen order so the map stays deterministic).
+    pub fn observe(&mut self, trigger: &ElementRef, revealed: &[ElementRef]) {
+        let entry = self.table.entry(trigger.clone()).or_default();
+        for r in revealed {
+            if !entry.contains(r) {
+                entry.push(r.clone());
+            }
+        }
+    }
+
+    /// Number of triggers with at least one recorded reveal (observability for tests).
+    pub fn len(&self) -> usize {
+        self.table.len()
+    }
+
+    /// Whether any reveal edge has been recorded.
+    pub fn is_empty(&self) -> bool {
+        self.table.is_empty()
+    }
+}
+
+impl RevealMap for ObservedRevealMap {
+    fn revealed_by(&self, trigger: &Gene) -> Vec<ElementRef> {
+        self.table
+            .get(&trigger.element_ref)
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -86,5 +136,42 @@ mod tests {
         // Unknown trigger reveals nothing.
         let other = Gene::new(ElementRef::new("other"), Action::Click, None);
         assert!(map.revealed_by(&other).is_empty());
+    }
+
+    #[test]
+    fn observed_map_accumulates_and_dedupes_edges() {
+        let mut map = ObservedRevealMap::new();
+        assert!(map.is_empty());
+        let trigger = ElementRef::new("submit#0");
+        map.observe(&trigger, &[ElementRef::new("reply"), ElementRef::new("rating")]);
+        // A second observation adds a new element but dedupes the repeated one, order-preserving.
+        map.observe(&trigger, &[ElementRef::new("reply"), ElementRef::new("tags")]);
+        let g = Gene::new(trigger, Action::Submit, None);
+        assert_eq!(
+            map.revealed_by(&g),
+            vec![
+                ElementRef::new("reply"),
+                ElementRef::new("rating"),
+                ElementRef::new("tags"),
+            ]
+        );
+        assert_eq!(map.len(), 1);
+        // Unknown trigger reveals nothing.
+        let other = Gene::new(ElementRef::new("nope"), Action::Submit, None);
+        assert!(map.revealed_by(&other).is_empty());
+    }
+
+    #[test]
+    fn observed_map_drives_dependency_ordered_mutation() {
+        // An observed reveal edge inserts the revealed gene immediately after its trigger.
+        let mut map = ObservedRevealMap::new();
+        map.observe(&ElementRef::new("trigger"), &[ElementRef::new("revealed")]);
+        let seq = crate::evo::Sequence::new(vec![
+            Gene::new(ElementRef::new("trigger"), Action::Click, None),
+            Gene::new(ElementRef::new("other"), Action::TypeText, Some("x".to_string())),
+        ]);
+        let out = crate::evo::dependency_ordered(&seq, &map);
+        let names: Vec<&str> = out.genes().iter().map(|g| g.element_ref.as_str()).collect();
+        assert_eq!(names, vec!["trigger", "revealed", "other"]);
     }
 }

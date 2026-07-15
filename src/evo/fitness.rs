@@ -1,14 +1,15 @@
-//! Fitness skeleton — a seeded, tunable weight table over a [`SequenceOutcome`] (EVO-01).
+//! Five-proxy weighted fitness — the paper's linear sum `f = Σ oᵢ·wᵢ` over the black-box
+//! observation vector [`SequenceOutcome`] (EVO-05, paper Eq. 1 §III-B-4).
 //!
-//! The paper's fitness is a linear sum `f = Σ oᵢ·wᵢ` (Eq. 1, §III-B-4). Phase 14 ships that
-//! *shape* over the stub outcome's counts — **no real black-box proxy signals yet**; the five
-//! proxies (`R_submit`/`R_fill`/`R_surface`/`R_state`/`P_invalid`) land in Phase 16.
+//! The five proxies (research §2c): `R_submit` (inferred — canary-echo primary), `R_fill`,
+//! `R_surface`, `R_state`, and the `P_invalid` penalty. This module weights the RAW observations
+//! the executor produces; it never reads the target DB/coverage (black-box only).
 //!
-//! Two decisions are recorded now so they are fixed before proxies exist:
-//! - The weight table is **config-carried and tunable** (seeded engine config threads it).
-//! - The default weights **down-weight the noisy submission signal** relative to the surface
-//!   signal (`w_submit` < `w_surface`), per the roadmap red-team (RT:MAJOR-5) — the defaults
-//!   do NOT blindly mirror the paper's `w1 = 40`.
+//! Two load-bearing decisions:
+//! - The weight table is **config-carried and tunable** (seeded [`super::EngineConfig`] threads it).
+//! - The default weights **DOWN-WEIGHT the noisy submission proxy** below BOTH `w_surface` and
+//!   `w_state` (RT:MAJOR-5): our `R_submit` is *inferred* and the noisiest signal, so surface +
+//!   state exploration lead the search. The defaults do NOT mirror the paper's dominant `w1 = 40`.
 
 use serde::{Deserialize, Serialize};
 
@@ -16,28 +17,33 @@ use super::execute::SequenceOutcome;
 
 /// Tunable objective weights for the linear fitness sum (paper Eq. 1 shape).
 ///
-/// Phase-14 placeholders mapped onto the stub outcome; Phase 16 re-maps them onto the real
-/// proxies. Defaults intentionally set `w_submit < w_surface` (RT:MAJOR-5).
+/// Maps one weight onto each of the five proxies. Defaults intentionally set
+/// `w_submit < w_surface` **and** `w_submit < w_state` (RT:MAJOR-5) — the inferred submission
+/// proxy is the noisiest, so it never dominates the honest surface/state signals.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Weights {
-    /// Reward for an inferred submission (paper w1; down-weighted here as the noisiest proxy).
+    /// Reward for an **inferred** submission (R_submit; down-weighted here as the noisiest proxy).
     pub w_submit: f64,
-    /// Reward per applied gene / filled input (paper w2).
+    /// Reward per filled input (R_fill, paper w2).
     pub w_fill: f64,
-    /// Reward per revealed element / new surface (paper's exploration goal; the primary driver).
+    /// Reward per unit of new surface (R_surface — novel URLs/forms/endpoints; a primary driver).
     pub w_surface: f64,
-    /// Penalty per invalid interaction (paper w5, negative).
+    /// Reward for a novel response state (R_state — normalized-body novelty; a primary driver).
+    pub w_state: f64,
+    /// Penalty per invalid interaction (P_invalid, negative).
     pub p_invalid: f64,
 }
 
 impl Default for Weights {
     fn default() -> Self {
-        // form(submit) ratio is DELIBERATELY not the paper's dominant 40: our submission
-        // proxy is the noisiest black-box signal, so surface exploration leads (RT:MAJOR-5).
+        // R_submit (10) is DELIBERATELY below BOTH w_surface (20) and w_state (15): our submission
+        // proxy is *inferred* and the noisiest black-box signal, so surface + state exploration
+        // lead the search (RT:MAJOR-5). NOT the paper's dominant w1 = 40.
         Self {
             w_submit: 10.0,
             w_fill: 5.0,
             w_surface: 20.0,
+            w_state: 15.0,
             p_invalid: -2.0,
         }
     }
@@ -50,7 +56,7 @@ pub trait Fitness {
     fn score(&self, outcome: &SequenceOutcome) -> f64;
 }
 
-/// The Phase-14 weight-table fitness: the paper's linear sum over the stub outcome's counts.
+/// The five-proxy weighted fitness: the paper's linear sum over the black-box observation vector.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WeightedFitness {
     /// The active weight table.
@@ -65,20 +71,44 @@ impl WeightedFitness {
 }
 
 impl Fitness for WeightedFitness {
+    /// `f = w_submit·[R_submit?1] + w_fill·filled + w_surface·new_surface + w_state·[state_novel?1]
+    /// + p_invalid·invalid`, where `R_submit` is INFERRED from the submit-signal bag (canary-echo
+    /// primary). `p_invalid` is negative, so its term subtracts.
     fn score(&self, o: &SequenceOutcome) -> f64 {
         let w = &self.weights;
-        let submit = if o.submitted { w.w_submit } else { 0.0 };
-        submit
-            + (o.applied_genes as f64) * w.w_fill
-            + (o.revealed.len() as f64) * w.w_surface
-            + (o.invalid_genes as f64) * w.p_invalid
+        let r_submit = if o.submit_signals.any() { w.w_submit } else { 0.0 };
+        let r_state = if o.state_novel { w.w_state } else { 0.0 };
+        r_submit
+            + (o.filled as f64) * w.w_fill
+            + (o.new_surface as f64) * w.w_surface
+            + r_state
+            + (o.invalid as f64) * w.p_invalid
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::evo::execute::SubmitSignals;
     use crate::evo::gene::ElementRef;
+
+    fn outcome(
+        filled: usize,
+        signals: SubmitSignals,
+        new_surface: usize,
+        state_novel: bool,
+        invalid: usize,
+    ) -> SequenceOutcome {
+        SequenceOutcome {
+            filled,
+            submitted: signals.any(),
+            submit_signals: signals,
+            new_surface,
+            state_novel,
+            invalid,
+            revealed: vec![ElementRef::new("x")],
+        }
+    }
 
     #[test]
     fn linear_sum_matches_weights() {
@@ -86,25 +116,54 @@ mod tests {
             w_submit: 10.0,
             w_fill: 5.0,
             w_surface: 20.0,
+            w_state: 15.0,
             p_invalid: -2.0,
         });
-        let out = SequenceOutcome {
-            applied_genes: 3,
-            submitted: true,
-            revealed: vec![ElementRef::new("x"), ElementRef::new("y")],
-            invalid_genes: 1,
-        };
-        // 10 (submit) + 3*5 (fill) + 2*20 (surface) - 1*2 (invalid) = 63
-        assert_eq!(f.score(&out), 63.0);
+        let out = outcome(
+            3,
+            SubmitSignals { canary_echo: true, ..Default::default() }, // R_submit inferred
+            2,
+            true,
+            1,
+        );
+        // 10 (submit) + 3*5 (fill) + 2*20 (surface) + 15 (state) - 1*2 (invalid) = 78
+        assert_eq!(f.score(&out), 78.0);
     }
 
     #[test]
-    fn default_weights_downweight_submission_vs_surface() {
+    fn default_weights_downweight_submission_vs_surface_and_state() {
         let w = Weights::default();
         assert!(
             w.w_submit < w.w_surface,
-            "RT:MAJOR-5 — submission proxy must be down-weighted vs surface"
+            "RT:MAJOR-5 — inferred submission proxy must be down-weighted vs surface"
         );
+        assert!(
+            w.w_submit < w.w_state,
+            "RT:MAJOR-5 — inferred submission proxy must be down-weighted vs state"
+        );
+    }
+
+    #[test]
+    fn canary_echo_alone_fires_r_submit() {
+        let f = WeightedFitness::new(Weights {
+            w_submit: 10.0,
+            w_fill: 0.0,
+            w_surface: 0.0,
+            w_state: 0.0,
+            p_invalid: 0.0,
+        });
+        // Only the PRIMARY signal set → R_submit fires → exactly w_submit.
+        let out = outcome(
+            0,
+            SubmitSignals { canary_echo: true, ..Default::default() },
+            0,
+            false,
+            0,
+        );
+        assert_eq!(f.score(&out), 10.0);
+        // No signal at all → R_submit does not fire.
+        let none = outcome(0, SubmitSignals::default(), 0, false, 0);
+        assert_eq!(f.score(&none), 0.0);
     }
 
     #[test]
