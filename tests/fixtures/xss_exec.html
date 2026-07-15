@@ -1,0 +1,31 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>evocrawl P19 execution-XSS + reveal fixture</title></head>
+<body>
+  <h1>JS-render fixture</h1>
+
+  <!-- The default no-browser path can only mark this STRUCTURAL (re-parse injectability). Only a
+       real browser driving the JS render below can confirm EXECUTION. -->
+  <input id="msg" name="msg" type="text" placeholder="message">
+  <button id="go" onclick="render()">Render</button>
+  <div id="out"></div>
+
+  <!-- Multi-step DOM reveal: a named input that exists ONLY after the trigger interaction — the
+       MutationObserver dependency-tracking demo (the sidecar's faithful version of the P17 nodt win). -->
+  <button id="reveal" onclick="revealStep()">Reveal</button>
+  <div id="more"></div>
+
+  <script>
+    function render() {
+      // JS-driven innerHTML render: an injected `<img onerror>` ACTUALLY EXECUTES here (the image
+      // fails to load → onerror fires), not merely reflected as inert markup.
+      var v = document.getElementById('msg').value;
+      document.getElementById('out').innerHTML = v;
+    }
+    function revealStep() {
+      document.getElementById('more').innerHTML =
+        '<input name="secret" id="secret" type="text" placeholder="revealed">';
+    }
+  </script>
+</body>
+</html>

@@ -95,6 +95,8 @@ async fn main() -> Result<()> {
             evo_seq_len,
             evo_submit_forms,
             evo_max_requests,
+            sidecar,
+            sidecar_bin,
             ..
         } => {
             tracing::info!(%url, "crawling");
@@ -121,7 +123,26 @@ async fn main() -> Result<()> {
                     "{}",
                     evocrawl::evo::log_run_ceilings(cfg.max_pages, egress.max_requests)
                 );
-                opts.evo = Some(evocrawl::crawl::EvoRunConfig { engine, egress });
+                // Opt-in Tier-5 sidecar (P19): resolve the binary path from --sidecar-bin, else the
+                // EVOCRAWL_SIDECAR_BIN env, else the default `evocrawl-sidecar` on PATH.
+                let sidecar_bin = if *sidecar {
+                    Some(
+                        sidecar_bin
+                            .clone()
+                            .or_else(|| std::env::var("EVOCRAWL_SIDECAR_BIN").ok())
+                            .unwrap_or_else(|| "evocrawl-sidecar".to_string()),
+                    )
+                } else {
+                    None
+                };
+                if sidecar_bin.is_some() {
+                    tracing::info!("evo Tier-5 sidecar enabled (out-of-process browser)");
+                }
+                opts.evo = Some(evocrawl::crawl::EvoRunConfig {
+                    engine,
+                    egress,
+                    sidecar_bin,
+                });
             }
 
             let report = crawl::crawl(url, opts).await?;

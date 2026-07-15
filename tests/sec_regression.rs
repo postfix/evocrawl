@@ -351,3 +351,105 @@ fn evo_send_monopoly_no_direct_reqwest_in_evo() {
         violations.join("\n")
     );
 }
+
+// ---------------------------------------------------------------------------
+// BUILD-06: browser-isolation source guard (fireable static check, Phase 19)
+//
+// The deterministic companion to scripts/isolation-gate.sh (which does the full transitive
+// `cargo tree` + `ldd` proof). This asserts at the SOURCE level that the DEFAULT `evocrawl`
+// package manifest lists NO browser / OpenSSL / native-tls dependency, and — critically — does
+// NOT depend on the `evocrawl-sidecar` crate (the two graphs must stay physically disjoint). The
+// Tier-5 sidecar is a workspace MEMBER, never a dependency of the core (RT:MAJOR-9).
+//
+// Negative control (mirrors the send-monopoly discipline): add `chromiumoxide = ...` to the root
+// [dependencies] -> this test FAILS; `scripts/isolation-gate.sh --negative-control` documents the
+// transitive-graph version.
+// ---------------------------------------------------------------------------
+
+/// BUILD-06: the default `evocrawl` manifest declares no browser/OpenSSL/native-tls dep and never
+/// lists `evocrawl-sidecar`. Only the pure-serde `evocrawl-sidecar-proto` is an allowed shared dep.
+#[test]
+fn build06_default_manifest_has_no_browser_dependency() {
+    let manifest = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"),
+    )
+    .expect("read root Cargo.toml");
+
+    // Scan the [dependencies] / [dev-dependencies] tables' dependency KEYS (a key is `name = ...`
+    // or `name.foo = ...` at column 0), ignoring comments so the doc prose mentioning chromiumoxide
+    // in the [workspace] header does not trip the guard.
+    const FORBIDDEN: &[&str] = &[
+        "chromiumoxide",
+        "thirtyfour",
+        "fantoccini",
+        "headless_chrome",
+        "openssl-sys",
+        "native-tls",
+        "hyper-tls",
+        "aws-lc-sys",
+        "evocrawl-sidecar", // the core must NEVER depend on the sidecar crate itself
+    ];
+    let mut in_deps = false;
+    let mut violations: Vec<String> = Vec::new();
+    for line in manifest.lines() {
+        let t = line.trim_start();
+        if t.starts_with('#') {
+            continue; // skip comments (the [workspace] doc prose mentions chromiumoxide)
+        }
+        if line.starts_with('[') {
+            in_deps = line.starts_with("[dependencies")
+                || line.starts_with("[dev-dependencies")
+                || line.starts_with("[build-dependencies");
+            continue;
+        }
+        if !in_deps {
+            continue;
+        }
+        // The dependency key is the token before the first '=' or '.'.
+        let key = t
+            .split(['=', '.', ' '])
+            .next()
+            .unwrap_or("")
+            .trim();
+        // `evocrawl-sidecar-proto` is the ALLOWED pure-serde wire crate; exclude it from the
+        // `evocrawl-sidecar` match so only a dep on the browser crate itself is forbidden.
+        if key == "evocrawl-sidecar-proto" {
+            continue;
+        }
+        if FORBIDDEN.iter().any(|f| key == *f) {
+            violations.push(key.to_string());
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "BUILD-06 violated — the default evocrawl manifest lists a browser/TLS-C dep: {violations:?}"
+    );
+
+    // Positive sanity: the shared pure-serde wire crate IS a dependency (proves the scan sees deps).
+    assert!(
+        manifest.contains("evocrawl-sidecar-proto = { path = \"proto\" }"),
+        "expected the pure-serde proto crate as a dependency"
+    );
+}
+
+/// BUILD-06: the sidecar is a workspace MEMBER (physically-disjoint graph), not a core dependency.
+#[test]
+fn build06_sidecar_is_a_workspace_member() {
+    let manifest = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"),
+    )
+    .expect("read root Cargo.toml");
+    assert!(
+        manifest.contains("members = [\"proto\", \"sidecar\"]"),
+        "expected `sidecar` (+ proto) as workspace members"
+    );
+    // The sidecar manifest exists and is the browser crate.
+    let sidecar = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("sidecar/Cargo.toml"),
+    )
+    .expect("read sidecar/Cargo.toml");
+    assert!(
+        sidecar.contains("chromiumoxide"),
+        "the sidecar crate should own the chromiumoxide dependency"
+    );
+}

@@ -11,6 +11,11 @@ pub mod crawl;
 pub mod destructive;
 pub mod error;
 pub mod evo;
+
+/// The dep-free JSON-over-stdio wire protocol shared with the opt-in Tier-5 `evocrawl-sidecar`
+/// (P19). Re-exported so callers + tests can name the wire types (e.g. `WirePolicy`) without a
+/// separate dependency. Pure serde — carries NO browser code.
+pub use evocrawl_sidecar_proto as sidecar_proto;
 pub mod extract;
 pub mod fetch;
 pub mod frontier;

@@ -175,8 +175,9 @@ impl ValueGen {
     }
 
     /// Next value for one input by precedence: existing non-empty `value` attribute →
-    /// placeholder/name/kind class → generic tag. `{n}` is unique per input (EVO-04).
-    fn value_for(&mut self, input: &Input) -> String {
+    /// placeholder/name/kind class → generic tag. `{n}` is unique per input (EVO-04). Public so the
+    /// P19 [`crate::evo::SidecarExecutor`] reuses the identical value heuristics + canary tags.
+    pub fn value_for(&mut self, input: &Input) -> String {
         // 1. An existing `value` attribute wins verbatim (do not consume a tag).
         if let Some(v) = input.value.as_deref()
             && !v.is_empty()

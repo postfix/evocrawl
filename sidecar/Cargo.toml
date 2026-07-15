@@ -1,0 +1,22 @@
+[package]
+name = "evocrawl-sidecar"
+version = "0.1.0"
+edition = "2024"
+description = "Opt-in Tier-5 browser worker for evocrawl (EVO-10). Drives a real user-provided Chrome over CDP via chromiumoxide to execute faithful DOM-interaction gene sequences, observe MutationObserver reveals, and confirm EXECUTION XSS. A physically-disjoint dependency graph the default `evocrawl` musl binary NEVER lists (BUILD-06)."
+
+[[bin]]
+name = "evocrawl-sidecar"
+path = "src/main.rs"
+
+[dependencies]
+# CDP-driven Chrome over ws://127.0.0.1, tokio-native. `default-features = false` drops the OPTIONAL
+# fetcher (no rustls/native-tls/zip) — the worker uses a USER-PROVIDED Chrome (google-chrome/chromium).
+# 0.9.1 is tokio-native without a runtime feature. `bytes` is the only non-fetcher default kept.
+chromiumoxide = { version = "0.9.1", default-features = false, features = ["bytes"] }
+tokio = { version = "1.52.3", features = ["rt-multi-thread", "macros", "io-std", "io-util", "time", "process", "sync"] }
+futures = "0.3"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0"
+anyhow = "1.0.103"
+# The dep-free wire protocol shared with the core (no browser code).
+evocrawl-sidecar-proto = { path = "../proto" }

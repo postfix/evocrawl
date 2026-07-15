@@ -238,6 +238,19 @@ pub enum Command {
         /// (0 = unlimited) (EVO-09 / RT:MAJOR-12).
         #[arg(long = "evo-max-requests", default_value = "0")]
         evo_max_requests: usize,
+
+        // --- opt-in Tier-5 browser sidecar, Phase 19 (EVO-10) ---
+        /// Drive evo genes through the opt-in Tier-5 browser sidecar (a separate `evocrawl-sidecar`
+        /// process running a real Chrome via CDP): faithful DOM-interaction genes, MutationObserver
+        /// dependency tracking, and EXECUTION-confirmed XSS. Requires `--evo`. The default binary
+        /// stays browser-free — it only spawns + speaks JSON to the sidecar.
+        #[arg(long = "sidecar")]
+        sidecar: bool,
+
+        /// Path to the `evocrawl-sidecar` binary (else `EVOCRAWL_SIDECAR_BIN`, else
+        /// `evocrawl-sidecar` on `PATH`). Only used with `--sidecar`.
+        #[arg(long = "sidecar-bin")]
+        sidecar_bin: Option<String>,
     },
 
     /// Run active detection over an existing attack-surface report produced by `crawl`.

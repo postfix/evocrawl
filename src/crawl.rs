@@ -41,9 +41,10 @@ use crate::surface::{DiscoveredEndpoint, Form, PageForm};
 use crate::detect::harness::{Harness, Identity};
 use crate::detect::idor;
 use crate::evo::{
-    DefaultExecutor, Engine, EngineConfig, EvoEgressConfig, NoReveal, Sequence, WeightedFitness,
-    eliminate_navigating_genes,
+    DefaultExecutor, Engine, EngineConfig, EvoEgressConfig, NoReveal, Sequence, SidecarExecutor,
+    WeightedFitness, eliminate_navigating_genes,
 };
+use evocrawl_sidecar_proto as proto;
 
 /// Maximum response body bytes the crawler will read before discarding the body (SEC-EXHAUSTION).
 /// A hostile server cannot force unbounded allocation by returning an arbitrarily large body.
@@ -53,12 +54,16 @@ const MAX_BODY_BYTES: usize = 10 * 1024 * 1024; // 10 MiB
 /// OFF and the crawl is byte-identical to pre-P17 behavior. Reuses the P14 [`EngineConfig`] (seed,
 /// generations, population/sequence bounds, weights) and the P15 [`EvoEgressConfig`] (submit-forms
 /// gate, request sub-ceiling), wired via the existing direct-flag CLI convention (not figment, per P15).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct EvoRunConfig {
     /// GA engine hyperparameters + seed (EVO-03 determinism source).
     pub engine: EngineConfig,
     /// Evo egress policy: `submit_forms` gate + `max_requests` sub-ceiling (EVO-09 / RT:MAJOR-12).
     pub egress: EvoEgressConfig,
+    /// Opt-in Tier-5 sidecar binary path (`--sidecar`/`--sidecar-bin`, P19). `None` ⇒ the default
+    /// no-browser [`DefaultExecutor`]; `Some` ⇒ drive faithful DOM genes via the out-of-process
+    /// `evocrawl-sidecar`. The sidecar binary graph is disjoint from this (default) binary (BUILD-06).
+    pub sidecar_bin: Option<String>,
 }
 
 /// Resolved options for a single crawl run, derived from [`Config`] (+ the CLI seed).
@@ -378,6 +383,17 @@ enum WorkerOutput {
 /// URLs the ESM surfaced are explored ahead of the breadth-first backlog (score `0.0`).
 const EVO_SEED_SCORE: f64 = 1.0;
 
+/// The opt-in Tier-5 sidecar spec threaded to each ESM task: the sidecar binary path plus the wire
+/// egress policy (scope allowlist + destructive gate/blocklist + rate) it enforces client-side via
+/// CDP interception (P19, criterion 3). Cheaply clonable per task.
+#[derive(Clone)]
+struct SidecarSpec {
+    /// Path to the `evocrawl-sidecar` binary.
+    bin: String,
+    /// The egress policy handed to the sidecar over the wire.
+    policy: proto::WirePolicy,
+}
+
 /// Shared, cheaply-clonable evo context: the single ESM harness (shared budget + rate + scope) and
 /// the engine hyperparameters. Present only when `opts.evo` is `Some`.
 #[derive(Clone)]
@@ -387,6 +403,8 @@ struct EvoCtx {
     harness: Arc<Harness>,
     /// GA hyperparameters + seed (EVO-03). Copy.
     engine: EngineConfig,
+    /// Opt-in Tier-5 sidecar spec (bin path + wire egress policy); `None` ⇒ default no-browser path.
+    sidecar: Option<SidecarSpec>,
 }
 
 /// One ESM task's buffered result — folded into the frontier + surface at the coordinator's
@@ -411,15 +429,64 @@ struct EsmOutput {
 /// the discovered URLs + provenance. ALL egress goes through the shared harness (`submit_form_multi`
 /// send-monopoly); a gate-denied submit is neutral and sends nothing.
 async fn run_esm(evo: EvoCtx, forms: Vec<Form>, page_url: String, depth: usize) -> EsmOutput {
-    let mut exec = DefaultExecutor::new(evo.harness, forms);
-    let pool = exec.gene_pool(&[]);
     let mut out = EsmOutput {
-        page_url,
+        page_url: page_url.clone(),
         depth,
         seed_urls: Vec::new(),
         discovered_forms: Vec::new(),
         reveal_edges: Vec::new(),
     };
+
+    // Opt-in Tier-5 sidecar path (EVO-10): drive faithful DOM-interaction genes + MutationObserver
+    // dependency tracking + execution-confirmed XSS via the separate `evocrawl-sidecar` process. The
+    // core stays browser-free — it exchanges JSON over the child's stdio. On spawn failure we fall
+    // back to the default no-browser executor (graceful — never a panic).
+    if let Some(spec) = &evo.sidecar {
+        match SidecarExecutor::spawn(&spec.bin, page_url.clone(), spec.policy.clone()) {
+            Ok(mut exec) => {
+                let pool = exec.gene_pool(&forms);
+                if pool.is_empty() {
+                    exec.shutdown().await;
+                    return out; // no submittable fields on this page
+                }
+                let fitness = WeightedFitness::new(evo.engine.weights);
+                let mut engine = Engine::new(evo.engine);
+                let _log = engine.run(&pool, &mut exec, &fitness, &NoReveal).await;
+                out.seed_urls = exec.discovered_urls().to_vec();
+                out.reveal_edges = exec
+                    .reveal_map()
+                    .edges()
+                    .into_iter()
+                    .map(|(trigger, revealed)| RevealEdge {
+                        trigger: trigger.as_str().to_string(),
+                        revealed: revealed.iter().map(|r| r.as_str().to_string()).collect(),
+                    })
+                    .collect();
+                if !exec.execution_xss().is_empty() {
+                    tracing::warn!(
+                        page = %page_url,
+                        count = exec.execution_xss().len(),
+                        "sidecar confirmed EXECUTION-confirmed XSS (fidelity: xss=execution)"
+                    );
+                }
+                if exec.failed() {
+                    tracing::warn!(page = %page_url, "sidecar reported a mid-run failure; partial evo result");
+                }
+                exec.shutdown().await;
+                return out;
+            }
+            Err(e) => {
+                tracing::warn!(
+                    error = %e, bin = %spec.bin,
+                    "sidecar spawn failed; falling back to the default no-browser executor"
+                );
+            }
+        }
+    }
+
+    // Default no-browser path (byte-identical to pre-P19 behavior).
+    let mut exec = DefaultExecutor::new(evo.harness, forms);
+    let pool = exec.gene_pool(&[]);
     if pool.is_empty() {
         return out; // no submittable fields on this page
     }
@@ -664,9 +731,22 @@ pub async fn crawl(seed: &str, opts: CrawlOptions) -> Result<CrawlReport> {
                 config: Arc::new(scan_cfg),
                 identity: Arc::new(identity),
             });
+            // Opt-in Tier-5 sidecar spec (P19): the same scope/destructive/rate policy the harness
+            // gate enforces, re-expressed for the out-of-process browser to enforce via CDP
+            // interception (criterion 3). `None` ⇒ the default no-browser executor.
+            let sidecar = evo_cfg.sidecar_bin.clone().map(|bin| SidecarSpec {
+                bin,
+                policy: proto::WirePolicy {
+                    allowed_hosts: scope.allowed_specs(),
+                    allow_destructive: evo_cfg.egress.submit_forms,
+                    destructive_blocklist: opts.destructive_blocklist.clone(),
+                    rate_per_sec: opts.rate_per_sec,
+                },
+            });
             Some(EvoCtx {
                 harness,
                 engine: evo_cfg.engine,
+                sidecar,
             })
         }
         None => None,

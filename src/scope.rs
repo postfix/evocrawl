@@ -61,6 +61,20 @@ impl Scope {
         }
     }
 
+    /// The configured allowed host / `host:port` authority specs as plain strings — for handing the
+    /// scope to the out-of-process Tier-5 sidecar so IT can enforce scope client-side via CDP
+    /// interception (P19, criterion 3). Include/exclude substring patterns are applied by the core
+    /// crawler on the URLs the sidecar surfaces, so only the authority allowlist crosses the wire.
+    pub fn allowed_specs(&self) -> Vec<String> {
+        self.allowed
+            .iter()
+            .map(|s| match s {
+                HostSpec::Host(h) => h.clone(),
+                HostSpec::Authority(a) => a.clone(),
+            })
+            .collect()
+    }
+
     /// Is `url` within scope — allowed authority AND include-any (if any) AND exclude-none?
     pub fn in_scope(&self, url: &Url) -> bool {
         if !matches!(url.scheme(), "http" | "https") {

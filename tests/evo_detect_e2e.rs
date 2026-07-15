@@ -224,6 +224,7 @@ fn evo_cfg(seed: u64) -> EvoRunConfig {
             submit_forms: true,
             max_requests: 0,
         },
+        sidecar_bin: None,
     }
 }
 

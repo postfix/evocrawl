@@ -1,0 +1,11 @@
+[package]
+name = "evocrawl-sidecar-proto"
+version = "0.1.0"
+edition = "2024"
+description = "Dep-free JSON-over-stdio wire protocol shared by the evocrawl core and the Tier-5 browser sidecar. Pure serde — NO browser/OpenSSL/*-sys code, so the default musl core may depend on it and stay static."
+
+[dependencies]
+serde = { version = "1.0.228", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1.0"

@@ -1,3 +1,11 @@
+# Workspace ROOT. `evocrawl` (this package) is the default single-static-musl binary; `sidecar/` is
+# the opt-in Tier-5 browser worker (chromiumoxide) and `proto/` the dep-free JSON-over-stdio wire
+# crate they share. The `evocrawl` package NEVER depends on `evocrawl-sidecar` — the two dependency
+# graphs are physically disjoint (BUILD-06). `evocrawl` MAY depend on the pure-serde `proto` crate.
+[workspace]
+members = ["proto", "sidecar"]
+resolver = "2"
+
 [package]
 name = "evocrawl"
 version = "0.1.0"
@@ -9,6 +17,10 @@ clap = { version = "4.6.1", features = ["derive"] }
 cookie_store = "0.22"
 dashmap = "6.2"
 diqwest = { version = "3.2", default-features = false }
+# Dep-free JSON-over-stdio wire crate shared with the opt-in Tier-5 sidecar (BUILD-06). Pure serde —
+# adds NO browser/OpenSSL/*-sys code, so the default musl core stays static. The core depends on it;
+# it NEVER pulls `evocrawl-sidecar` or chromiumoxide.
+evocrawl-sidecar-proto = { path = "proto" }
 figment = { version = "0.10.19", features = ["toml", "env"] }
 futures = "0.3"
 governor = "0.10"
@@ -42,7 +54,10 @@ texting_robots = "0.2"
 tree-sitter = { version = "0.26", optional = true }
 tree-sitter-javascript = { version = "0.25", optional = true }
 thiserror = "2.0.18"
-tokio = { version = "1.52.3", default-features = false, features = ["rt-multi-thread", "macros", "net", "time", "signal", "sync"] }
+# `process` + `io-util`: the musl-clean `SidecarExecutor` spawns the sidecar child and exchanges
+# line-delimited JSON over its stdio (P19). Both are pure-Rust tokio features (no C/OpenSSL) — the
+# default binary can drive `--sidecar` without any browser dependency.
+tokio = { version = "1.52.3", default-features = false, features = ["rt-multi-thread", "macros", "net", "time", "signal", "sync", "process", "io-util"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 url = "2.5.8"
@@ -63,6 +78,11 @@ jstier4_qjs = ["dep:rquickjs"]       # Tier-4 bounded QuickJS (rquickjs, static 
 # Negative-control feature: compile src/detect/harness.rs::_bypass_direct_send to prove
 # the send-monopoly SMTC spec can detect a direct reqwest call in detect::. Never for prod.
 test-bypass = []
+# Gates the NON-DETERMINISTIC, real-Chrome execution-XSS integration test (tests/sidecar_exec_xss.rs)
+# OUT of the default `cargo test` gate (EVO-10). Adds NO dependency — the musl-clean `SidecarExecutor`
+# always compiles. The test is ALSO `#[ignore]`; run it explicitly:
+#   cargo build -p evocrawl-sidecar && cargo test -p evocrawl --features sidecar -- --ignored
+sidecar     = []
 # persist (redb) remains a v2-optional/experimental flag — intentionally not declared here.
 
 # STACK release profile: size-optimized, single-codegen-unit, fat-LTO, abort-on-panic, stripped.
