@@ -15,6 +15,7 @@ use std::pin::Pin;
 
 use serde::{Deserialize, Serialize};
 
+use super::deps::ObservedRevealMap;
 use super::gene::{Action, ElementRef, Sequence};
 
 /// The observable result of executing one [`Sequence`] — the paper's objective vector `oᵢ`
@@ -77,6 +78,17 @@ pub trait Executor: Send {
         &'a mut self,
         seq: &'a Sequence,
     ) -> Pin<Box<dyn Future<Output = SequenceOutcome> + Send + 'a>>;
+
+    /// The reveal map accumulated from observed side-effects so far (EVO-06). Default: `None`.
+    ///
+    /// When a backend returns `Some`, [`super::Engine::run`] feeds it into each generation's
+    /// dependency-ordered mutation — closing the paper's PM↔ESM loop across generations (P17).
+    /// Returned BY VALUE (an owned clone) so the engine holds no borrow while it re-borrows the
+    /// executor `&mut` for the next evaluation. Stub/echo backends keep the default (`None`), so
+    /// the engine falls back to the reveal map passed into `run` — behavior unchanged for them.
+    fn observed_reveal(&self) -> Option<ObservedRevealMap> {
+        None
+    }
 }
 
 /// A deterministic, network-free stub executor (mirrors `detect::test_detector::EchoDetector`).

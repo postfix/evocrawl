@@ -15,6 +15,7 @@ fn empty_surface(seed: &str) -> AttackSurface {
         forms: vec![],
         endpoints: vec![],
         discovered_endpoints: vec![],
+        evo: Default::default(),
     }
 }
 
@@ -168,6 +169,7 @@ fn sarif_cli_smoke() {
         forms: vec![],
         endpoints: vec![],
         discovered_endpoints: vec![],
+        evo: Default::default(),
     };
     let dir = std::env::temp_dir();
     let path = dir.join(format!("evocrawl_sarif_smoke_{}.json", std::process::id()));

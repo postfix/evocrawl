@@ -57,6 +57,7 @@ fn surface_from_urls(seed: &str, pages: &[&str]) -> AttackSurface {
         forms: vec![],
         endpoints: vec![],
         discovered_endpoints: vec![],
+        evo: Default::default(),
     }
 }
 

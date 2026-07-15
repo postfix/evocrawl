@@ -49,6 +49,7 @@ fn test_opts(port: u16) -> CrawlOptions {
         relogin_backoff: Duration::from_millis(0),
         relogin_markers: Vec::new(),
         ladder: evocrawl::ladder::LadderConfig::default(),
+        evo: None,
     }
 }
 

@@ -39,6 +39,7 @@ use crate::ratelimit::HostRateLimiter;
 use crate::scope::Scope;
 use crate::surface::{Form, Input};
 
+use super::NavObservation;
 use super::deps::ObservedRevealMap;
 use super::execute::{Executor, SequenceOutcome, SubmitSignals};
 use super::gene::{Action, ElementRef, Gene, Sequence};
@@ -233,6 +234,14 @@ pub struct DefaultExecutor {
     seen_bodies: HashSet<String>,
     /// Reveal-map accumulated from observed side-effects (EVO-06), populated during evaluation.
     reveal_map: ObservedRevealMap,
+    /// URLs surfaced in submit responses this run (extracted links), deduped in first-seen order
+    /// (the P17 frontier feed). Distinct from `seen_surface` (which is a novelty *count* set).
+    discovered_urls: Vec<String>,
+    /// Forms surfaced in submit responses this run, deduped by (method, action) in first-seen order
+    /// (P17 evo provenance for the enriched surface).
+    discovered_forms: Vec<Form>,
+    /// Per-submit navigation observations (EVO / paper §III-B-3) feeding `eliminate_navigating_genes`.
+    nav_observations: Vec<NavObservation>,
 }
 
 impl DefaultExecutor {
@@ -248,6 +257,9 @@ impl DefaultExecutor {
             seen_surface: HashSet::new(),
             seen_bodies: HashSet::new(),
             reveal_map: ObservedRevealMap::new(),
+            discovered_urls: Vec::new(),
+            discovered_forms: Vec::new(),
+            nav_observations: Vec::new(),
         }
     }
 
@@ -313,6 +325,21 @@ impl DefaultExecutor {
         &self.reveal_map
     }
 
+    /// URLs surfaced in submit responses this run (deduped, first-seen order) — the frontier feed.
+    pub fn discovered_urls(&self) -> &[String] {
+        &self.discovered_urls
+    }
+
+    /// Forms surfaced in submit responses this run (deduped by method+action) — evo provenance.
+    pub fn discovered_forms(&self) -> &[Form] {
+        &self.discovered_forms
+    }
+
+    /// Per-submit navigation observations for `eliminate_navigating_genes` (paper §III-B-3).
+    pub fn nav_observations(&self) -> &[NavObservation] {
+        &self.nav_observations
+    }
+
     /// R_surface: extract forms + links from a response `body` (reusing the shared
     /// [`extract_forms`]/[`extract_links`] harvesters — no second extractor) and count those not
     /// yet in the run-scoped `seen_surface` set. Returns `(new_surface, revealed)` where `revealed`
@@ -325,6 +352,8 @@ impl DefaultExecutor {
             let key = format!("form\u{1f}{}\u{1f}{}", form.method, form.action);
             if self.seen_surface.insert(key) {
                 new_surface += 1;
+                // Retain the surfaced form as evo provenance (first-seen order).
+                self.discovered_forms.push(form.clone());
                 for input in &form.inputs {
                     if input.name.is_empty() {
                         continue;
@@ -339,6 +368,8 @@ impl DefaultExecutor {
         for link in extract_links(body, base) {
             if self.seen_surface.insert(format!("url\u{1f}{}", link.key)) {
                 new_surface += 1;
+                // Retain the surfaced link URL as a frontier-feed seed (first-seen order).
+                self.discovered_urls.push(link.fetch_url.to_string());
             }
         }
         (new_surface, revealed)
@@ -422,6 +453,21 @@ impl Executor for DefaultExecutor {
                             .observe(&ElementRef::new(sref.clone()), &revealed);
                     }
 
+                    // Per-submit navigation observation (paper §III-B-3): a redirect resets page
+                    // state; its Location (resolved) is the discovered URL. Feeds the coordinator's
+                    // `eliminate_navigating_genes` call (P17 frontier feed).
+                    let discovered_url = res
+                        .headers
+                        .iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case("location"))
+                        .and_then(|(_, v)| base.as_ref().and_then(|b| b.join(v).ok()))
+                        .map(|u| u.to_string());
+                    self.nav_observations.push(NavObservation {
+                        gene: Gene::new(ElementRef::new(sref.clone()), Action::Submit, None),
+                        navigated: redirect_3xx,
+                        discovered_url,
+                    });
+
                     self.last_response = Some(RetainedResponse {
                         status: res.status,
                         headers: res.headers,
@@ -448,6 +494,17 @@ impl Executor for DefaultExecutor {
                 Err(_) => SequenceOutcome::default(),
             }
         })
+    }
+
+    /// Expose the run-accumulated reveal map so [`super::Engine::run`] feeds it into each
+    /// generation's dependency-ordered mutation (PM↔ESM loop, P17). Cloned so the engine holds no
+    /// borrow across the next `&mut` evaluation.
+    fn observed_reveal(&self) -> Option<ObservedRevealMap> {
+        if self.reveal_map.is_empty() {
+            None
+        } else {
+            Some(self.reveal_map.clone())
+        }
     }
 }
 

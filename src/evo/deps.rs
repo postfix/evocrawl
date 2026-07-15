@@ -16,8 +16,9 @@ use super::gene::{ElementRef, Gene};
 /// Maps a trigger gene to the elements it reveals.
 ///
 /// Dependency-ordered mutation inserts a revealed element's gene immediately **after** its
-/// trigger, pruning impossible orderings (paper §III-B-2).
-pub trait RevealMap {
+/// trigger, pruning impossible orderings (paper §III-B-2). `Sync` so `&dyn RevealMap` can be held
+/// across an await inside a `Send` ESM task spawned on the coordinator's JoinSet (P17).
+pub trait RevealMap: Sync {
     /// Elements revealed by interacting via `trigger` (empty when none / unknown).
     fn revealed_by(&self, trigger: &Gene) -> Vec<ElementRef>;
 }
@@ -102,6 +103,18 @@ impl ObservedRevealMap {
     /// Whether any reveal edge has been recorded.
     pub fn is_empty(&self) -> bool {
         self.table.is_empty()
+    }
+
+    /// All reveal edges (trigger → revealed elements), SORTED by trigger ref so enumeration is
+    /// deterministic (the table is a `HashMap`). Feeds the P17 enriched-surface provenance.
+    pub fn edges(&self) -> Vec<(ElementRef, Vec<ElementRef>)> {
+        let mut edges: Vec<(ElementRef, Vec<ElementRef>)> = self
+            .table
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        edges.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+        edges
     }
 }
 

@@ -87,9 +87,43 @@ async fn main() -> Result<()> {
             println!("final_url: {}", outcome.final_url);
         }
 
-        Command::Crawl { url, .. } => {
+        Command::Crawl {
+            url,
+            evo,
+            evo_seed,
+            evo_generations,
+            evo_seq_len,
+            evo_submit_forms,
+            evo_max_requests,
+            ..
+        } => {
             tracing::info!(%url, "crawling");
-            let opts = CrawlOptions::from_config(&cfg);
+            let mut opts = CrawlOptions::from_config(&cfg);
+
+            // Evo (ESM) integration is wired via DIRECT flags (P15 convention, not figment). Absent
+            // `--evo` ⇒ evo off ⇒ byte-identical pre-P17 crawl.
+            if *evo {
+                let mut engine = evocrawl::evo::EngineConfig {
+                    seed: *evo_seed,
+                    ..Default::default()
+                };
+                if let Some(g) = evo_generations {
+                    engine.generations = *g;
+                }
+                if let Some(l) = evo_seq_len {
+                    engine.max_sequence_len = *l;
+                }
+                let egress = evocrawl::evo::EvoEgressConfig {
+                    submit_forms: *evo_submit_forms,
+                    max_requests: *evo_max_requests,
+                };
+                tracing::info!(
+                    "{}",
+                    evocrawl::evo::log_run_ceilings(cfg.max_pages, egress.max_requests)
+                );
+                opts.evo = Some(evocrawl::crawl::EvoRunConfig { engine, egress });
+            }
+
             let report = crawl::crawl(url, opts).await?;
 
             // Build the structured attack surface (OUT-01) + human summary (OUT-02).

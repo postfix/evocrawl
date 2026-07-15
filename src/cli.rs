@@ -212,6 +212,32 @@ pub enum Command {
         /// Extra auth-loss marker substring (redirect/URL/body) beyond the login heuristic (repeatable).
         #[arg(long = "relogin-marker")]
         relogin_marker: Vec<String>,
+
+        // --- evolutionary search module (ESM), Phase 17 (EVO-07) ---
+        /// Enable the evolutionary search module during the crawl (per-page fill→submit→reveal).
+        #[arg(long = "evo")]
+        evo: bool,
+
+        /// ESM RNG seed — the sole source of stochastic reproducibility (EVO-03).
+        #[arg(long = "evo-seed", default_value = "0")]
+        evo_seed: u64,
+
+        /// ESM generations to evolve per page (default: the engine default).
+        #[arg(long = "evo-generations")]
+        evo_generations: Option<usize>,
+
+        /// ESM maximum interaction-sequence length (default: the engine default).
+        #[arg(long = "evo-seq-len")]
+        evo_seq_len: Option<usize>,
+
+        /// Permit evo form submission (POST/form-fill). Default-deny (EVO-09).
+        #[arg(long = "evo-submit-forms")]
+        evo_submit_forms: bool,
+
+        /// Evo egress sub-ceiling, distinct from the crawl page budget so evo cannot starve detect
+        /// (0 = unlimited) (EVO-09 / RT:MAJOR-12).
+        #[arg(long = "evo-max-requests", default_value = "0")]
+        evo_max_requests: usize,
     },
 
     /// Run active detection over an existing attack-surface report produced by `crawl`.

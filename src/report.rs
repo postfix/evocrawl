@@ -27,6 +27,43 @@ pub struct PageEntry {
     pub auth_state: String,
 }
 
+/// One observed reveal edge (EVO-06): a trigger element and the interactable element names it
+/// surfaced when the ESM interacted with it. Additive evo provenance only.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevealEdge {
+    /// The trigger element ref (e.g. a submit gene ref).
+    pub trigger: String,
+    /// The element names revealed after interacting with the trigger, in first-seen order.
+    pub revealed: Vec<String>,
+}
+
+/// Additive, serde-back-compatible evo-provenance (EVO-08a). Carries what the ESM discovered that
+/// plain BFS did not — kept in a distinct sub-struct so the pre-P17 surface fields are byte-for-byte
+/// unchanged and `detect::run_scan`/`CandidateExtractor` consume the surface as before. Empty when
+/// evo is off; `skip_serializing_if` then OMITS it entirely so evo-off surface JSON is identical to
+/// pre-P17, and `#[serde(default)]` lets OLD surface JSON (without the field) still deserialize.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvoProvenance {
+    /// Forms the ESM surfaced via fill→submit→reveal (not by BFS link-following).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub discovered_forms: Vec<PageForm>,
+    /// Endpoints the ESM surfaced (submit redirect targets / captured requests).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub discovered_endpoints: Vec<DiscoveredEndpoint>,
+    /// Reveal edges observed by the ESM (EVO-06).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reveal_edges: Vec<RevealEdge>,
+}
+
+impl EvoProvenance {
+    /// Whether no evo provenance was recorded (evo off, or evo discovered nothing new).
+    pub fn is_empty(&self) -> bool {
+        self.discovered_forms.is_empty()
+            && self.discovered_endpoints.is_empty()
+            && self.reveal_edges.is_empty()
+    }
+}
+
 /// The structured attack-surface report (OUT-01).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttackSurface {
@@ -43,6 +80,10 @@ pub struct AttackSurface {
     /// Endpoints synthesized by the analysis ladder (Tier 2 static-JS / Tier 3 handlers), with
     /// provenance (RENDER-02/03). Kept distinct from the normalized `endpoints` inventory.
     pub discovered_endpoints: Vec<DiscoveredEndpoint>,
+    /// Additive evo-provenance (EVO-08a); omitted from JSON when empty (evo off ⇒ byte-identical
+    /// to pre-P17). `detect::run_scan`/`CandidateExtractor` ignore it (consume the surface unchanged).
+    #[serde(default, skip_serializing_if = "EvoProvenance::is_empty")]
+    pub evo: EvoProvenance,
 }
 
 /// Machine-readable output encoding for the report file.
@@ -110,6 +151,9 @@ impl AttackSurface {
             forms: report.forms.clone(),
             endpoints: inv.into_endpoints(),
             discovered_endpoints: report.discovered_endpoints.clone(),
+            // Additive evo provenance carried through verbatim (EVO-08a); the pre-P17 fields above
+            // are untouched, so detect consumes the surface byte-for-byte unchanged.
+            evo: report.evo.clone(),
         }
     }
 
@@ -291,6 +335,7 @@ mod tests {
                 method: "GET".into(),
                 source: "jstier2:fetch".into(),
             }],
+            evo: EvoProvenance::default(),
         }
     }
 
@@ -303,6 +348,56 @@ mod tests {
         // Form fields are flattened alongside the page url.
         assert!(json.contains("\"method\": \"POST\""));
         assert!(json.contains("\"auth_state\": \"unauthenticated\""));
+    }
+
+    #[test]
+    fn old_surface_json_without_evo_field_still_deserializes() {
+        // A pre-P17 surface (no `evo` key) must deserialize with an empty provenance (serde default).
+        let json = r#"{
+            "seed": "http://ex.com/",
+            "stopped_reason": "completed",
+            "pages": [],
+            "forms": [],
+            "endpoints": [],
+            "discovered_endpoints": []
+        }"#;
+        let s: AttackSurface = serde_json::from_str(json).unwrap();
+        assert!(s.evo.is_empty());
+    }
+
+    #[test]
+    fn empty_evo_is_omitted_from_json() {
+        // Evo-off surface JSON is byte-identical to pre-P17: the `evo` key is not emitted.
+        let json = sample().to_json_pretty().unwrap();
+        assert!(!json.contains("\"evo\""), "empty evo must be skipped: {json}");
+    }
+
+    #[test]
+    fn populated_evo_round_trips() {
+        let mut s = sample();
+        s.evo = EvoProvenance {
+            discovered_forms: vec![PageForm {
+                url: "http://ex.com/step2".into(),
+                form: Form {
+                    method: "POST".into(),
+                    action: "http://ex.com/step2".into(),
+                    inputs: vec![],
+                },
+            }],
+            discovered_endpoints: vec![DiscoveredEndpoint {
+                url: "http://ex.com/deep".into(),
+                method: "GET".into(),
+                source: "evo:reveal".into(),
+            }],
+            reveal_edges: vec![RevealEdge {
+                trigger: "submit#0".into(),
+                revealed: vec!["token".into()],
+            }],
+        };
+        let json = s.to_json_pretty().unwrap();
+        assert!(json.contains("\"evo\""));
+        let back: AttackSurface = serde_json::from_str(&json).unwrap();
+        assert_eq!(s, back);
     }
 
     #[test]

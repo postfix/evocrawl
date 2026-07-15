@@ -32,14 +32,34 @@ use crate::login::{self, FormLogin};
 use crate::normalize::{Normalized, normalize};
 use crate::oauth::{self, OAuth2Grant, OAuth2Settings};
 use crate::ratelimit::HostRateLimiter;
+use crate::report::{EvoProvenance, RevealEdge};
 use crate::robots::RobotsCache;
 use crate::scope::{Scope, authority};
 use crate::session::{Outcome, ReAuth, ReloginGuard};
 use crate::surface::{DiscoveredEndpoint, Form, PageForm};
 
+use crate::detect::harness::{Harness, Identity};
+use crate::detect::idor;
+use crate::evo::{
+    DefaultExecutor, Engine, EngineConfig, EvoEgressConfig, NoReveal, Sequence, WeightedFitness,
+    eliminate_navigating_genes,
+};
+
 /// Maximum response body bytes the crawler will read before discarding the body (SEC-EXHAUSTION).
 /// A hostile server cannot force unbounded allocation by returning an arbitrarily large body.
 const MAX_BODY_BYTES: usize = 10 * 1024 * 1024; // 10 MiB
+
+/// Evo (ESM) run configuration attached to a crawl (EVO-07). `CrawlOptions.evo = None` means evo is
+/// OFF and the crawl is byte-identical to pre-P17 behavior. Reuses the P14 [`EngineConfig`] (seed,
+/// generations, population/sequence bounds, weights) and the P15 [`EvoEgressConfig`] (submit-forms
+/// gate, request sub-ceiling), wired via the existing direct-flag CLI convention (not figment, per P15).
+#[derive(Debug, Clone, Copy)]
+pub struct EvoRunConfig {
+    /// GA engine hyperparameters + seed (EVO-03 determinism source).
+    pub engine: EngineConfig,
+    /// Evo egress policy: `submit_forms` gate + `max_requests` sub-ceiling (EVO-09 / RT:MAJOR-12).
+    pub egress: EvoEgressConfig,
+}
 
 /// Resolved options for a single crawl run, derived from [`Config`] (+ the CLI seed).
 #[derive(Debug, Clone)]
@@ -88,6 +108,8 @@ pub struct CrawlOptions {
     pub relogin_markers: Vec<String>,
     /// Analysis-ladder configuration: per-tier toggles + escalation threshold (RENDER-01).
     pub ladder: LadderConfig,
+    /// Evo (ESM) integration config (EVO-07); `None` = evo OFF = byte-identical pre-P17 behavior.
+    pub evo: Option<EvoRunConfig>,
 }
 
 impl CrawlOptions {
@@ -128,6 +150,9 @@ impl CrawlOptions {
                 escalate_min_script_bytes: cfg.escalate_min_script_bytes,
                 ..LadderConfig::default()
             },
+            // Evo is OFF by default; the `crawl --evo` direct flags populate this in `main` (P15
+            // convention), NOT figment, so evo-off crawls stay byte-identical to pre-P17.
+            evo: None,
         }
     }
 }
@@ -250,6 +275,9 @@ pub struct CrawlReport {
     pub relogin_succeeded: usize,
     /// Whether re-login exhausted its bound and gave up (AUTH-06) — never an infinite loop.
     pub auth_gave_up: bool,
+    /// Additive evo provenance (EVO-08a); empty when evo is off. Skipped from JSON when empty.
+    #[serde(default, skip_serializing_if = "EvoProvenance::is_empty")]
+    pub evo: EvoProvenance,
 }
 
 impl CrawlReport {
@@ -268,6 +296,7 @@ impl CrawlReport {
             relogin_attempts: 0,
             relogin_succeeded: 0,
             auth_gave_up: false,
+            evo: EvoProvenance::default(),
         }
     }
 
@@ -343,6 +372,154 @@ enum WorkerOutput {
         url: Url,
         error: String,
     },
+}
+
+/// Priority score stamped on evo-discovered frontier seeds so, under scored mode, the deep-state
+/// URLs the ESM surfaced are explored ahead of the breadth-first backlog (score `0.0`).
+const EVO_SEED_SCORE: f64 = 1.0;
+
+/// Shared, cheaply-clonable evo context: the single ESM harness (shared budget + rate + scope) and
+/// the engine hyperparameters. Present only when `opts.evo` is `Some`.
+#[derive(Clone)]
+struct EvoCtx {
+    /// One shared harness across ALL ESM tasks — its `budget_max` sub-ceiling therefore bounds
+    /// TOTAL evo egress (RT:MAJOR-12), and every send still flows through `submit_form_multi`.
+    harness: Arc<Harness>,
+    /// GA hyperparameters + seed (EVO-03). Copy.
+    engine: EngineConfig,
+}
+
+/// One ESM task's buffered result — folded into the frontier + surface at the coordinator's
+/// determinism barrier (never enqueued from the concurrent task).
+struct EsmOutput {
+    /// The page the ESM ran on — the STABLE sort key at the barrier (each page runs one ESM task).
+    page_url: String,
+    /// The page's crawl depth (evo seeds enqueue at `depth + 1`, like child links).
+    depth: usize,
+    /// URLs the ESM surfaced (response-body links + redirect-nav targets), deduped, in first-seen
+    /// order — the frontier feed (content-deduped again via `idor::normalize` before enqueue).
+    seed_urls: Vec<String>,
+    /// Forms the ESM surfaced (evo provenance for the enriched surface).
+    discovered_forms: Vec<Form>,
+    /// Reveal edges observed by the ESM (EVO-06; evo provenance).
+    reveal_edges: Vec<RevealEdge>,
+}
+
+/// Run one per-page ESM task (EVO-07): evolve fill→submit→reveal sequences over `forms` for
+/// `engine.generations`, looping the executor's [`ObservedRevealMap`] across generations (the P16
+/// follow-up, wired via [`crate::evo::Engine::run`]'s `observed_reveal` precedence), then distil
+/// the discovered URLs + provenance. ALL egress goes through the shared harness (`submit_form_multi`
+/// send-monopoly); a gate-denied submit is neutral and sends nothing.
+async fn run_esm(evo: EvoCtx, forms: Vec<Form>, page_url: String, depth: usize) -> EsmOutput {
+    let mut exec = DefaultExecutor::new(evo.harness, forms);
+    let pool = exec.gene_pool(&[]);
+    let mut out = EsmOutput {
+        page_url,
+        depth,
+        seed_urls: Vec::new(),
+        discovered_forms: Vec::new(),
+        reveal_edges: Vec::new(),
+    };
+    if pool.is_empty() {
+        return out; // no submittable fields on this page
+    }
+
+    let fitness = WeightedFitness::new(evo.engine.weights);
+    let mut engine = Engine::new(evo.engine);
+    // `NoReveal` is only the seed reveal map; once the executor observes edges, `run` prefers its
+    // accumulated `ObservedRevealMap` per generation (PM↔ESM loop).
+    let log = engine.run(&pool, &mut exec, &fitness, &NoReveal).await;
+
+    // Gene elimination (paper §III-B-3): navigating genes' discovered URLs (redirect targets).
+    let final_seqs: Vec<Sequence> = log.final_population.iter().map(|s| s.item.clone()).collect();
+    let elim = eliminate_navigating_genes(&pool, &final_seqs, exec.nav_observations());
+
+    // Frontier feed = response-body links (the deep-state reveal) ∪ redirect-nav targets, deduped.
+    let mut seed_urls: Vec<String> = exec.discovered_urls().to_vec();
+    for u in elim.discovered_urls {
+        if !seed_urls.contains(&u) {
+            seed_urls.push(u);
+        }
+    }
+    out.seed_urls = seed_urls;
+    out.discovered_forms = exec.discovered_forms().to_vec();
+    out.reveal_edges = exec
+        .reveal_map()
+        .edges()
+        .into_iter()
+        .map(|(trigger, revealed)| RevealEdge {
+            trigger: trigger.as_str().to_string(),
+            revealed: revealed.iter().map(|r| r.as_str().to_string()).collect(),
+        })
+        .collect();
+    out
+}
+
+/// Fold a batch of ESM outputs into the frontier + surface at the coordinator's determinism
+/// barrier. The batch is SORTED by the stable `page_url` key first (so scheduling nondeterminism
+/// cannot leak into frontier order or the surface), then each output's evo-discovered URLs are
+/// content-deduped via `idor::normalize` (RT:MINOR-3) and enqueued as SCORED seeds; forms + reveal
+/// edges are recorded as additive evo provenance (EVO-08a).
+///
+/// Known limitation (RT:MINOR-2): `idor::normalize` strips URL tokens (UUID/epoch/csrf-nonce), so
+/// an app that carries a REQUIRED capability token IN the URL may have a valid deep seed collapsed
+/// with a prior key and skipped, or (if enqueued) fetched with the token normalized away — a
+/// documented gap for token-in-URL apps.
+fn apply_esm_batch(
+    mut batch: Vec<EsmOutput>,
+    frontier: &mut Frontier,
+    report: &mut CrawlReport,
+    opts: &CrawlOptions,
+    scope: &Scope,
+    evo_seen: &mut std::collections::HashSet<String>,
+) {
+    batch.sort_by(|a, b| a.page_url.cmp(&b.page_url));
+    for esm in batch {
+        let base = Url::parse(&esm.page_url).ok();
+        let child_depth = esm.depth + 1;
+        for raw in &esm.seed_urls {
+            // Content-dedup: fold nonce/token-only-differing URLs to one key so they don't
+            // re-enqueue across generations/pages (RT:MINOR-3).
+            if !evo_seen.insert(idor::normalize(raw)) {
+                continue;
+            }
+            let normalized = base
+                .as_ref()
+                .and_then(|b| normalize(b, raw))
+                .or_else(|| Url::parse(raw).ok().and_then(|u| normalize(&u, u.as_str())));
+            if let Some(n) = normalized {
+                // Record as evo provenance BEFORE the scope/depth gates so the surface reflects
+                // everything the ESM surfaced, even seeds the crawl declines to fetch.
+                if !report
+                    .evo
+                    .discovered_endpoints
+                    .iter()
+                    .any(|e| e.url == n.fetch_url.as_str())
+                {
+                    report.evo.discovered_endpoints.push(DiscoveredEndpoint {
+                        url: n.fetch_url.to_string(),
+                        method: "GET".to_string(),
+                        source: "evo:reveal".to_string(),
+                    });
+                }
+                enqueue_candidate(n, child_depth, 0, EVO_SEED_SCORE, frontier, report, opts, scope);
+            }
+        }
+        for form in esm.discovered_forms {
+            let pf = PageForm {
+                url: esm.page_url.clone(),
+                form,
+            };
+            if !report.evo.discovered_forms.contains(&pf) {
+                report.evo.discovered_forms.push(pf);
+            }
+        }
+        for edge in esm.reveal_edges {
+            if !report.evo.reveal_edges.contains(&edge) {
+                report.evo.reveal_edges.push(edge);
+            }
+        }
+    }
 }
 
 /// Crawl from `seed` under `opts`, returning a flushed report.
@@ -446,6 +623,36 @@ pub async fn crawl(seed: &str, opts: CrawlOptions) -> Result<CrawlReport> {
         frontier.enqueue(n, 0);
     }
 
+    // Evo (ESM) integration (EVO-07): a SECOND async JoinSet, rate-gated, feeding the frontier +
+    // enriched surface. `None` ⇒ evo off ⇒ everything below is byte-identical to pre-P17.
+    let evo_ctx: Option<EvoCtx> = match &opts.evo {
+        Some(evo_cfg) => {
+            // Scored-priority pop so evo-surfaced deep-state seeds lead the BFS backlog.
+            frontier.enable_scored();
+            // ONE shared harness across ALL ESM tasks: its `budget_max` sub-ceiling therefore bounds
+            // TOTAL evo egress (RT:MAJOR-12); it reuses the crawl scope + destructive blocklist and a
+            // per-host rate limiter at the crawl's rate. Identity is anonymous in P17 (the value-gate
+            // fixture is unauthenticated); authenticated evo egress (session sharing) is P18.
+            let scan_cfg = evo_cfg.egress.to_scan_config(
+                (*scope).clone(),
+                opts.destructive_blocklist.clone(),
+                HostRateLimiter::new(opts.rate_per_sec),
+            );
+            let harness = Arc::new(Harness {
+                config: Arc::new(scan_cfg),
+                identity: Arc::new(Identity::anonymous()?),
+            });
+            Some(EvoCtx {
+                harness,
+                engine: evo_cfg.engine,
+            })
+        }
+        None => None,
+    };
+    // The ESM task set + the content-dedup key set for evo-discovered URL feedback (idor::normalize).
+    let mut esm_set: JoinSet<EsmOutput> = JoinSet::new();
+    let mut evo_seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+
     // Ctrl-C → graceful stop.
     let stop = Arc::new(AtomicBool::new(false));
     {
@@ -492,9 +699,19 @@ pub async fn crawl(seed: &str, opts: CrawlOptions) -> Result<CrawlReport> {
             });
         }
 
-        // Reached the page budget with nothing in flight → stop by limit.
+        // Reached the page budget with nothing in flight → stop by limit. Drain any pending ESM
+        // tasks first so the enriched surface reflects their provenance (deterministic barrier).
         if spawned >= opts.max_pages && join_set.is_empty() {
             report.stopped_reason = StopReason::MaxPages;
+            if !esm_set.is_empty() {
+                let mut batch = Vec::new();
+                while let Some(res) = esm_set.join_next().await {
+                    if let Ok(o) = res {
+                        batch.push(o);
+                    }
+                }
+                apply_esm_batch(batch, &mut frontier, &mut report, &opts, &scope, &mut evo_seen);
+            }
             break;
         }
 
@@ -510,6 +727,21 @@ pub async fn crawl(seed: &str, opts: CrawlOptions) -> Result<CrawlReport> {
                                 absorb(out, &mut frontier, &mut report, &opts, &scope);
                             }
                         }
+                        // Best-effort: drain pending ESM so the surface reflects finished tasks.
+                        let mut batch = Vec::new();
+                        while let Some(res) = esm_set.join_next().await {
+                            if let Ok(o) = res {
+                                batch.push(o);
+                            }
+                        }
+                        apply_esm_batch(
+                            batch,
+                            &mut frontier,
+                            &mut report,
+                            &opts,
+                            &scope,
+                            &mut evo_seen,
+                        );
                         break;
                     }
                     res = join_set.join_next() => res,
@@ -519,11 +751,46 @@ pub async fn crawl(seed: &str, opts: CrawlOptions) -> Result<CrawlReport> {
         };
 
         match next {
-            Some(Ok(out)) => absorb(out, &mut frontier, &mut report, &opts, &scope),
+            Some(Ok(out)) => {
+                // Evo: a fetched page with forms spawns a per-page ESM task (SECOND JoinSet). Peek
+                // the forms + url + depth off the output BEFORE `absorb` consumes it.
+                if let Some(evo) = &evo_ctx
+                    && let WorkerOutput::Fetched {
+                        url, depth, forms, ..
+                    } = &out
+                    && !forms.is_empty()
+                {
+                    let forms = forms.clone();
+                    let page_url = url.to_string();
+                    let depth = *depth;
+                    let evo = evo.clone();
+                    esm_set.spawn(async move { run_esm(evo, forms, page_url, depth).await });
+                }
+                absorb(out, &mut frontier, &mut report, &opts, &scope);
+            }
             Some(Err(e)) => report.errors.push(("<join>".to_string(), e.to_string())),
             None => {
-                // No workers in flight. If the frontier is also empty we are done; otherwise the
-                // spawn loop above will pick the remaining items up on the next iteration.
+                // No BFS workers in flight. First drain any pending ESM tasks at the DETERMINISM
+                // BARRIER (buffer → sort by stable key → enqueue); this may surface evo deep-state
+                // seeds for the next spawn cycle. Only once the ESM set is also drained AND the
+                // frontier is empty is the crawl complete.
+                if !esm_set.is_empty() {
+                    let mut batch = Vec::new();
+                    while let Some(res) = esm_set.join_next().await {
+                        if let Ok(o) = res {
+                            batch.push(o);
+                        }
+                    }
+                    apply_esm_batch(
+                        batch,
+                        &mut frontier,
+                        &mut report,
+                        &opts,
+                        &scope,
+                        &mut evo_seen,
+                    );
+                    continue;
+                }
                 if frontier.is_empty() {
                     if report.stopped_reason == StopReason::Running {
                         report.stopped_reason = StopReason::Completed;
@@ -588,7 +855,7 @@ fn absorb(
             }
             let child_depth = depth + 1;
             for link in links {
-                enqueue_candidate(link, child_depth, 0, frontier, report, opts, scope);
+                enqueue_candidate(link, child_depth, 0, 0.0, frontier, report, opts, scope);
             }
         }
         WorkerOutput::SkippedRobots { url } => {
@@ -596,7 +863,7 @@ fn absorb(
         }
         WorkerOutput::InScopeRedirect { to, depth, hops } => {
             if let Some(n) = normalize(&to, to.as_str()) {
-                enqueue_candidate(n, depth, hops, frontier, report, opts, scope);
+                enqueue_candidate(n, depth, hops, 0.0, frontier, report, opts, scope);
             }
         }
         WorkerOutput::OffScopeRedirect { from, to, status } => {
@@ -613,10 +880,14 @@ fn absorb(
 }
 
 /// Apply scope / destructive / depth / hop filters to a candidate URL and enqueue it if it passes.
+/// `score` biases scored-mode pop (evo seeds pass a positive score; BFS/redirect links pass `0.0`,
+/// preserving byte-identical FIFO behavior when evo is off).
+#[allow(clippy::too_many_arguments)]
 fn enqueue_candidate(
     n: Normalized,
     depth: usize,
     hops: usize,
+    score: f64,
     frontier: &mut Frontier,
     report: &mut CrawlReport,
     opts: &CrawlOptions,
@@ -640,7 +911,12 @@ fn enqueue_candidate(
         ));
         return;
     }
-    frontier.enqueue_redirect(n, depth, hops);
+    if score != 0.0 {
+        // Evo-discovered scored seed (hops always 0 for a freshly surfaced URL).
+        frontier.push_scored(n, depth, score);
+    } else {
+        frontier.enqueue_redirect(n, depth, hops);
+    }
 }
 
 fn push_unique(v: &mut Vec<String>, s: String) {

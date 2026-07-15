@@ -74,11 +74,19 @@ Single static musl (`ldd` clean); rustls-only; zero new default C/OpenSSL/native
 deps; evo send-monopoly source-scan + spec re-run + pass (bypass fireable); seeded determinism
 (byte-identical decision log AND frontier order AND enriched surface); the two-pass seam preserved.
 
-## Baseline (entering Phase 17)
-Reconcile against `.planning/phases/16/SUMMARY.md` at plan time — P16 lands the five-proxy fitness,
-the R_submit calibration outcome (bar vs fallback), the `ObservedRevealMap` + gene-elimination
-(whose discovered-URL sink becomes THIS phase's live frontier feed). SMTC LSP likely still down —
-cargo authoritative.
+## Baseline (entering Phase 17) — reconciled to landed P16 (`b132115`)
+P16 shipped: five-proxy fitness (`SequenceOutcome{filled,submitted,submit_signals{canary_echo,
+redirect_3xx,success_2xx,created_surface},new_surface,state_novel,invalid,revealed}` + `Weights.w_state`,
+w_submit down-weighted below surface AND state); `RetainedResponse.body`; `DefaultExecutor` oracle
+(canary-echo, R_surface via reused `extract`, R_state via `idor::normalize`) + `reveal_map()`
+accessor; `deps::ObservedRevealMap` (accumulated + unit-verified, NOT yet looped); `mod::
+eliminate_navigating_genes -> EliminationResult{pruned_pool,pruned_sequences,discovered_urls}` +
+`NavObservation`. **IMPORTANT — P16 calibration fell to the FALLBACK branch (precision 0.750<0.80),
+so default-path search leans on R_surface+R_state; this makes P17's dependency-tracking loop +
+value gate + nodt ablation the load-bearing proof that the default path reaches deep state.** P17
+seams to wire (from P16 follow-ups): loop `ObservedRevealMap` across generations; feed
+`discovered_urls` into the live `Frontier`; emit enriched `AttackSurface` (two-pass seam opens here).
+189 tests baseline; cargo authoritative (SMTC LSP down).
 
 ## Non-goals (later phases)
 Detector wiring proof (evo-only XSS+IDOR findings) + CLI `--evo` surface + fidelity output (P18);

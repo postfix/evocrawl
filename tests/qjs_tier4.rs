@@ -356,6 +356,7 @@ fn base_opts(ladder: LadderConfig) -> CrawlOptions {
         relogin_backoff: Duration::from_millis(1),
         relogin_markers: Vec::new(),
         ladder,
+        evo: None,
     }
 }
 

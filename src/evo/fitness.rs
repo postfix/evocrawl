@@ -50,8 +50,9 @@ impl Default for Weights {
 }
 
 /// Scores a [`SequenceOutcome`] into a scalar fitness. A trait so Phase 16 can swap in the
-/// real proxy-based scorer without touching the GA core.
-pub trait Fitness {
+/// real proxy-based scorer without touching the GA core. `Sync` so `&dyn Fitness` can be held
+/// across an await inside a `Send` ESM task spawned on the coordinator's JoinSet (P17).
+pub trait Fitness: Sync {
     /// The scalar fitness of an executed sequence's outcome.
     fn score(&self, outcome: &SequenceOutcome) -> f64;
 }

@@ -318,6 +318,11 @@ impl Engine {
 
     /// Run the generation loop over `pool` (the page's interactable genes), driving the given
     /// backend + fitness + reveal-map. Returns the deterministic [`RunLog`].
+    ///
+    /// **PM↔ESM loop (P17):** each generation prefers the executor's own accumulated reveal map
+    /// ([`Executor::observed_reveal`], populated from real side-effects) over the `reveal` argument,
+    /// so observations made in generation N drive dependency-ordered mutation in generation N+1.
+    /// Backends that observe nothing (stub/echo) fall back to `reveal` — behavior unchanged.
     pub async fn run(
         &mut self,
         pool: &[Gene],
@@ -339,6 +344,15 @@ impl Engine {
             // Evaluate, then impose the sorted-generation barrier (determinism).
             let mut pop = self.evaluate(&sequences, executor, fitness).await;
             sort_population(&mut pop);
+
+            // PM↔ESM loop: prefer the executor's accumulated observations (from THIS run so far)
+            // over the passed-in reveal map for this generation's dependency-ordered mutation.
+            // Read now — the executor holds no borrow between evaluate and the next generation.
+            let observed = executor.observed_reveal();
+            let gen_reveal: &dyn RevealMap = match &observed {
+                Some(m) if !m.is_empty() => m,
+                _ => reveal,
+            };
 
             let mut glog = GenerationLog {
                 index: gen_idx,
@@ -363,7 +377,7 @@ impl Engine {
                     let mut child = crossover(a, b);
                     let mut decision = String::from("crossover");
                     if self.rng.random_bool(self.cfg.mutation_rate) {
-                        child = mutate(&child, pool, reveal, &mut self.rng);
+                        child = mutate(&child, pool, gen_reveal, &mut self.rng);
                         decision.push_str("+mutate");
                     }
                     glog.decisions.push(decision);
