@@ -25,4 +25,5 @@ content-analysis ladder, emitting a structured attack-surface inventory.
   taint of auth/credential handling, SEC-01/02 enforcement, the QuickJS sandbox, redirect/SSRF
   safety. **Do this before relying on the tool against untrusted targets.**
 - Evolutionary/genetic state-exploration search; active XSS + IDOR detection; coverage-feedback fitness.
-- Tier-5 Servo/WebKit render + taint (sidecar); persist/redb resumable frontier; non-Linux targets.
+- **Tier-5 heavy real-DOM tier** (replaces the old Servo-only placeholder): a **lazy, out-of-process browser-engine worker** — real DOM + JS engine + HTML/CSS/event semantics + React/Vue/Angular compat + one reusable ephemeral page (spun only on escalation past Tier-4/QuickJS, warm-reused, reset per target). QuickJS is a bounded *logic* engine and cannot do a real DOM — this tier is required for true SPA surface. **Engine = v2 design-fork: WPE WebKit (JavaScriptCore) *or* Servo (Rust/SpiderMonkey).** System WebKit is dynamically linked, so this tier stays a **sidecar** — the only self-containment-breaker; the default crawler binary remains single+static.
+- persist/redb resumable frontier; non-Linux release targets.
