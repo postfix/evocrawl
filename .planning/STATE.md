@@ -1,9 +1,9 @@
 ---
 gsd_state_version: 1.0
-status: completed
-stopped_at: "v2.0 kickoff COMPLETE (requirements + roadmap committed, 193500f). Resume by starting Phase 9 (independent security review of v1 — the gate): `/anvil-discuss-phase 9` then `/anvil-plan-phase 9`. Stand up the standing team (engineer, qa, security-engineer, codebase-archaeologist) at phase-execution start. Warm-check SMTC LSP taint on a real Rust symbol early in P9 (cap cert tiers if cold)."
-last_updated: "2026-07-15T11:25:48.718Z"
-last_activity: "2026-07-15 - v2.0 Scanner kickoff done: research (4 dims) → 23 requirements → 5-phase roadmap (9-13) → red-team folded (SHIP-WITH-CHANGES). All committed (193500f)."
+status: in-progress
+stopped_at: "v3.0 Evolutionary Crawl kickoff IN PROGRESS. Scope grounded in the NDSS 2025 EvoCrawl paper (.planning/reference/paper/). Co-driver resolved the load-bearing design fork: the paper is intrinsically browser-driven + grey-box (TestCafe/rrweb/DB-binlog/coverage-agent), which collides with the locked single-static-binary/no-browser/black-box constraints. Resolution: HYBRID substrate (single-static default: evo over HTTP + Tier-4 QuickJS interaction sequences; opt-in Tier-5 browser sidecar for faithful DOM-interaction search + execution XSS) + BLACK-BOX fitness proxies only (no target instrumentation). PROJECT.md updated. Next: parallel domain research (paper-anchored) -> REQUIREMENTS.md -> ROADMAP.md (phases 14+) -> red-team gate."
+last_updated: "2026-07-15T14:30:00.000Z"
+last_activity: "2026-07-15 - v3.0 kickoff: paper read + checked twice, design fork resolved (hybrid + black-box fitness), PROJECT.md updated; defining requirements next."
 progress:
   total_phases: 0
   completed_phases: 0
@@ -16,33 +16,32 @@ progress:
 
 ## Project Reference
 
-See: .planning/PROJECT.md (updated 2026-07-14)
+See: .planning/PROJECT.md (updated 2026-07-15)
 
 **Core value:** Reach the surface other crawlers can't — authenticated + JS-derived — as one fast static Rust binary.
-**Current focus:** v2.0 Scanner (active detection) — defining requirements & roadmap. Independent v1 security review is phase 1 (gates everything).
+**Current focus:** v3.0 Evolutionary Crawl — bring the EvoCrawl paper's evolutionary/coverage-feedback search into the product. Hybrid substrate (single-static default + opt-in Tier-5 sidecar), black-box fitness only. Defining requirements.
 
 ## Current Position
 
-Phase: 9 of 13 (v2.0) — Not started
+Phase: Not started (defining v3.0 requirements)
 Plan: -
-Status: v2.0 kickoff COMPLETE — requirements + roadmap defined, red-teamed, committed. Ready to start Phase 9.
-Last activity: 2026-07-15 - v2.0 Scanner kickoff done: research (4 dims) → 23 requirements → 5-phase roadmap (9-13) → red-team folded (SHIP-WITH-CHANGES). All committed (193500f).
+Status: v3.0 kickoff — design fork resolved (hybrid + black-box fitness); running paper-anchored research, then requirements + roadmap (phases 14+).
+Last activity: 2026-07-15 - v3.0 kickoff, PROJECT.md updated for paper-grounded hybrid scope.
 
-Total Phases (v2.0): 5 (phases 9-13)
-Completed Phases: 0 (v1.0's 8 all shipped)
+Total Phases: v1.0 = 8 (shipped), v2.0 = 5 (shipped, phases 9–13). v3.0 roadmap not yet created.
+Completed Phases: 13 (all v1.0 + v2.0 shipped).
 
-Progress: [░░░░░░░░░░] 0%
+Progress (v3.0): [          ] 0% (roadmap pending)
 
 ## Performance Metrics
 
-- 8/8 phases passed first-time; verification spine = compiler + 106 deterministic tests + live E2E + pre-build red-team.
-- Final artifact: static musl binary 5.46 MB (stripped); feature matrix 5.46–6.85 MB, all static. debt=0.
+- v1.0: 8/8 phases first-time-pass. v2.0: 5/5 phases shipped; independent v1 security review (1 High F13-01 remediated); 137/148 tests, static musl (ldd-clean), send-monopoly + sec02 SMTC specs 0 findings, MILESTONE-AUDIT PASS. debt=0.
 
 ## Accumulated Context
 
 ### Decisions
 
-Full log in PROJECT.md. v1.0-shaping: greenfield Rust product (POC = idea reference); tiered analysis ladder (HTML→static-JS(oxc)→handlers→bounded QuickJS(rquickjs)), Tier-5 deferred; single static musl (rustls-ring) standing invariant; auth split stateless/stateful; OAuth2 via closure over reqwest 0.13. v1 close: shipped with security review deferred. v2.0-shaping: Scanner MVP = independent v1 security review first (gating) + active reflected/stored XSS + IDOR on the existing surface; single-static-binary held (no browser); DOM-XSS/Tier-5/evo-search deferred to v3.
+Full log in PROJECT.md. v1.0-shaping: greenfield Rust product (POC = idea reference); tiered analysis ladder (HTML→static-JS(oxc)→handlers→bounded QuickJS(rquickjs)); single static musl (rustls-ring) standing invariant; auth split stateless/stateful; OAuth2 via closure over reqwest. v1 close: shipped with security review deferred. v2.0: independent v1 security review first (gating) + active reflected/stored XSS + IDOR on the existing surface; single-static held (no browser). **v3.0: paper-grounded evolutionary crawl (NDSS 2025 EvoCrawl). Design fork resolved by co-driver — the paper is browser-driven + grey-box, so: HYBRID substrate (single-static default over HTTP + Tier-4 QuickJS interaction sequences; opt-in Tier-5 browser sidecar for faithful DOM genes + execution XSS) and BLACK-BOX fitness proxies only (never require target DB-binlog/coverage instrumentation). Tier-5 becomes opt-in this milestone (not deferred); grey-box lab-mode fitness, cross-object IDOR, redb frontier, non-Linux remain deferred.**
 
 ### Pending Todos
 
@@ -50,10 +49,11 @@ None.
 
 ### Blockers/Concerns
 
-- v2.0 now addresses: the deferred independent security review (phase 1) + active XSS/IDOR detection. Still deferred to v3 (tracked): DOM-XSS + Tier-5 real-DOM render+taint, evolutionary/coverage-feedback search, persist/redb resumable frontier, non-Linux targets.
+- Fidelity-vs-constraint tension is real and permanent: the default (no-browser) path is "inspired by" the paper, not a faithful reproduction; full paper fidelity lives only in the opt-in Tier-5 sidecar path. The dominant fitness reward (form-submission via DB binlog) is approximated black-box in both paths — a known, honestly-labeled fidelity gap.
+- Deferred to later milestones (tracked): grey-box/instrumented lab-mode fitness + code-coverage benchmark parity, cross-object IDOR, redb resumable frontier, non-Linux targets, full live-DOM XSS taint beyond the sidecar execution oracle.
 
 ## Session Continuity
 
 Last session: 2026-07-15
-Stopped at: v2.0 kickoff COMPLETE (requirements + roadmap committed, 193500f). Resume by starting Phase 9 (independent security review of v1 — the gate): `/anvil-discuss-phase 9` then `/anvil-plan-phase 9`. Stand up the standing team (engineer, qa, security-engineer, codebase-archaeologist) at phase-execution start. Warm-check SMTC LSP taint on a real Rust symbol early in P9 (cap cert tiers if cold).
+Stopped at: v3.0 kickoff in progress — PROJECT.md updated for the paper-grounded hybrid scope; next is paper-anchored parallel research, then REQUIREMENTS.md, then ROADMAP.md (phases 14+) with a red-team gate. Stand up the standing team (engineer, qa, security-engineer, codebase-archaeologist) at phase-execution start; warm-check SMTC LSP on a real Rust symbol early.
 Resume file: None
