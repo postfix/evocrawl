@@ -252,3 +252,101 @@ fn review03_send_monopoly_no_direct_reqwest_in_detect() {
         violations.join("\n")
     );
 }
+
+// ---------------------------------------------------------------------------
+// EVO-09: evo send-monopoly enforcement (fireable static check, Phase 15)
+//
+// Companion to the .smtc/analyzers/send-monopoly.yaml spec (extended to evo:: in P15).
+// ENGINE-02/EVO-09: no file under src/evo/ may import reqwest or call send/execute directly,
+// EXCEPT the `#[cfg(feature = "test-bypass")]` `_evo_bypass_direct_send` control in execute.rs.
+//
+// The scan is feature-aware so it is genuinely FIREABLE: on a normal build the cfg-gated control
+// is dead code and excluded (PASS); with `--features test-bypass` the control is compiled in and
+// counts as a violation (FAIL) — proving the monopoly check catches an evo bypass. Any real
+// direct-reqwest line outside the control fails on every build.
+// ---------------------------------------------------------------------------
+
+/// Scan one evo source file, returning `(real_violations, control_violations)` where the control
+/// is the `#[cfg(feature = "test-bypass")]`-guarded function.
+fn scan_evo_file(path: &std::path::Path) -> (Vec<String>, Vec<String>) {
+    let source = std::fs::read_to_string(path).expect("read evo file");
+    let mut real = Vec::new();
+    let mut control = Vec::new();
+    let mut pending = false; // saw the test-bypass cfg attr; the next fn is the control
+    let mut in_control = false;
+    let mut depth: i32 = 0;
+    let mut opened = false;
+
+    for (lineno, line) in source.lines().enumerate() {
+        let t = line.trim();
+        if t.starts_with("//") || t.starts_with("*") || t.starts_with("/*") {
+            continue; // skip comments (doc comments mention reqwest in prose)
+        }
+        if t == "#[cfg(feature = \"test-bypass\")]" {
+            pending = true;
+            continue;
+        }
+        if pending && t.contains("fn ") {
+            in_control = true;
+            pending = false;
+            depth = 0;
+            opened = false;
+        }
+        let has_token =
+            t.contains("reqwest") || t.contains(".send(") || t.contains(".execute(");
+        if in_control {
+            if has_token {
+                control.push(format!("{}:{}: `{t}`", path.display(), lineno + 1));
+            }
+            let opens = t.matches('{').count() as i32;
+            let closes = t.matches('}').count() as i32;
+            depth += opens - closes;
+            if opens > 0 {
+                opened = true;
+            }
+            if opened && depth <= 0 {
+                in_control = false;
+            }
+        } else if has_token {
+            real.push(format!("{}:{}: `{t}`", path.display(), lineno + 1));
+        }
+    }
+    (real, control)
+}
+
+/// EVO-09 / ENGINE-02: no file under src/evo/ reaches reqwest directly except the test-bypass
+/// control. Fireable: `--features test-bypass` makes this FAIL.
+#[test]
+fn evo_send_monopoly_no_direct_reqwest_in_evo() {
+    let evo_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/evo");
+    let mut real: Vec<String> = Vec::new();
+    let mut control: Vec<String> = Vec::new();
+
+    for entry in std::fs::read_dir(&evo_dir).expect("read src/evo/") {
+        let path = entry.expect("dir entry").path();
+        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+            continue;
+        }
+        let (r, c) = scan_evo_file(&path);
+        real.extend(r);
+        control.extend(c);
+    }
+
+    // Sanity: the negative-control function must exist in the source (so this test can fire).
+    assert!(
+        !control.is_empty(),
+        "expected the `_evo_bypass_direct_send` control in src/evo/execute.rs"
+    );
+
+    // The monopoly check: real violations always fail; the control counts ONLY when compiled in
+    // (`--features test-bypass`), making the check genuinely fireable on a deliberate bypass.
+    let mut violations = real;
+    if cfg!(feature = "test-bypass") {
+        violations.extend(control);
+    }
+    assert!(
+        violations.is_empty(),
+        "send-monopoly violated — evo:: code reaches reqwest directly:\n{}",
+        violations.join("\n")
+    );
+}

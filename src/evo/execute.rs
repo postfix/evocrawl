@@ -10,6 +10,9 @@
 //! sequence. The real black-box proxy signals (`R_submit`/`R_surface`/`R_state`/`P_invalid`)
 //! land in Phase 16 on top of this contract.
 
+use std::future::Future;
+use std::pin::Pin;
+
 use serde::{Deserialize, Serialize};
 
 use super::gene::{Action, ElementRef, Sequence};
@@ -34,11 +37,16 @@ pub struct SequenceOutcome {
 /// A backend the ESM can drive. The ESM talks **only** through this trait.
 ///
 /// `&mut self` lets a real backend hold connection/session state and lets the stub count
-/// calls; the signature is intentionally synchronous for Phase 14 (no egress). The default
-/// and sidecar executors implement this in later phases.
-pub trait Executor {
+/// calls. The boxed-future return mirrors the `detect::Detector` convention verbatim (async in
+/// the trait body on stable Rust without an `async-trait` dep): the default executor issues real
+/// async HTTP egress (Phase 15) and the later crawl coordinator / sidecar IPC are async, so a
+/// sync executor that `block_on`s would panic inside an async coordinator.
+pub trait Executor: Send {
     /// Execute `seq` and report the observable outcome.
-    fn evaluate(&mut self, seq: &Sequence) -> SequenceOutcome;
+    fn evaluate<'a>(
+        &'a mut self,
+        seq: &'a Sequence,
+    ) -> Pin<Box<dyn Future<Output = SequenceOutcome> + Send + 'a>>;
 }
 
 /// A deterministic, network-free stub executor (mirrors `detect::test_detector::EchoDetector`).
@@ -60,43 +68,49 @@ impl EchoExecutor {
 }
 
 impl Executor for EchoExecutor {
-    fn evaluate(&mut self, seq: &Sequence) -> SequenceOutcome {
-        self.calls += 1;
-        let mut applied = 0usize;
-        let mut invalid = 0usize;
-        let mut submitted = false;
-        let mut revealed = Vec::new();
+    fn evaluate<'a>(
+        &'a mut self,
+        seq: &'a Sequence,
+    ) -> Pin<Box<dyn Future<Output = SequenceOutcome> + Send + 'a>> {
+        Box::pin(async move {
+            self.calls += 1;
+            let mut applied = 0usize;
+            let mut invalid = 0usize;
+            let mut submitted = false;
+            let mut revealed = Vec::new();
 
-        for gene in seq.genes() {
-            match gene.action {
-                Action::Submit => {
-                    submitted = true;
-                    applied += 1;
-                }
-                Action::TypeText | Action::Select => {
-                    // A value-less type/select is treated as an invalid interaction (proxy
-                    // for interacting with an unreachable/empty element, the paper's w5).
-                    if gene.value.is_some() {
+            for gene in seq.genes() {
+                match gene.action {
+                    Action::Submit => {
+                        submitted = true;
                         applied += 1;
-                        // Canned reveal: a typed field deterministically "reveals" a
-                        // derived element — a stand-in surface signal for the GA.
-                        revealed.push(ElementRef::new(format!("{}#echo", gene.element_ref.as_str())));
-                    } else {
-                        invalid += 1;
+                    }
+                    Action::TypeText | Action::Select => {
+                        // A value-less type/select is treated as an invalid interaction (proxy
+                        // for interacting with an unreachable/empty element, the paper's w5).
+                        if gene.value.is_some() {
+                            applied += 1;
+                            // Canned reveal: a typed field deterministically "reveals" a
+                            // derived element — a stand-in surface signal for the GA.
+                            revealed
+                                .push(ElementRef::new(format!("{}#echo", gene.element_ref.as_str())));
+                        } else {
+                            invalid += 1;
+                        }
+                    }
+                    Action::Click => {
+                        applied += 1;
                     }
                 }
-                Action::Click => {
-                    applied += 1;
-                }
             }
-        }
 
-        SequenceOutcome {
-            applied_genes: applied,
-            submitted,
-            revealed,
-            invalid_genes: invalid,
-        }
+            SequenceOutcome {
+                applied_genes: applied,
+                submitted,
+                revealed,
+                invalid_genes: invalid,
+            }
+        })
     }
 }
 
@@ -109,8 +123,8 @@ mod tests {
         Gene::new(ElementRef::new(name), Action::TypeText, v.map(String::from))
     }
 
-    #[test]
-    fn echo_outcome_is_deterministic_and_pure() {
+    #[tokio::test]
+    async fn echo_outcome_is_deterministic_and_pure() {
         let seq = Sequence::new(vec![
             typed("user", Some("esm0")),
             typed("pass", Some("esm1")),
@@ -119,22 +133,36 @@ mod tests {
         let mut a = EchoExecutor::new();
         let mut b = EchoExecutor::new();
         // Same sequence → identical outcome across independent executors.
-        assert_eq!(a.evaluate(&seq), b.evaluate(&seq));
+        assert_eq!(a.evaluate(&seq).await, b.evaluate(&seq).await);
     }
 
-    #[test]
-    fn echo_counts_applied_submitted_invalid_and_revealed() {
+    #[tokio::test]
+    async fn echo_counts_applied_submitted_invalid_and_revealed() {
         let seq = Sequence::new(vec![
             typed("user", Some("esm0")),   // applied + revealed
             typed("empty", None),          // invalid
             Gene::new(ElementRef::new("go"), Action::Submit, None), // submitted + applied
         ]);
         let mut ex = EchoExecutor::new();
-        let out = ex.evaluate(&seq);
+        let out = ex.evaluate(&seq).await;
         assert_eq!(out.applied_genes, 2);
         assert_eq!(out.invalid_genes, 1);
         assert!(out.submitted);
         assert_eq!(out.revealed, vec![ElementRef::new("user#echo")]);
         assert_eq!(ex.calls, 1);
     }
+}
+
+// ── Negative control (test-bypass feature only) ───────────────────────────────
+
+/// NEGATIVE CONTROL — exists only to prove the send-monopoly spec/scan fires on an evo bypass.
+///
+/// Mirrors `detect::harness::_bypass_direct_send`. It is **never** compiled in production or
+/// regular test builds; only `--features test-bypass` enables it, which should happen solely when
+/// verifying the `send-monopoly` SMTC spec / `evo_send_monopoly` source scan can catch a direct
+/// `reqwest` path inside `evo::`. Every real evo request goes through `Harness::submit_form_multi`.
+#[cfg(feature = "test-bypass")]
+pub async fn _evo_bypass_direct_send(url: &str) -> anyhow::Result<reqwest::Response> {
+    let client = reqwest::Client::new();
+    Ok(client.get(url).send().await?)
 }

@@ -107,6 +107,8 @@ async fn main() -> Result<()> {
             scan,
             allow_destructive,
             injection_budget,
+            evo_submit_forms,
+            evo_max_requests,
             format,
             output,
             auth_basic,
@@ -142,6 +144,17 @@ async fn main() -> Result<()> {
                 budget: Arc::new(AtomicUsize::new(initial_budget)),
                 budget_max,
             });
+
+            // Evo egress policy (Phase 15). Not wired into a live command yet (P17/P18); the flags
+            // populate EvoEgressConfig and BOTH ceilings are logged in the run header (EVO-09).
+            let evo_egress = evocrawl::evo::EvoEgressConfig {
+                submit_forms: *evo_submit_forms,
+                max_requests: *evo_max_requests,
+            };
+            tracing::info!(
+                "{}",
+                evocrawl::evo::log_run_ceilings(budget_max, evo_egress.max_requests)
+            );
 
             // 3. Build the owner identity from the owner auth flags (SEC-02: scope = seed origin).
             let identity = build_scan_identity(

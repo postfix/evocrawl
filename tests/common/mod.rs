@@ -15,13 +15,15 @@ use tokio::net::TcpListener;
 // ── Public types ──────────────────────────────────────────────────────────────
 
 /// Parsed HTTP/1.1 request (minimal — enough for injection tests).
-#[allow(dead_code)] // method is public API for custom handlers registered in future phases
+#[allow(dead_code)] // some fields are public API for custom handlers registered per test
 pub struct FixtureRequest {
     pub method: String,
     pub path: String,
     pub query: String,
     /// Raw request headers (name, value) in arrival order.
     pub headers: Vec<(String, String)>,
+    /// Raw request body (everything after the blank line); empty for bodyless requests.
+    pub body: String,
 }
 
 /// Handler: `(request) → (status_code, content_type, body)`.
@@ -137,6 +139,7 @@ impl FixtureServer {
         }
     }
 
+    #[allow(dead_code)] // used only by test crates that need the raw port
     pub fn port(&self) -> u16 {
         self.port
     }
@@ -179,11 +182,18 @@ fn parse_http_request(raw: &str) -> FixtureRequest {
         }
     }
 
+    // Body: everything after the header/body separator (small fixture requests only).
+    let body = raw
+        .split_once("\r\n\r\n")
+        .map(|(_, b)| b.to_string())
+        .unwrap_or_default();
+
     FixtureRequest {
         method,
         path,
         query,
         headers,
+        body,
     }
 }
 

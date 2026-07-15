@@ -151,6 +151,12 @@ pub struct HarnessResult {
     pub body: String,
     /// Fully-redacted reproducible request snapshot (for findings output).
     pub request: ReproducibleRequest,
+    /// Retained response headers (lowercased name → value): `location`, `set-cookie`,
+    /// `content-type`, `content-length`. Empty when absent. (RT:BLOCKER-1)
+    pub headers: Vec<(String, String)>,
+    /// Final request URL after any followed redirects; with `redirect(none)` this is the request
+    /// URL, and a 3xx keeps its `location` in [`HarnessResult::headers`]. (RT:BLOCKER-1)
+    pub final_url: String,
 }
 
 /// Shared, immutable scan configuration threaded through all injections.
@@ -262,11 +268,110 @@ impl Harness {
             .map_err(HarnessError::Request)?;
 
         let status = response.status().as_u16();
+        let headers = retain_headers(&response);
+        let final_url = response.url().to_string();
         let body = read_capped_body(response).await;
 
         let request = build_repr_request(&method_upper, &injected_url, identity, form_body);
 
-        Ok(HarnessResult { status, body, request })
+        Ok(HarnessResult { status, body, request, headers, final_url })
+    }
+
+    /// Fill **every** field of a form and submit it in one gated request (EVO-04 multi-locus).
+    ///
+    /// The single-locus [`Harness::inject`]/[`Candidate`] API can only vary one field at a time;
+    /// the evolutionary executor needs to fill all inputs at once, so this is a **new API surface**
+    /// that shares the exact same gate chain + send-monopoly as `inject_as` (all sends still
+    /// originate in this file). Gate order is IDENTICAL to `inject_as`: scope (1) → method (2) →
+    /// destructive-URL (3) → budget (4) → rate (5). A `GET` submit encodes `fields` as the query;
+    /// any other method (typically `POST`) encodes them as an `x-www-form-urlencoded` body. The
+    /// budget decrement stays at gate 4, so a scope/method/destructive denial sends NO request AND
+    /// leaves the budget untouched (the neutral guarantee EVO-09/RT:BLOCKER-3 relies on).
+    pub async fn submit_form_multi(
+        &self,
+        identity: &Identity,
+        url: &str,
+        method: &str,
+        fields: &[(String, String)],
+    ) -> Result<HarnessResult, HarnessError> {
+        let base_url = Url::parse(url)
+            .map_err(|e| HarnessError::Request(anyhow::anyhow!("invalid submit URL: {e}")))?;
+
+        // Gate 1 — Scope check (SEC-01 / SEC-03)
+        if !self.config.scope.in_scope(&base_url) {
+            return Err(HarnessError::OutOfScope(url.to_string()));
+        }
+
+        // Gate 2 — Method gate (SEC-04): deny non-idempotent methods unless explicitly allowed
+        let method_upper = method.to_uppercase();
+        if !self.config.allow_destructive && DESTRUCTIVE_METHODS.contains(&method_upper.as_str()) {
+            return Err(HarnessError::MethodDenied {
+                method: method.to_string(),
+            });
+        }
+
+        // Gate 3 — Destructive URL filter (SEC-04)
+        if is_destructive(&base_url, &self.config.destructive_blocklist) {
+            return Err(HarnessError::DestructiveUrl(url.to_string()));
+        }
+
+        // Gate 4 — Budget (ENGINE-03): decremented ONLY after the deny gates above have passed.
+        if self.config.budget_max > 0 {
+            let result = self.config.budget.fetch_update(
+                Ordering::AcqRel,
+                Ordering::Acquire,
+                |n| if n == 0 { None } else { Some(n - 1) },
+            );
+            if result.is_err() {
+                return Err(HarnessError::BudgetExhausted);
+            }
+        }
+
+        // Gate 5 — Rate limit (CRAWL-05): per-host GCRA on the target authority
+        let auth_str = authority(&base_url)
+            .unwrap_or_else(|| base_url.host_str().unwrap_or("unknown").to_string());
+        self.config.rate_limiter.wait(&auth_str).await;
+
+        // Gate 6 — Build the request via the supplied identity's client. GET → query; else → form.
+        let (get_url, rb, form_body) = if method_upper == "GET" {
+            // Encode all fields as the query string (append to any existing query).
+            let mut url = base_url.clone();
+            {
+                let mut ser = url.query_pairs_mut();
+                for (k, v) in fields {
+                    ser.append_pair(k, v);
+                }
+            }
+            let rb = identity.client.get(url.as_str());
+            (url, rb, None)
+        } else {
+            // Human-readable body repr (not percent-encoded — clarity over exactness).
+            let body_repr = fields
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join("&");
+            (
+                base_url.clone(),
+                identity.client.post(base_url.as_str()).form(fields),
+                Some(body_repr),
+            )
+        };
+
+        // Gate 7 — Send via the supplied identity's auth context (SEC-02 enforced inside send()).
+        let response = identity
+            .auth_ctx
+            .send(rb, &get_url)
+            .await
+            .map_err(HarnessError::Request)?;
+
+        let status = response.status().as_u16();
+        let headers = retain_headers(&response);
+        let final_url = response.url().to_string();
+        let body = read_capped_body(response).await;
+        let request = build_repr_request(&method_upper, &get_url, identity, form_body);
+
+        Ok(HarnessResult { status, body, request, headers, final_url })
     }
 
     /// The harness's primary (owner) identity — the one `inject`/`observe` use by default.
@@ -338,10 +443,12 @@ impl Harness {
             .map_err(HarnessError::Request)?;
 
         let status = response.status().as_u16();
+        let headers = retain_headers(&response);
+        let final_url = response.url().to_string();
         let body = read_capped_body(response).await;
         let request = build_repr_request("GET", &base_url, identity, None);
 
-        Ok(HarnessResult { status, body, request })
+        Ok(HarnessResult { status, body, request, headers, final_url })
     }
 
     /// Re-observe a URL with a gated, read-only GET (ENGINE-04b re-observation pass).
@@ -392,10 +499,12 @@ impl Harness {
             .map_err(HarnessError::Request)?;
 
         let status = response.status().as_u16();
+        let headers = retain_headers(&response);
+        let final_url = response.url().to_string();
         let body = read_capped_body(response).await;
         let request = build_repr_request("GET", &base_url, &self.identity, None);
 
-        Ok(HarnessResult { status, body, request })
+        Ok(HarnessResult { status, body, request, headers, final_url })
     }
 
     /// Build the request builder and (possibly modified) URL for a given locus + payload.
@@ -498,6 +607,28 @@ fn build_repr_request(
     }
 
     ReproducibleRequest::from_redacted(method, url.as_str(), headers, body)
+}
+
+/// Response headers retained on every [`HarnessResult`] (RT:BLOCKER-1).
+///
+/// Only the four names below are kept, with lowercased names, so downstream oracles (Phase 16
+/// fitness / redirect-following) can read the redirect target and content signals without
+/// re-issuing a request. Values are copied verbatim; missing headers simply do not appear.
+/// `set-cookie` may legitimately repeat, so all occurrences are retained in order.
+fn retain_headers(response: &reqwest::Response) -> Vec<(String, String)> {
+    const RETAINED: &[&str] = &["location", "set-cookie", "content-type", "content-length"];
+    response
+        .headers()
+        .iter()
+        .filter_map(|(name, value)| {
+            let lname = name.as_str().to_ascii_lowercase();
+            if RETAINED.contains(&lname.as_str()) {
+                value.to_str().ok().map(|v| (lname, v.to_string()))
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 /// Maximum injection/replay/observe response-body bytes read before discarding (SEC-EXHAUSTION,

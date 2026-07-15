@@ -270,10 +270,14 @@ mod tests {
                         Input {
                             name: "user".into(),
                             kind: "text".into(),
+                            value: None,
+                            placeholder: None,
                         },
                         Input {
                             name: "pass".into(),
                             kind: "password".into(),
+                            value: None,
+                            placeholder: None,
                         },
                     ],
                 },

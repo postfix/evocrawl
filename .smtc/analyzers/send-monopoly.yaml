@@ -1,11 +1,11 @@
 name: send-monopoly
-description: "ENGINE-02 send-monopoly: no symbol under detect:: except the harness reaches reqwest send/execute. Phase 9 baseline: PASS (no detect/ module yet). REVIEW-03 whole-crate spec. Negative control: create src/detect/probe.rs with reqwest import -> FAIL."
+description: "ENGINE-02/EVO-09 send-monopoly: no symbol under detect:: (except detect::harness) or evo:: (except the #[cfg(test-bypass)] control) reaches reqwest send/execute. REVIEW-03 whole-crate spec, extended to evo:: egress in Phase 15. NOTE: this smtc build's taint_query endpoints cap at 2 entries, so sources are the two module scopes (detect, evo) — the Detector/Executor trait names are subsumed by their module paths. Negative control: create src/detect/probe.rs with a reqwest import, or build --features test-bypass, -> FAIL (see tests review03_/evo_send_monopoly_*)."
 version: "1"
 kind: taint_query
 severity: critical
 sources:
   - "detect"
-  - "Detector"
+  - "evo"
 sinks:
   - "send"
   - "execute"

@@ -231,6 +231,15 @@ pub enum Command {
         #[arg(long, default_value = "500")]
         injection_budget: usize,
 
+        /// Permit evo (evolutionary) form submission (POST/form-fill). Default-deny (EVO-09).
+        #[arg(long = "evo-submit-forms")]
+        evo_submit_forms: bool,
+
+        /// Max evo egress requests — a sub-ceiling distinct from `--injection-budget` so evo
+        /// cannot starve detection (0 = unlimited) (EVO-09 / RT:MAJOR-12).
+        #[arg(long = "evo-max-requests", default_value = "0")]
+        evo_max_requests: usize,
+
         /// Output format: `json`, `ndjson`, or `sarif` (SARIF 2.1.0).
         #[arg(long, default_value = "json")]
         format: Option<String>,

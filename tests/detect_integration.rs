@@ -599,3 +599,158 @@ async fn harness_caps_oversized_injection_body() {
         report.findings
     );
 }
+
+// ── Test: HarnessResult retains headers + final_url on a 302 (RT:BLOCKER-1) ──────
+
+/// Phase 15 Step 2: a gated GET (observe) against a server returning `302 + Location + Set-Cookie`
+/// retains the four named headers (lowercased) and the final URL. With `redirect(none)` the 3xx is
+/// not followed, so `final_url` is the request URL and `location` survives in `headers`.
+#[tokio::test]
+async fn harness_retains_headers_and_final_url_on_redirect() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        if let Ok((mut stream, _)) = listener.accept().await {
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf).await;
+            let resp = "HTTP/1.1 302 Found\r\n\
+                        Location: /next\r\n\
+                        Set-Cookie: sid=abc; Path=/\r\n\
+                        Content-Type: text/html\r\n\
+                        Content-Length: 0\r\n\
+                        Connection: close\r\n\r\n";
+            let _ = stream.write_all(resp.as_bytes()).await;
+            let _ = stream.shutdown().await;
+        }
+    });
+
+    let base = format!("http://127.0.0.1:{port}");
+    let url = format!("{base}/start");
+    let seed = Url::parse(&base).unwrap();
+    let scope = Scope::new(&seed, &[], &[], &[]);
+    let config = scan_config(scope, 10);
+    let identity = Arc::new(Identity::anonymous().unwrap());
+    let harness = Harness { config, identity };
+
+    let res = harness.observe(&url).await.unwrap();
+    assert_eq!(res.status, 302);
+    // Retained subset, lowercased names.
+    assert!(
+        res.headers.iter().any(|(k, v)| k == "location" && v == "/next"),
+        "location must be retained: {:?}",
+        res.headers
+    );
+    assert!(
+        res.headers
+            .iter()
+            .any(|(k, v)| k == "set-cookie" && v.contains("sid=abc")),
+        "set-cookie must be retained: {:?}",
+        res.headers
+    );
+    assert!(res.headers.iter().any(|(k, _)| k == "content-type"));
+    // redirect(none): final_url is the request URL, and the 302 keeps its Location in headers.
+    assert_eq!(res.final_url, url);
+}
+
+// ── Tests: submit_form_multi gate chain + multi-field fill (Phase 15 Step 3) ─────
+
+/// EVO-09: an off-scope multi-field submit is refused at gate 1 — no send, budget untouched.
+#[tokio::test]
+async fn submit_form_multi_scope_refusal_budget_untouched() {
+    let server = FixtureServer::new().await;
+    let seed = Url::parse(&server.base_url()).unwrap();
+    let scope = Scope::new(&seed, &[], &[], &[]);
+    let config = scan_config(scope, 5);
+    let before = config.budget.load(std::sync::atomic::Ordering::SeqCst);
+    let identity = Arc::new(Identity::anonymous().unwrap());
+    let harness = Harness { config, identity };
+
+    let err = harness
+        .submit_form_multi(
+            harness.owner(),
+            "http://other.example/submit",
+            "POST",
+            &[("a".to_string(), "1".to_string())],
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, HarnessError::OutOfScope(_)));
+    assert_eq!(
+        harness.config.budget.load(std::sync::atomic::Ordering::SeqCst),
+        before,
+        "budget must be untouched on a scope denial"
+    );
+}
+
+/// EVO-09: a POST submit is default-denied (allow_destructive=false) at gate 2 — budget untouched.
+#[tokio::test]
+async fn submit_form_multi_default_post_denied_budget_untouched() {
+    let server = FixtureServer::new().await;
+    let seed = Url::parse(&server.base_url()).unwrap();
+    let scope = Scope::new(&seed, &[], &[], &[]);
+    let config = scan_config(scope, 5); // allow_destructive = false
+    let before = config.budget.load(std::sync::atomic::Ordering::SeqCst);
+    let identity = Arc::new(Identity::anonymous().unwrap());
+    let harness = Harness { config, identity };
+    let action = format!("{}/submit", server.base_url());
+
+    let err = harness
+        .submit_form_multi(
+            harness.owner(),
+            &action,
+            "POST",
+            &[("a".to_string(), "1".to_string())],
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, HarnessError::MethodDenied { .. }));
+    assert_eq!(
+        harness.config.budget.load(std::sync::atomic::Ordering::SeqCst),
+        before,
+        "budget must be untouched on a method denial"
+    );
+}
+
+/// EVO-04: an allowed multi-field POST fills EVERY field — the echoed body carries them all.
+#[tokio::test]
+async fn submit_form_multi_allowed_fills_every_field() {
+    let server = FixtureServer::new().await;
+    server.register(
+        "/form",
+        Arc::new(|req: &common::FixtureRequest| {
+            (200, "text/plain".to_string(), format!("BODY:{}", req.body))
+        }),
+    );
+    let seed = Url::parse(&server.base_url()).unwrap();
+    let scope = Scope::new(&seed, &[], &[], &[]);
+    let config = Arc::new(ScanConfig {
+        scope,
+        allow_destructive: true, // allow the POST
+        destructive_blocklist: vec![],
+        rate_limiter: HostRateLimiter::new(0),
+        budget: Arc::new(AtomicUsize::new(10)),
+        budget_max: 10,
+    });
+    let identity = Arc::new(Identity::anonymous().unwrap());
+    let harness = Harness { config, identity };
+    let action = format!("{}/form", server.base_url());
+
+    let res = harness
+        .submit_form_multi(
+            harness.owner(),
+            &action,
+            "POST",
+            &[
+                ("user".to_string(), "alice".to_string()),
+                ("email".to_string(), "a@b.com".to_string()),
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status, 200);
+    // x-www-form-urlencoded body carries every field (`@` → `%40`).
+    assert!(res.body.contains("user=alice"), "body: {}", res.body);
+    assert!(res.body.contains("email=a%40b.com"), "body: {}", res.body);
+}

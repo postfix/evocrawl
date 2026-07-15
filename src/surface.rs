@@ -24,6 +24,12 @@ pub struct Input {
     /// The control type: an `<input type>` (default `text`), or `select`/`textarea`.
     #[serde(rename = "type")]
     pub kind: String,
+    /// The control's `value` attribute, when present (EVO-04 value heuristic seed).
+    #[serde(default)]
+    pub value: Option<String>,
+    /// The control's `placeholder` attribute, when present (EVO-04 value heuristic hint).
+    #[serde(default)]
+    pub placeholder: Option<String>,
 }
 
 /// A form discovered on a page: method, resolved action, and its controls (EXTRACT-02).
@@ -217,6 +223,32 @@ mod tests {
 
     fn u(s: &str) -> Url {
         Url::parse(s).unwrap()
+    }
+
+    #[test]
+    fn input_deserializes_legacy_json_without_value_placeholder() {
+        // Old reports (pre-EVO-04) have no value/placeholder — serde(default) must fill None.
+        let legacy = r#"{"name":"user","type":"text"}"#;
+        let got: Input = serde_json::from_str(legacy).unwrap();
+        assert_eq!(
+            got,
+            Input {
+                name: "user".into(),
+                kind: "text".into(),
+                value: None,
+                placeholder: None,
+            }
+        );
+
+        // Round-trip a fully-populated input.
+        let full = Input {
+            name: "email".into(),
+            kind: "email".into(),
+            value: Some("a@b.com".into()),
+            placeholder: Some("you@example.com".into()),
+        };
+        let json = serde_json::to_string(&full).unwrap();
+        assert_eq!(serde_json::from_str::<Input>(&json).unwrap(), full);
     }
 
     #[test]

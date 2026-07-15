@@ -118,7 +118,14 @@ fn forms_from_doc(doc: &Html, base: &Url) -> Vec<Form> {
                     .filter(|t| !t.is_empty())
                     .unwrap_or_else(|| "text".to_string()),
             };
-            inputs.push(Input { name, kind });
+            let value = el.attr("value").map(str::to_string);
+            let placeholder = el.attr("placeholder").map(str::to_string);
+            inputs.push(Input {
+                name,
+                kind,
+                value,
+                placeholder,
+            });
         }
 
         out.push(Form {
@@ -257,8 +264,29 @@ mod tests {
             forms[1].inputs,
             vec![Input {
                 name: "q".into(),
-                kind: "search".into()
+                kind: "search".into(),
+                value: None,
+                placeholder: None,
             }]
         );
+    }
+
+    #[test]
+    fn extracts_input_value_and_placeholder_attrs() {
+        let base = Url::parse("http://ex.com/page").unwrap();
+        let html = r#"
+            <form method="post" action="/submit">
+              <input type="text" name="user" value="preset">
+              <input type="email" name="email" placeholder="you@example.com">
+              <input type="text" name="bare">
+            </form>
+        "#;
+        let inputs = &extract_page(html, &base).forms[0].inputs;
+        assert_eq!(inputs[0].value.as_deref(), Some("preset"));
+        assert_eq!(inputs[0].placeholder, None);
+        assert_eq!(inputs[1].placeholder.as_deref(), Some("you@example.com"));
+        assert_eq!(inputs[1].value, None);
+        assert_eq!(inputs[2].value, None);
+        assert_eq!(inputs[2].placeholder, None);
     }
 }

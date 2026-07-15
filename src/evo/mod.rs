@@ -22,6 +22,7 @@
 //! Live runs are replayable-after-the-fact via the logged seed (best-effort), **not**
 //! bit-reproducible — only seed + canned/stub responses are (RT:MAJOR-6).
 
+pub mod default_executor;
 pub mod deps;
 pub mod execute;
 pub mod fitness;
@@ -32,6 +33,10 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 
+pub use default_executor::{
+    CapturedEndpoint, DefaultExecutor, EvoEgressConfig, RetainedResponse, ValueGen,
+    log_run_ceilings,
+};
 pub use deps::{NoReveal, RevealMap, StaticRevealMap};
 pub use execute::{EchoExecutor, Executor, SequenceOutcome};
 pub use fitness::{Fitness, WeightedFitness, Weights};
@@ -222,24 +227,26 @@ impl Engine {
     }
 
     /// Evaluate every sequence and pair it with its fitness (no barrier applied yet).
-    fn evaluate(
+    ///
+    /// Awaits each `executor.evaluate(..)` **sequentially** (the `&mut` executor borrow forbids
+    /// concurrency anyway) so evaluation order — and thus the run log — stays deterministic.
+    async fn evaluate(
         &self,
         sequences: &[Sequence],
         executor: &mut dyn Executor,
         fitness: &dyn Fitness,
     ) -> Population {
-        sequences
-            .iter()
-            .map(|s| {
-                let outcome = executor.evaluate(s);
-                Scored::new(s.clone(), fitness.score(&outcome))
-            })
-            .collect()
+        let mut pop = Population::with_capacity(sequences.len());
+        for s in sequences {
+            let outcome = executor.evaluate(s).await;
+            pop.push(Scored::new(s.clone(), fitness.score(&outcome)));
+        }
+        pop
     }
 
     /// Run the generation loop over `pool` (the page's interactable genes), driving the given
     /// backend + fitness + reveal-map. Returns the deterministic [`RunLog`].
-    pub fn run(
+    pub async fn run(
         &mut self,
         pool: &[Gene],
         executor: &mut dyn Executor,
@@ -258,7 +265,7 @@ impl Engine {
 
         for gen_idx in 0..self.cfg.generations {
             // Evaluate, then impose the sorted-generation barrier (determinism).
-            let mut pop = self.evaluate(&sequences, executor, fitness);
+            let mut pop = self.evaluate(&sequences, executor, fitness).await;
             sort_population(&mut pop);
 
             let mut glog = GenerationLog {
@@ -298,7 +305,7 @@ impl Engine {
         }
 
         // Final evaluation + barrier: the run's kept output population.
-        let mut final_pop = self.evaluate(&sequences, executor, fitness);
+        let mut final_pop = self.evaluate(&sequences, executor, fitness).await;
         sort_population(&mut final_pop);
         log.final_population = final_pop;
         log
@@ -455,7 +462,7 @@ mod tests {
     }
 
     // ── Determinism regression (EVO-03) ─────────────────────────────────────────
-    fn run_once(seed: u64) -> RunLog {
+    async fn run_once(seed: u64) -> RunLog {
         let cfg = EngineConfig {
             seed,
             ..Default::default()
@@ -465,13 +472,13 @@ mod tests {
         let mut executor = EchoExecutor::new();
         let fitness = WeightedFitness::default();
         let reveal = StaticRevealMap::new().reveal("user", &["user_extra"]);
-        engine.run(&pool, &mut executor, &fitness, &reveal)
+        engine.run(&pool, &mut executor, &fitness, &reveal).await
     }
 
-    #[test]
-    fn fixed_seed_yields_byte_identical_run_log() {
-        let a = run_once(12345);
-        let b = run_once(12345);
+    #[tokio::test]
+    async fn fixed_seed_yields_byte_identical_run_log() {
+        let a = run_once(12345).await;
+        let b = run_once(12345).await;
         // Structural equality...
         assert_eq!(a, b);
         // ...and byte-identical serialization (the EVO-03 "byte-identical decision log" bar).
@@ -480,16 +487,16 @@ mod tests {
         assert_eq!(ja, jb);
     }
 
-    #[test]
-    fn different_seeds_diverge() {
-        let a = serde_json::to_string(&run_once(1)).unwrap();
-        let b = serde_json::to_string(&run_once(2)).unwrap();
+    #[tokio::test]
+    async fn different_seeds_diverge() {
+        let a = serde_json::to_string(&run_once(1).await).unwrap();
+        let b = serde_json::to_string(&run_once(2).await).unwrap();
         assert_ne!(a, b, "different seeds should produce different run logs");
     }
 
-    #[test]
-    fn engine_produces_full_population_and_logs() {
-        let log = run_once(99);
+    #[tokio::test]
+    async fn engine_produces_full_population_and_logs() {
+        let log = run_once(99).await;
         assert_eq!(log.generations.len(), EngineConfig::default().generations);
         assert_eq!(log.final_population.len(), EngineConfig::default().population_size);
         // Final population is sorted descending by fitness (barrier held).
