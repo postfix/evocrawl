@@ -5,18 +5,19 @@
 See: .planning/PROJECT.md (updated 2026-07-14)
 
 **Core value:** Reach the surface other crawlers can't — authenticated + JS-derived — as one fast static Rust binary.
-**Current focus:** v1.0 SHIPPED. Next milestone: v2.0 (Scanner + deferred security review).
+**Current focus:** v2.0 Scanner (active detection) — defining requirements & roadmap. Independent v1 security review is phase 1 (gates everything).
 
 ## Current Position
 
-Phase: 8 of 8 complete — **v1.0 SHIPPED** (2026-07-14)
-Status: Milestone v1.0 closed. Independent security review deferred to v2 per co-driver.
-Last activity: 2026-07-14 - autonomous run drove Phases 1-8; audit PASS (build + 106 tests + live E2E); v1.0 marked shipped.
+Phase: Not started (defining v2.0 requirements)
+Plan: -
+Status: v2.0 milestone started — defining requirements & roadmap
+Last activity: 2026-07-15 - v2.0 Scanner kickoff; scope confirmed (security review + reflected/stored XSS + IDOR); detection-domain research in progress
 
-Total Phases: 8
+Total Phases (v1.0): 8 — complete
 Completed Phases: 8
 
-Progress: [██████████] 100% — v1.0 shipped
+Progress: v2.0 — [░░░░░░░░░░] 0% (requirements/roadmap in progress)
 
 ## Performance Metrics
 
@@ -26,16 +27,16 @@ Progress: [██████████] 100% — v1.0 shipped
 ## Accumulated Context
 
 ### Decisions
-Full log in PROJECT.md. v1.0-shaping: greenfield Rust product (POC = idea reference); tiered analysis ladder (HTML→static-JS(oxc)→handlers→bounded QuickJS(rquickjs)), Tier-5 Servo deferred; single static musl (rustls-ring) standing invariant; auth split stateless/stateful; OAuth2 via closure over reqwest 0.13. Close: shipped with security review deferred to v2.
+Full log in PROJECT.md. v1.0-shaping: greenfield Rust product (POC = idea reference); tiered analysis ladder (HTML→static-JS(oxc)→handlers→bounded QuickJS(rquickjs)), Tier-5 deferred; single static musl (rustls-ring) standing invariant; auth split stateless/stateful; OAuth2 via closure over reqwest 0.13. v1 close: shipped with security review deferred. v2.0-shaping: Scanner MVP = independent v1 security review first (gating) + active reflected/stored XSS + IDOR on the existing surface; single-static-binary held (no browser); DOM-XSS/Tier-5/evo-search deferred to v3.
 
 ### Pending Todos
 None.
 
 ### Blockers/Concerns
-- v2 debt (tracked, MILESTONE-AUDIT.md / MILESTONES.md): deferred security review (do before untrusted-target use), evolutionary search, active XSS/IDOR detection, Tier-5 render+taint, persist/redb, non-Linux targets.
+- v2.0 now addresses: the deferred independent security review (phase 1) + active XSS/IDOR detection. Still deferred to v3 (tracked): DOM-XSS + Tier-5 real-DOM render+taint, evolutionary/coverage-feedback search, persist/redb resumable frontier, non-Linux targets.
 
 ## Session Continuity
 
-Last session: 2026-07-14
-Stopped at: v1.0 shipped + closed. To start v2, run new-milestone (Scanner + security review first).
+Last session: 2026-07-15
+Stopped at: v2.0 kickoff — scope confirmed, research running; next is REQUIREMENTS.md then roadmap.
 Resume file: None

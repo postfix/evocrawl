@@ -24,9 +24,10 @@ BUILD-04+).
 
 ### ENGINE — Detection engine + shared injection harness
 - [ ] **ENGINE-01**: A pluggable detector framework runs detection over the crawler's attack-surface output **without re-crawling**; detectors are registered and individually toggled from the CLI/config (e.g. `--scan xss,idor`), mirroring the v1 analysis-ladder idiom.
-- [ ] **ENGINE-02**: **Every** detector request funnels through one shared injection harness that enforces, by construction, scope (SEC-01), the destructive-action guard (stricter than crawling), per-host rate limiting, and the SEC-02 credential origin gate — no detector issues its own unguarded request.
+- [ ] **ENGINE-02**: **Every** detector request funnels through one shared injection harness that enforces, by construction, scope (SEC-01), the destructive-action guard (stricter than crawling — see SEC-04), per-host rate limiting, and the SEC-02 credential origin gate — no detector issues its own unguarded request. This send-monopoly is enforced by a **whole-crate architectural/taint check** that fails if any symbol under `detect::` except the harness reaches request-send / imports the HTTP client (see REVIEW-03), proven fireable by a negative control.
 - [ ] **ENGINE-03**: A hard injection budget (configurable total + per-endpoint request caps) bounds every scan and stops it **cleanly**, flushing partial findings, when exhausted.
-- [ ] **ENGINE-04**: Detection runs as a separate pass over a **frozen** attack surface (crawl → inject) with a re-observation pass for stored findings; injection responses never re-enter the crawl frontier.
+- [ ] **ENGINE-04a**: Detection runs as a separate pass over a **frozen** attack surface (crawl → inject); injection responses never re-enter the crawl frontier.
+- [ ] **ENGINE-04b**: A re-observation (re-crawl) pass exists for stored findings — after injection, response bodies are re-scanned for registered markers, tying each observation back to its injection point.
 
 ### XSS — Active reflected + stored XSS detection (no live browser)
 - [ ] **XSS-01**: Reflected-XSS detection injects a unique high-entropy canary into each candidate input/parameter and, only when the canary reflects, classifies the reflection's HTML context (text / quoted+unquoted attribute / `<script>` / URL / comment / CSS) and issues a context-fitted breakout probe.
@@ -35,14 +36,14 @@ BUILD-04+).
 - [ ] **XSS-04**: XSS probes are inert self-identifying markers (no destructive or persistent live payloads), deduplicated per `(endpoint, param, context)`, and bounded per parameter.
 
 ### IDOR — IDOR / broken-object-level-authorization detection
-- [ ] **IDOR-01**: IDOR detection accepts a **second identity** (and supports an **anonymous** identity) configured via any existing auth mechanism, and selects object-referencing endpoints (normalized `{id}` templates / id-like params from the v1 surface) as candidates.
-- [ ] **IDOR-02**: For each candidate, the detector replays one identity's request as another identity (and/or with another identity's object id) and classifies by status + response similarity against an owner-baseline and a denied-baseline; it reports a finding when a cross-identity request succeeds and returns another identity's object.
+- [ ] **IDOR-01**: IDOR detection accepts a **second identity** (and supports an **anonymous** identity) configured via any existing auth mechanism, and selects object-referencing endpoints (normalized `{id}` templates / id-like params from the v1 surface) as candidates. **Each identity presents an isolated client + cookie jar** so the legs are truly distinct — the anonymous leg provably sends no session cookie (SEC-02 cookie-gating is client-level via `OriginScopedJar`, so a second `AuthContext` alone is not sufficient).
+- [ ] **IDOR-02**: For each candidate, the detector replays the **same object request under a different identity** (owner vs other-identity vs anonymous) and classifies by status + response similarity against an owner-baseline and a denied-baseline; it reports a finding when a cross-identity request succeeds and returns the owner's object. *(Cross-object-id probing — requesting identity-B's ids as identity-A — needs a second identity's crawl surface and is deferred to v3.)*
 - [ ] **IDOR-03**: IDOR replay is **read-only (GET) by default**; mutating replay (PUT/POST/DELETE) requires explicit `--allow-destructive` and always respects the destructive-action guard.
 - [ ] **IDOR-04**: IDOR false positives are controlled — a public-resource guard (via the anonymous leg), a distinctness precondition, and similarity-not-equality comparison with nonce/timestamp normalization.
 
 ### SEC — Scanner target-safety (extends v1 SEC-01/02)
 - [ ] **SEC-03**: The scanner never sends an injection out of scope and never leaks credentials on an injected request or in output — SEC-01 and SEC-02 hold for detection exactly as for crawling — verified by test (including a same-host-different-port and a redirect case).
-- [ ] **SEC-04**: The scanner default-denies destructive/state-changing injection (mutating methods on destructive targets; auto-submit of destructive forms); any such action requires an explicit `--allow-destructive` opt-in.
+- [ ] **SEC-04**: The scanner default-denies destructive/state-changing injection: any **non-idempotent method** (POST/PUT/PATCH/DELETE) is denied independent of the URL, `destructive::is_destructive` is applied as an *additional* URL-token filter (it is method-blind on its own), and destructive forms are never auto-submitted; any such action requires an explicit `--allow-destructive` opt-in.
 
 ### OUT — Findings output (extends v1 OUT-01/02)
 - [ ] **OUT-03**: Findings are emitted as structured records (detector type, severity, confidence, CWE, endpoint/param, payload, evidence) alongside the existing attack-surface report (JSON + NDJSON), and summarized by severity in the human-readable summary.
@@ -57,7 +58,7 @@ BUILD-04+).
 - **DOM-based / blind XSS** — needs a real DOM + JS engine + live-DOM taint; pairs with the Tier-5 render tier. Requires an out-of-band collaborator server for blind XSS.
 - **Tier-5 real-DOM rendering** (WPE-WebKit / Servo out-of-process sidecar) + live-DOM taint — the only self-containment-breaker.
 - **Evolutionary/genetic state-exploration search** + **coverage-feedback fitness** (needs target instrumentation).
-- WAF-evasion payload mutation; automated account provisioning; sequential-id brute-forcing at volume.
+- WAF-evasion payload mutation; automated account provisioning; sequential-id brute-forcing at volume; cross-object-id IDOR probing (needs a second identity's crawl surface).
 - redb/persist resumable frontier; non-Linux release targets; distributed/multi-node crawling.
 
 ## Out of Scope (v2.0, with reasoning)
@@ -71,8 +72,10 @@ BUILD-04+).
 
 | REQ-ID | Phase |
 |---|---|
-| REVIEW-01, REVIEW-02, REVIEW-03 | (roadmap) |
-| ENGINE-01, ENGINE-02, ENGINE-03, ENGINE-04, SEC-03, SEC-04, OUT-03, OUT-04 | (roadmap) |
-| XSS-01, XSS-02, XSS-03, XSS-04 | (roadmap) |
-| IDOR-01, IDOR-02, IDOR-03, IDOR-04 | (roadmap) |
-| OUT-05, BUILD-04, BUILD-05 | (roadmap) |
+| REVIEW-01, REVIEW-02, REVIEW-03 | 9 |
+| ENGINE-01, ENGINE-02, ENGINE-03, ENGINE-04a, SEC-03, SEC-04, OUT-03, OUT-04 | 10 |
+| XSS-01, XSS-02, XSS-03, XSS-04, ENGINE-04b | 11 |
+| IDOR-01, IDOR-02, IDOR-03, IDOR-04 | 12 |
+| OUT-05, BUILD-04, BUILD-05 | 13 |
+
+_All 23 v2.0 requirements mapped (REVIEW 3, ENGINE 5, XSS 4, IDOR 4, SEC 2, OUT 3, BUILD 2). Coverage: 100%._
