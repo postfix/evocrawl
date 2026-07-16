@@ -151,17 +151,56 @@ impl CandidateExtractor {
     }
 }
 
-/// Does a path segment look like a concrete id value (numeric or UUID-shaped)?
+/// Does a path segment look like a concrete id value?
+///
+/// Recognized shapes: pure numeric (`42`), canonical UUID (`8-4-4-4-12` hex), and the tight
+/// **numeric-suffixed composites** enumerated by the BOLA pass (BOLA-01) — `word[-_]digits`
+/// (`order-1042`) and `digits.ext` (`1042.json`). UUIDs are recognized here so they surface as
+/// candidates, but the BOLA pass records them non-enumerable and skips them (OWASP: GUIDs are the
+/// mitigation).
 fn is_id_like(seg: &str) -> bool {
     if seg.is_empty() {
         return false;
     }
     // All-digit (numeric id, e.g. `42`, `1234`)
-    if !seg.is_empty() && seg.chars().all(|c| c.is_ascii_digit()) {
+    if seg.bytes().all(|b| b.is_ascii_digit()) {
         return true;
     }
     // UUID 8-4-4-4-12 hex pattern
-    is_uuid(seg)
+    if is_uuid(seg) {
+        return true;
+    }
+    // Numeric-suffixed composite (order-1042 / 1042.json)
+    is_numeric_composite(seg)
+}
+
+/// Recognize the tight numeric-suffixed composite id shapes the BOLA pass enumerates (BOLA-01):
+/// `word[-_]digits` (e.g. `order-1042`) or `digits.ext` (e.g. `1042.json`). Intentionally narrow so
+/// version/path segments like `v1`, `api2`, or `s3` are NOT mistaken for object ids.
+fn is_numeric_composite(seg: &str) -> bool {
+    // word[-_]digits : ascii letters, a single '-'/'_' separator, then all digits.
+    if let Some(pos) = seg.find(['-', '_']) {
+        let (head, rest) = (&seg[..pos], &seg[pos + 1..]);
+        if !head.is_empty()
+            && head.bytes().all(|b| b.is_ascii_alphabetic())
+            && !rest.is_empty()
+            && rest.bytes().all(|b| b.is_ascii_digit())
+        {
+            return true;
+        }
+    }
+    // digits.ext : all digits, a single '.', then an alnum extension.
+    if let Some(pos) = seg.find('.') {
+        let (head, rest) = (&seg[..pos], &seg[pos + 1..]);
+        if !head.is_empty()
+            && head.bytes().all(|b| b.is_ascii_digit())
+            && !rest.is_empty()
+            && rest.bytes().all(|b| b.is_ascii_alphanumeric())
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Recognize the canonical 8-4-4-4-12 UUID shape (hex + dashes).
@@ -221,4 +260,34 @@ fn template_for_url(url: &Url) -> String {
     }
 
     base
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_id_like, is_numeric_composite};
+
+    #[test]
+    fn pure_numeric_and_uuid_are_id_like() {
+        assert!(is_id_like("42"));
+        assert!(is_id_like("1042"));
+        assert!(is_id_like("550e8400-e29b-41d4-a716-446655440000"));
+    }
+
+    #[test]
+    fn numeric_suffixed_composites_are_id_like() {
+        for s in ["order-1042", "order_1042", "1042.json", "invoice-7", "9.pdf"] {
+            assert!(is_id_like(s), "{s} should be id-like");
+            assert!(is_numeric_composite(s), "{s} should be a numeric composite");
+        }
+    }
+
+    #[test]
+    fn version_like_segments_are_not_id_like() {
+        // Tight patterns: no separator (v1), multiple runs, or non-numeric parts are rejected.
+        for s in ["v1", "api2", "s3", "users", "app.js", "a-b-1", "1.2.3", ""] {
+            assert!(!is_numeric_composite(s), "{s} must NOT be a numeric composite");
+        }
+        assert!(!is_id_like("users"));
+        assert!(!is_id_like("v1"));
+    }
 }

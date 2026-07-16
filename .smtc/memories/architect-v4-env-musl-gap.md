@@ -1,0 +1,6 @@
+---
+slug: architect-v4-env-musl-gap
+created_at: 2026-07-16T12:37:43Z
+modified_at: 2026-07-16T12:37:43Z
+---
+ENV LIMITATION (v4 run, 2026-07-16): musl static build FAILS in this environment — x86_64-linux-musl-gcc (ring's C cross-toolchain via cc-rs) is absent, musl-tools not installed, no passwordless sudo to install it. musl RUST TARGET is installed but cannot LINK. Consequence: the ldd-clean static-musl binary (BUILD-07) and reproducible musl release artifact (BUILD-08, P26) CANNOT be produced/verified here. SUBSTITUTE (faithful + what reqs emphasize): 'cargo tree -p evocrawl -e no-dev' proves banned dependency CLASSES (openssl-sys/native-tls/*-sys/redb/chromiumoxide) absent from the default graph — this IS the banned-dep-CLASS invariant check (reqs explicitly say 'CLASSES, not a raw crate-count'). Host 'cargo build' (glibc) + full deterministic test suite are green and authoritative for code correctness. openssl-probe v0.2.1 IS in the default graph (pre-existing since v3, via reqwest->rustls-platform-verifier->rustls-native-certs) — it is PURE RUST (cert-path locator, no C/no OpenSSL link, not a *-sys) so NOT a banned-class violation. ACTION: surface the ldd/musl-link + reproducible-release gap honestly to co-driver at P26/close; do not fabricate an ldd result.

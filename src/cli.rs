@@ -327,6 +327,35 @@ pub enum Command {
         /// IDOR second-identity extra headers file.
         #[arg(long = "idor-headers-file")]
         idor_headers_file: Option<PathBuf>,
+
+        // --- cross-object BOLA enumeration (Phase 21, BOLA-01..04) ---
+        /// Cross-object delta-window half-width `k` (`W(base)=base±k ∪ {1,2}`). Default 5.
+        #[arg(long = "idor-enum-window", default_value = "5")]
+        idor_enum_window: u64,
+        /// Cross-object per-locus sibling-read cap. Default 10.
+        #[arg(long = "idor-enum-max", default_value = "10")]
+        idor_enum_max: usize,
+
+        // --- IDOR third identity `userC` (triad noise-subtraction, RT:BLOCKER-2) ---
+        /// IDOR third-identity (`userC`) Bearer token — the triad noise-subtraction control that
+        /// unlocks High/Firm cross-object findings; without it, cross-object caps at Medium/Tentative.
+        #[arg(long = "idor-userc-auth-bearer")]
+        idor_userc_auth_bearer: Option<String>,
+        /// IDOR third-identity (`userC`) HTTP Basic `user:pass`.
+        #[arg(long = "idor-userc-auth-basic")]
+        idor_userc_auth_basic: Option<String>,
+        /// IDOR third-identity (`userC`) API key header `Name: Value`.
+        #[arg(long = "idor-userc-api-key")]
+        idor_userc_api_key: Option<String>,
+        /// IDOR third-identity (`userC`) cookies from a Netscape cookies.txt.
+        #[arg(long = "idor-userc-cookies")]
+        idor_userc_cookies: Option<PathBuf>,
+        /// IDOR third-identity (`userC`) cookies from a JSON cookie export.
+        #[arg(long = "idor-userc-cookies-json")]
+        idor_userc_cookies_json: Option<PathBuf>,
+        /// IDOR third-identity (`userC`) extra headers file.
+        #[arg(long = "idor-userc-headers-file")]
+        idor_userc_headers_file: Option<PathBuf>,
     },
 }
 

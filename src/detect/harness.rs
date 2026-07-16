@@ -208,6 +208,50 @@ pub struct ScanConfig {
     pub budget_max: usize,
 }
 
+/// A **reserved request-budget partition** for a bounded auxiliary pass (BOLA sibling enumeration).
+///
+/// Mirrors [`ScanConfig`]'s `(budget, budget_max)` pair exactly (as `EvoEgressConfig::budget_max`
+/// mirrors it for evo egress). The BOLA enumeration pass draws from its OWN counter, so its reads
+/// can never deduct from the shared detect budget XSS / same-object IDOR consume — the non-starving
+/// guarantee is a *mechanism*, not a naming convention (RT:MAJOR-1). `max == 0` means unlimited.
+pub struct EnumBudget {
+    budget: Arc<AtomicUsize>,
+    budget_max: usize,
+}
+
+impl EnumBudget {
+    /// Build a reserved partition with ceiling `max` (`0` ⇒ unlimited, never decremented).
+    pub fn new(max: usize) -> Self {
+        let initial = if max == 0 { usize::MAX } else { max };
+        Self {
+            budget: Arc::new(AtomicUsize::new(initial)),
+            budget_max: max,
+        }
+    }
+
+    /// Remaining reserved requests (for tests / observability).
+    pub fn remaining(&self) -> usize {
+        self.budget.load(Ordering::Acquire)
+    }
+}
+
+/// Atomically spend one unit of a request budget (the gate-4 decrement, shared by every send path).
+///
+/// `budget_max == 0` means unlimited (no decrement). Otherwise a `fetch_update` fails when the
+/// counter is already `0`, yielding [`HarnessError::BudgetExhausted`] — so a budget-exhausted send
+/// is rejected BEFORE any request leaves, and the neutral-denial guarantee holds.
+fn try_spend(budget: &AtomicUsize, budget_max: usize) -> Result<(), HarnessError> {
+    if budget_max > 0 {
+        let result = budget.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            if n == 0 { None } else { Some(n - 1) }
+        });
+        if result.is_err() {
+            return Err(HarnessError::BudgetExhausted);
+        }
+    }
+    Ok(())
+}
+
 /// Non-idempotent HTTP methods gated by the destructive filter.
 const DESTRUCTIVE_METHODS: &[&str] = &["POST", "PUT", "PATCH", "DELETE"];
 
@@ -272,17 +316,8 @@ impl Harness {
             return Err(HarnessError::DestructiveUrl(candidate.url.clone()));
         }
 
-        // Gate 4 — Budget (ENGINE-03): atomic fetch_update that fails if counter is already 0
-        if self.config.budget_max > 0 {
-            let result = self.config.budget.fetch_update(
-                Ordering::AcqRel,
-                Ordering::Acquire,
-                |n| if n == 0 { None } else { Some(n - 1) },
-            );
-            if result.is_err() {
-                return Err(HarnessError::BudgetExhausted);
-            }
-        }
+        // Gate 4 — Budget (ENGINE-03): spend one unit of the shared detect budget (neutral on deny).
+        try_spend(&self.config.budget, self.config.budget_max)?;
 
         // Gate 5 — Rate limit (CRAWL-05): per-host GCRA; uses original URL authority
         let auth_str = authority(&base_url)
@@ -349,16 +384,7 @@ impl Harness {
         }
 
         // Gate 4 — Budget (ENGINE-03): decremented ONLY after the deny gates above have passed.
-        if self.config.budget_max > 0 {
-            let result = self.config.budget.fetch_update(
-                Ordering::AcqRel,
-                Ordering::Acquire,
-                |n| if n == 0 { None } else { Some(n - 1) },
-            );
-            if result.is_err() {
-                return Err(HarnessError::BudgetExhausted);
-            }
-        }
+        try_spend(&self.config.budget, self.config.budget_max)?;
 
         // Gate 5 — Rate limit (CRAWL-05): per-host GCRA on the target authority
         let auth_str = authority(&base_url)
@@ -451,16 +477,69 @@ impl Harness {
         }
 
         // Gate 4 — Budget (ENGINE-03)
-        if self.config.budget_max > 0 {
-            let result = self.config.budget.fetch_update(
-                Ordering::AcqRel,
-                Ordering::Acquire,
-                |n| if n == 0 { None } else { Some(n - 1) },
-            );
-            if result.is_err() {
-                return Err(HarnessError::BudgetExhausted);
-            }
+        try_spend(&self.config.budget, self.config.budget_max)?;
+
+        // Gate 5 — Rate limit (CRAWL-05)
+        let auth_str = authority(&base_url)
+            .unwrap_or_else(|| base_url.host_str().unwrap_or("unknown").to_string());
+        self.config.rate_limiter.wait(&auth_str).await;
+
+        // Read-only GET of the verbatim URL via the supplied identity (SEC-02 inside send()).
+        let rb = identity.client.get(base_url.as_str());
+        let response = identity
+            .auth_ctx
+            .send(rb, &base_url)
+            .await
+            .map_err(HarnessError::Request)?;
+
+        let status = response.status().as_u16();
+        let headers = retain_headers(&response);
+        let final_url = response.url().to_string();
+        let body = read_capped_body(response).await;
+        let request = build_repr_request("GET", &base_url, identity, None);
+
+        Ok(HarnessResult { status, body, request, headers, final_url })
+    }
+
+    /// Replay a candidate verbatim under `identity`, GET-only, drawing from a **reserved budget
+    /// partition** (`enum_budget`) instead of the shared detect budget (BOLA sibling enumeration,
+    /// BOLA-02 / RT:MAJOR-1).
+    ///
+    /// Gate order and semantics are IDENTICAL to [`Harness::replay_as`] — scope (1) → method (2,
+    /// GET-only) → destructive (3) → budget (4) → rate (5) — and every send still originates in this
+    /// file, so send-monopoly (ENGINE-02 / REVIEW-03) holds. The ONLY difference is gate 4: the unit
+    /// is spent from `enum_budget`, so an exhausted enumeration partition yields `BudgetExhausted`
+    /// while the shared detect budget is left untouched (XSS / same-object IDOR cannot be starved).
+    pub async fn replay_as_metered(
+        &self,
+        identity: &Identity,
+        candidate: &Candidate,
+        enum_budget: &EnumBudget,
+    ) -> Result<HarnessResult, HarnessError> {
+        let base_url = Url::parse(&candidate.url)
+            .map_err(|e| HarnessError::Request(anyhow::anyhow!("invalid candidate URL: {e}")))?;
+
+        // Gate 1 — Scope check (SEC-01 / SEC-03)
+        if !self.config.scope.in_scope(&base_url) {
+            return Err(HarnessError::OutOfScope(candidate.url.clone()));
         }
+
+        // Gate 2 — Method gate (SEC-04 / IDOR-03): GET-only; non-GET denied unless allowed
+        let method_upper = candidate.method.to_uppercase();
+        if !self.config.allow_destructive && DESTRUCTIVE_METHODS.contains(&method_upper.as_str()) {
+            return Err(HarnessError::MethodDenied {
+                method: candidate.method.clone(),
+            });
+        }
+
+        // Gate 3 — Destructive URL filter (SEC-04)
+        if is_destructive(&base_url, &self.config.destructive_blocklist) {
+            return Err(HarnessError::DestructiveUrl(candidate.url.clone()));
+        }
+
+        // Gate 4 — Budget (ENGINE-03): spend from the RESERVED enumeration partition, never the
+        // shared detect budget (RT:MAJOR-1). A denial here is neutral (no request sent).
+        try_spend(&enum_budget.budget, enum_budget.budget_max)?;
 
         // Gate 5 — Rate limit (CRAWL-05)
         let auth_str = authority(&base_url)
@@ -506,16 +585,7 @@ impl Harness {
         }
 
         // Gate 4 — Budget (ENGINE-03)
-        if self.config.budget_max > 0 {
-            let result = self.config.budget.fetch_update(
-                Ordering::AcqRel,
-                Ordering::Acquire,
-                |n| if n == 0 { None } else { Some(n - 1) },
-            );
-            if result.is_err() {
-                return Err(HarnessError::BudgetExhausted);
-            }
-        }
+        try_spend(&self.config.budget, self.config.budget_max)?;
 
         // Gate 5 — Rate limit (CRAWL-05)
         let auth_str = authority(&base_url)

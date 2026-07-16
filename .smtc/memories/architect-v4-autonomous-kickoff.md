@@ -1,0 +1,6 @@
+---
+slug: architect-v4-autonomous-kickoff
+created_at: 2026-07-16T11:57:36Z
+modified_at: 2026-07-16T11:57:36Z
+---
+v4.0 autonomous run kickoff (2026-07-16). Baseline: 221 default tests green, cargo build clean, git clean (HEAD 51ef90b), debt=0. SMTC structural OK; LSP semantic layer COLD (lsp_available:false, retried) — cap SMTC claims at Structural; cargo build/test/clippy is authoritative Rust verification + the phase gating bar. Execution strategy: SEQUENTIAL 21->22->23->24->25->26 (NOT parallel) because phases share files (harness.rs in 21/22; Cargo.toml in 22/23; cli.rs in 21/23; evo/mod.rs in 23/24) — parallel runners would collide on load-bearing security code. Critical path 22->23->25->26 is sequential anyway. Driver spawns a fresh phase-runner per phase (context isolation), then verifies each result itself (cargo test + ldd + send-monopoly grep) before advancing. Pause points: genuine design fork, blocker/refusal x3, milestone-close security-review gate. Design forks in roadmap plan-notes already carry recommended defaults (userC first-class CLI identity; fixed text+PNG upload pair; etc.) -> proceed with recommended, document choice, do NOT pause unless truly irreversible+ambiguous.

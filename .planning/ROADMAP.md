@@ -68,7 +68,7 @@ findings honestly, cuts a reproducible release, and closes the milestone.
 
 ## Phases
 
-- [ ] **Phase 21: Cross-object IDOR / object-enumeration BOLA** - extend the v2 IDOR detector with a bounded, deterministic sibling-id enumeration pass over the gated `inject_as` primitive; per-enumerated-id FP guards + userC-gated High/Firm; reserved enumeration budget partition; detect A-reads-B's-private-object (CWE-639).
+- [x] **Phase 21: Cross-object IDOR / object-enumeration BOLA** - extend the v2 IDOR detector with a bounded, deterministic sibling-id enumeration pass over the gated `inject_as` primitive; per-enumerated-id FP guards + userC-gated High/Firm; reserved enumeration budget partition; detect A-reads-B's-private-object (CWE-639). **[DONE — 241 tests green; RT:BLOCKER-2 honesty contract verified.]**
 - [ ] **Phase 22: File-upload / multipart interaction & w3 reward** - new gated `submit_form_multipart` (+ multipart-aware semantic repr); extractor captures `enctype`; `Action::Upload` gene + seed-deterministic `UploadGen`; restore paper w3 folded into `R_fill`; benign bounded payloads; digest+multipart handled; send-monopoly spec re-run here.
 - [ ] **Phase 23: redb resumable frontier** - off-by-default `persist` feature + `FrontierStore` seam (`RedbStore`); `persist`-gated serde derives (default binary unchanged); `--persist`/`--resume`; atomic crash-safe checkpoints incl. ChaCha RNG position; deterministic evo resume; `schema_version` covers P22's `Action::Upload`; fail-open on corruption.
 - [ ] **Phase 24: Full live-DOM XSS taint (opt-in Tier-5 sidecar)** - extend the sidecar `INIT_SCRIPT` with marker-taint (core-minted seed markers via a new request-side wire field + sink hooks); `WireTaintFlow` in proto; absorb in `SidecarExecutor`; honest `xss: taint` tier (full-entropy match; flow-alone=Tentative); deterministic poll read-back; isolation invariant unchanged.
@@ -272,7 +272,7 @@ follows 25. Critical path: 22 → 23 → 25 → 26.
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 21. Cross-object IDOR / BOLA | 0/? | Not started | - |
+| 21. Cross-object IDOR / BOLA | 1/1 | ✅ Complete | 2026-07-16 |
 | 22. File-upload / multipart & w3 reward | 0/? | Not started | - |
 | 23. redb resumable frontier | 0/? | Not started | - |
 | 24. Full live-DOM XSS taint (sidecar) | 0/? | Not started | - |

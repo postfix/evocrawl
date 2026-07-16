@@ -179,6 +179,14 @@ async fn main() -> Result<()> {
             idor_cookies,
             idor_cookies_json,
             idor_headers_file,
+            idor_enum_window,
+            idor_enum_max,
+            idor_userc_auth_bearer,
+            idor_userc_auth_basic,
+            idor_userc_api_key,
+            idor_userc_cookies,
+            idor_userc_cookies_json,
+            idor_userc_headers_file,
         } => {
             tracing::info!(?surface, "scanning attack surface");
 
@@ -248,6 +256,30 @@ async fn main() -> Result<()> {
                 None
             };
 
+            // 4b. Build the optional IDOR third identity `userC` (triad noise-subtraction control,
+            //     RT:BLOCKER-2). Present only when at least one `--idor-userc-*` flag is set.
+            let any_userc_flag = idor_userc_auth_bearer.is_some()
+                || idor_userc_auth_basic.is_some()
+                || idor_userc_api_key.is_some()
+                || idor_userc_cookies.is_some()
+                || idor_userc_cookies_json.is_some()
+                || idor_userc_headers_file.is_some();
+            let idor_userc: Option<Arc<Identity>> = if any_userc_flag {
+                Some(build_scan_identity(
+                    "userC",
+                    &seed_url,
+                    idor_userc_auth_basic.as_deref(),
+                    None,
+                    idor_userc_auth_bearer.as_deref(),
+                    idor_userc_api_key.as_deref(),
+                    idor_userc_cookies.as_deref(),
+                    idor_userc_cookies_json.as_deref(),
+                    idor_userc_headers_file.as_deref(),
+                )?)
+            } else {
+                None
+            };
+
             let idor_requested = scan
                 .as_deref()
                 .map(|s| s.split(',').any(|n| n.trim() == "idor"))
@@ -259,15 +291,29 @@ async fn main() -> Result<()> {
                      --idor-headers-file). Without one, IDOR is a no-op."
                 );
             }
+            if idor_requested && idor_second.is_some() && idor_userc.is_none() {
+                tracing::warn!(
+                    "IDOR cross-object BOLA has no userC identity (--idor-userc-*): cross-object \
+                     findings are capped at Medium/Tentative (RT:BLOCKER-2 honesty contract)."
+                );
+            }
 
-            // 5. Build detector registry. XssDetector (Phase 11) + IdorDetector (Phase 12).
+            // 5. Build detector registry. XssDetector (Phase 11) + IdorDetector (Phase 12/21).
+            //    The cross-object BOLA pass draws from a RESERVED budget partition mirroring the
+            //    shared detect `injection_budget` as a SEPARATE atomic, so it never starves XSS /
+            //    same-object IDOR (RT:MAJOR-1).
             let mut registry = DetectorRegistry::new();
             registry.register(Box::new(crate::detect::xss::XssDetector::new()));
             let others = idor_second.into_iter().collect::<Vec<_>>();
-            registry.register(Box::new(crate::detect::idor::IdorDetector::new(
-                others,
-                Arc::new(Identity::anonymous()?),
-            )));
+            registry.register(Box::new(
+                crate::detect::idor::IdorDetector::new(others, Arc::new(Identity::anonymous()?))
+                    .with_cross_object(
+                        idor_userc,
+                        *idor_enum_window,
+                        *idor_enum_max,
+                        budget_max,
+                    ),
+            ));
             if let Some(scan_list) = scan {
                 let names: Vec<&str> = scan_list.split(',').map(str::trim).collect();
                 registry = registry.filter_by_names(&names);
