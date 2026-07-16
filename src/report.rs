@@ -503,6 +503,7 @@ mod tests {
                             placeholder: None,
                         },
                     ],
+                    enctype: None,
                 },
             }],
             endpoints: vec![Endpoint {
@@ -562,6 +563,7 @@ mod tests {
                     method: "POST".into(),
                     action: "http://ex.com/step2".into(),
                     inputs: vec![],
+                    enctype: None,
                 },
             }],
             discovered_endpoints: vec![DiscoveredEndpoint {
@@ -646,6 +648,7 @@ mod tests {
                         method: "POST".into(),
                         action: "http://ex.com/render".into(),
                         inputs: vec![],
+                        enctype: None,
                     },
                 },
                 PageForm {
@@ -654,6 +657,7 @@ mod tests {
                         method: "POST".into(),
                         action: "http://ex.com/reflect".into(),
                         inputs: vec![],
+                        enctype: None,
                     },
                 },
             ],

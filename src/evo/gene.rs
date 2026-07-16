@@ -32,9 +32,9 @@ impl ElementRef {
 
 /// The interaction vocabulary — the "action" half of an (element, action) gene (§III-B-1).
 ///
-/// Kept minimal and backend-agnostic for Phase 14. The default path realizes `TypeText`/
-/// `Select`/`Submit` over HTTP form fields; the sidecar path adds faithful DOM `Click`
-/// cascades. New actions (hover/drag/upload) are additive later.
+/// Kept minimal and backend-agnostic. The default path realizes `TypeText`/`Select`/`Upload`/
+/// `Submit` over HTTP form fields (multipart when a file field is present); the sidecar path adds
+/// faithful DOM `Click` cascades. Remaining actions (hover/drag) are additive later.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Action {
@@ -44,6 +44,10 @@ pub enum Action {
     Click,
     /// Choose an option in a `<select>`.
     Select,
+    /// Attach a synthesized file to a `<input type=file>` control (multipart/form-data). A
+    /// fill-class action (sorts **before** submit, like `TypeText`/`Select`); its value carries the
+    /// synthesized `esm_upload{n}` canary filename resolved by [`super::default_executor::UploadGen`].
+    Upload,
     /// Submit the enclosing form. Submit genes sort **last** within a sequence.
     Submit,
 }

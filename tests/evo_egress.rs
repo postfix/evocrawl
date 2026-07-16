@@ -82,6 +82,7 @@ async fn allowed_multi_field_submit_sends_all_fields() {
             input("email", "email"),
             input("role", "select"),
         ],
+        enctype: None,
     };
     let egress = EvoEgressConfig {
         submit_forms: true, // allow POST
@@ -127,6 +128,7 @@ async fn default_deny_post_sends_no_request_and_is_neutral() {
         method: "POST".to_string(),
         action,
         inputs: vec![input("user", "text"), input("email", "email")],
+        enctype: None,
     };
     // submit_forms=false → POST is default-denied by the method gate.
     let egress = EvoEgressConfig {
@@ -168,6 +170,7 @@ async fn destructive_url_submit_sends_no_request_and_is_neutral() {
         method: "POST".to_string(),
         action,
         inputs: vec![input("id", "text")],
+        enctype: None,
     };
     // Even with submit_forms=true, the destructive-URL filter is always on.
     let egress = EvoEgressConfig {
@@ -205,6 +208,7 @@ async fn submit_one(
         method: "POST".to_string(),
         action,
         inputs: vec![input("comment", "text")],
+        enctype: None,
     };
     let egress = EvoEgressConfig { submit_forms: true, max_requests: 0 };
     let mut exec = build_executor(&seed, egress, form);
@@ -273,6 +277,7 @@ async fn nonce_only_body_is_not_novel_after_first() {
         method: "POST".to_string(),
         action,
         inputs: vec![input("comment", "text")],
+        enctype: None,
     };
     let egress = EvoEgressConfig { submit_forms: true, max_requests: 0 };
     let mut exec = build_executor(&seed, egress, form);

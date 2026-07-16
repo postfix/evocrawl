@@ -26,6 +26,11 @@ futures = "0.3"
 governor = "0.10"
 http = "1"
 mimalloc = { version = "0.1.52", default-features = false, optional = true }
+# P22 multipart upload: derive each synthesized file part's MIME from its filename (pure-Rust,
+# musl-clean; on the banned-dep-class allowlist alongside `mime`/`base64` pulled by reqwest's
+# `multipart` feature). Also resolved transitively by reqwest-multipart — a direct edge here only
+# pins intent for the `UploadGen` MIME derivation and adds no new crate class.
+mime_guess = "2"
 # Tier-2 static-JS analysis (oxc) — pure-Rust, musl-clean; gated behind the default `jstier2` feature.
 oxc_allocator = { version = "0.140", optional = true }
 oxc_ast = { version = "0.140", optional = true }
@@ -40,7 +45,7 @@ parking_lot = "0.12"
 # reproducible ChaCha stream (StdRng is documented non-portable, unfit for reproducible runs).
 rand = "0.9"
 rand_chacha = "0.9"
-reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "cookies", "form"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "cookies", "form", "multipart"] }
 reqwest_cookie_store = "0.10"
 rquickjs = { version = "0.12", default-features = false, features = ["loader", "futures", "parallel"], optional = true }
 rustls = { version = "0.23.42", default-features = false, features = ["ring", "std", "tls12", "logging"] }

@@ -336,6 +336,7 @@ fn seed_form(base: &str) -> Form {
             value: None,
             placeholder: None,
         }],
+        enctype: None,
     }
 }
 
@@ -405,6 +406,7 @@ fn wizard_form(base: &str) -> Form {
             value: None,
             placeholder: None,
         }],
+        enctype: None,
     }
 }
 

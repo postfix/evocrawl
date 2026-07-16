@@ -233,6 +233,8 @@ impl SidecarExecutor {
         }
         SequenceOutcome {
             filled: resp.filled,
+            // The Tier-5 sidecar does not synthesize file uploads in v4 (default-executor only).
+            uploaded: 0,
             submitted: resp.submitted,
             submit_signals: SubmitSignals {
                 canary_echo: resp.canary_echo,
@@ -287,6 +289,7 @@ fn action_wire(action: Action) -> &'static str {
         Action::TypeText => "typeText",
         Action::Click => "click",
         Action::Select => "select",
+        Action::Upload => "upload",
         Action::Submit => "submit",
     }
 }
@@ -301,6 +304,7 @@ mod tests {
         assert_eq!(action_wire(Action::TypeText), "typeText");
         assert_eq!(action_wire(Action::Click), "click");
         assert_eq!(action_wire(Action::Select), "select");
+        assert_eq!(action_wire(Action::Upload), "upload");
         assert_eq!(action_wire(Action::Submit), "submit");
     }
 

@@ -72,15 +72,17 @@ impl WeightedFitness {
 }
 
 impl Fitness for WeightedFitness {
-    /// `f = w_submit·[R_submit?1] + w_fill·filled + w_surface·new_surface + w_state·[state_novel?1]
-    /// + p_invalid·invalid`, where `R_submit` is INFERRED from the submit-signal bag (canary-echo
-    /// primary). `p_invalid` is negative, so its term subtracts.
+    /// `f = w_submit·[R_submit?1] + w_fill·(filled+uploaded) + w_surface·new_surface +
+    /// w_state·[state_novel?1] + p_invalid·invalid`, where `R_submit` is INFERRED from the
+    /// submit-signal bag (canary-echo primary). The `R_fill` term folds the paper's w2 (filled)
+    /// and w3 (uploaded files) under a single `w_fill` (paper w2≈w3; UPLOAD-03). `p_invalid` is
+    /// negative, so its term subtracts.
     fn score(&self, o: &SequenceOutcome) -> f64 {
         let w = &self.weights;
         let r_submit = if o.submit_signals.any() { w.w_submit } else { 0.0 };
         let r_state = if o.state_novel { w.w_state } else { 0.0 };
         r_submit
-            + (o.filled as f64) * w.w_fill
+            + ((o.filled + o.uploaded) as f64) * w.w_fill
             + (o.new_surface as f64) * w.w_surface
             + r_state
             + (o.invalid as f64) * w.p_invalid
@@ -102,6 +104,7 @@ mod tests {
     ) -> SequenceOutcome {
         SequenceOutcome {
             filled,
+            uploaded: 0,
             submitted: signals.any(),
             submit_signals: signals,
             new_surface,
@@ -171,5 +174,23 @@ mod tests {
     fn no_signal_scores_zero() {
         let f = WeightedFitness::default();
         assert_eq!(f.score(&SequenceOutcome::default()), 0.0);
+    }
+
+    #[test]
+    fn uploaded_folds_into_r_fill_reusing_w_fill() {
+        // Paper w3 (uploaded files) shares `w_fill` with w2 (filled) — no divergent constant.
+        let f = WeightedFitness::new(Weights {
+            w_submit: 0.0,
+            w_fill: 5.0,
+            w_surface: 0.0,
+            w_state: 0.0,
+            p_invalid: 0.0,
+        });
+        let both = SequenceOutcome { filled: 2, uploaded: 3, ..Default::default() };
+        // (filled + uploaded) * w_fill = (2 + 3) * 5 = 25.
+        assert_eq!(f.score(&both), 25.0);
+        // Uploaded alone is still rewarded — w3 is genuinely restored, not a no-op.
+        let up_only = SequenceOutcome { uploaded: 4, ..Default::default() };
+        assert_eq!(f.score(&up_only), 20.0);
     }
 }

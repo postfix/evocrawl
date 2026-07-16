@@ -41,6 +41,22 @@ pub struct Form {
     pub action: String,
     /// The form's controls in document order.
     pub inputs: Vec<Input>,
+    /// The form `enctype` attribute (lower-cased), when present (UPLOAD-02). `multipart/form-data`
+    /// marks a file-upload form. `#[serde(default)]` keeps report back-compat with pre-P22 JSON.
+    #[serde(default)]
+    pub enctype: Option<String>,
+}
+
+impl Form {
+    /// Whether this form should be sent as `multipart/form-data` (UPLOAD-02): the `enctype`
+    /// attribute names multipart, OR any control is a file input (the reliable signal — a file
+    /// field cannot be urlencoded). Text-only urlencoded forms return `false` (unchanged path).
+    pub fn is_multipart(&self) -> bool {
+        self.enctype
+            .as_deref()
+            .is_some_and(|e| e.to_ascii_lowercase().contains("multipart/form-data"))
+            || self.inputs.iter().any(|i| i.kind.eq_ignore_ascii_case("file"))
+    }
 }
 
 /// A [`Form`] tagged with the page URL it was found on (report entry shape).
@@ -223,6 +239,44 @@ mod tests {
 
     fn u(s: &str) -> Url {
         Url::parse(s).unwrap()
+    }
+
+    fn form(enctype: Option<&str>, kinds: &[&str]) -> Form {
+        Form {
+            method: "POST".into(),
+            action: "http://ex.com/upload".into(),
+            inputs: kinds
+                .iter()
+                .map(|k| Input {
+                    name: "f".into(),
+                    kind: (*k).into(),
+                    value: None,
+                    placeholder: None,
+                })
+                .collect(),
+            enctype: enctype.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn form_is_multipart_by_enctype_or_file_input() {
+        // enctype names multipart → multipart.
+        assert!(form(Some("multipart/form-data"), &["text"]).is_multipart());
+        // any file input → multipart even without an enctype (the reliable signal).
+        assert!(form(None, &["text", "file"]).is_multipart());
+        // text-only, no enctype → urlencoded (unchanged path).
+        assert!(!form(None, &["text", "email"]).is_multipart());
+        // an unrelated enctype (e.g. text/plain) with no file input → not multipart.
+        assert!(!form(Some("text/plain"), &["text"]).is_multipart());
+    }
+
+    #[test]
+    fn form_deserializes_legacy_json_without_enctype() {
+        // Pre-P22 reports have no enctype — serde(default) must fill None (report back-compat).
+        let legacy = r#"{"method":"GET","action":"http://ex.com/","inputs":[]}"#;
+        let got: Form = serde_json::from_str(legacy).unwrap();
+        assert_eq!(got.enctype, None);
+        assert!(!got.is_multipart());
     }
 
     #[test]

@@ -26,8 +26,12 @@ use super::gene::{Action, ElementRef, Sequence};
 /// never the target DB/coverage; the honesty label is a hard requirement, not a footnote.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SequenceOutcome {
-    /// `R_fill` — count of inputs actually filled (client-side action; uploads out of scope).
+    /// `R_fill` — count of text inputs actually filled (client-side action). Folded with
+    /// [`SequenceOutcome::uploaded`] into the paper's `R_fill` reward (UPLOAD-03).
     pub filled: usize,
+    /// Paper **w3** — count of files actually attached to a multipart submit (a client-side
+    /// action, black-box). Folded into `R_fill` alongside `filled`, reusing `w_fill` (UPLOAD-03).
+    pub uploaded: usize,
     /// Whether a submit was actually sent (gate-passed). `false` on gate denial / no submit gene.
     pub submitted: bool,
     /// `R_submit` evidence bag — the inferred-submission signals (canary-echo is PRIMARY).
@@ -117,6 +121,7 @@ impl Executor for EchoExecutor {
         Box::pin(async move {
             self.calls += 1;
             let mut filled = 0usize;
+            let mut uploaded = 0usize;
             let mut invalid = 0usize;
             let mut submitted = false;
             let mut revealed = Vec::new();
@@ -139,6 +144,14 @@ impl Executor for EchoExecutor {
                             invalid += 1;
                         }
                     }
+                    // A synthesized file attachment (fill-class, paper w3): counted as uploaded.
+                    Action::Upload => {
+                        if gene.value.is_some() {
+                            uploaded += 1;
+                        } else {
+                            invalid += 1;
+                        }
+                    }
                     // A click is navigational, not a fill (no R_fill credit).
                     Action::Click => {}
                 }
@@ -156,6 +169,7 @@ impl Executor for EchoExecutor {
             };
             SequenceOutcome {
                 filled,
+                uploaded,
                 submitted,
                 submit_signals,
                 new_surface,

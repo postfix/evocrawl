@@ -192,6 +192,22 @@ pub struct HarnessResult {
     pub final_url: String,
 }
 
+/// One in-memory file part for a [`Harness::submit_form_multipart`] send (UPLOAD-01).
+///
+/// Synthesized upstream by the evo `UploadGen` (benign, size-bounded, non-traversing; UPLOAD-04).
+/// The harness turns each into a `reqwest::multipart::Part::bytes` with the given filename + MIME.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MultipartFile {
+    /// The form field name the file attaches to.
+    pub field: String,
+    /// The synthesized filename (the `esm_upload{n}` reveal canary; never target-derived).
+    pub filename: String,
+    /// The in-memory file bytes (fixed benign content; size-bounded at synthesis).
+    pub content: Vec<u8>,
+    /// The part MIME type derived from the filename (deterministic).
+    pub mime: String,
+}
+
 /// Shared, immutable scan configuration threaded through all injections.
 pub struct ScanConfig {
     /// Allowed URL scope — injections outside this scope are rejected.
@@ -429,6 +445,100 @@ impl Harness {
         let final_url = response.url().to_string();
         let body = read_capped_body(response).await;
         let request = build_repr_request(&method_upper, &get_url, identity, form_body);
+
+        Ok(HarnessResult { status, body, request, headers, final_url })
+    }
+
+    /// Submit a form as `multipart/form-data` through the IDENTICAL gate chain as
+    /// [`Harness::submit_form_multi`], with text parts + in-memory file parts (UPLOAD-01).
+    ///
+    /// Gate order is IDENTICAL — scope (1) → method (2) → destructive-URL (3) → budget (4) →
+    /// rate (5) — so send-monopoly (ENGINE-02) and the neutral-denial guarantee (EVO-09) hold, and
+    /// every send still originates in this file via `identity.auth_ctx.send`. Multipart is
+    /// inherently a body-bearing **POST**, so the method gate is enforced against `POST`: an upload
+    /// can never leave without `allow_destructive` (UPLOAD-05), whatever the form's declared method.
+    ///
+    /// **Digest × multipart (UPLOAD-05):** the diqwest 401 replay re-sends the request, but a
+    /// consumed multipart body cannot be replayed — so a Digest-authenticated origin is refused
+    /// explicitly (documented unsupported; Bearer/API-key/cookie/Basic send the body once and work).
+    ///
+    /// The reproducible request is built by the **multipart-aware** [`build_multipart_repr_request`]
+    /// (RT:MAJOR-3): `Content-Type: multipart/form-data`, the text fields, and each file as
+    /// `file:<name> (<len> bytes, <mime>)` — NEVER the random boundary/wire bytes.
+    pub async fn submit_form_multipart(
+        &self,
+        identity: &Identity,
+        url: &str,
+        text_fields: &[(String, String)],
+        files: &[MultipartFile],
+    ) -> Result<HarnessResult, HarnessError> {
+        let base_url = Url::parse(url)
+            .map_err(|e| HarnessError::Request(anyhow::anyhow!("invalid submit URL: {e}")))?;
+
+        // Gate 1 — Scope check (SEC-01 / SEC-03)
+        if !self.config.scope.in_scope(&base_url) {
+            return Err(HarnessError::OutOfScope(url.to_string()));
+        }
+
+        // Gate 2 — Method gate (SEC-04): multipart is ALWAYS a body-bearing POST, so the
+        // destructive gate is enforced against POST — no upload leaves without `allow_destructive`.
+        if !self.config.allow_destructive {
+            return Err(HarnessError::MethodDenied { method: "POST".to_string() });
+        }
+
+        // Gate 3 — Destructive URL filter (SEC-04)
+        if is_destructive(&base_url, &self.config.destructive_blocklist) {
+            return Err(HarnessError::DestructiveUrl(url.to_string()));
+        }
+
+        // Gate 4 — Budget (ENGINE-03): decremented ONLY after the deny gates above have passed.
+        try_spend(&self.config.budget, self.config.budget_max)?;
+
+        // Gate 5 — Rate limit (CRAWL-05): per-host GCRA on the target authority
+        let auth_str = authority(&base_url)
+            .unwrap_or_else(|| base_url.host_str().unwrap_or("unknown").to_string());
+        self.config.rate_limiter.wait(&auth_str).await;
+
+        // Digest × multipart incompatibility (UPLOAD-05): the diqwest 401 replay cannot re-send a
+        // consumed multipart body. Refuse explicitly rather than emit a corrupt request. `state_for`
+        // returns "digest" only for a Digest identity ON its authenticated origin (off-origin sends
+        // carry no credentials and are unaffected). This gate runs AFTER the safety gates, so a
+        // denied-by-scope/method/etc. upload is still neutral; and it is a hard error, not a send.
+        if identity.auth_ctx.state_for(&base_url) == "digest" {
+            return Err(HarnessError::Request(anyhow::anyhow!(
+                "multipart upload is unsupported with HTTP Digest auth: the multipart body cannot \
+                 be replayed on the 401 challenge (use Bearer/API-key/cookie/Basic instead)"
+            )));
+        }
+
+        // Gate 6 — Build the multipart body: text parts + in-memory `Part::bytes` file parts.
+        // reqwest owns the random boundary; we NEVER record it (RT:MAJOR-3).
+        let mut form = reqwest::multipart::Form::new();
+        for (k, v) in text_fields {
+            form = form.text(k.clone(), v.clone());
+        }
+        for f in files {
+            let part = reqwest::multipart::Part::bytes(f.content.clone())
+                .file_name(f.filename.clone())
+                .mime_str(&f.mime)
+                .map_err(|e| HarnessError::Request(anyhow::anyhow!("bad part MIME: {e}")))?;
+            form = form.part(f.field.clone(), part);
+        }
+        let rb = identity.client.post(base_url.as_str()).multipart(form);
+
+        // Gate 7 — Send via the supplied identity's auth context (SEC-02 enforced inside send()).
+        let response = identity
+            .auth_ctx
+            .send(rb, &base_url)
+            .await
+            .map_err(HarnessError::Request)?;
+
+        let status = response.status().as_u16();
+        let headers = retain_headers(&response);
+        let final_url = response.url().to_string();
+        let body = read_capped_body(response).await;
+        let request =
+            build_multipart_repr_request("POST", &base_url, identity, text_fields, files);
 
         Ok(HarnessResult { status, body, request, headers, final_url })
     }
@@ -708,6 +818,39 @@ fn build_repr_request(
             "application/x-www-form-urlencoded".to_string(),
         ));
     }
+
+    ReproducibleRequest::from_redacted(method, url.as_str(), headers, body)
+}
+
+/// Build a **multipart-aware**, semantic [`ReproducibleRequest`] (RT:MAJOR-3 / UPLOAD-01).
+///
+/// Records `Content-Type: multipart/form-data` (WITHOUT the random boundary), the text fields as
+/// `k=v`, and each file as `file:<filename> (<len> bytes, <mime>)`. The reqwest boundary and raw
+/// wire bytes NEVER appear, so for a fixed seed the repr is byte-identical across runs (UPLOAD-04).
+/// Distinct from [`build_repr_request`], which hardcodes the urlencoded Content-Type — that one is
+/// NOT reused for multipart.
+fn build_multipart_repr_request(
+    method: &str,
+    url: &Url,
+    identity: &Identity,
+    text_fields: &[(String, String)],
+    files: &[MultipartFile],
+) -> ReproducibleRequest {
+    let mut headers: Vec<(String, String)> = Vec::new();
+
+    // Reflect auth if credentials were applied to this URL (SEC-02 state check).
+    if identity.auth_ctx.state_for(url) != "unauthenticated" {
+        headers.push(("Authorization".to_string(), "REDACTED".to_string()));
+    }
+    // Semantic Content-Type — NO boundary token (the boundary is nondeterministic wire detail).
+    headers.push(("Content-Type".to_string(), "multipart/form-data".to_string()));
+
+    // Semantic body: text fields as `k=v`; each file summarized by name/len/mime — never its bytes.
+    let mut lines: Vec<String> = text_fields.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    for f in files {
+        lines.push(format!("file:{} ({} bytes, {})", f.filename, f.content.len(), f.mime));
+    }
+    let body = if lines.is_empty() { None } else { Some(lines.join("\n")) };
 
     ReproducibleRequest::from_redacted(method, url.as_str(), headers, body)
 }

@@ -128,10 +128,18 @@ fn forms_from_doc(doc: &Html, base: &Url) -> Vec<Form> {
             });
         }
 
+        // `enctype` (lower-cased) — the multipart-form marker (UPLOAD-02). Absent → None.
+        let enctype = form
+            .value()
+            .attr("enctype")
+            .map(|e| e.trim().to_ascii_lowercase())
+            .filter(|e| !e.is_empty());
+
         out.push(Form {
             method,
             action,
             inputs,
+            enctype,
         });
     }
     out

@@ -65,6 +65,7 @@ async fn infer_submit(server: &FixtureServer, path: &str) -> (bool, bool) {
         method: "POST".to_string(),
         action,
         inputs: vec![text_input("comment")],
+        enctype: None,
     };
     let scope = Scope::new(&seed, &[], &[], &[]);
     let cfg = EvoEgressConfig { submit_forms: true, max_requests: 0 }

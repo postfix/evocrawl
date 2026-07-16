@@ -32,7 +32,7 @@ use std::sync::atomic::AtomicUsize;
 
 use url::Url;
 
-use crate::detect::harness::{Harness, ScanConfig};
+use crate::detect::harness::{Harness, MultipartFile, ScanConfig};
 use crate::detect::idor;
 use crate::extract::{extract_forms, extract_links};
 use crate::ratelimit::HostRateLimiter;
@@ -196,6 +196,80 @@ impl ValueGen {
     }
 }
 
+// ── Upload payload synthesis (UPLOAD-04) ─────────────────────────────────────────
+
+/// A synthesized benign upload payload: fixed content + an `esm_upload{n}` canary filename.
+///
+/// Benign, non-executable (`.txt`), size-bounded ([`SynthUpload::MAX_BYTES`]), non-traversing
+/// (no `../`, null byte, or double extension), and seed-deterministic — a pure function of the
+/// file index `n`. The filename doubles as a **reveal canary** (full-token matched, like
+/// [`ValueGen`]'s `esm{n}` tags); the content embeds the same token so a body-reflected upload
+/// also echoes. No EICAR/webshell/attack payloads (out of scope for the black-box crawler).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SynthUpload {
+    /// Synthesized filename, e.g. `esm_upload0.txt`.
+    pub filename: String,
+    /// Fixed benign file bytes.
+    pub content: Vec<u8>,
+    /// MIME derived from the filename via `mime_guess` (deterministic).
+    pub mime: String,
+}
+
+impl SynthUpload {
+    /// Hard cap on synthesized upload size — a REQUEST-side bound, distinct from the response-side
+    /// [`crate::detect::harness`] `MAX_INJECTION_BODY_BYTES`. The fixed payload is tiny; the cap is
+    /// asserted, never exceeded.
+    pub const MAX_BYTES: usize = 4096;
+
+    /// The pure, deterministic payload for a synthesized filename — reconstructs the bytes + MIME
+    /// from an [`Action::Upload`] gene's stored filename at evaluate time (UPLOAD-04).
+    pub fn for_filename(filename: &str) -> Self {
+        let content = format!("evocrawl benign upload {filename}\n").into_bytes();
+        debug_assert!(
+            content.len() <= Self::MAX_BYTES,
+            "synthesized upload exceeds the request cap"
+        );
+        let mime = mime_guess::from_path(filename)
+            .first_or_octet_stream()
+            .to_string();
+        Self {
+            filename: filename.to_string(),
+            content,
+            mime,
+        }
+    }
+}
+
+/// Monotonic, seed-deterministic synthesized-upload generator (mirrors [`ValueGen`]; UPLOAD-04).
+///
+/// Each file consumes a monotonically increasing tag `n`, yielding a distinct `esm_upload{n}.txt`
+/// canary. Content + MIME are pure functions of `n`, so a fixed gene-pool traversal order yields
+/// byte-identical payloads across runs.
+#[derive(Debug, Default)]
+pub struct UploadGen {
+    counter: usize,
+}
+
+impl UploadGen {
+    /// Fresh generator starting at tag `0`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Mint the next synthesized upload filename (the `esm_upload{n}` canary). The bytes/MIME are
+    /// reconstructed from it deterministically via [`SynthUpload::for_filename`].
+    pub fn next_filename(&mut self) -> String {
+        let n = self.counter;
+        self.counter += 1;
+        format!("esm_upload{n}.txt")
+    }
+
+    /// Mint the next full synthesized payload (filename + bytes + MIME).
+    pub fn next_upload(&mut self) -> SynthUpload {
+        SynthUpload::for_filename(&self.next_filename())
+    }
+}
+
 // ── Default executor ─────────────────────────────────────────────────────────────
 
 /// The submit target (method + URL) a submit gene resolves to, keyed by the submit gene's ref.
@@ -203,6 +277,8 @@ impl ValueGen {
 struct SubmitTarget {
     method: String,
     url: String,
+    /// Whether this target is submitted as `multipart/form-data` (a file-upload form; UPLOAD-02).
+    multipart: bool,
 }
 
 /// Response signals retained after a successful submit — the input to the Phase-16 R_submit /
@@ -225,6 +301,8 @@ pub struct DefaultExecutor {
     harness: Arc<Harness>,
     forms: Vec<Form>,
     value_gen: ValueGen,
+    /// Seed-deterministic synthesized-upload generator for file inputs (UPLOAD-04).
+    upload_gen: UploadGen,
     /// submit-gene ref → (method, url), populated by [`DefaultExecutor::gene_pool`].
     submit_targets: HashMap<String, SubmitTarget>,
     /// Last successful submit's retained response (stash for the oracle).
@@ -253,6 +331,7 @@ impl DefaultExecutor {
             harness,
             forms,
             value_gen: ValueGen::new(),
+            upload_gen: UploadGen::new(),
             submit_targets: HashMap::new(),
             last_response: None,
             seen_surface: HashSet::new(),
@@ -277,17 +356,29 @@ impl DefaultExecutor {
                 if input.name.is_empty() {
                     continue; // an unnamed control cannot be a submittable field
                 }
-                let action = if input.kind.eq_ignore_ascii_case("select") {
-                    Action::Select
+                if input.kind.eq_ignore_ascii_case("file") {
+                    // File input → an `Action::Upload` gene carrying the synthesized `esm_upload{n}`
+                    // canary filename (UPLOAD-02). File inputs are NEVER mis-filled as urlencoded
+                    // text; the bytes/MIME are reconstructed from the filename at evaluate time.
+                    let filename = self.upload_gen.next_filename();
+                    genes.push(Gene::new(
+                        ElementRef::new(input.name.clone()),
+                        Action::Upload,
+                        Some(filename),
+                    ));
                 } else {
-                    Action::TypeText
-                };
-                let value = self.value_gen.value_for(input);
-                genes.push(Gene::new(
-                    ElementRef::new(input.name.clone()),
-                    action,
-                    Some(value),
-                ));
+                    let action = if input.kind.eq_ignore_ascii_case("select") {
+                        Action::Select
+                    } else {
+                        Action::TypeText
+                    };
+                    let value = self.value_gen.value_for(input);
+                    genes.push(Gene::new(
+                        ElementRef::new(input.name.clone()),
+                        action,
+                        Some(value),
+                    ));
+                }
             }
             let sref = format!("submit#{i}");
             self.submit_targets.insert(
@@ -295,6 +386,7 @@ impl DefaultExecutor {
                 SubmitTarget {
                     method: form.method.clone(),
                     url: form.action.clone(),
+                    multipart: form.is_multipart(),
                 },
             );
             genes.push(Gene::new(ElementRef::new(sref), Action::Submit, None));
@@ -307,6 +399,8 @@ impl DefaultExecutor {
                 SubmitTarget {
                     method: cap.method.clone(),
                     url: cap.url.clone(),
+                    // Tier-4 captured endpoints have no file-input concept → urlencoded path.
+                    multipart: false,
                 },
             );
             genes.push(Gene::new(ElementRef::new(sref), Action::Submit, None));
@@ -384,6 +478,7 @@ impl Executor for DefaultExecutor {
     ) -> Pin<Box<dyn Future<Output = SequenceOutcome> + Send + 'a>> {
         Box::pin(async move {
             let mut fields: Vec<(String, String)> = Vec::new();
+            let mut files: Vec<MultipartFile> = Vec::new();
             let mut invalid = 0usize;
             let mut submit_ref: Option<String> = None;
 
@@ -392,6 +487,21 @@ impl Executor for DefaultExecutor {
                     Action::TypeText | Action::Select => match &gene.value {
                         Some(v) => fields.push((gene.element_ref.as_str().to_string(), v.clone())),
                         // A value-less type/select is an invalid interaction (P_invalid proxy).
+                        None => invalid += 1,
+                    },
+                    // A file input: reconstruct the synthesized payload from the gene's canary
+                    // filename and attach it as a multipart file part (UPLOAD-02/04). A value-less
+                    // upload gene is an invalid interaction (mirrors value-less type/select).
+                    Action::Upload => match &gene.value {
+                        Some(fname) => {
+                            let up = SynthUpload::for_filename(fname);
+                            files.push(MultipartFile {
+                                field: gene.element_ref.as_str().to_string(),
+                                filename: up.filename,
+                                content: up.content,
+                                mime: up.mime,
+                            });
+                        }
                         None => invalid += 1,
                     },
                     Action::Submit => {
@@ -404,11 +514,13 @@ impl Executor for DefaultExecutor {
                 }
             }
             let filled = fields.len();
+            let uploaded = files.len();
 
-            // No submit gene → nothing is sent; report the fills as raw signal only.
+            // No submit gene → nothing is sent; report the fills/attachments as raw signal only.
             let Some(sref) = submit_ref else {
                 return SequenceOutcome {
                     filled,
+                    uploaded,
                     invalid,
                     ..Default::default()
                 };
@@ -419,10 +531,18 @@ impl Executor for DefaultExecutor {
                 return SequenceOutcome::default();
             };
 
-            match self
-                .harness
-                .submit_form_multi(self.harness.owner(), &target.url, &target.method, &fields)
-                .await
+            // A multipart form (a file field is present or `enctype=multipart/form-data`) uploads
+            // via `submit_form_multipart`; every other form keeps the unchanged urlencoded path.
+            let result = if target.multipart || !files.is_empty() {
+                self.harness
+                    .submit_form_multipart(self.harness.owner(), &target.url, &fields, &files)
+                    .await
+            } else {
+                self.harness
+                    .submit_form_multi(self.harness.owner(), &target.url, &target.method, &fields)
+                    .await
+            };
+            match result
             {
                 Ok(res) => {
                     // Base for surface resolution: the final URL, falling back to the submit target.
@@ -431,7 +551,9 @@ impl Executor for DefaultExecutor {
                         .ok();
 
                     // R_submit evidence bag (all INFERRED, black-box; canary-echo is PRIMARY).
-                    let sent: Vec<&str> = fields.iter().map(|(_, v)| v.as_str()).collect();
+                    // canary-echo pool: text field values + synthesized file names (full-token).
+                    let mut sent: Vec<&str> = fields.iter().map(|(_, v)| v.as_str()).collect();
+                    sent.extend(files.iter().map(|f| f.filename.as_str()));
                     let canary_echo = canary_echo(&sent, &res.body);
                     let redirect_3xx = (300..400).contains(&res.status)
                         || res.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("location"));
@@ -478,6 +600,7 @@ impl Executor for DefaultExecutor {
 
                     SequenceOutcome {
                         filled,
+                        uploaded,
                         submitted: true,
                         submit_signals: SubmitSignals {
                             canary_echo,
@@ -519,14 +642,21 @@ fn canary_tokens(s: &str) -> impl Iterator<Item = &str> {
         .filter(|t| !t.is_empty())
 }
 
-/// Whether `token` carries a minted [`ValueGen`] canary marker: the literal `esm` immediately
-/// followed by an ASCII digit. Numeric-only / preset values carry no marker and are deliberately
-/// excluded (low-entropy → false-positive prone).
+/// Whether `token` carries a minted canary marker: the [`ValueGen`] text tag `esm` immediately
+/// followed by an ASCII digit (`esm3`, `esm3@example.com`), OR the [`UploadGen`] filename tag
+/// `esm_upload` followed by a digit (`esm_upload0.txt`). Numeric-only / preset values carry no
+/// marker and are deliberately excluded (low-entropy → false-positive prone).
 fn is_canary_marker(token: &str) -> bool {
     let bytes = token.as_bytes();
-    token
+    // UploadGen filename canary: `esm_upload` + digit (checked first — it also contains "esm").
+    let upload = token
+        .match_indices("esm_upload")
+        .any(|(i, _)| bytes.get(i + "esm_upload".len()).is_some_and(u8::is_ascii_digit));
+    // ValueGen text canary: `esm` immediately followed by a digit.
+    let text = token
         .match_indices("esm")
-        .any(|(i, _)| bytes.get(i + 3).is_some_and(u8::is_ascii_digit))
+        .any(|(i, _)| bytes.get(i + 3).is_some_and(u8::is_ascii_digit));
+    upload || text
 }
 
 /// canary-echo (PRIMARY R_submit signal): a minted per-input tag among `sent` values appears as a
@@ -652,6 +782,7 @@ mod tests {
             method: "POST".to_string(),
             action: "http://ex.com/submit".to_string(),
             inputs: vec![input("user", "text"), input("role", "select")],
+            enctype: None,
         };
         // Anonymous harness — no egress in this test, only pool shape is checked.
         let identity = Arc::new(crate::detect::harness::Identity::anonymous().unwrap());
@@ -724,5 +855,73 @@ mod tests {
         assert!(has_validation_error("INVALID input"));
         assert!(has_validation_error("permission denied"));
         assert!(!has_validation_error("thanks, your comment was posted"));
+    }
+
+    // ── UploadGen / file-input handling (UPLOAD-02 / UPLOAD-04) ─────────────────
+    #[test]
+    fn upload_gen_is_deterministic_monotonic_and_benign() {
+        let mut a = UploadGen::new();
+        let mut b = UploadGen::new();
+        // Monotonic + seed-free deterministic: two fresh generators agree token-for-token.
+        let ua0 = a.next_upload();
+        let ua1 = a.next_upload();
+        assert_eq!(ua0.filename, "esm_upload0.txt");
+        assert_eq!(ua1.filename, "esm_upload1.txt");
+        assert_eq!(b.next_upload(), ua0);
+        assert_eq!(b.next_upload(), ua1);
+        // Content is fixed benign text; MIME derived from the filename via mime_guess.
+        assert_eq!(ua0.content, b"evocrawl benign upload esm_upload0.txt\n");
+        assert_eq!(ua0.mime, "text/plain");
+    }
+
+    #[test]
+    fn upload_payload_is_bounded_and_non_traversing() {
+        // A generous stress of the monotonic space stays benign + within the request cap.
+        let mut ug = UploadGen::new();
+        for _ in 0..2000 {
+            let up = ug.next_upload();
+            assert!(up.content.len() <= SynthUpload::MAX_BYTES, "over request cap: {}", up.filename);
+            assert!(!up.filename.contains(".."), "traversal token in {}", up.filename);
+            assert!(!up.filename.contains('/') && !up.filename.contains('\\'));
+            assert!(!up.filename.contains('\0'));
+            assert_eq!(up.filename.matches('.').count(), 1, "double extension in {}", up.filename);
+            // Non-executable: a plain `.txt`.
+            assert!(up.filename.ends_with(".txt"));
+        }
+    }
+
+    #[test]
+    fn upload_filename_is_a_full_token_reveal_canary() {
+        // The synthesized filename is matched as a FULL token (never a substring), like ValueGen.
+        assert!(is_canary_marker("esm_upload0.txt"));
+        assert!(is_canary_marker("esm_upload42"));
+        assert!(canary_echo(&["esm_upload0.txt"], "stored as esm_upload0.txt ok"));
+        // Embedded / partial reflection does NOT match.
+        assert!(!canary_echo(&["esm_upload0.txt"], "esm_upload0.txtEXTRA"));
+        // The bare `esm_upload` prefix without a digit is not a marker (low entropy).
+        assert!(!is_canary_marker("esm_upload"));
+    }
+
+    #[test]
+    fn gene_pool_routes_file_input_to_upload_gene_not_text() {
+        let form = Form {
+            method: "POST".to_string(),
+            action: "http://ex.com/upload".to_string(),
+            inputs: vec![input("note", "text"), input("avatar", "file")],
+            enctype: Some("multipart/form-data".to_string()),
+        };
+        let identity = Arc::new(crate::detect::harness::Identity::anonymous().unwrap());
+        let seed = url::Url::parse("http://ex.com/").unwrap();
+        let scope = Scope::new(&seed, &[], &[], &[]);
+        let cfg = EvoEgressConfig::default().to_scan_config(scope, vec![], HostRateLimiter::new(0));
+        let harness = Arc::new(Harness { config: Arc::new(cfg), identity });
+        let mut exec = DefaultExecutor::new(harness, vec![form]);
+        let genes = exec.gene_pool(&[]);
+        // note→TypeText, avatar→Upload (NOT TypeText), submit#0→Submit.
+        assert_eq!(genes.len(), 3);
+        assert_eq!(genes[0].action, Action::TypeText);
+        assert_eq!(genes[1].action, Action::Upload);
+        assert_eq!(genes[1].value.as_deref(), Some("esm_upload0.txt"));
+        assert_eq!(genes[2].action, Action::Submit);
     }
 }
