@@ -52,8 +52,11 @@ printf '%s\n' "$TREE" | grep -i 'openssl' | sed 's/^/  (allowed) /' || true
 BIN="target/${TARGET}/release/${PKG}"
 if [ -x "$BIN" ]; then
   echo "== ldd static check: $BIN =="
-  if ldd "$BIN" 2>&1 | grep -q 'not a dynamic executable'; then
-    echo "  OK: not a dynamic executable (fully static)"
+  # A fully static musl binary reports either "not a dynamic executable" (classic static) or
+  # "statically linked" (static-PIE, which musl-gcc/rustc emit here). A DYNAMIC binary instead
+  # lists `libfoo.so => ...` mappings and matches NEITHER string — so this stays fireable.
+  if ldd "$BIN" 2>&1 | grep -qE 'not a dynamic executable|statically linked'; then
+    echo "  OK: fully static (no dynamic dependencies; static or static-PIE)"
   else
     echo "FAIL: $BIN is dynamically linked (expected a static musl binary)"
     exit 1

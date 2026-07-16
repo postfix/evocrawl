@@ -76,10 +76,13 @@ banned-dep-class gate PASS + firing negative control; send-monopoly source-scan 
 independent security review **PASSED** (no High/Critical; 2 Info closed); MILESTONE-AUDIT = **PASS**
 (HIGH code+tests grounding). debt=0.
 
-**Environment caveat (co-driver ratify at release):** the static-musl-link + `ldd` + reproducible-
-binary legs (BUILD-07/08 hardware half) could NOT run locally (`x86_64-linux-musl-gcc` absent) —
-**deferred to CI**. The banned-dependency-CLASS half is fully verified here via `cargo tree` + the
-runnable gate. Run the ldd/reproducibility legs in a musl-gcc environment before tagging.
+**Release verification (COMPLETE):** the static-musl-link + `ldd` + build legs (BUILD-07/08 hardware
+half) were **verified locally** after `musl-tools` was installed — `cargo build --release --target
+x86_64-unknown-linux-musl` (default AND `--features persist`) both yield **ldd-clean static-PIE**
+binaries, the separate `evocrawl-sidecar` release artifact builds, and `scripts/isolation-gate.sh`
+PASSES (its ldd check was widened to recognize the static-PIE wording, staying fireable). The
+banned-dependency-CLASS half is also verified via `cargo tree` + the runnable gate + firing negative
+control. SMTC LSP was warmed (`rustup component add rust-analyzer`); nav/type now `lsp_verified`.
 
 **Deferred to v5+:** grey-box lab-mode fitness (DB-binlog/coverage), byte-precise engine-level DOM
 taint, BOLA sibling-id sourcing from index endpoints, non-Linux targets.

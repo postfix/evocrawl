@@ -1,0 +1,6 @@
+---
+slug: architect-env-musl-lsp-resolved
+created_at: 2026-07-16T15:55:52Z
+modified_at: 2026-07-16T15:55:52Z
+---
+ENV RESOLVED (v4 close, 2026-07-16). (1) musl static build: co-driver installed musl-tools + symlinked x86_64-linux-musl-gcc -> musl-gcc. cargo build --release --target x86_64-unknown-linux-musl (default AND --features persist) now build ldd-clean STATIC-PIE stripped binaries. NOTE: musl-gcc here emits static-PIE, so ldd says 'statically linked' (NOT 'not a dynamic executable'); widened scripts/isolation-gate.sh ldd check to grep -E 'not a dynamic executable|statically linked' (a dynamic binary lists .so => mappings, matches neither -> still fireable). isolation-gate.sh PASS; sidecar release built; redb in persist graph, absent from default. (2) SMTC LSP: root cause was ~/.cargo/bin/rust-analyzer being a rustup PROXY with NO installed component (rust-analyzer --version failed 'Unknown binary in toolchain'). FIX: rustup component add rust-analyzer + smtc daemon restart -> LSP warm, references/inspect type return lsp_verified (Decision tier now available). The .smtc send-monopoly spec find_sinks STILL 0 even warm = a spec/smtc Rust-sink-detection limitation (not LSP); cargo source-scan tests remain the load-bearing send-monopoly gate. All 3 close docs (MILESTONE-AUDIT/MILESTONES/STATE) updated deferred->verified. Committed.

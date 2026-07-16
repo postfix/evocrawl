@@ -1,7 +1,7 @@
 ---
 gsd_state_version: 1.0
 status: milestone_shipped
-stopped_at: "v4.0 Durability & Deep Detection SHIPPED (6/6 phases 21-26; all committed, HEAD 1b89f6c). 276 default / 283 persist tests green; banned-dep-class gate + firing negative control; send-monopoly source-scan + firing bypass; independent security review PASSED (no High/Critical, 2 Info closed with tests); MILESTONE-AUDIT PASS. debt=0. ENV CAVEAT (co-driver ratify before tagging): the static-musl-link + ldd + reproducible-release legs (BUILD-07/08 hardware half) could NOT run — x86_64-linux-musl-gcc absent, no sudo; deferred to CI. banned-dep-CLASS verified via cargo tree + runnable scripts/banned-dep-gate.sh. NEXT: run the ldd/reproducibility legs in a musl-gcc CI env, then anvil-new-milestone for v5+."
+stopped_at: "v4.0 Durability & Deep Detection SHIPPED + fully verified (6/6 phases 21-26; all committed). 276 default / 283 persist tests green; banned-dep-class gate + firing negative control; send-monopoly source-scan + firing bypass; security review PASSED (2 Info closed with tests); MILESTONE-AUDIT PASS. debt=0. BUILD-07/08 hardware legs VERIFIED LOCALLY (musl-tools installed): default + persist musl release binaries ldd-clean static-PIE, sidecar built, isolation-gate.sh PASS. SMTC LSP now WARM (rust-analyzer component installed + daemon restart; references/type lsp_verified). NEXT: anvil-new-milestone for v5+."
 last_updated: "2026-07-16T12:00:00.000Z"
 last_activity: 2026-07-16 - v4.0 milestone SHIPPED (phases 21-26; security review PASSED; MILESTONE-AUDIT PASS)
 progress:
@@ -25,7 +25,7 @@ See: .planning/PROJECT.md (updated 2026-07-16)
 
 Phase: v4.0 SHIPPED (all 6 phases 21-26 complete)
 Plan: -
-Status: v4.0 Durability & Deep Detection SHIPPED — 276 default / 283 persist tests green; security review PASSED; MILESTONE-AUDIT PASS. debt=0.
+Status: v4.0 SHIPPED + verified — 276 default / 283 persist tests; default+persist musl binaries ldd-clean static; security review PASSED; MILESTONE-AUDIT PASS. debt=0.
 Last activity: 2026-07-16 - v4.0 milestone shipped + closed
 
 Total Phases: v1.0 = 8 (1-8), v2.0 = 5 (9-13), v3.0 = 7 (14-20), v4.0 = 6 (21-26) — all shipped.
@@ -38,6 +38,7 @@ Progress (v4.0): [==========] 100% (6/6 phases) — SHIPPED
 - v1.0: 8/8 first-time-pass. v2.0: 5/5 shipped (MILESTONE-AUDIT PASS). v3.0: 7/7 shipped (MILESTONE-AUDIT PASS; security review DONE, no High/Critical).
 - v3.0 close: 221 (default) / 233 (jstier4_qjs) tests green; static musl binary ~5.75 MB (ldd-clean); debt=0.
 - v4.0 kickoff: 4-dim research (redb/BOLA/multipart/DOM-taint, all HIGH-confidence, cited); roadmap red-team SHIP-WITH-CHANGES (2 blockers / 7 majors / 5 minors — ALL folded). Substrate claims independently verified TRUE (inject_as gating, HarnessResult headers/final_url, sequential run_scan, proto serde-only, redb MSRV met by 1.96.0 pin).
+- v4.0 close: 22/22 reqs; 276 (default) / 283 (persist) tests green; default+persist static-PIE musl release binaries ldd-clean; sidecar built; isolation-gate PASS + banned-dep-class gate + firing negative controls; security review PASSED (2 Info closed); MILESTONE-AUDIT PASS. debt=0. Env fixed mid-session: musl-tools + rust-analyzer component installed → BUILD-07/08 hardware legs verified locally + SMTC LSP warm.
 
 ## Accumulated Context
 
@@ -58,11 +59,11 @@ None (v4 build todos tracked once the roadmap lands; next = requirements → roa
 
 ### Blockers/Concerns
 
-- **SMTC LSP was cold through v3:** semantic layer failed init; rust-analyzer installed but SMTC couldn't hold it. Cap SMTC-derived claims at Structural tier; cargo build/test/clippy is authoritative for Rust. Re-probe at phase-execution start.
+- **SMTC LSP: RESOLVED (v4 close).** Cold through v3 + most of v4 because `~/.cargo/bin/rust-analyzer` was a rustup proxy with no installed component; `rustup component add rust-analyzer` + daemon restart → LSP warm (references/type `lsp_verified`, Decision-tier available). The `.smtc` send-monopoly spec's `find_sinks` still yields 0 (a spec/smtc Rust-sink-detection limit, NOT LSP coldness) — cargo source-scan tests remain the load-bearing send-monopoly gate.
 - Permanent fidelity tension carried from v3: default (no-browser) path is black-box-approximate; full fidelity only in the opt-in sidecar. v4 live-DOM taint deepens the sidecar side only.
 
 ## Session Continuity
 
 Last session: 2026-07-16
-Stopped at: v4.0 ROADMAP created (6 phases 21-26; red-team folded) + unified DAST architecture adopted as north-star (review + 3 red-team passes; committed eef9e47). Next: `anvil-discuss-phase 21` (cross-object BOLA) or `anvil-plan-phase 21`. Stand up the standing team + re-probe SMTC LSP at phase-execution start. North-star: docs/ideal_modern_dast_architecture_unified_evolutionary_v3.md + docs/ideal_modern_dast_architecture_REVIEW.md (8 guardrails) + .planning/architecture-review/.
+Stopped at: v4.0 SHIPPED + fully verified (phases 21-26; security review PASSED; MILESTONE-AUDIT PASS; default+persist static-PIE musl binaries ldd-clean; isolation-gate PASS; SMTC LSP warm). NEXT: `anvil-new-milestone` for v5+ (post-v4 DAST-platform trajectory in ROADMAP.md, governed by the 8 adoption guardrails).
 Resume file: None
