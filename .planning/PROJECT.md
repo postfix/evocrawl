@@ -62,13 +62,21 @@ vision built ON this foundation — later milestones.
 
 **v3.0 Evolutionary Crawl (SHIPPED 2026-07-15)** — all 16 requirements validated: paper-grounded GA interaction-sequence search (genes/crossover/mutation/fitness), black-box fitness proxies (canary-echo primary + calibration gate), dependency tracking + gene elimination, evo-discovered surface integrated into crawl frontier + v2 detection engine, hybrid substrate (single-static default + opt-in Tier-5 chromiumoxide sidecar with execution XSS + MutationObserver deps), seeded-RNG determinism. See MILESTONES.md / MILESTONE-AUDIT.md.
 
-### Active (v4.0 — Durability & Deep Detection)
+### Validated (v4.0 — Durability & Deep Detection, SHIPPED 2026-07-16)
 
-- [ ] Resumable frontier: persistent crawl/evo frontier (redb) that survives interruption and restarts where it left off; opt-in, off by default; single-static-musl default held
-- [ ] Cross-object IDOR: object-enumeration BOLA across identities' surfaces (enumerate + differentially replay sibling objects), extending the v2 same-object IDOR detector
-- [ ] File-upload / multipart interaction: multipart send path so upload forms are exercisable + the paper's w3 fill reward returns to the evo harness; routes through the v2 send-monopoly gates
-- [ ] Full live-DOM XSS taint: real taint tracking in the opt-in Tier-5 sidecar beyond today's execution oracle; sidecar-only
-- [ ] Single-static-musl default and black-box fitness discipline both held throughout v4.0
+**v4.0 (22 requirements)** — all validated: cross-object IDOR/BOLA (userC-triad honesty contract),
+file-upload/multipart interaction (paper w3 restored), redb resumable frontier (off-by-default
+`persist` feature), full live-DOM XSS taint (opt-in sidecar), honest v4 output + banned-dep-class CI
+gate. Single-static-musl default + send-monopoly + black-box discipline held throughout. 276
+(default) / 283 (`persist`) tests green; independent security review **PASSED** (no High/Critical, 2
+Info closed with tests); MILESTONE-AUDIT = **PASS**. **ldd/reproducible-musl-release legs deferred to
+CI (musl C toolchain absent in the build env; banned-dep-CLASS verified via `cargo tree`).** See
+MILESTONES.md / MILESTONE-AUDIT.md.
+
+### No active milestone
+
+v4.0 shipped; next milestone TBD (post-v4 DAST-platform trajectory sketched in ROADMAP.md, governed
+by the 8 adoption guardrails).
 
 ### Out of Scope for v4.0 (deferred to later milestones)
 

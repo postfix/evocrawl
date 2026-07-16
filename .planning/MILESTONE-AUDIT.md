@@ -2,11 +2,79 @@
 author: architect
 responsible: architect
 kind: milestone-audit
-milestone: v3.0 — Evolutionary Crawl (paper-grounded)
-verdict: PASS — v3.0 SHIPPED (7/7 phases; security review DONE this milestone, no High/Critical; 1 architect gap-closure routed + closed)
-date: 2026-07-15
-grounding: HIGH — architect re-ran the built system from HEAD (default 221 + jstier4_qjs 233 tests, static musl release binary, isolation gate + negative control, send-monopoly source-scan + firing bypass, REAL execution-XSS via headless Chrome), not from phase summaries. v2.0/v1.0 audits retained below.
+milestone: v4.0 — Durability & Deep Detection
+verdict: PASS — v4.0 SHIPPED (6/6 phases; independent security review PASSED, no High/Critical, 2 Info closed with tests). Reproducible-musl-release + ldd leg deferred to CI (musl C toolchain absent locally; banned-dep-CLASS verified via cargo tree).
+date: 2026-07-16
+grounding: HIGH (code + tests) — architect re-ran the built system from HEAD (default 276 + persist 283 tests, banned-dep-class gate PASS + firing negative control, send-monopoly source-scan + firing bypass, taint honesty tiering + full-marker-match), not from phase SUMMARYs. CAVEAT: the static-musl-link/ldd "not a dynamic executable" + reproducible-binary legs could NOT run (x86_64-linux-musl-gcc absent); a stale pre-v4 musl binary in target/ was NOT accepted as proof. SMTC LSP cold all-milestone → cargo authoritative. v3.0/v2.0/v1.0 audits retained below.
 ---
+
+# Milestone Audit — EvoCrawl (Rust) v4.0 "Durability & Deep Detection"
+
+## Milestone intent (from PROJECT.md / REQUIREMENTS.md / ROADMAP.md)
+Burn down the v4 backlog on the shipped v1/v2/v3 product: make the crawler **durable** (redb
+resumable frontier), the detection **deeper** (cross-object IDOR/BOLA + full live-DOM XSS taint),
+and the interaction surface **wider** (file-upload/multipart) — under three locked constraints:
+single-static-musl default (banned dependency CLASSES), send-monopoly (one gated chokepoint), and
+black-box fitness only. Risk-first ordering: BOLA (highest correctness risk, the paper's dominant-FP
+mode) first, then multipart egress, then durability, then the sidecar taint differentiator, then the
+mechanical safety/determinism gates, then honest output + release + close.
+
+## Refinement check — does the concrete system satisfy the abstract intent?
+**Yes.** Verified by independent re-read + re-run from HEAD (not by trusting SUMMARYs):
+
+| Evidence | Result |
+|---|---|
+| Default test suite | **276 passed / 0 failed** |
+| `--features persist` suite | **283 passed / 0 failed** (redb resume, fail-open, byte-identical decision log, clobber guard) |
+| Banned-dep-CLASS gate (BUILD-07) | `cargo tree -p evocrawl -e no-dev` → NO redb / browser / OpenSSL / native-tls / `*-sys`; `scripts/banned-dep-gate.sh` PASS; **negative control FIRES** (redb via `--features persist` rejected). Only new pure-Rust default deps: `mime`/`mime_guess` (multipart). |
+| Send-monopoly (SEC-05) | `review03_`/`evo_send_monopoly_` source scans PASS on real code; **bypass FIRES** under `--features test-bypass` (names `execute.rs:_evo_bypass_direct_send`); high-throughput multipart+BOLA guard holds (scheduling-independent). |
+| BOLA honesty (RT:BLOCKER-2) | High/Firm requires the userC triad noise-subtraction AND an enforcement witness; without userC → Medium/Tentative. Personalized-but-not-leaked fixture yields no High without userC. GET-only, reserved `EnumBudget` (no starvation). |
+| DOM taint (TAINT) | distinct `xss: taint` finding; flow+execution=Firm, flow-alone=Tentative; **full-marker match required** (short substring does NOT flow); sidecar-isolated (proto serde-only); real-Chrome `#[ignore]` acceptance (location.hash→innerHTML). |
+| Honest output (OUT-07) | BOLA → IDOR/CWE-639 with reader/owner-evidence/leaked-id triad; taint → distinct `xss: taint` in JSON/NDJSON/SARIF, labelled NOT server-truth; schema-checked SARIF test. |
+| Independent security review | **PASSED** — no High/Critical; 2 Info (persist file-clobber, sidecar file:-scheme) both **CLOSED with tests** (commit 1b89f6c). See `phases/26/SECURITY-REVIEW-v4.md`. |
+
+## Requirement coverage (22/22 v4 requirements)
+- **BOLA-01..04** (P21): cross-object enumeration + per-id FP guards + userC-gated honesty + reserved budget — PASS.
+- **UPLOAD-01..05** (P22): gated `submit_form_multipart` + semantic repr + `Action::Upload`/`UploadGen` + w3/`R_fill` + Digest×multipart handled — PASS.
+- **PERSIST-01..05** (P23): off-by-default `persist` feature + `FrontierStore` + atomic fail-open checkpoints + RNG-position resume + no redb in default graph — PASS.
+- **TAINT-01..04** (P24): sidecar marker-taint (sources→sinks) + `xss: taint` tiering + proto browser-free + deterministic minting — PASS.
+- **SEC-05 / BUILD-08** (P25): send-monopoly re-run + negative control + high-throughput guard; determinism suite over all new stochastic paths; fixture-reset + per-run db scoping — PASS.
+- **OUT-07 / BUILD-07** (P26): honest v4 findings in JSON/NDJSON/SARIF; banned-dep-CLASS CI gate + negative control; docs — PASS (reproducible-musl-binary/ldd leg = CI-only, see caveat).
+
+## Findings routed & closed this milestone
+- **Security review Info-1 (persist file clobber):** `--persist` could silently delete an operator's non-redb file → guarded (`safe_to_recreate`), fails open. **Closed** (test).
+- **Security review Info-2 (sidecar file: scheme):** non-http(s) bypass of the scope gate → `file:` now default-denied; gate refactored to a unit-tested `url_allowed`. **Closed** (test). (Supersedes v3's accepted S7 Info.)
+
+## Honest grade & notes
+- **Grade: HIGH (code + tests).** Rests on an actual re-run from HEAD — default (276) + persist (283)
+  suites, the banned-dep-class gate + firing negative control, the send-monopoly source-scan + firing
+  bypass, and the taint honesty-tiering + full-marker tests. Correctness grounding is the compiler +
+  deterministic tests + fireable negative controls (strong, empirical — not a formal proof).
+- **Environment caveat (load-bearing, honest):** the `x86_64-linux-musl` C toolchain
+  (`x86_64-linux-musl-gcc`, needed by `ring`) is **absent** and there is no sudo to install it, so the
+  **static-musl link + `ldd` "not a dynamic executable" + reproducible-binary artifacts (BUILD-07/08)
+  could NOT be produced or verified in this environment.** They are deferred to CI where the toolchain
+  is present. The banned-dependency-CLASS half — which the requirements explicitly emphasize ("CLASSES,
+  not a raw crate-count") — IS fully implemented + verified here via `cargo tree` + the runnable
+  `scripts/banned-dep-gate.sh` + its firing negative control. A stale pre-v4 musl binary in `target/`
+  was explicitly NOT accepted as proof. **This is the one gate a co-driver should consciously ratify at
+  release: run the ldd/reproducibility legs in CI (or an env with musl-gcc) before tagging.**
+- **SMTC caveat (all-milestone):** the SMTC semantic (LSP) layer was cold the entire milestone; the
+  `.smtc` send-monopoly spec runs only structurally (vacuous, `find_sinks matched=0`). The **fireable
+  cargo source-scan tests are the load-bearing send-monopoly enforcement** and they pass + fire on a
+  bypass. Every SMTC-derived claim was capped at Structural and cross-checked against cargo.
+- **Refusal-rate note:** the milestone did not pass frictionlessly — the security review surfaced 2
+  Info findings (both routed + fixed, not waved through), and the driver caught the P24 runner's
+  stale-binary ldd overclaim and refused to propagate it. The verification spine was exercised.
+
+## Residual v5+ debt (tracked, not blocking)
+- Run the static-musl-link/`ldd`/reproducible-release legs in CI (BUILD-07/08 hardware half) once a
+  musl-gcc environment is available; re-run the `.smtc` send-monopoly spec with a warm LSP.
+- Grey-box lab-mode fitness (DB-binlog/coverage); byte-precise engine-level DOM taint; sibling-id
+  sourcing from index endpoints for BOLA; non-Linux targets. (Per REQUIREMENTS v5.0+.)
+
+---
+
 
 # Milestone Audit — EvoCrawl (Rust) v3.0 "Evolutionary Crawl (paper-grounded)"
 

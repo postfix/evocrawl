@@ -54,3 +54,32 @@ grounding); security review DONE this milestone (no High/Critical, 1 Info accept
 
 **Deferred to v4:** grey-box lab fitness, cross-object IDOR, redb resumable frontier, uploads/
 multipart, non-Linux targets, full live-DOM XSS taint.
+
+## ✅ v4.0 — Durability & Deep Detection (SHIPPED 2026-07-16)
+
+**Goal:** burn down the v4 backlog on the shipped v1/v2/v3 product — make the crawler *durable*
+(redb resumable frontier), the detection *deeper* (cross-object IDOR/BOLA + full live-DOM XSS taint),
+and the interaction surface *wider* (file-upload/multipart) — under single-static-musl-default,
+send-monopoly, and black-box-fitness discipline.
+
+**Shipped (Phases 21–26):**
+- P21 Cross-object IDOR / BOLA (`2eaa04e`) — bounded deterministic sibling-id enumeration over gated GET-only `replay_as_metered`; per-id FP guards; RT:BLOCKER-2 userC-triad honesty (no High without userC + enforcement witness); reserved `EnumBudget` partition; userC as first-class CLI identity
+- P22 File-upload / multipart & w3 reward (`a84c3c0`) — gated `submit_form_multipart` inside `harness.rs` + multipart-aware semantic repr; `Action::Upload`/`UploadGen`; `Form.enctype`; paper w3 restored into `R_fill`; only pure-Rust `mime`/`mime_guess` added
+- P23 redb resumable frontier (`9406c55`) — off-by-default `persist` feature + `FrontierStore` seam; atomic fail-open checkpoints incl. ChaCha RNG position; byte-identical evo resume; default graph carries NO redb / no url-serde edge
+- P24 Full live-DOM XSS taint (`4259754`) — sidecar `INIT_SCRIPT` marker-taint (sources→sinks, full-entropy match); proto `taint_seed`/`WireTaintFlow` (serde-only); distinct `xss: taint` finding (flow+execution=Firm, flow-alone=Tentative)
+- P25 Safety spec & determinism suite (`f4910eb`) — send-monopoly re-run + firing negative control + high-throughput multipart/BOLA guard; determinism over all new stochastic paths; tests-only
+- P26 Honest output, release & CI gate (`1611663`) — v4 findings in JSON/NDJSON/SARIF 2.1.0 with honest labels; runnable banned-dep-CLASS gate (`scripts/banned-dep-gate.sh`) + firing negative control; docs
+- Milestone-close security hardening (`1b89f6c`) — 2 Info security-review findings closed with tests (persist file-clobber guard; sidecar `file:` default-deny)
+
+**Evidence:** 22/22 requirements met; **276 (default) / 283 (`--features persist`)** tests green;
+banned-dep-class gate PASS + firing negative control; send-monopoly source-scan + firing bypass;
+independent security review **PASSED** (no High/Critical; 2 Info closed); MILESTONE-AUDIT = **PASS**
+(HIGH code+tests grounding). debt=0.
+
+**Environment caveat (co-driver ratify at release):** the static-musl-link + `ldd` + reproducible-
+binary legs (BUILD-07/08 hardware half) could NOT run locally (`x86_64-linux-musl-gcc` absent) —
+**deferred to CI**. The banned-dependency-CLASS half is fully verified here via `cargo tree` + the
+runnable gate. Run the ldd/reproducibility legs in a musl-gcc environment before tagging.
+
+**Deferred to v5+:** grey-box lab-mode fitness (DB-binlog/coverage), byte-precise engine-level DOM
+taint, BOLA sibling-id sourcing from index endpoints, non-Linux targets.

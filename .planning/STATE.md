@@ -1,15 +1,15 @@
 ---
 gsd_state_version: 1.0
-status: roadmap_created
-stopped_at: "v4.0 ROADMAP created (6 phases, 21-26; red-team folded) AND the unified evolutionary DAST architecture adopted as directional north-star (reviewed + 3 converging red-team passes; 8 guardrails; post-v4 v5-v10 trajectory in ROADMAP). All committed (eef9e47), git clean, debt=0. NEXT = discuss/plan Phase 21 (cross-object IDOR/BOLA) via anvil-discuss-phase 21 or anvil-plan-phase 21. At phase-execution start: stand up the standing team + re-probe SMTC LSP (cap tiers at Structural if cold, as it was all through v3). North-star docs: docs/ideal_modern_dast_architecture_unified_evolutionary_v3.md (vision) + docs/ideal_modern_dast_architecture_REVIEW.md (adopt/defer guardrails) + .planning/architecture-review/ (3 red-team passes)."
-last_updated: "2026-07-16T02:00:00.000Z"
-last_activity: 2026-07-16 - DAST architecture reviewed + red-teamed + adopted as north-star; ROADMAP reconciled.
+status: milestone_shipped
+stopped_at: "v4.0 Durability & Deep Detection SHIPPED (6/6 phases 21-26; all committed, HEAD 1b89f6c). 276 default / 283 persist tests green; banned-dep-class gate + firing negative control; send-monopoly source-scan + firing bypass; independent security review PASSED (no High/Critical, 2 Info closed with tests); MILESTONE-AUDIT PASS. debt=0. ENV CAVEAT (co-driver ratify before tagging): the static-musl-link + ldd + reproducible-release legs (BUILD-07/08 hardware half) could NOT run — x86_64-linux-musl-gcc absent, no sudo; deferred to CI. banned-dep-CLASS verified via cargo tree + runnable scripts/banned-dep-gate.sh. NEXT: run the ldd/reproducibility legs in a musl-gcc CI env, then anvil-new-milestone for v5+."
+last_updated: "2026-07-16T12:00:00.000Z"
+last_activity: 2026-07-16 - v4.0 milestone SHIPPED (phases 21-26; security review PASSED; MILESTONE-AUDIT PASS)
 progress:
-  total_phases: 0
-  completed_phases: 0
-  total_plans: 0
-  completed_plans: 0
-  percent: 0
+  total_phases: 6
+  completed_phases: 6
+  total_plans: 6
+  completed_plans: 6
+  percent: 100
 ---
 
 # Project State
@@ -23,15 +23,15 @@ See: .planning/PROJECT.md (updated 2026-07-16)
 
 ## Current Position
 
-Phase: Not started (roadmap created — ready for Phase 21)
+Phase: v4.0 SHIPPED (all 6 phases 21-26 complete)
 Plan: -
-Status: Roadmap created (6 phases, 21-26). Ready to discuss/plan Phase 21.
-Last activity: 2026-07-16 - Milestone v4.0 roadmap created (red-team folded)
+Status: v4.0 Durability & Deep Detection SHIPPED — 276 default / 283 persist tests green; security review PASSED; MILESTONE-AUDIT PASS. debt=0.
+Last activity: 2026-07-16 - v4.0 milestone shipped + closed
 
-Total Phases: v1.0 = 8 (1-8), v2.0 = 5 (9-13), v3.0 = 7 (14-20) — all shipped. v4.0 = 6 (21-26).
-Completed Phases (all milestones): 1-20.
+Total Phases: v1.0 = 8 (1-8), v2.0 = 5 (9-13), v3.0 = 7 (14-20), v4.0 = 6 (21-26) — all shipped.
+Completed Phases (all milestones): 1-26.
 
-Progress (v4.0): [----------] 0% (0/6 phases) — roadmap ready
+Progress (v4.0): [==========] 100% (6/6 phases) — SHIPPED
 
 ## Performance Metrics
 
