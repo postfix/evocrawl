@@ -1,9 +1,9 @@
 ---
 gsd_state_version: 1.0
-status: defining_requirements
-stopped_at: "v5.0 State-aware model KICKED OFF (2026-07-16). Scope confirmed with co-driver: control-state vs actor-overlay separation (the one new primitive, north-star §3.2/§6.3) + target-revision pinning (§6.1) + widened relational-authz matrix (§13.3: cross-tenant/role/lifecycle) on the v4 BOLA engine. 5 req categories: PRINCIPAL, STATE, REVISION, AUTHZ, guardrail extensions. Targeted research (2 parallel researchers: state-model + authz-oracles) IN FLIGHT. NEXT: synthesize research → REQUIREMENTS.md → ROADMAP + red-team."
-last_updated: "2026-07-16T16:30:00.000Z"
-last_activity: 2026-07-16 - v5.0 kicked off (requirements being defined; targeted research in flight)
+status: roadmap_ready
+stopped_at: "v5.0 State-aware model ROADMAP COMMITTED (febf683). 6 phases (27-32), 19 reqs (PRINCIPAL 2, REVISION 4, STATE 4, AUTHZ 5, OUT 1, SEC 1, BUILD 2), 100% mapped. Targeted research (state-model + authz-oracles, cited+graded) synthesized in-band; independent roadmap red-team (REVISE-AND-RESUBMIT: 2 blockers / 5 majors / 6 minors) folded in full via [RT:...] tags. No new crate; single-static-musl + one gated send chokepoint + black-box discipline held. NEXT: anvil-discuss-phase 27 (Principal & relation model)."
+last_updated: "2026-07-16T17:00:00.000Z"
+last_activity: 2026-07-16 - v5.0 roadmap approved + committed (febf683)
 progress:
   total_phases: 0
   completed_phases: 0
@@ -23,10 +23,10 @@ See: .planning/PROJECT.md (updated 2026-07-16)
 
 ## Current Position
 
-Phase: v5.0 kickoff — defining requirements
+Phase: 27 — Principal & relation model (next up; not started)
 Plan: -
-Status: Requirements being defined (targeted research in flight). v4.0 shipped + closed (debt=0).
-Last activity: 2026-07-16 - v5.0 milestone kicked off
+Status: v5.0 roadmap committed (6 phases, 19 reqs, red-team folded). v4.0 shipped + closed (debt=0). NEXT: anvil-discuss-phase 27.
+Last activity: 2026-07-16 - v5.0 roadmap approved + committed
 
 Total Phases: v1.0 = 8 (1-8), v2.0 = 5 (9-13), v3.0 = 7 (14-20), v4.0 = 6 (21-26) — all shipped.
 Completed Phases (all milestones): 1-26.
