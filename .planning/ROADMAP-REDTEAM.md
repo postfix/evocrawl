@@ -1,360 +1,341 @@
 ---
-author: V3RoadmapRedTeam (task subagent)
+author: RoadmapRedTeam (task subagent)
 responsible: architect
 kind: adversarial-review (independent pre-mortem)
-milestone: v3.0 — Evolutionary Crawl (paper-grounded, hybrid substrate)
+milestone: v4.0 — Durability & Deep Detection (phases 21–25)
 reviewed_artifacts:
-  - .planning/ROADMAP.md (v3.0 draft, phases 14–19)
-  - .planning/REQUIREMENTS.md (v3.0)
-  - .planning/PROJECT.md (Product Constraints + Key Decisions)
-  - .planning/research/v3-{SUMMARY,METHOD,ARCH,STACK,PITFALLS}.md
-  - .planning/reference/paper/2025-366-paper.pdf (§I–V independently read: Table I, §III-B, §IV, §V-A)
-grounding: claims cited to artifact:line, src:line (code I read), or paper §. Code spot-checked:
-  src/frontier.rs, src/detect/harness.rs, src/qjs.rs, .smtc/analyzers/.
+  - .planning/ROADMAP.md (v4.0, phases 21–25)
+  - .planning/REQUIREMENTS.md (v4.0 — 22 reqs: BOLA/UPLOAD/PERSIST/TAINT + OUT/SEC/BUILD)
+  - .planning/research/v4/{SUMMARY,redb-frontier,bola-enum,multipart-upload,dom-taint}.md
+grounding: every finding cited to artifact:line and src file:symbol I read this pass. Code read:
+  src/detect/harness.rs (inject_as / gate chain / HarnessResult / build_repr_request / retain_headers),
+  src/detect/idor.rs (IdorDetector::{new,run} / normalize / similarity / seen),
+  src/detect/mod.rs (run_scan scheduling), src/surface.rs (Form/Input), src/frontier.rs (QueueItem),
+  src/evo/default_executor.rs (gene_pool / ValueGen / evaluate), src/auth.rs (Digest send),
+  src/main.rs (identity wiring), proto/src/lib.rs (SidecarRequest/Response), sidecar/src/main.rs
+  (INIT_SCRIPT / settle), Cargo.toml, rust-toolchain.toml, .smtc/analyzers/send-monopoly.yaml.
+note: this file supersedes the v3.0 pre-mortem for v4 planning. The v3 tags the v4 docs still cite
+  (RT:BLOCKER-3, RT:MAJOR-6/11/12) are preserved verbatim in the "Carried v3.0 tags" appendix below.
 ---
 
-# v3.0 Roadmap — Adversarial Pre-Mortem (Red-Team)
+# v4.0 Roadmap — Adversarial Pre-Mortem (Red-Team)
 
 ## VERDICT: **SHIP-WITH-CHANGES**
 
-The plan is genuinely well-researched, honest about fidelity, and architecturally sound in its
-big moves (risk-first isolation of the stochastic core; two-pass seam preserved; zero-new-default-dep
-GA; sidecar quarantine; refusing the paper's headline numbers). It is **not** ready to plan as-is:
-three BLOCKERs make specific phases unbuildable or unsafe *as written*, and a cluster of MAJORs
-stem from a single systemic pattern — **load-bearing prerequisites and safety/determinism contracts
-that the research surfaced but the roadmap silently dropped or deferred**. None are fatal; all are
-pre-plan corrections. Fix the BLOCKERs and MAJORs before writing phase plans.
+The plan is unusually well-grounded: I independently verified its load-bearing substrate claims against
+the real code and **most are TRUE** — `HarnessResult` already carries `headers`+`final_url` (the v3
+BLOCKER-1 fix, `harness.rs:187-192`); `inject_as` really does substitute at the locus and issue a fully
+gated GET so BOLA needs no new send path (`harness.rs:247-311`, BOLA-02 holds); `run_scan` is fully
+sequential so BOLA enumeration order is deterministic (`mod.rs:181-199`); `proto` is serde-only so a
+`WireTaintFlow` addition keeps it browser-free (`proto/src/lib.rs:1-17`, TAINT-03 holds); redb is
+pure-Rust and its MSRV 1.90 is already met by the pinned 1.96.0 toolchain (`rust-toolchain.toml:2`); the
+file-input mis-fill, the digest×multipart incompatibility, and the missing `Form.enctype` are all real
+and correctly identified.
+
+It is **not** ready to plan as-is. Two BLOCKERs are *specification contradictions/omissions* that make a
+phase's own acceptance unverifiable or force it to ship a known-bad result; seven MAJORs are load-bearing
+mechanisms the research surfaced but the roadmap left unspecified or mis-scheduled — and several repeat
+the exact systemic pattern the v3 red-team flagged (a safety/determinism contract named in prose but
+absent from any testable SC). None require redesign; all are pre-plan corrections. Fix the BLOCKERs and
+MAJORs before writing phase plans.
 
 ---
 
-## BLOCKERS (a phase cannot meet its own stated acceptance, or ships something unsafe)
+## BLOCKERS (a phase cannot meet its own stated acceptance, or ships something unacceptable)
 
-### BLOCKER-1 — Phase 15's `R_submit` calibration is architecturally impossible as written: the harness discards the signals it needs.
-- **Location:** ROADMAP Phase 15 SC1/SC3 (lines 78, 80); REQUIREMENTS EVO-05 (lines 46–51). Real
-  code: `src/detect/harness.rs:147-154` — `HarnessResult { status, body, request }` retains **only**
-  status + body; it discards response **headers and final/redirect URL**. Redirects are `Policy::none`
-  (per v2), so a `3xx` returns its `Location` in a header the struct throws away.
-- **Risk:** `R_submit`'s entire proxy — "POST→3xx (Post/Redirect/Get) / `Location` to a new resource
-  / new `Set-Cookie` flash" (REQUIREMENTS EVO-05 line 46–47; METHOD §2a line 88; STACK §A3.1) — is
-  computed from headers + final URL. With today's `HarnessResult` those are gone before fitness runs.
-  Phase 15 SC3 ("`R_submit` calibrated on ≥2 fixture apps") is **unachievable** without first
-  extending the struct, and this is the milestone's *highest-risk* item, buried inside a phase that
-  never names the prerequisite. STACK explicitly flags this as "the only stack change for fitness"
-  (§A3.1 lines 263–273) — yet no phase success-criterion schedules it.
-- **Fix (cheap, high-consequence):** Add an explicit Phase-15 sub-task + SC: *extend `HarnessResult`
-  inside the send monopoly to carry `headers` (typed subset: `Location`, `Set-Cookie`, `Content-Type`,
-  `Content-Length`) and `final_url`/`redirect_location`* (one file, one struct, no new dep, no new
-  client, no new TLS). Everything downstream (`R_submit`, `R_state` novelty) depends on it.
+### BLOCKER-1 — The multipart send path (P22) provably adds new crates to the **default** graph, directly contradicting the standing invariant "no new default dependency enters the default graph" (verified EVERY phase).
+- **Affected:** Phase 22 UPLOAD-01; Phase 25 BUILD-07; Standing invariant #1 (ROADMAP lines 30-34;
+  REQUIREMENTS line 8-10, 150-154).
+- **Problem:** The invariant states two clauses: (1) *"no new default dependency enters the default
+  graph"* (absolute, re-checked every phase) and (2) the concrete `cargo tree` assertion — *"redb +
+  browser/OpenSSL/native-tls/`*-sys` absent from the default graph."* UPLOAD-01 turns on reqwest's
+  `multipart` feature in the **default** build (SUMMARY line 15: *"pulled by default build"*), which
+  adds `mime`, `mime_guess`, and `base64` to the default dependency graph. Clause (2) still passes
+  (those aren't redb/browser/OpenSSL/`*-sys`), but clause (1) is **literally false** — P22 adds three
+  new default crates. A CI gate implemented to clause (1) (raw `cargo tree` diff = "zero new default
+  deps") fails on the very feature P22 ships; a reader reconciling the contradiction the other way would
+  wrongly feature-gate uploads out of the default crawler, defeating the "widen the default interaction
+  surface" goal. As written, P22's compliance with the locked constraint is **unverifiable** (two
+  clauses give opposite verdicts).
+- **Evidence:** `Cargo.toml:43` — `reqwest = { ..., features = ["rustls-no-provider","cookies","form"] }`
+  (no `multipart` today); multipart-upload.md §1 lines 48-51 + line 170-171 (`multipart` pulls
+  `mime_guess/mime/base64`, added to the default feature list, not a Cargo feature gate); ROADMAP line
+  31; BUILD-07 line 150-154.
+- **Fix (fold into the Standing invariant + BUILD-07):** Reword the invariant to the constraint that is
+  actually load-bearing and actually tested: *"the default musl build stays fully static (ldd-clean) and
+  gains **no new C/OpenSSL/native-tls/`*-sys` dependency**; the sole permitted pure-Rust default
+  additions in v4 are reqwest-multipart's `mime`/`mime_guess`/`base64`, enumerated and asserted
+  ldd-clean."* Make the BUILD-07 CI gate assert **banned dependency classes** (redb absent + no
+  browser/OpenSSL/native-tls/`*-sys`), never a raw crate-count diff, and add the enumerated multipart
+  crates to an allowlist so the gate is deterministic.
 
-### BLOCKER-2 — "Reuse the send monopoly verbatim" is false for evo form submission; the real egress path needs a NEW harness entry point that widens exactly the surface SEC-05 must lock.
-- **Location:** ROADMAP standing invariant "Send-monopoly extends to evo" (lines 38–41), Phase 15
-  SC2 / EVO-09 (line 79); the plan note only asks "share vs duplicate the gate chain" (lines 83–85).
-  Real code: `src/detect/harness.rs:456-471` — `Locus::FormField { field, other_fields }` substitutes
-  **one** field with the payload and copies the rest verbatim; `build_request` emits `.form(&pairs)`
-  (urlencoded, single-locus). `inject`/`inject_as`/`replay_as`/`observe` are all single-candidate,
-  single-payload shaped.
-- **Risk:** Evo form submission = fill **many** fields with paper-heuristic values (`value`/
-  `placeholder`/URL/email/`esm{i}`) and submit (EVO-04). That does **not** map onto any existing
-  harness method. So evo must either (a) add a new multi-field form-POST entry point to `harness.rs`
-  — which grows the send-monopoly surface the SEC-05 SMTC spec must cover — or (b) build its own
-  request, silently breaking the monopoly. The roadmap assumes verbatim reuse; the send-monopoly SMTC
-  spec (`.smtc/analyzers/send-monopoly.yaml`, exists, 403B) is scoped to today's harness and will not
-  cover a new evo egress method unless updated in lockstep. EVO-09/SEC-05 as specified therefore
-  guard a path that doesn't exist yet.
-- **Fix:** Make it an explicit Phase-15 design decision + task: add a single `Harness` method for
-  multi-field form submission (heuristic-filled body) that runs the **same** gate chain in the same
-  file, and **extend `send-monopoly.yaml` in Phase 15** (not Phase 19) to include it. State in EVO-09
-  that "reuse" means "same gate module + same gate order," not "same API surface." (See also MAJOR-2.)
-
-### BLOCKER-3 — The reward-vs-guard reconciliation (gate-denied submission = neutral) is missing from every requirement and success criterion.
-- **Location:** Absent from ROADMAP Phase 15/EVO-09 and everywhere else. PITFALLS §5 (lines 140–147)
-  and its explicit roadmap recommendation (lines 202–205) name it as a required, testable contract;
-  the paper's #1 reward is form submission (Table I w1=40, paper §III-B4 line 183–185) and it "places
-  submit buttons at the end … to increase the chances of successfully submitting" (paper §III-B1) —
-  i.e. the GA is *engineered to maximize the exact action SEC-04 forbids for destructive forms*.
-- **Risk:** Without a rule, a gate-denied POST (destructive / out-of-scope / budget-exhausted) gets
-  scored *somehow*. If it lands as `P_invalid` (penalty), the GA conflates safety denials with genuine
-  mis-orderings and **corrupts its dependency map**; if any residual gradient distinguishes gated from
-  ungated targets, the GA can **evolve toward gate/scope evasion**. This is the core v3 safety tension
-  and it is unaddressed.
-- **Fix:** Add a requirement + Phase-15 SC + test: *"A gate-denied (destructive/out-of-scope/
-  budget-exhausted) submission is a distinct, neutral fitness outcome — never rewarded, never
-  penalized as mis-ordering — and never feeds the dependency map."* Pair with a negative-control test
-  (a destructive form is offered; assert no request is sent AND fitness is unchanged/neutral).
+### BLOCKER-2 — P21 as written ships the EvoCrawl paper's own **dominant false positive** as High/CWE-639 findings: the load-bearing userC noise-subtraction guard is *optional*, and its absence falls back to a path the paper proves is 97% FP.
+- **Affected:** Phase 21 BOLA-01, BOLA-03 (ROADMAP lines 64-72; REQUIREMENTS lines 57-75).
+- **Problem:** BOLA-01 emits cross-object reads as **severity High, CWE-639**. BOLA-03's strongest FP
+  guard — the paper's triad **userC** noise-subtraction, which the research names as the decisive
+  defense against public-resource misclassification — is specified as *optional*: *"When a co-equal
+  third identity (userC) is supplied … absent it, the detector falls back to `normalize()` at reduced
+  confidence."* But `normalize()` (`idor.rs:267-277`) strips only UUID/epoch/CSRF — **not** per-user
+  content (usernames/emails/avatars), which is precisely the noise userC exists to subtract
+  (bola-enum.md F2 lines 56-65, F3 lines 67-75). The paper's own eval shows the non-triad path yields
+  the **dominant FP**: phpBB 374/385, HotCRP 35/39 (§V-C, quoted bola-enum.md F3). So a v4 build without
+  userC configured emits the paper's proven-noisy result as **High** findings at merely "reduced
+  confidence" — the exact failure mode the "risk-first, confront BOLA first" ordering was created to
+  prevent. The current identity wiring builds **only one** "other" identity (`main.rs:235-245`,
+  `idor_second`); userC is net-new and, per the plan note, a *"decision to settle"* — i.e. it may not
+  ship at all.
+- **Evidence:** `idor.rs:73` (`IdorDetector::new(others, anonymous)` — no userC); `main.rs:229-245`
+  (exactly one `idor_second` other identity built); `idor.rs:267-277` (`normalize` strips only
+  UUID/epoch/CSRF); bola-enum.md F3 (phpBB 374/385); ROADMAP line 78 plan-note (userC = unsettled).
+- **Fix (fold into BOLA-03 + BOLA-01):** Make the honesty contract structural, not confidence-only: a
+  cross-object finding **may only be Firm/High when userC noise-subtraction was applied** AND an
+  enforcement-exists witness fired in the window; **absent userC, cap at Tentative** and require the
+  generic-template + enforcement-exists guards to be *decisive* (or suppress). Add a testable SC: a
+  fixture with a personalized-but-not-leaked page (same object shell, different username/email) yields
+  **no High finding** without userC. This also fixes the guard's untestability (below): the load-bearing
+  guard currently has no fixture because the identity it needs doesn't exist.
 
 ---
 
-## MAJOR (will derail execution, undermine a locked constraint, or defeat the milestone's value if not fixed)
+## MAJOR (will derail execution, undermine a locked constraint, or defeat a phase's value if unfixed)
 
-### MAJOR-1 — The load-bearing fixtures are only scheduled in Phase 19, but Phases 15/16/17 cannot demonstrate their headline SCs without them.
-- **Location:** Fixtures ("dependency-gated / multi-step-form") appear as a deliverable only in
-  ROADMAP Phase 19 BUILD-07 (line 137) and REQUIREMENTS BUILD-07 (lines 96–99). Yet Phase 15 SC3
-  needs "≥2 fixture apps" for `R_submit` calibration (line 80); Phase 16 SC2 needs a dependency-gated
-  fixture to show "deeper than BFS" (line 95); Phase 17 SC1 needs a form "only reachable via an
-  evolved sequence" (line 108).
-- **Risk:** Three phases silently depend on an artifact owned by the last phase. Each will stall or
-  fake its demo.
-- **Fix:** Move fixture construction earlier: the ≥2 calibration apps into Phase 15, the
-  dependency-gated/multi-step fixture into Phase 16. Phase 19 then only *extends* the suite, not
-  invents the fixtures the earlier phases already required.
+### MAJOR-1 — BOLA's "dedicated enumeration sub-budget" does **not** reserve budget for other detectors, because every enumerated read still decrements the single shared detect budget via `inject_as`.
+- **Affected:** Phase 21 BOLA-04 (ROADMAP lines 73-75; REQUIREMENTS lines 76-80).
+- **Problem:** BOLA-04 says a *"dedicated enumeration sub-budget ceiling[s] total reads"* so enumeration
+  *"cannot starve other detectors."* But enumeration reuses `inject_as`, whose **gate 4 decrements the
+  one shared `ScanConfig.budget: AtomicUsize`** (`harness.rs:275-285`) that XSS and same-object IDOR
+  also draw from. `run_scan` runs detectors **sequentially in registry order** — XSS is registered
+  *before* IDOR today (`main.rs:265-270`), but a sub-budget internal to `IdorDetector` only *caps
+  BOLA's own count*; it does not *reserve* a slice of the shared pool for whatever runs after it. With
+  |identities|×|W| = up to ~30 gated GETs per candidate (bola-enum.md line 202-203), a modest surface
+  drains the shared budget, and any detector ordered after IDOR silently degrades with no error. The v3
+  fix that actually prevented starvation (RT:MAJOR-12) gave **evo its own separate `budget_max`**
+  (`default_executor.rs:49-60`, `--evo-max-requests`); that mechanism does **not** transfer, because
+  BOLA runs *inside* the shared detect `Harness`.
+- **Evidence:** `harness.rs:275-285` (single shared `budget.fetch_update`); `mod.rs:181-199` (sequential
+  detector loop, shared harness); `default_executor.rs:49-60` (evo's *separate* budget — the pattern
+  BOLA can't reuse); bola-enum.md pitfall lines 241-242.
+- **Fix (fold into BOLA-04):** Specify the mechanism, not just the word "sub-budget": give enumeration a
+  **separate budget pool** (mirroring EvoEgressConfig's own `budget_max`) so BOLA reads do not deduct
+  from the detector budget, OR make the shared budget a **reserved partition** (`detect_budget =
+  base_reserve + enum_reserve`, enumeration checks `enum_reserve` first and never spends `base_reserve`).
+  Add an SC asserting XSS still runs to completion when BOLA enumeration hits its cap.
 
-### MAJOR-2 — SEC-05's automated send-monopoly enforcement is deferred to Phase 19; it must start in Phase 15 when evo egress first exists.
-- **Location:** ROADMAP standing invariant "promoted to a re-runnable whole-crate SMTC spec … in
-  Phase 19" (line 41); Phase 19 SC1 (line 136). PITFALLS recommends the enforcement gate run "on
-  every subsequent commit" from the moment the risk is introduced (lines 206–208).
-- **Risk:** Evo egress (the far-more-active explorer) is introduced in Phase 15 and grows through
-  16/17, protected only by "re-checked each evo phase" (manual). The one mechanical guarantee — the
-  SMTC spec + negative control — arrives *after* all the egress code is written. Four phases of the
-  most safety-critical surface accrue without automated enforcement.
-- **Fix:** Extend `send-monopoly.yaml` to `evo::` symbols in **Phase 15** (the moment the new egress
-  method lands, per BLOCKER-2), with the negative control, and run it every phase thereafter. Phase 19
-  only *hardens* it. This mirrors how v2 made P1 (security review) a gate, not a finale.
+### MAJOR-2 — Deterministic seed-derived taint markers (TAINT-04, a LOCKED constraint) are unachievable for non-URL sources: `SidecarRequest` has no seed/marker field, and TAINT-03 enumerates only *response*-side wire additions.
+- **Affected:** Phase 24 TAINT-01, TAINT-03, TAINT-04 (ROADMAP lines 148-162; REQUIREMENTS lines 110-130).
+- **Problem:** TAINT-01 requires tagging `referrer`, `postMessage`, `localStorage`/`sessionStorage`,
+  `window.name` (not just the URL) with **high-entropy seed-derived markers**, and TAINT-04 makes
+  determinism a locked invariant. Those non-URL sources are seeded by JS the sidecar injects — but the
+  marker string must originate from the **core's seeded RNG** (dom-taint.md line 155: *"Determinism
+  comes from the core's seeded RNG minting markers"*), and the wire has **no channel to carry it**:
+  `SidecarRequest` is `{ url, genes, policy }` only (`proto/src/lib.rs:57-66`). TAINT-03's enumerated
+  additions are all **response-side** (`WireTaintFlow` + `taint_flows` on `SidecarResponse`). If the
+  sidecar mints markers in-page (`Math.random`/`Date.now`), determinism breaks — violating the locked
+  constraint; if it can't mint them, only the URL source works and TAINT-01's source list is unmet.
+- **Evidence:** `proto/src/lib.rs:57-66` (SidecarRequest: no seed/markers); dom-taint.md line 155
+  (markers must be core-minted) + Recommended-approach step 1 (referrer/name/postMessage seeding is *new
+  JS in the sidecar*); TAINT-03 lists only `WireTaintFlow`/`taint_flows` (response).
+- **Fix (fold into TAINT-03/TAINT-01):** Add a **request-side** wire field — `taint_markers: Vec<(String
+  /*source*/, String /*marker*/)>` (or a single `taint_seed: u64` the sidecar expands deterministically
+  via the same ValueGen discipline) — to `SidecarRequest`, minted core-side from the run seed. State it
+  explicitly in TAINT-03 alongside the response additions; keep the crate serde-only (still browser-free).
 
-### MAJOR-3 — Phase 18's "parallelizable after Phase 14" is over-stated; its acceptance needs Phase 15 (and effectively 17).
-- **Location:** ROADMAP Phase 18 Depends-on (lines 118–119) and Progress note (lines 144–145):
-  "parallelizable after Phase 14." SC1 (line 122) requires evo to "drive faithful DOM-interaction
-  genes … and execution-confirmed XSS on a JS-heavy fixture that **the default path can only mark
-  structural**."
-- **Risk:** The `Executor` *trait* is defined in 14, so the sidecar *plumbing* (IPC, browser worker,
-  DOM interaction) is parallelizable after 14 — true. But the SC1 *acceptance* needs: (a) the value
-  heuristics + gene-building + a fitness that can actually drive the GA toward submission (Phase 15's
-  EVO-04/05 — Phase 14 ships only a "fitness skeleton," line 67), and (b) the "default path marks
-  structural" comparison requires the DefaultExecutor (15) to exist, and the XSS-finding demo leans
-  on the detector wiring/labelling of Phase 17. A team that starts 18 right after 14 will build
-  plumbing, then block on 15 for the demo.
-- **Fix:** Restate Depends-on as **"14 for the trait; 15 for the acceptance demo."** Or split:
-  *18a sidecar plumbing* (dep 14, genuinely parallel) and *18b sidecar acceptance / execution-XSS*
-  (dep 15, +17 for the labelled finding). Keeps the honest "off critical path, may slip" posture
-  without the optimistic dependency claim.
+### MAJOR-3 — A multipart submit's recorded `ReproducibleRequest` is *wrong and nondeterministic*: `build_repr_request` hardcodes `Content-Type: application/x-www-form-urlencoded`, and reqwest's random boundary defeats any wire-byte repr. No requirement mandates a semantic multipart repr.
+- **Affected:** Phase 22 UPLOAD-01/UPLOAD-04; Phase 25 BUILD-08, OUT-07 (ROADMAP lines 90-102, 184-186).
+- **Problem:** Every send records a `ReproducibleRequest` via `build_repr_request`, which **hardcodes**
+  `Content-Type: application/x-www-form-urlencoded` whenever a body exists (`harness.rs:635-640`) and
+  stores a urlencoded `k=v` body string. A `submit_form_multipart` reusing this path would emit a
+  **false** reproduction — wrong Content-Type, no file parts — an honesty defect (OUT-07: *"honest
+  fidelity labels … no proxy shown as server-truth"*). Separately, reqwest generates a **random
+  multipart boundary** exposed only as a getter (multipart-upload.md line 130-134), so any test or
+  artifact that hashes the wire request is nondeterministic — colliding with the locked determinism
+  invariant and BUILD-08. BUILD-08 enumerates determinism coverage for `UploadGen` payloads but is
+  silent on the request repr.
+- **Evidence:** `harness.rs:623-643` (`build_repr_request` hardcodes urlencoded CT + records `k=v`
+  body); `findings.rs:23-34` (`ReproducibleRequest.body`/`headers`/`curl`); multipart-upload.md lines
+  130-134 (random boundary → getter only), lines 162-164 (needs a multipart `build_repr_request`).
+- **Fix (fold into UPLOAD-01 + BUILD-08):** Require a **multipart-aware, semantic** `build_repr_request`
+  that records `Content-Type: multipart/form-data`, the text fields, and each file as
+  `file:<name> (<len> bytes, <mime>)` — never the boundary/wire bytes. Add a BUILD-08 SC asserting the
+  **semantic repr** is byte-identical across runs for a fixed seed (the random boundary must not appear
+  in it). Example acceptance: *"a fixed-seed multipart submit produces an identical `ReproducibleRequest`
+  string across two runs; the recorded Content-Type is `multipart/form-data`; no reqwest boundary token
+  appears in the repr."*
 
-### MAJOR-4 — The Phase-15 `R_submit` calibration is a "measure it" step, not a real gate: no pass bar, no fallback, and it omits the strongest black-box signal (canary echo).
-- **Location:** ROADMAP Phase 15 SC3 (line 80): "calibrated … with its FP/FN modes documented and
-  results labelled inferred." REQUIREMENTS EVO-05 (lines 46–51). PITFALLS §3 (line 124) names
-  **canary echo** (high-entropy per-input marker reflected in the post-submit response) as "the
-  black-box analogue of the paper's binlog" and the primary signal — it is **absent** from EVO-05,
-  which lists only status/redirect/success-indicator.
-- **Risk:** "Documented FP/FN" is satisfiable by writing down "R_submit is 60% wrong" and shipping —
-  it proves you *measured*, not that the signal *works*. PITFALLS warns "a false reward is worse than
-  no reward — it actively misdirects the GA." And the single most attributable submission witness
-  (canary reflection) isn't even in the requirement.
-- **Fix:** (a) Add canary-echo (reuse the v2 high-entropy marker discipline; require a *full* token
-  match, not a substring — POC LANDMINE #34) as the primary `R_submit` signal in EVO-05. (b) Give
-  calibration a quantitative pass bar (e.g. precision ≥ target on the fixtures) and an explicit
-  fallback: if the bar isn't met, `R_submit` is down-weighted / gated and `R_surface`+`R_state`
-  carry the search. A gate with no failing condition is not a gate.
+### MAJOR-4 — Persisting the frontier requires `Serialize` on `QueueItem` (and `url`'s serde feature), which — if added unconditionally — changes the **default** binary and breaks PERSIST-05/BUILD-07's "default binary unchanged / does not change size" claim.
+- **Affected:** Phase 23 PERSIST-01, PERSIST-05; Phase 25 BUILD-07 (ROADMAP lines 118-133, 187-189).
+- **Problem:** PERSIST-01 checkpoints `QueueItem`s, but `QueueItem` derives only `Debug, Clone`
+  (`frontier.rs:18-31`) and its `url: Url` field needs `url`'s `serde` feature to serialize — `url =
+  "2.5.8"` in `Cargo.toml:63` has **no features** enabled. `QueueItem`/`Frontier` are **default-build
+  types** (not behind `persist`). Adding `#[derive(Serialize, Deserialize)]` unconditionally, plus
+  enabling `url/serde`, links serde-impl code and the `Url` Serialize impl into the **default** binary —
+  so the default binary is no longer byte-identical and *does* change size, contradicting PERSIST-05
+  (*"neither links redb nor changes size"*) and BUILD-07.
+- **Evidence:** `frontier.rs:18-31` (`QueueItem` derives `Debug, Clone` only); `Cargo.toml:63` (`url`
+  with no serde feature); redb-frontier.md line 237 (*"Add Serialize for QueueItem (currently only
+  Debug, Clone)"*); PERSIST-05 line 132, BUILD-07 line 150-154.
+- **Fix (fold into PERSIST-05):** Gate the serde derives behind the feature —
+  `#[cfg_attr(feature = "persist", derive(Serialize, Deserialize))]` on `QueueItem` (and any other
+  persisted default-build type), and pull `url/serde` **only** under `persist`
+  (`persist = ["dep:redb", "url/serde", ...]`). Add an SC: `cargo build` (default) with vs without the
+  QueueItem change produces a byte-identical binary (or assert `persist`-off `cargo tree` shows no
+  `url/serde` edge).
 
-### MAJOR-5 — Defaulting the weight vector to the paper's w1=40 dominance puts the highest weight on our *noisiest* proxy, so the GA amplifies noise.
-- **Location:** ROADMAP Phase 15 SC3 "weights are seeded config" (line 80); REQUIREMENTS EVO-05
-  "weight vector is seeded config (paper weights are tunable)" (line 50). Paper Table I: w1=40 form
-  submissions ≈ 2× the next reward (verified, paper §III-B4 line 189–191). METHOD weight caveat
-  (lines 64–70) and open Q4 (lines 305–307): "with canary-echo replacing binlog, are the *relative*
-  weights still sane? … Treat defaults as a starting point, not validated."
-- **Risk:** The paper's w1 rides a *DB-confirmed* signal (near-zero FP). Ours is the *most* error-prone
-  proxy (BLOCKER-1/MAJOR-4). Mirroring w1=40 by default weights the least-trustworthy signal highest,
-  and since the GA is built to maximize form submission, it optimizes hardest toward the noisiest
-  reward.
-- **Fix:** State explicitly that the **default** weights must NOT blindly mirror the paper's ratio
-  under black-box proxies: down-weight `R_submit` relative to the more reliable `R_surface`/`R_state`
-  until calibration (MAJOR-4) justifies otherwise. Make this a documented decision, not an implicit
-  copy of Table I.
+### MAJOR-5 — P22 and P23 are declared "mutually independent," but P23's persisted `Population` serde schema is coupled to P22's `Gene::Upload` addition; the concurrent build order and `schema_version` must account for it.
+- **Affected:** Phase 22 UPLOAD-02; Phase 23 PERSIST-01/PERSIST-04; Progress note (ROADMAP lines 87, 115,
+  197-200).
+- **Problem:** The roadmap says P22 and P23 are independent and MAY be built concurrently. But PERSIST-01
+  checkpoints the evo `Population` = `Vec<Scored<Sequence>>`, and `Sequence` is built from `Gene`
+  (`gene.rs::Action`). P22 **adds a new `Action::Upload` variant** (UPLOAD-02; gene.rs). So the serialized
+  layout P23 must persist/restore **changes shape** the moment P22 lands. If P23 freezes its serde codec
+  + `schema_version` before P22's gene-enum change merges, a checkpoint written by a post-P22 binary
+  fails to deserialize on the wrong `schema_version` (handled by fail-open, PERSIST-04 — but silently
+  discards the resume). This is real inter-phase coupling the "independent" claim hides.
+- **Evidence:** `default_executor.rs:280-291,300` (genes built from `Action`); multipart-upload.md line
+  175 (`Action::Upload` added in P22); redb-frontier.md lines 100-103, 198-200 (Population = `Scored<
+  Sequence>` persisted; `Sequence`/`Scored` derive serde); PERSIST-04 line 129 (`schema_version`).
+- **Fix (fold into PERSIST-01 + Progress):** Restate P22⟂P23 as *"independent except the persisted
+  `Population` serde schema, which must include P22's `Action::Upload`."* Either (a) land P22's `Action`
+  enum before P23 pins its codec, or (b) derive `schema_version` from a hash of the persisted type set
+  (so a gene-enum change auto-bumps it and fails open cleanly). Add an SC: a checkpoint written after
+  `Action::Upload` exists round-trips; a pre-`Upload` checkpoint fails open with a warning, never
+  mis-resumes.
 
-### MAJOR-6 — EVO-03 over-claims determinism: "fixed seed → byte-identical decision log" is only true under fixed/canned responses, and the coordinator's second `JoinSet` (Phase 16) is a determinism hole the SC doesn't close.
-- **Location:** ROADMAP Phase 14 SC3 (line 65) & REQUIREMENTS EVO-03 (lines 38–41): "a fixed seed
-  produces a byte-identical sequence/decision log across repeated runs" — **no "canned responses"
-  qualifier.** PITFALLS §1 words the requirement correctly: *"Given `--seed S` and canned responses,
-  the population trace is byte-identical"* (lines 200–201). Phase 16 SC1 introduces "a second
-  `JoinSet`, async, rate-gated" with "ESM-discovered URLs feed back via `enqueue_candidate`" (line 94);
-  SC4 is only "standing invariants hold" (line 97).
-- **Risk:** Determinism is a **locked** constraint. Fitness reads live HTTP; against a live/dynamic
-  target (tokens, timing, ordering) the decision log is *not* reproducible — the claim is only honest
-  for the stub executor (Phase 14) and canned-response tests. As written, EVO-03 promises what the
-  substrate can't deliver for Phase 16+ live runs. Separately, feeding `enqueue_candidate` in
-  task-*completion* order makes the frontier (and, under `max_pages`, *which* pages are crawled)
-  nondeterministic — the sorted-generation barrier is described for the in-page GA (Phase 14) but the
-  cross-task frontier feedback in Phase 16 is not covered.
-- **Fix:** (a) Scope EVO-03 to "under fixed/canned responses"; document that live runs are
-  *replayable-after-the-fact* via the logged seed (best-effort), not bit-reproducible. (b) Add a
-  Phase-16 SC: "with a fixed seed + canned responses, the enriched surface AND frontier order are
-  byte-identical" — i.e. buffer each generation's ESM outputs, sort by a stable key, then enqueue.
-  Extend the barrier discipline to the coordinator, not just the in-page GA.
+### MAJOR-6 — The v4 determinism suite (BUILD-08) omits **fixture-state reset** for the new *write* egress (multipart upload POSTs), so upload tests are non-reproducible across runs regardless of seed — the v3 RT:MAJOR-7 hazard, reintroduced by P22.
+- **Affected:** Phase 25 BUILD-08; Phase 22 UPLOAD-01/UPLOAD-05 (ROADMAP lines 184-186, 90-104).
+- **Problem:** BOLA enumeration is read-only, so it is fixture-safe. But **multipart uploads are POST**
+  (mutate server state). BUILD-08 requires *"redb-backed tests reset/scope their db per run"* but says
+  **nothing** about resetting the bundled HTTP fixture's state for upload tests. A test that POSTs an
+  upload to a stateful fixture sees a different app on run N+1 than run N → non-reproducible outcome,
+  independent of the seed. The v3 red-team flagged exactly this for evo submissions (RT:MAJOR-7); v4
+  adds a *new* write path and the requirement did not carry the guard forward.
+- **Evidence:** `harness.rs:340` (POST ∈ DESTRUCTIVE_METHODS → uploads mutate); v3 RT:MAJOR-7 (appendix
+  below); BUILD-08 line 155-159 (db reset only, no fixture reset).
+- **Fix (fold into BUILD-08):** Add an acceptance clause: *"upload/mutation integration tests either
+  reset fixture state per run or drive off canned/recorded responses; the deterministic network-free
+  suite exercises multipart determinism via `UploadGen` + the semantic repr (MAJOR-3), not a live
+  stateful POST."*
 
-### MAJOR-7 — Fixture-state reset is unaddressed: evo mutates server state, so the "deterministic, network-free" suite (BUILD-07) will be flaky at the *fixture* level even with a perfect seed.
-- **Location:** REQUIREMENTS BUILD-07 (lines 96–99) & ROADMAP Phase 19 SC2 (line 137): "integration
-  against the bundled local test server." The paper resets every app instance before each session
-  "because of the randomness of the evolutionary algorithm" and because submissions mutate state
-  (paper §V-A lines 313/327). The roadmap's entire determinism story is RNG-only.
-- **Risk:** If evo POSTs mutate the bundled test server, run N+1 sees a different app than run N →
-  non-reproducible discovered surface and findings, *independent of the seed*. This breaks the locked
-  determinism constraint from a direction the RNG plumbing can't fix.
-- **Fix:** Require the integration suite to either (a) reset fixture state per test run, or (b) drive
-  evo tests off **canned/recorded responses** (which also satisfies MAJOR-6). Make it an explicit
-  BUILD-07 acceptance clause.
-
-### MAJOR-8 — Phase 15 is too big to verify in one pass; the research's own decomposition (B1..B4) was collapsed into it.
-- **Location:** ROADMAP Phase 15 (lines 71–86) carries EVO-04+05+06+09 — DefaultExecutor + gene
-  building + value heuristics + guarded egress + `HarnessResult` extension (BLOCKER-1) + multi-field
-  POST entry (BLOCKER-2) + five fitness proxies + empirical `R_submit` calibration + dependency
-  tracking + gene elimination. The research proposed these as **separate** stages (SUMMARY build order
-  B1 GA / B2 executor+gates / B3 fitness / B4 deps+elim, lines 100–103; PITFALLS phase model P1/P2/P3,
-  lines 76–82).
-- **Risk:** The milestone's highest-risk item (calibration) is buried inside a phase with 4
-  requirements and 2 unscheduled harness changes — impossible to verify in one pass, and a single
-  slip stalls the critical path.
-- **Fix:** Split into **15a** (DefaultExecutor + guarded multi-field egress + harness extensions —
-  EVO-04, EVO-09) and **15b** (black-box fitness + `R_submit` calibration gate + dependency tracking
-  + gene elimination — EVO-05, EVO-06). Isolates the empirical risk into its own verifiable phase.
-
-### MAJOR-9 — BUILD-06 chose the weaker isolation shape, and the CI gate is under-specified (no exact command, no negative control).
-- **Location:** ROADMAP Phase 18 SC1 "separate feature-gated `[[bin]]`" & SC2 "ldd-clean + a
-  dependency-tree check in CI" (lines 122–123); REQUIREMENTS BUILD-06 (lines 92–95). STACK §A2.2
-  ranks **separate crate / workspace member** (option 1, "the cleanest guarantee … the two dependency
-  graphs are physically disjoint") **above** the feature-gated `[[bin]]` in one crate (option 2,
-  "weaker … a stray default-feature edit could leak it in") — lines 204–217.
-- **Risk:** A feature-gated `[[bin]]` shares the crate's dependency resolution; a mis-edited default
-  feature or a transitive pull (the documented `fantoccini`→OpenSSL landmine, STACK §A2.1) can leak
-  the browser graph into the default musl build. And "a dependency-tree check" names neither the
-  command nor the failing condition, nor proves the gate actually *fires*.
-- **Fix:** Adopt STACK's option 1 — a **separate `evocrawl-sidecar` crate** the default binary never
-  lists. Specify the CI gate concretely: `ldd` = "not a dynamic executable" on the musl release build
-  **with default features**, plus `cargo tree --no-default-features` asserting zero
-  browser/OpenSSL/native-tls/`*-sys`. Add a **negative control** (temporarily add a browser dep to
-  the default graph → CI must fail), mirroring SEC-05's negative-control discipline.
-
-### MAJOR-10 — The make-or-break value question ("does default-path evo beat BFS at all?") is answered in the *last* phase.
-- **Location:** The nodt ablation lives only in Phase 19 BUILD-07 (ROADMAP line 137). The default
-  path stubs the DOM (`src/qjs.rs:286-289` — "all DOM/timer/storage surface is stubbed … NOTHING
-  performs real I/O"), so dependency tracking — the paper's #1 coverage lever (§V-D) — is exactly
-  the mechanism the default path approximates weakest. METHOD open Q2/Q3 (lines 297–304) flags this
-  as "a real ceiling on the default path."
-- **Risk:** If default-path evo ≈ BFS+form-fill (which v2's `CandidateExtractor` already does), the
-  milestone discovers it *after* 5 phases of investment. The honest mitigation (nodt ablation,
-  sidecar as faithful path) exists but fires too late to redirect effort.
-- **Fix:** Promote Phase 16 SC2 ("deeper than BFS") into a **quantified value gate** and run a
-  *mini* nodt ablation there (dependency-tracking on/off on ≥1 fixture). If Phase 16 shows evo ≈ BFS
-  on the default path, pivot investment to the sidecar (Phase 18) immediately rather than at Phase 19.
-
-### MAJOR-11 — Multipart upload (the paper's w3 reward) has no send path; EVO-05's `R_fill` "uploads" component is unbuildable as specified.
-- **Location:** REQUIREMENTS EVO-05 "`R_fill` (filled inputs + uploads)" (line 48); METHOD Table I
-  row w3 and §2c note "requires multipart support in the harness" (lines 56, 90); paper Table I w3=20
-  "Number of Uploaded Files" + "sample file uploads" (§III-B4 line 183). Real code:
-  `src/detect/harness.rs:469` builds only `.form(&pairs)` (urlencoded) — no multipart anywhere.
-- **Risk:** A named reward component (w3=20, equal to filled-inputs) has zero implementation path.
-  Either evo silently never scores uploads (dishonest `R_fill`) or unscheduled harness work is needed.
-- **Fix:** Either (a) add multipart support to the shared send path as an explicit Phase-15 task and
-  keep uploads in `R_fill`, or (b) explicitly scope uploads OUT of v3, drop the "+ uploads" clause
-  from EVO-05, and label the gap in the honest-fidelity ledger. Do not leave it implied-but-absent.
-
-### MAJOR-12 — Evo/detect budget arbitration is unresolved; evo's volume can silently starve the detection pass.
-- **Location:** No requirement/SC resolves it. PITFALLS open Q5 (lines 190–192): "Should evo and v2
-  detection share one `budget_max` or hold separate sub-ceilings? Leaning separate." Real code:
-  `src/detect/harness.rs:166-169` — a single shared `budget: Arc<AtomicUsize>` + `budget_max`.
-  EVO-09/SEC-05 say the budget "holds under high-throughput evo" but don't say whose budget.
-- **Risk:** If evo and detect share one ceiling, an aggressive evo run exhausts the budget before the
-  detect pass runs, silently degrading scan quality with no error. If separate, a new ceiling must be
-  designed. "Budget holds" is tested for the gate firing, not for *result completeness*.
-- **Fix:** Decide explicitly (PITFALLS recommends separate): add `--evo-max-requests` as a distinct
-  sub-ceiling so evo cannot starve detection, and log both ceilings in the run header.
+### MAJOR-7 — Phase 25 is overloaded: it bundles two safety mechanisms, a two-schema output extension, a four-path determinism suite, three reproducible-release artifacts, docs, *and* the milestone close into one phase — impossible to verify in a single pass, and it sits on the sole critical path.
+- **Affected:** Phase 25 (all of OUT-07, SEC-05, BUILD-07, BUILD-08 + security review + audit + docs;
+  ROADMAP lines 171-193).
+- **Problem:** P25 carries SEC-05 (SMTC spec re-run + negative control + high-throughput test), OUT-07
+  (JSON/NDJSON/SARIF mapping for **two** new finding shapes), BUILD-08 (determinism suite covering
+  **four** new stochastic paths: BOLA order, UploadGen, taint markers, resumed-RNG), BUILD-07 (three
+  reproducible artifacts + CI gate), docs, **and** the milestone close (independent security review +
+  MILESTONE-AUDIT + archaeologist refresh). A single slip in any one stalls the entire critical path
+  (Progress: "any of 21/22/23 → 25"). This mirrors v3 RT:MAJOR-8 (Phase-15 overload).
+- **Evidence:** ROADMAP lines 176-192 (six SCs spanning 4 reqs + close); Progress lines 197-200
+  (critical path funnels through 25).
+- **Fix (fold into the Phase list):** Split into **25a — mechanical safety + determinism gates**
+  (SEC-05 spec/negative-control/high-throughput + BUILD-08 determinism suite; the objective, testable
+  gates) and **25b — output/release/close** (OUT-07 SARIF mapping + BUILD-07 reproducible artifacts +
+  docs + security review + MILESTONE-AUDIT). 25a's gates then protect 25b, and each is verifiable in one
+  pass.
 
 ---
 
 ## MINOR (correctness/clarity; fix opportunistically)
 
-### MINOR-1 — EVO-08 is mapped to two phases and the two traceability tables disagree.
-- **Location:** ROADMAP maps EVO-08 to **both** Phase 16 (SC3, emit enriched surface, line 96) and
-  Phase 17 (SC1, "end-to-end" finding, line 108); its req→phase table lists "16 | EVO-07, EVO-08" and
-  "17 | EVO-08 (end-to-end) …" (lines 162–163). REQUIREMENTS' table lists "EVO-08 … | 17" only
-  (line 132). The brief asks that every requirement map to exactly one phase.
-- **Fix:** Reconcile the tables. Either split EVO-08 into two sub-IDs (surface-emit vs detector-find)
-  with one owning phase each, or state the split explicitly and make both tables agree.
+### MINOR-1 — PERSIST-05 frames "redb MSRV 1.90 verified against the pinned toolchain" as a build-blocker risk; it is already satisfied (pin = 1.96.0), so the SC is trivially true.
+- `rust-toolchain.toml:2` pins `channel = "1.96.0"` ≥ redb 4.1's MSRV 1.90 (edition 2024, also met).
+  De-risk the wording: keep a one-line CI assertion (`rustc --version ≥ 1.90` under `persist`), but stop
+  treating it as an open risk — it cannot block. (redb-frontier.md lines 26-29, 246-248.)
 
-### MINOR-2 — Token-in-URL session handling (Opencart/phpBB) is dropped from the ESM↔frontier seed exchange.
-- **Location:** The paper auto-detects persistent URL-embedded session tokens and rewrites them when
-  exchanging seeds ESM↔PM (§IV lines 259–267); "tokens that appear in only some URLs … leading to the
-  exchange of invalid seeds." PITFALLS 6c names it; METHOD (line 62) hand-waves it to "v1 auth/session
-  cookie machinery." No requirement covers it. EVO-06/EVO-07 (ROADMAP lines 94, REQUIREMENTS 52–59)
-  push evo-discovered URLs to the frontier with no token normalization at the boundary.
-- **Fix:** Add a note/limitation: strip/parameterize known session tokens at the seed boundary, or
-  document that token-in-URL apps may yield some invalid seeds (paper: "slows down … does not break").
+### MINOR-2 — SEC-05's "extend the SMTC spec to cover `submit_form_multipart`" is imprecise: the spec is **module-scoped**, so a harness-resident method is already covered, and the build caps at 2 sources.
+- `send-monopoly.yaml` sources are the module scopes `detect` + `evo` (lines 6-8), with `detect::harness`
+  the sanctioned egress; a new method **inside** `harness.rs` is auto-covered the moment it is written,
+  and the description notes the taint-query endpoint cap is **2 entries** — you cannot add a third source.
+  Reframe SEC-05 as *"keep multipart egress inside `harness.rs`; re-run the existing spec + negative
+  control; add the high-throughput multi-send test"* — and run it **from P22 onward**, not only at P25
+  (the v3 RT:MAJOR-2 lesson). BOLA needs no spec change at all (reuses `inject_as`, already covered).
 
-### MINOR-3 — Content-based seed dedup is missing; evo amplifies the URL-redundancy waste the paper itself flags.
-- **Location:** `src/frontier.rs:29-32,60-62` dedups by `Normalized.key` (URL-based) only. Paper §VII
-  "Seed Selection" and PITFALLS 6a (lines 158) recommend deduping seeds by normalized-*content*
-  identity (reuse `idor::normalize`/`similarity` + `surface::canonical`). Evo issues far more requests
-  and discovers far more near-duplicate URLs than linear crawl, so URL-only dedup wastes the (larger)
-  evo budget on similar pages.
-- **Fix:** Add an EVO-07/Phase-16 clause: content-dedup evo-discovered seeds via `idor::normalize`
-  before enqueue (skip if ≥ similarity threshold to a visited page).
+### MINOR-3 — Taint end-to-end is verifiable only via the `#[ignore]` real-Chrome acceptance (a fixed 120ms `settle()`); BUILD-08's "determinism suite covers taint markers" tests marker generation/absorb, not source→sink detection. State the scope.
+- `sidecar/src/main.rs:445-447` (`settle()` = fixed 120ms sleep — a readiness smell as async sinks
+  grow); read-back is a single post-settle poll (`main.rs:399-420`). The network-free suite can only
+  cover marker minting + the proto `absorb`, exactly as EVO-10 does for execution-XSS. Make TAINT-04/
+  BUILD-08 explicit that the flow itself is proven by the ignored real-Chrome test, and note the
+  plan-note quiet-period replacement (ROADMAP line 166) is a determinism-hardening item.
 
-### MINOR-4 — OUT-06's "never claims the headline numbers" is trivially passable and the label vocabulary is narrower than the fidelity gap.
-- **Location:** REQUIREMENTS OUT-06 (lines 78–81) / ROADMAP Phase 17 SC3 (line 110): labels
-  `submission: inferred`, `xss: structural`. Verified paper headline: "59% … coverage … 5× …
-  form submission" (paper §I line 13/69).
-- **Risk:** "No output string contains 59%/5×" is a passable-by-default check that won't stop a
-  docs/README overclaim; and `R_surface`/`R_state` are *also* inferred proxies but only submission and
-  xss get a fidelity label. A user may read "reached N new states" as server-truth.
-- **Fix:** Extend the self-label vocabulary to mark all proxy-derived rewards as observed/inferred (not
-  just submission+xss), and add a docs guard so prose never restates the grey-box headline numbers.
+### MINOR-4 — Coincidental-substring taint FPs are acknowledged but not pinned to a testable rule.
+- dom-taint.md pitfall lines 203-206 recommends high-entropy markers + a "dangerous-position" match (or
+  pairing with execution for Firm). TAINT-01/TAINT-02 mention high-entropy markers but leave the
+  match rule soft. Fold a clause into TAINT-01: *"a flow requires a full high-entropy marker match (not
+  a short/low-entropy substring); flow-alone is Tentative, flow+execution is Firm"* — mirrors the
+  existing canary full-token discipline (`default_executor.rs:514-539`).
+
+### MINOR-5 — BOLA-01's "enumerate only Numeric ids" leaves numeric-suffix/composite ids (`order-1042`, `1042.json`) as a plan-note "decision to settle" — clarify v4 scope.
+- bola-enum.md open-Q5 lines 266-267 flags `order-1042` as a common shape with scope-creep risk. BOLA-01
+  SC says "Numeric ids" only; decide explicitly whether numeric-suffixed ids are in-scope for v4 (recall
+  win) or deferred (keeps the parser tight), so the SC is unambiguous.
 
 ---
 
-## What's already right — do NOT change these
+## What's already right — do NOT change these (independently verified this pass)
 
-These are load-bearing decisions the review *confirms*; re-opening them would be a regression:
-
-1. **Risk-first ordering — Phase 14 isolates the stochastic core against a stub executor before it
-   touches the live loop** (ROADMAP lines 10–14, 47, 56–68). Correct: determinism is nailed where it
-   is cheapest to prove. Matches SUMMARY build order A→B (lines 100–103).
-2. **Zero-new-default-dep, hand-rolled GA over `rand` + `rand_chacha`, seeded with ChaCha (not
-   `StdRng`)** (STACK §A1.3/§A1.4 lines 135–171). Independently correct — `StdRng` is documented
-   non-portable; ChaCha is the right reproducibility substrate. Rejecting genevo/oxigen/radiate is
-   well-justified (paradigm + maintenance).
-3. **Two-pass seam preserved: evo is live *exploration* emitting a frozen, additively-enriched
-   `AttackSurface` that `detect::run_scan` consumes byte-for-byte unchanged** (ROADMAP lines 42–43,
-   96; ARCH §3.2). Architecturally sound; keeps the v2 send-monopoly-per-phase invariant and makes
-   detectors *wiring*, not new engines. Confirmed against `detect/mod.rs`/`candidate.rs` claims.
-4. **Honest-fidelity posture: FAITHFUL default GA / APPROXIMATED black-box signals / FAITHFUL sidecar,
-   `R_submit` always labelled *inferred*, and refusing the paper's 59%/5× headline numbers** (ROADMAP
-   lines 23–26; REQUIREMENTS OUT-06; METHOD §5). Consistent across PROJECT/REQUIREMENTS/ROADMAP/
-   research and matches the paper's own grey-box basis (binlog §III-B4, Xdebug/Coverband §V-A). This
-   is the plan's best feature — keep it.
-5. **Send-monopoly *intent* + POST default-deny behind `--evo-submit-forms` + destructive-URL
-   blocklist always on** (EVO-09; ROADMAP line 79). The gate chain exists and is correct
-   (`harness.rs:218-262`); the reuse *intent* is right (the fixes above are about the API shape and
-   enforcement timing, not the direction).
-6. **Sidecar quarantine off the critical path** (ROADMAP lines 51, 118–119). The differentiator is
-   correctly isolated so it can slip without blocking the default milestone (the fix is only to the
-   dependency claim and isolation *shape*, MAJOR-3/MAJOR-9).
-7. **nodt ablation as an honest verification tool** (ROADMAP line 137; paper §V-D). Exactly the right
-   mechanism to prove dependency tracking earns its keep (the fix is only to run it *earlier*,
-   MAJOR-10).
-8. **100% requirement→phase coverage with no orphan capability** — every PROJECT.md "Active" line
-   (lines 66–71) maps to a requirement, and all 15 requirements are mapped. Clean.
-9. **Standing invariants re-checked every phase** (ROADMAP lines 28–43). The right discipline; the
-   fixes are about *what* they must assert (canned-response determinism, evo egress spec), not that
-   they exist.
+1. **`inject_as` reuse for BOLA is sound (BOLA-02).** `harness.rs:247-311` substitutes the payload at the
+   `PathSegment`/`QueryParam` locus and issues a GET through all five gates; a POST candidate is denied
+   by gate 2 (`:264`). No new send path, read-only by construction. The claim holds against the code.
+2. **`HarnessResult` already carries `headers` + `final_url`** (`harness.rs:187-192`, `retain_headers`
+   `:651-665`) — the v3 BLOCKER-1 is fixed; BOLA's classifier and the upload redirect signal have their
+   inputs.
+3. **`run_scan` is fully sequential** (`mod.rs:181-199`) — BOLA enumeration order is deterministic given
+   the pure-function window; no concurrent-budget race (BOLA-04's determinism half is achievable).
+4. **`proto` is serde-only** (`proto/src/lib.rs:1-17`) — a `WireTaintFlow` addition keeps it browser-free
+   (TAINT-03's isolation half holds); the response-side mirror of `WireRevealEdge` is the right shape.
+5. **redb is pure-Rust and off-by-default is the correct shape** (redb-frontier.md §2; the reserved
+   `persist` feature comment at `Cargo.toml:86`) — the FrontierStore seam keeps redb out of the default
+   graph and the hot path. Sound.
+6. **The three real landmines are correctly identified:** file-input mis-fill (`gene_pool` gives every
+   named input a `TypeText`/`Select` gene, no `file` branch — `default_executor.rs:280-291`, sent as
+   urlencoded in `evaluate:392-393`); missing `Form.enctype` (`surface.rs:37-44` — only `method/action/
+   inputs`); digest×multipart (`auth.rs:285-290` `send_digest_auth` retries the 401 challenge and cannot
+   replay a consumed multipart body). All three fixes as specified are correct.
+7. **Gate-denied = neutral holds for the new egress** — `evaluate` returns `SequenceOutcome::default()`
+   on any harness `Err` (`default_executor.rs:494-496`), and the budget decrement stays at gate 4
+   (`harness.rs:351-361`), so a denied multipart submit sends nothing and leaves the budget untouched
+   (the RT:BLOCKER-3 neutral guarantee extends to uploads for free).
+8. **Evo's own `--evo-max-requests` sub-budget** (`default_executor.rs:49-60`) already resolved the v3
+   RT:MAJOR-12 starvation for evo — the pattern is real (it just doesn't transfer to BOLA, MAJOR-1).
 
 ---
 
-## Summary table
+## Summary table (v4.0)
 
-| # | Grade | One-line |
-|---|---|---|
-| B1 | BLOCKER | `HarnessResult` discards headers/final-URL → `R_submit` calibration (Phase 15) unbuildable |
-| B2 | BLOCKER | Evo multi-field POST has no harness entry point → "verbatim monopoly reuse" false; SEC-05 scope wrong |
-| B3 | BLOCKER | "Gate-denied submission = neutral" safety contract missing from all requirements |
-| M1 | MAJOR | Load-bearing fixtures scheduled in Phase 19 but needed by 15/16/17 |
-| M2 | MAJOR | SEC-05 SMTC enforcement deferred to 19; must start in 15 with evo egress |
-| M3 | MAJOR | Phase 18 "parallel after 14" over-stated; acceptance needs 15 (+17) |
-| M4 | MAJOR | `R_submit` calibration has no pass bar/fallback and omits canary-echo |
-| M5 | MAJOR | Default weights mirroring w1=40 weight the noisiest proxy highest |
-| M6 | MAJOR | EVO-03 determinism over-claimed (no "canned responses"); Phase-16 JoinSet feedback unbarriered |
-| M7 | MAJOR | Fixture-state reset unaddressed → evo mutation makes the suite flaky despite the seed |
-| M8 | MAJOR | Phase 15 too big to verify in one pass; split 15a/15b |
-| M9 | MAJOR | BUILD-06 weaker isolation shape + under-specified CI gate, no negative control |
-| M10 | MAJOR | Value gate (evo-vs-BFS / nodt ablation) answered in the last phase |
-| M11 | MAJOR | Multipart upload (w3 reward) has no send path; `R_fill` uploads unbuildable |
-| M12 | MAJOR | Evo/detect budget arbitration unresolved → evo can starve detection |
-| m1 | MINOR | EVO-08 mapped to two phases; traceability tables disagree |
-| m2 | MINOR | Token-in-URL session handling dropped from seed exchange |
-| m3 | MINOR | Content-based seed dedup missing; evo amplifies URL redundancy |
-| m4 | MINOR | OUT-06 headline-number check trivially passable; label vocabulary too narrow |
+| # | Grade | Phase/Req | One-line |
+|---|---|---|---|
+| B1 | BLOCKER | P22/P25 · UPLOAD-01/BUILD-07 | multipart adds `mime`/`mime_guess`/`base64` to the default graph → contradicts "no new default dependency"; reword invariant to banned-dep-classes |
+| B2 | BLOCKER | P21 · BOLA-01/BOLA-03 | userC guard optional → ships the paper's dominant FP (phpBB 374/385) as High; require triad for Firm, else cap Tentative |
+| M1 | MAJOR | P21 · BOLA-04 | "enum sub-budget" doesn't reserve — enum reads decrement the shared detect budget (`harness.rs:275-285`); use a separate pool/partition |
+| M2 | MAJOR | P24 · TAINT-01/03/04 | non-URL taint markers can't be deterministically seeded — `SidecarRequest` has no seed/marker field; add a request-side wire field |
+| M3 | MAJOR | P22/P25 · UPLOAD-01/BUILD-08 | `build_repr_request` hardcodes urlencoded CT (`harness.rs:637-638`) + random boundary → wrong & nondeterministic; require a semantic multipart repr |
+| M4 | MAJOR | P23 · PERSIST-05/BUILD-07 | `QueueItem` serde + `url/serde` must be `persist`-gated or the byte-identical/zero-size default binary claim breaks |
+| M5 | MAJOR | P22/P23 · PERSIST-01 | "P22⟂P23 independent" false — persisted `Population` serde is coupled to P22's `Gene::Upload`; sequence/bump schema_version |
+| M6 | MAJOR | P25 · BUILD-08 | no fixture-state-reset for the new upload POST egress → upload tests non-reproducible (v3 RT:MAJOR-7 reintroduced) |
+| M7 | MAJOR | P25 | overloaded (2 safety mechs + 2-schema output + 4-path determinism + 3 artifacts + docs + close); split 25a/25b |
+| m1 | MINOR | P23 · PERSIST-05 | redb MSRV 1.90 already met by the 1.96.0 pin — de-risk to a one-line assertion |
+| m2 | MINOR | P25 · SEC-05 | spec is module-scoped (harness method auto-covered; 2-source cap); reframe as re-run + neg-control, run from P22 |
+| m3 | MINOR | P24 · TAINT-04/BUILD-08 | taint flow proven only by `#[ignore]` real-Chrome + fixed 120ms `settle()`; state the coverage scope |
+| m4 | MINOR | P24 · TAINT-01 | pin the coincidental-substring FP rule (full high-entropy match; flow-alone=Tentative) |
+| m5 | MINOR | P21 · BOLA-01 | clarify numeric-suffix/composite id (`order-1042`) scope for v4 |
+
+---
+
+## Carried v3.0 tags (preserved — still cited by v4 ROADMAP/REQUIREMENTS `[RT:*]`)
+
+The v4 documents reference these v3.0 red-team findings by their original tag. Definitions retained so
+those citations resolve; all four were **addressed** in the shipped code and are re-verified here.
+
+- **RT:BLOCKER-3 — gate-denied submission = neutral.** Now enforced: `evaluate` returns
+  `SequenceOutcome::default()` on any harness `Err` (`default_executor.rs:494-496`). Extends to uploads
+  for free (see "already right" #7). Cited by ROADMAP line 112 / UPLOAD-01.
+- **RT:MAJOR-6 — determinism is only bit-exact under fixed/canned responses, not live network.**
+  Carried into PERSIST-03: resume is deterministic for the GA decision layer given identical/canned
+  observations; live-network non-reproducibility is documented, not over-promised. Cited by ROADMAP
+  line 126 / REQUIREMENTS PERSIST-03.
+- **RT:MAJOR-11 — multipart upload (paper w3) had no send path.** Closed by Phase 22 (UPLOAD-01/03):
+  `submit_form_multipart` + `Action::Upload` + w3 folded into `R_fill`. The `execute.rs` "uploads out of
+  scope" debt is removed. Cited by ROADMAP line 86 / UPLOAD-03.
+- **RT:MAJOR-12 — evo/detect budget arbitration (starvation).** Resolved for evo via a **separate**
+  `EvoEgressConfig.budget_max` / `--evo-max-requests` (`default_executor.rs:49-60`). NB: this fix does
+  **not** cover BOLA enumeration, which shares the detect budget — see v4 MAJOR-1.

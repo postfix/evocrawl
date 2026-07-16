@@ -1,167 +1,223 @@
-# Requirements: EvoCrawl (Rust) — v3.0 Evolutionary Crawl (paper-grounded)
+# Requirements: EvoCrawl (Rust) — v4.0 Durability & Deep Detection
 
-Milestone type: **brownfield build** on the shipped v1.0 + v2.0 foundation. Bring the NDSS 2025
-**EvoCrawl** paper's core contribution — **evolutionary/genetic search over sequences of web
-interactions, guided by a fitness function** — into the product, under two locked co-driver
-decisions:
+Milestone type: **brownfield build** on the shipped v1.0 + v2.0 + v3.0 foundation. Burn down the v4
+backlog — make the crawler **durable** (resumable frontier), the detection **deeper** (cross-object
+IDOR + full live-DOM XSS taint), and the interaction surface **wider** (file-upload/multipart) — under
+three locked co-driver constraints:
 
-1. **Hybrid substrate.** The DEFAULT build stays ONE static `x86_64-unknown-linux-musl` binary
-   (evo over HTTP-form + Tier-4 bounded-QuickJS interaction sequences, no browser). An **opt-in
-   Tier-5 browser sidecar** (out-of-process, isolated crate, never linked into the default binary)
-   unlocks the paper's faithful DOM-interaction search + execution-confirmed XSS.
-2. **Black-box fitness only.** NEVER instrument the target. The paper's grey-box signals
-   (DB-binlog form-submission reward, Xdebug/Coverband coverage) are OUT OF SCOPE; we use
-   observable black-box proxies and label results honestly.
+1. **Single-static-musl default holds — banned dependency CLASSES, not a crate-count.** The default
+   `x86_64-unknown-linux-musl` binary stays one self-contained static binary with **no C / OpenSSL /
+   native-tls / `*-sys` / browser dependency**. redb persistence is an off-by-default Cargo feature;
+   live-DOM taint is sidecar-only; the multipart send path is a pure-Rust reqwest feature whose crates
+   (`mime`/`mime_guess`/`base64`) are enumerated + allowlisted. `[RT:BLOCKER-1]`
+2. **Send-monopoly preserved.** Every new send path obeys the v2 harness gate chain
+   (scope→method→destructive→budget→rate). No bypass; a gate-denied send is neutral.
+3. **Black-box fitness only.** No target instrumentation. Grey-box lab fitness (DB-binlog/coverage)
+   stays deferred. Page-JS instrumentation in *our* browser is our client, not the target's server.
 
-Every requirement is **testable** and behavior-centric. Design is grounded in
-`.planning/research/v3-SUMMARY.md` (+ per-dimension files) and the paper
-`.planning/reference/paper/2025-366-paper.pdf` (§III–IV). **The independent red-team
-(`.planning/ROADMAP-REDTEAM.md`, verdict SHIP-WITH-CHANGES) is folded in** — see the `[RT:…]` tags.
+Every requirement is **testable** and behavior-centric. Design is grounded in `.planning/research/v4/`
+(SUMMARY + per-feature files) and the paper `.planning/reference/paper/2025-366-paper.pdf` (§III–V).
+The independent red-team (`.planning/ROADMAP-REDTEAM.md`, verdict SHIP-WITH-CHANGES) is folded in —
+see the `[RT:…]` tags.
 
-REQ-ID format: `CATEGORY-NN`. **New** category: EVO. **Extended** from v1/v2: OUT, SEC, BUILD.
+REQ-ID format: `CATEGORY-NN`. **New** categories: PERSIST, BOLA, UPLOAD, TAINT. **Extended** from
+v1/v2/v3: OUT, SEC, BUILD.
 
-> **v1.0 (27 reqs) + v2.0 (23 reqs) — all VALIDATED and SHIPPED.** See `.planning/MILESTONE-AUDIT.md`
-> and `MILESTONES.md`. Not re-listed here.
+> **v1.0 (27 reqs) + v2.0 (23 reqs) + v3.0 (16 reqs) — all VALIDATED and SHIPPED.** See
+> `.planning/MILESTONE-AUDIT.md` and `MILESTONES.md`. Not re-listed here.
 
-## v3.0 Requirements
+## v4.0 Requirements
 
-### EVO — Evolutionary search engine (paper §III)
+### PERSIST — Resumable, durable frontier (redb)
 
-- [ ] **EVO-01**: The engine models the paper's genetic representation — **gene = (element, action)
-  pair**, **chromosome = ordered gene sequence** (submit genes last), **population = {sequence,
-  fitness}** — over an abstract `Executor` trait so the same GA drives both the default and sidecar
-  backends.
-- [ ] **EVO-02**: Sequence generation implements the paper's operators faithfully — **crossover**
-  (concat high-fitness parents), **mutation** (dependency-ordered), **random combination** — and is
-  unit-tested for the documented shapes. The GA algorithm is FAITHFUL to the paper in both paths.
-- [ ] **EVO-03**: The stochastic search is **deterministic under a fixed seed AND fixed/canned
-  responses** — a given seed + canned responses yields a byte-identical sequence/decision log — so
-  v1/v2's network-free deterministic suite extends to the engine. Live runs are **replayable-after-
-  the-fact via the logged seed (best-effort), not bit-reproducible**, and this limit is documented.
-  Seeded `ChaCha` RNG (portable) threaded through config; sorted-generation barrier neutralizes
-  scheduling nondeterminism. `[RT:MAJOR-6 — scope to canned responses; document live-run limit]`
-- [ ] **EVO-04**: A no-browser **DefaultExecutor** builds genes from the v1/v2 surface (HTML
-  `Form`/`Input` + Tier-4 `qjs` captured requests), generates input values via the paper's heuristics
-  (`value`/`placeholder`, URL/email keyword inference, else a unique-tagged `esm{i}` default), and
-  evaluates a sequence by issuing real HTTP requests. **This requires two harness extensions inside
-  the send monopoly, both scheduled in this phase:** (a) a NEW shared `Harness` method for
-  **multi-field form-fill + submit** (existing `inject` is single-locus only) `[RT:BLOCKER-2]`; and
-  (b) extend `HarnessResult` to retain response **headers** (typed subset: `Location`, `Set-Cookie`,
-  `Content-Type`, `Content-Length`) + **final/redirect URL** — the signals `R_submit`/`R_state` need,
-  which the current struct discards `[RT:BLOCKER-1]`.
-- [ ] **EVO-09**: **Every** evo-driven request funnels through the shared **send-monopoly gate chain**
-  (`scope → method → destructive → budget → rate`) in the harness. Form submission (POST) is
-  **default-deny** behind an explicit `--evo-submit-forms`; the destructive-URL blocklist is always
-  enforced; evo never auto-submits destructive forms (SEC-04 holds). A **gate-denied submission**
-  (destructive / out-of-scope / budget-exhausted) is a **distinct NEUTRAL fitness outcome — never
-  rewarded, never penalized as mis-ordering, and never fed into the dependency map** (proven by a
-  negative-control test: a destructive form is offered → no request sent AND fitness unchanged)
-  `[RT:BLOCKER-3]`. Evo gets a **distinct `--evo-max-requests` sub-ceiling** so it cannot starve the
-  detection pass `[RT:MAJOR-12]`. The **send-monopoly SMTC spec is extended to `evo::` egress in this
-  phase** (the moment the new egress method lands), with a negative control `[RT:BLOCKER-2/MAJOR-2]`.
-- [ ] **EVO-05**: Fitness uses **black-box proxy rewards only** (no target instrumentation):
-  `R_submit` (**inferred** submission — **primary signal = canary-echo**, a high-entropy per-input
-  marker reflected in the post-submit response with a **full-token** match, POC LANDMINE #34;
-  plus POST→3xx / success-indicator / created-surface) `[RT:MAJOR-4]`; `R_fill` (filled inputs;
-  **file uploads are OUT OF SCOPE for v3** — no multipart send path, deferred `[RT:MAJOR-11]`);
-  `R_surface` (new URLs/endpoints/params/forms); `R_state` (response-novelty vs baseline, deduped via
-  `idor::normalize`); `P_invalid` (interacting with an unreachable element). Weights are **seeded
-  config whose DEFAULTS down-weight the noisy `R_submit` relative to `R_surface`/`R_state`** until
-  calibration justifies otherwise — defaults do NOT blindly mirror the paper's w1=40 `[RT:MAJOR-5]`.
-  **`R_submit` is calibrated on ≥2 fixture apps against manually-observed ground truth with a
-  quantitative pass bar (precision ≥ target) AND an explicit fallback**: if the bar isn't met,
-  `R_submit` is down-weighted/gated and `R_surface`+`R_state` carry the search. Results are always
-  labelled *inferred* `[RT:MAJOR-4]`.
-- [ ] **EVO-06**: The engine performs **dependency tracking + gene elimination** — it builds a
-  reveal-map (which genes expose new elements) that drives dependency-ordered mutation, and a gene
-  that navigates away is recorded to the frontier and **eliminated** from the current page's gene pool.
-- [ ] **EVO-07**: The **Page-Collection ↔ ESM** interplay is wired into the crawl loop — a scored
-  frontier (default = insertion order so v1/v2 behavior/determinism is unchanged when evo is off) +
-  a per-page ESM in the coordinator, with ESM-discovered URLs fed back to the frontier and
-  **content-deduped via `idor::normalize`** before enqueue (evo amplifies near-duplicate URLs)
-  `[RT:MINOR-3]`. Determinism holds under fixed seed + canned responses — **the generation-sorted
-  barrier extends to the coordinator's ESM `JoinSet`** (buffer each generation, sort by stable key,
-  then enqueue) `[RT:MAJOR-6]`. Known-session-token-in-URL apps may yield some invalid seeds (paper
-  §IV: "slows down, does not break") — documented `[RT:MINOR-2]`. **A `crawl --evo` run reaches
-  deeper server-side state than plain BFS on a dependency-gated fixture — QUANTIFIED as a value gate,
-  with a mini dependency-tracking-on/off ablation run HERE** so a "default-path evo ≈ BFS" outcome
-  redirects effort to the sidecar early, not at release `[RT:MAJOR-10]`.
-- [ ] **EVO-08a**: Evo emits a **frozen, additively-enriched `AttackSurface`** (new
-  `pages[]`/`forms[]`/`discovered_endpoints[]` with evo provenance; serde back-compatible) that
-  round-trips and that `detect::run_scan` consumes **byte-for-byte unchanged** (ENGINE-04a preserved).
-- [ ] **EVO-08b**: An end-to-end run (`crawl --evo` → `scan`) reports an XSS **and** an IDOR finding
-  on a form/endpoint **only reachable via an evolved interaction sequence** — proving the wiring via
-  the existing `CandidateExtractor` with **no detector-engine changes** (v3 adds wiring, not detectors).
-- [ ] **EVO-10**: An **opt-in Tier-5 browser sidecar** (out-of-process `Executor`) unlocks the paper's
-  faithful behavior when present — DOM-interaction genes (click/typeText/JS events), real
-  MutationObserver dependency tracking, and **execution-confirmed XSS** (the paper's XVD) — and is
-  **never linked into or required by the default binary**.
-- [ ] **EVO-11**: The CLI/config exposes evo controls mirroring the v1/v2 idiom: `--evo`, seed,
-  generations, sequence length, `--evo-submit-forms`, `--evo-max-requests`, and `--sidecar`.
+- [ ] **PERSIST-01**: With `--persist <path>`, a `crawl`/`crawl --evo` run durably checkpoints its
+  state to a redb file. Absent the flag, behavior is byte-identical to today (pure in-memory). The
+  checkpoint captures the frontier queue (`QueueItem`s + `next_seq` + `scored`), the `visited` dedup
+  set, the `evo_seen` content-dedup set, and (under `--evo`) `EngineConfig` + current generation +
+  `Population`.
+- [ ] **PERSIST-02**: With `--resume <path>`, an interrupted run **continues from where it left off** —
+  the surface already crawled is NOT re-fetched (visited/dedup survive), the frontier resumes its
+  remaining ordered work, and the evo population/generation resume. Verified by a kill-mid-run → resume
+  → completes-remaining-work integration test.
+- [ ] **PERSIST-03**: A resumed **evo** run continues the **same GA decision stream** (deterministic
+  under a fixed seed given identical/canned observations) by persisting and restoring the ChaCha RNG
+  position `(seed, stream, word_pos)` — proven by a checkpoint-mid-run vs run-to-completion
+  byte-identical decision-log test on canned responses. The live-network non-reproducibility limit
+  (GA-layer determinism only) is documented, not over-promised. `[RT:MAJOR-6 carried]`
+- [ ] **PERSIST-04**: Checkpoints are **atomic and crash-safe**: a crash mid-checkpoint resumes from
+  the previous valid checkpoint (redb god-byte commit), and re-dispatched-but-incomplete work is
+  absorbed idempotently by dedup on resume. A corrupt, incompatible-`schema_version`, or
+  mismatched-`config_hash` db **fails open** (starts a fresh crawl with a warning) — it NEVER crashes
+  the process or silently resumes a different run. **A pre-`Action::Upload` checkpoint (older gene enum)
+  fails open cleanly via `schema_version`, never mis-resumes** `[RT:MAJOR-5]`. Verified by corrupt-db,
+  config-mismatch, and stale-schema tests.
+- [ ] **PERSIST-05**: Persistence is gated behind an **off-by-default `persist` Cargo feature** behind
+  a `FrontierStore` trait seam (no-op in-memory default + `RedbStore` impl). **The serde derives on
+  default-build types (`QueueItem`, etc.) are `#[cfg_attr(feature="persist", derive(Serialize,
+  Deserialize))]` and `url/serde` is pulled ONLY under `persist`** `[RT:MAJOR-4]`, so the **default**
+  musl-static binary neither links redb/serde-of-`Url` nor changes size — SC: a default `cargo build`
+  is byte-identical with vs without the persist plumbing (or `persist`-off `cargo tree` shows no redb
+  and no `url/serde` edge). Per-host GCRA rate state is intentionally NOT persisted (politeness, not
+  correctness). **redb MSRV 1.90 is already satisfied by the pinned 1.96.0 toolchain — a one-line
+  `rustc ≥ 1.90` assertion under `persist`, not an open build risk** `[RT:MINOR-1]`.
 
-### OUT — Honest findings output (extends v1/v2 OUT)
+### BOLA — Cross-object IDOR / object-enumeration (extends v2 IDOR, CWE-639)
 
-- [ ] **OUT-06**: Every evo run + evo-derived finding **self-labels its fidelity** in JSON + summary.
-  The label vocabulary marks **ALL proxy-derived signals as observed/inferred**, not only submission
-  and XSS (e.g. `submission: inferred`, `xss: structural|execution`, `state/surface: observed`) so a
-  reader never mistakes a proxy for server-truth `[RT:MINOR-4]`. A **docs guard** ensures prose/README
-  never restate the paper's grey-box headline numbers (59% coverage / 5× form submission).
+- [ ] **BOLA-01**: The IDOR detector adds a **cross-object pass**: at an id-bearing locus
+  (`PathSegment` / id-like `QueryParam`) it parses the observed id and enumerates sibling ids over a
+  **bounded, deterministic delta window** (a pure function of `(base, window, anchors)` — no RNG — so
+  seed-reproducible), detecting when one identity reads **another identity's different private object**
+  (severity High, CWE-639). **Enumerable id shapes: pure Numeric AND numeric-suffixed composites
+  (`order-1042`, `1042.json`) — parse the numeric component; UUID/opaque/hashid are recorded
+  non-enumerable and skipped** (OWASP: GUIDs are the mitigation) `[RT:MINOR-5]`.
+- [ ] **BOLA-02**: Every enumerated read reuses the gated harness primitive (`inject_as`, GET-only) and
+  passes **all five send-monopoly gates**; the cross-object pass introduces **no new send path** and
+  **never writes** (non-GET candidates are method-gate-denied unless `--allow-destructive`). Proven by a
+  test asserting only gated GETs are issued.
+- [ ] **BOLA-03**: The cross-object decision applies **per-enumerated-id false-positive guards** so it
+  does not flood on the paper's dominant failure mode (public-resource misclassification — §V-C phpBB
+  374/385): (a) an **active per-id anonymous read** classifies PUBLIC/shared objects out; (b) a
+  per-identity **soft-404 / not-found template** classifies ABSENT out; (c) a **generic-template**
+  guard requires object distinctness across the window; (d) a finding requires the reader's object
+  fingerprint to match the **owner-evidence** identity's PRIVATE object (not merely "got a 2xx") AND
+  evidence that per-object authz exists somewhere in the window. **`[RT:BLOCKER-2]` The honesty contract
+  is structural, not confidence-only: a finding is Firm/High ONLY when the paper's triad `userC`
+  noise-subtraction was applied AND an enforcement-exists witness fired; WITHOUT `userC`, the detector
+  caps at Tentative** (`normalize()` alone does not strip per-user content, so the non-triad path is the
+  paper's 97%-FP path and must never ship as High). SC: **a personalized-but-not-leaked fixture** (same
+  object shell, different username/email) yields **no High finding** without `userC`.
+- [ ] **BOLA-04**: Enumeration is **bounded and cannot starve other detectors — by mechanism, not by
+  name** `[RT:MAJOR-1]`: enumeration draws from a **reserved budget partition separate from the shared
+  detect budget** (mirroring `EvoEgressConfig::budget_max`) so BOLA reads never deduct from the pool XSS
+  / same-object IDOR use; `--idor-enum-window` and `--idor-enum-max` cap per-locus reads; enumeration
+  order is deterministic under seed. Findings reuse the existing `seen` dedup (one finding per endpoint
+  × identity-pair, leaked ids listed in evidence). SC: a **negative-control** properly-authorized
+  endpoint yields no finding, AND **XSS still runs to completion when BOLA enumeration hits its cap**.
 
-### SEC — Scanner safety under evolutionary exploration (extends v1/v2 SEC)
+### UPLOAD — File-upload / multipart interaction (restores paper w3, closes RT:MAJOR-11)
 
-- [ ] **SEC-05**: The **send-monopoly whole-crate SMTC spec** (introduced for `evo::` egress in
-  Phase 15, EVO-09) is **hardened and re-run**: it fails if any `evo::` symbol reaches request-send
-  outside the shared gate module, is proven fireable by a negative control, and a test demonstrates
-  scope/rate/destructive/budget guards hold under **high-throughput evo** (many sequences/requests).
+- [ ] **UPLOAD-01**: The harness gains a **`submit_form_multipart`** send method (mirroring
+  `submit_form_multi`, **inside `harness.rs`**) that posts `multipart/form-data` with text parts +
+  in-memory synthesized `Part::bytes` file parts, routed through the **identical** send-monopoly gate
+  chain via `identity.auth_ctx.send`; reqwest `multipart` feature only (not `stream`) — the pure-Rust
+  crates it pulls are allowlisted per the banned-dep-class invariant `[RT:BLOCKER-1]`. **A
+  multipart-aware, semantic `build_repr_request`** `[RT:MAJOR-3]` records `Content-Type:
+  multipart/form-data`, the text fields, and each file as `file:<name> (<len> bytes, <mime>)` — never
+  the random boundary/wire bytes (the current `build_repr_request` hardcodes urlencoded and must not be
+  reused for multipart).
+- [ ] **UPLOAD-02**: Upload forms are **detected and exercised**: the extractor captures
+  `Form.enctype`, and a form is treated as multipart when `enctype ≈ multipart/form-data` OR it has any
+  `input.kind == "file"`. File inputs are driven by a new **`Action::Upload`** gene (no longer
+  mis-filled as garbage urlencoded text); text fields still flow through the unchanged urlencoded path.
+- [ ] **UPLOAD-03**: The paper's **w3 "uploaded files" reward** is restored — attached-file count
+  contributes to fitness, **folded into `R_fill`** (reuses `w_fill`; paper w2≈w3=20; no divergent
+  constant), and `SequenceOutcome` reports `uploaded`. Closes red-team **MAJOR-11**; the `execute.rs`
+  "uploads out of scope" debt comment is removed.
+- [ ] **UPLOAD-04**: Synthesized upload payloads are **benign, non-executable, size-bounded (request
+  cap), non-traversing (no `../`/null-byte/double-extension), and seed-deterministic** — fixed content
+  + a monotonic `esm_upload{n}` filename that doubles as a **reveal canary** (full-token matched). No
+  EICAR/webshell/attack payloads in the default crawler. **The semantic repr (UPLOAD-01) is
+  byte-identical across runs for a fixed seed — no reqwest boundary token appears in it** `[RT:MAJOR-3]`.
+- [ ] **UPLOAD-05**: Uploads stay behind the existing **destructive opt-in** (`--evo-submit-forms` →
+  `allow_destructive`); no upload is sent without it, the destructive-URL blocklist applies, and a
+  gate-denied upload is neutral (budget untouched). The **Digest-auth × multipart** incompatibility (a
+  consumed multipart body cannot be replayed on the 401 challenge) is handled explicitly — documented
+  as unsupported (Bearer/API-key/cookie/Basic work), not silently corrupt.
 
-### BUILD — Packaging & quality (extends v1/v2 BUILD)
+### TAINT — Full live-DOM XSS taint (opt-in Tier-5 sidecar)
 
-- [ ] **BUILD-06**: The default `x86_64-unknown-linux-musl` build remains a **single static binary
-  with ZERO browser / OpenSSL / native-tls / `*-sys` linkage**. The Tier-5 sidecar ships as a
-  **separate `evocrawl-sidecar` crate** (workspace member) the default binary **never lists** — the
-  physically-disjoint dependency graph, not a feature-gated `[[bin]]` in the core crate `[RT:MAJOR-9]`.
-  A concrete CI gate enforces it: `ldd` = "not a dynamic executable" on the musl release **with
-  default features**, plus `cargo tree` asserting zero browser/OpenSSL/native-tls/`*-sys` in the
-  default graph, **with a negative control** (adding a browser dep to the default graph makes CI fail).
-- [ ] **BUILD-07**: v3 has a **deterministic, network-free test suite** — seeded GA unit tests +
-  integration against the bundled server extended with **dependency-gated / multi-step-form** fixtures
-  — including a **full EvoCrawl-nodt ablation** (dependency tracking on/off) proving the mechanism
-  earns its keep. Because evo **mutates server state**, the integration suite either **resets fixture
-  state per run OR drives evo off canned/recorded responses** so runs are reproducible independent of
-  the seed `[RT:MAJOR-7]`. The static musl release is reproducible. **Fixtures are built in the phases
-  that first need them** (calibration apps in Phase 16, dependency-gated/multi-step in Phase 17); this
-  phase only *extends* the suite `[RT:MAJOR-1]`.
+- [ ] **TAINT-01**: The sidecar's injected `INIT_SCRIPT` gains a **marker-taint** layer that tags
+  canonical client-side **sources** (location/URL, `document.referrer`, `postMessage` data, `localStorage`/
+  `sessionStorage`, `window.name`) with **core-minted, seed-derived high-entropy markers** and hooks
+  canonical **sinks** (`eval`/`Function`, `innerHTML`/`outerHTML`/`insertAdjacentHTML`/`document.write`,
+  `setAttribute`, `script.src`, string `setTimeout`/`setInterval`, `location` assignment); a
+  source-marker reaching a sink is recorded as a **source→sink flow**. **A flow requires a FULL
+  high-entropy marker match, not a short/low-entropy substring** `[RT:MINOR-4]`.
+- [ ] **TAINT-02**: A confirmed source→sink flow surfaces as a **distinct, honestly-labelled finding**
+  (`xss: taint`), separate from the existing `xss: execution`/`xss: structural` tiers; **flow+execution
+  = Firm, flow-alone = Tentative** `[RT:MINOR-4]`. The **marker/substring-taint fidelity ceiling**
+  (misses base64/hash/split-rejoin-transformed flows; not byte-precise like Foxhound) is documented; the
+  report layer's honesty/docs-guard discipline (OUT-06) is not violated.
+- [ ] **TAINT-03**: DOM taint is **sidecar-only and adds no banned dependencies**. New wire types keep
+  the `proto` crate browser-free — **a request-side channel `taint_seed`/`taint_markers` on
+  `SidecarRequest` (core-minted from the run seed) `[RT:MAJOR-2]`** AND the response-side
+  `WireTaintFlow` + `taint_flows` on `SidecarResponse` (mirroring `WireRevealEdge`). The default
+  single-static-musl build is unchanged and the **sidecar isolation invariant holds**
+  (`scripts/isolation-gate.sh` + `tests/sec_regression.rs` pass unmodified).
+- [ ] **TAINT-04**: Taint collection is **deterministic and black-box** — markers expand
+  deterministically from the run seed (reuse `ValueGen` discipline) via the request-side channel, and a
+  single post-`settle()` poll read-back (no event-push nondeterminism); the page-JS instrumentation runs
+  in *our* Chrome (our client), never instruments the target's server. **The source→sink flow itself is
+  proven by a real-Chrome `#[ignore]` acceptance (fixture `location.hash → innerHTML`); the network-free
+  suite covers marker minting + proto `absorb` only** `[RT:MINOR-3]`. Scope is same-origin/top-frame
+  (documented).
 
-## v4.0+ (Deferred — the product vision beyond this milestone)
-- **Grey-box / instrumented lab-mode fitness** — the paper's true DB-binlog submission reward +
+### OUT — Honest findings output (extends v1/v2/v3 OUT)
+
+- [ ] **OUT-07**: The new v4 findings surface in the existing **JSON / NDJSON / SARIF 2.1.0** output
+  with correct `kind`/CWE/confidence and **honest fidelity labels** — cross-object BOLA as an IDOR
+  finding (CWE-639) whose evidence names the reader/owner-evidence/leaked-id triple; DOM taint as
+  `xss: taint` distinct from execution/structural. The SARIF rule/result mapping is extended and
+  validated by a schema-checked output test; no proxy signal is presented as server-truth.
+
+### SEC — Scanner safety under v4 (extends v1/v2/v3 SEC)
+
+- [ ] **SEC-05**: The **module-scoped send-monopoly whole-crate SMTC spec** is **re-run** to cover the
+  new v4 egress. Because the spec scopes the `detect`/`evo` modules (2-source cap), a
+  `submit_form_multipart` method kept **inside `harness.rs`** is **auto-covered**, and BOLA enumeration
+  reuses the already-covered `inject_as` — so no spec source is added `[RT:MINOR-2]`. The spec fails if
+  any `evo::`/`detect::` symbol reaches request-send outside the shared gate module, is proven fireable
+  by a negative control, and a test demonstrates scope/method/destructive/budget/rate guards hold under
+  **high-throughput multipart upload and BOLA enumeration**. **The re-run + negative control run from
+  Phase 22 onward** (the moment the multipart egress lands), not only at the hardening phase.
+
+### BUILD — Packaging & quality (extends v1/v2/v3 BUILD)
+
+- [ ] **BUILD-07**: The **default** `x86_64-unknown-linux-musl` build remains a **single static binary**
+  whose CI gate asserts **banned dependency CLASSES** `[RT:BLOCKER-1]` — `ldd` = "not a dynamic
+  executable"; `cargo tree` asserts redb + browser/OpenSSL/native-tls/`*-sys` are **absent** from the
+  default graph, with the multipart pure-Rust crates (`mime`/`mime_guess`/`base64`) on an explicit
+  allowlist (never a raw crate-count diff), and a **negative control** (adding redb or a browser dep to
+  the default graph fails CI).
+- [ ] **BUILD-08**: v4 ships a **deterministic, network-free test suite** extension covering every new
+  stochastic path (BOLA enumeration order, `UploadGen` payloads + the **semantic multipart repr**
+  `[RT:MAJOR-3]`, taint marker minting + `absorb`, resumed-RNG decision stream). **Upload/mutation
+  integration tests either reset fixture state per run or drive off canned/recorded responses; multipart
+  determinism is exercised via `UploadGen` + the semantic repr, not a live stateful POST** `[RT:MAJOR-6]`;
+  redb-backed tests reset/scope their db per run. The release is reproducible: the default static musl
+  binary + a separately-built `persist`-feature binary + the separate `evocrawl-sidecar` artifact.
+
+## v5.0+ (Deferred — the product vision beyond this milestone)
+- **Grey-box / instrumented lab-mode fitness** — the paper's DB-binlog submission reward +
   Xdebug/Coverband coverage fitness + coverage-benchmark parity (requires instrumenting the target).
-- **File-upload interaction / multipart submission** (the paper's w3 reward) — no send path in v3.
-- **Cross-object IDOR** (object-enumeration BOLA; a genuine third same-privilege identity / userC).
-- **Full live-DOM XSS taint** beyond the sidecar's execution oracle; blind XSS (out-of-band collaborator).
-- **redb/persist resumable frontier** (durable seed queue; the POC used Kafka — dropped by single-binary).
-- WAF-evasion / sanitizer-bypass payload evolution (the paper scopes this out); non-Linux targets;
-  distributed/multi-node crawling.
+- **Byte-precise engine-level DOM taint** (Foxhound/DOMsday-class) — needs a modified browser; breaks
+  the user-provided-Chrome premise. v4 ships marker/substring taint only.
+- **Sibling-id sourcing from list/index endpoints** for BOLA (producer→consumer recall beyond the delta
+  window); blind-XSS out-of-band collaborator; WAF-evasion payload evolution.
+- Non-Linux (Windows/macOS) release engineering; distributed/multi-node crawling.
 
-## Out of Scope (v3.0, with reasoning)
-- **Reading the target DB/binlog or requiring coverage instrumentation** — grey-box; banned. `R_submit`
-  is *inferred* (canary-echo primary), honestly labelled. Lab-mode grey-box is v4.
-- **A browser in the default build** — breaks single-static-musl; the sidecar is out-of-process + opt-in.
-- **File uploads / multipart** — no send path; dropped from `R_fill`, deferred to v4 `[RT:MAJOR-11]`.
-- **Kafka / external durable queue; redb resumable frontier** — single-binary constraint; deferred.
-- **New XSS/IDOR detector engines** — v3 *wires* evo surface into the shipped v2 detectors;
-  execution-XSS rides the opt-in sidecar. Cross-object IDOR deferred.
-- **Promising the paper's headline coverage/submission numbers** — grey-box-measured; dishonest for black-box.
+## Out of Scope (v4.0, with reasoning)
+- **Reading the target DB/binlog or coverage instrumentation** — grey-box; banned. Fitness stays
+  black-box; lab-mode grey-box is v5.
+- **A browser in the default build** — breaks single-static-musl; the sidecar (incl. DOM taint) is
+  out-of-process + opt-in.
+- **Byte-precise DOM taint** — requires a modified browser; v4 is marker taint, honestly labelled.
+- **Enumerating UUID/opaque id spaces** — non-enumerable by design (OWASP mitigation); wasted budget.
+- **Attack upload payloads** (EICAR/webshells/traversal) — out of the default black-box crawler's
+  remit; benign synthesized files only.
+- **New detector *engines*** — v4 extends the shipped IDOR detector (cross-object) and the sidecar XSS
+  oracle (taint); it does not add a new detector kind.
 
 ## Traceability
 
 | REQ-ID | Phase |
 |---|---|
-| EVO-01, EVO-02, EVO-03 | 14 |
-| EVO-04, EVO-09 | 15 |
-| EVO-05, EVO-06 | 16 |
-| EVO-07, EVO-08a | 17 |
-| EVO-08b, EVO-11, OUT-06 | 18 |
-| EVO-10, BUILD-06 | 19 |
-| SEC-05, BUILD-07 | 20 |
+| BOLA-01, BOLA-02, BOLA-03, BOLA-04 | 21 |
+| UPLOAD-01, UPLOAD-02, UPLOAD-03, UPLOAD-04, UPLOAD-05 | 22 |
+| PERSIST-01, PERSIST-02, PERSIST-03, PERSIST-04, PERSIST-05 | 23 |
+| TAINT-01, TAINT-02, TAINT-03, TAINT-04 | 24 |
+| SEC-05, BUILD-08 | 25 |
+| OUT-07, BUILD-07 | 26 |
 
-_All 16 v3.0 requirements mapped (EVO 12 incl. the EVO-08a/08b split, OUT 1, SEC 1, BUILD 2). Coverage: 100%._
+_All 22 v4.0 requirements mapped (BOLA 4, UPLOAD 5, PERSIST 5, TAINT 4, SEC 1, BUILD 2, OUT 1).
+Coverage: 100%._

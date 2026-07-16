@@ -31,19 +31,18 @@ structured attack-surface inventory of a target app, as a single static Rust bin
 evolutionary state-exploration and the active vuln detectors (XSS/IDOR) are the product
 vision built ON this foundation — later milestones.
 
-## Current Milestone: v3.0 Evolutionary Crawl (paper-grounded, coverage-feedback exploration)
+## Current Milestone: v4.0 Durability & Deep Detection
 
-**Goal:** Bring the EvoCrawl paper's core contribution — **evolutionary/genetic search over sequences of web interactions, guided by a fitness function**, to reach deeper server-side state than link-following — into the Rust product, grounded in the NDSS 2025 paper (`.planning/reference/paper/`; `github.com/dlgroupuoft/evocrawl`). **Hybrid substrate** (co-driver design-fork resolution): the default build stays a **single static musl binary** (evo search over HTTP-form + Tier-4 QuickJS interaction sequences, black-box fitness); an **opt-in Tier-5 browser sidecar** unlocks the paper's faithful DOM-interaction search (JS events, MutationObserver dependency tracking, execution-based XSS) when present. **No target instrumentation ever required** — fitness uses black-box proxies only.
+**Goal:** Burn down the v4 backlog — make the crawler *durable* (resumable frontier), the detection *deeper* (cross-object IDOR + full live-DOM XSS taint), and the interaction surface *wider* (file-upload/multipart) — without breaking the single-static-musl default or the black-box discipline.
 
-**Target features (mapped to the paper §III):**
-- **Evolutionary Search Module (ESM):** genetic search over interaction *sequences* (genes = element+action pair); crossover, mutation, random combination; fitness-guided selection
-- **Black-box fitness:** approximate the paper's rewards *without* target instrumentation — inferred successful-submission (status/redirect/new-content), new endpoints/params/state transitions, response-novelty (the paper's DB-binlog + coverage-agent signals are NOT required)
-- **Dependency tracking + gene elimination:** infer element-reveal ordering, prune navigating genes
-- **Page-Collection interplay:** evo-discovered surface flows back into the crawl frontier + the v2 detection engine (XSS/IDOR)
-- **Hybrid rendering:** default single-static (HTTP + Tier-4 QuickJS genes); **opt-in Tier-5 browser sidecar** for faithful DOM-interaction genes + execution-based XSS
-- Deterministic/reproducible runs (seeded RNG) despite stochastic search
+**Target features:**
+- **redb resumable frontier:** persistent, resumable crawl/evo frontier that survives interruption and restarts where it left off. Opt-in (persistence flag), off by default; redb is pure-Rust embedded so the single-static-musl default holds.
+- **Cross-object IDOR:** object-enumeration BOLA across identities' surfaces — extends the v2 same-object IDOR detector to enumerate and differentially replay sibling objects.
+- **File-upload / multipart interaction:** a new multipart send path so upload forms become exercisable and the paper's w3 fill reward returns to the evo harness. Routes through the v2 send-monopoly gates (no bypass).
+- **Full live-DOM XSS taint:** real taint tracking in the opt-in Tier-5 browser sidecar beyond today's execution oracle. Sidecar-only; never touches the default build.
+- Single-static-musl default and black-box fitness discipline both held throughout.
 
-**Explicitly deferred beyond v3.0:** grey-box target instrumentation (DB-binlog/coverage-agent fitness = lab-mode fidelity), cross-object IDOR, redb resumable frontier, non-Linux targets. (The Tier-5 browser is *opt-in this milestone* per the hybrid decision, not deferred.)
+**Explicitly deferred beyond v4.0:** grey-box target instrumentation (DB-binlog form-submission reward + Xdebug/Coverband code-coverage fitness = lab-mode fidelity); non-Linux (Windows/macOS) release engineering. The Linux musl static default remains the target.
 
 ## Product Constraints (locked)
 
@@ -61,22 +60,19 @@ vision built ON this foundation — later milestones.
 
 **v2.0 Scanner (SHIPPED 2026-07-15)** — all 23 requirements validated (REVIEW ×3 / ENGINE ×5 / XSS ×4 / IDOR ×4 / SEC-03/04 / OUT-03/04/05 / BUILD-04/05): independent v1 security review (1 High F13-01 remediated), pluggable detection engine + send-monopoly harness, reflected/stored XSS (structural oracle), IDOR/BOLA cross-identity replay, SARIF 2.1.0 output, single static musl binary held. See MILESTONES.md / MILESTONE-AUDIT.md.
 
-### Active (v3.0 — Evolutionary Crawl: paper-grounded, coverage-feedback exploration)
+**v3.0 Evolutionary Crawl (SHIPPED 2026-07-15)** — all 16 requirements validated: paper-grounded GA interaction-sequence search (genes/crossover/mutation/fitness), black-box fitness proxies (canary-echo primary + calibration gate), dependency tracking + gene elimination, evo-discovered surface integrated into crawl frontier + v2 detection engine, hybrid substrate (single-static default + opt-in Tier-5 chromiumoxide sidecar with execution XSS + MutationObserver deps), seeded-RNG determinism. See MILESTONES.md / MILESTONE-AUDIT.md.
 
-- [ ] Evolutionary/genetic search over interaction sequences (genes, crossover, mutation, fitness selection) per the EvoCrawl paper §III
-- [ ] Black-box fitness proxies (no target instrumentation): inferred form-submission + new-surface/state-transition + response-novelty rewards
-- [ ] Dependency tracking + gene elimination to prune the sequence search space
-- [ ] Evo-discovered surface integrates with the v1 crawl frontier + v2 detection engine
-- [ ] Hybrid substrate: single-static default (HTTP + Tier-4 QuickJS genes) + opt-in Tier-5 browser sidecar for faithful DOM-interaction genes & execution-based XSS
-- [ ] Deterministic/reproducible runs (seeded RNG); default build stays a single static musl binary
+### Active (v4.0 — Durability & Deep Detection)
 
-### Out of Scope for v3.0 (deferred to later milestones)
+- [ ] Resumable frontier: persistent crawl/evo frontier (redb) that survives interruption and restarts where it left off; opt-in, off by default; single-static-musl default held
+- [ ] Cross-object IDOR: object-enumeration BOLA across identities' surfaces (enumerate + differentially replay sibling objects), extending the v2 same-object IDOR detector
+- [ ] File-upload / multipart interaction: multipart send path so upload forms are exercisable + the paper's w3 fill reward returns to the evo harness; routes through the v2 send-monopoly gates
+- [ ] Full live-DOM XSS taint: real taint tracking in the opt-in Tier-5 sidecar beyond today's execution oracle; sidecar-only
+- [ ] Single-static-musl default and black-box fitness discipline both held throughout v4.0
 
-- **Grey-box target instrumentation** (the paper's DB-binlog form-submission reward + Xdebug/Coverband code-coverage fitness) — requires controlling+instrumenting the target; v3 is black-box-proxy only. Optional lab/CI grey-box mode deferred.
-- **Cross-object IDOR** (object-enumeration BOLA across identities' surfaces) — deferred
-- **redb/persist resumable frontier** — deferred (pairs with large evo runs)
-- **Full live-DOM XSS taint beyond the opt-in sidecar's execution oracle** — deferred
-- **File-upload interaction / multipart submission** (the paper's w3 reward) — no send path in the harness; dropped from the fill reward, deferred (red-team MAJOR-11)
+### Out of Scope for v4.0 (deferred to later milestones)
+
+- **Grey-box target instrumentation** (the paper's DB-binlog form-submission reward + Xdebug/Coverband code-coverage fitness) — requires controlling+instrumenting the target; v4 stays black-box-proxy only. Optional lab/CI grey-box mode deferred.
 - Windows/macOS / non-Linux release engineering — Linux musl static default remains the target
 
 ## Key Decisions
@@ -91,13 +87,14 @@ vision built ON this foundation — later milestones.
 | Support all 5 auth mechanisms in v1 | Auth was the user's explicit headline requirement; auth surface is the whole point | Accepted |
 | v2.0 = independent v1 security review (first, gating) + active reflected/stored XSS + IDOR detection on the existing surface; DOM-XSS/Tier-5/evo-search deferred to v3 | Risk-first close-out of the deferred review before untrusted-target use; detection stays single-static-binary by covering only server-observable contexts (no live DOM) | Accepted |
 | v3.0 = paper-grounded evolutionary crawl (NDSS 2025 EvoCrawl); hybrid substrate — single-static default + opt-in Tier-5 browser sidecar; black-box fitness proxies only | "Stay close to the paper," but the paper is intrinsically browser+grey-box (TestCafe/rrweb/DB-binlog/coverage-agent); the hybrid keeps the deployability guarantee by default while making the faithful DOM search available via an opt-in sidecar; black-box fitness keeps it a general-purpose scanner (no target instrumentation) | Accepted (v3.0 kickoff 2026-07-15, co-driver design-fork resolution) |
+| v4.0 = burn down the v4 backlog: redb resumable frontier (opt-in) + cross-object IDOR (object-enumeration BOLA) + file-upload/multipart interaction + full live-DOM XSS taint (sidecar) | Extends each v3 subsystem at its known limitation: crawl gains durability, IDOR gains sibling-object enumeration (v2 is same-object only), the evo/send harness gains a multipart send path (restores the paper's w3 reward), the Tier-5 sidecar gains real taint. Single-static-musl default + black-box discipline both held; grey-box lab fitness stays deferred | Accepted (v4.0 kickoff 2026-07-16, co-driver) |
 
 ## Context
 
-- **Regime:** brownfield (Rust) as of v1.0 close — a real, shipped codebase in `src/` (23 modules, 106 tests). The POC remains idea-reference only. The codebase-archaeologist is active from here.
+- **Regime:** brownfield (Rust); a real, shipped codebase in `src/` (≈27 modules incl. `detect/` + `evo/`; 221 default / 233 jstier4_qjs tests as of v3.0 close). The POC remains idea-reference only. The codebase-archaeologist is active.
 - **Reference:** `.planning/reference/evocrawl-poc/` — the SMTC-grounded map of the original EvoCrawl (what its crawl engine, auth, feedback loop, and detectors actually do). Mine it for *ideas* (fitness signals, IDOR triad diffing, form/input exercising, per-app login) and for *anti-patterns to avoid* (no dep pinning, hardcoded env, silent-failure orchestration — see its LANDMINES.md).
 - **Config:** interactive mode, standard granularity, full quality gates (research + plan-check + verifier), planning docs committed. `.planning/config.json`.
-- **Substrate note:** SMTC first-classes Rust — code intelligence will be strong once source exists.
+- **Substrate note:** SMTC first-classes Rust; daemon up. LSP semantic layer was cold through v3 — re-probe at phase-execution start and cap cert tiers at Structural if still cold (cargo build/test/clippy is authoritative for Rust).
 
 ## Evolution
 
@@ -110,4 +107,4 @@ invalidated → Out of Scope with reason; new ones → Active; decisions → Key
 **After each milestone:** full review; Core Value still right?; audit Out of Scope; update Context.
 
 ---
-*Last updated: 2026-07-15 — v3.0 Evolutionary Crawl (paper-grounded, hybrid substrate) milestone started; v2.0 Scanner shipped + moved to Validated.*
+*Last updated: 2026-07-16 — v4.0 Durability & Deep Detection milestone started; v3.0 Evolutionary Crawl shipped + moved to Validated.*

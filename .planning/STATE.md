@@ -1,9 +1,9 @@
 ---
 gsd_state_version: 1.0
-status: milestone_complete
-stopped_at: v3.0 SHIPPED — all 7 phases (14-20) complete; MILESTONE-AUDIT = PASS (HIGH grounding); security review DONE (no High/Critical). Default no-browser path + opt-in Tier-5 sidecar both ship. Awaiting co-driver close confirmation / next milestone. SMTC LSP was DOWN all milestone (source-scan tests load-bearing).
-last_updated: "2026-07-15T20:15:00.000Z"
-last_activity: 2026-07-15 - v3.0 Evolutionary Crawl SHIPPED (Phase 20 committed 5779795; close PASS).
+status: roadmap_created
+stopped_at: v4.0 Durability & Deep Detection — ROADMAP created (6 phases, 21-26; red-team SHIP-WITH-CHANGES, all 14 findings folded). Next = discuss/plan Phase 21 (cross-object BOLA). Phase numbering continues from v3.0 (last phase 20). SMTC daemon up; LSP semantic layer to be re-probed at phase-execution start (cap tiers at Structural if cold). Stand up the standing team at phase-execution start.
+last_updated: "2026-07-16T01:00:00.000Z"
+last_activity: 2026-07-16 - v4.0 roadmap created (research + red-team folded).
 progress:
   total_phases: 0
   completed_phases: 0
@@ -16,48 +16,53 @@ progress:
 
 ## Project Reference
 
-See: .planning/PROJECT.md (updated 2026-07-15)
+See: .planning/PROJECT.md (updated 2026-07-16)
 
 **Core value:** Reach the surface other crawlers can't — authenticated + JS-derived — as one fast static Rust binary.
-**Current focus:** v3.0 Evolutionary Crawl — paper-grounded evolutionary search. Hybrid substrate (single-static default + opt-in Tier-5 sidecar), black-box fitness only. Phase 14 done; Phase 15 next.
+**Current focus:** v4.0 Durability & Deep Detection — redb resumable frontier (opt-in) + cross-object IDOR (object-enumeration BOLA) + file-upload/multipart interaction + full live-DOM XSS taint (sidecar). Single-static-musl default + black-box discipline held.
 
 ## Current Position
 
-Phase: 20 of 20 (v3.0) COMPLETE → v3.0 Evolutionary Crawl SHIPPED (7/7 phases). MILESTONE-AUDIT PASS.
+Phase: Not started (roadmap created — ready for Phase 21)
 Plan: -
-Status: v3.0 SHIPPED. Roadmap 14-20 all complete. Default no-browser path + opt-in Tier-5 sidecar ship. Security review PASS (no High/Critical). Awaiting co-driver.
-Last activity: 2026-07-15 - v3.0 SHIPPED (Phase 20 committed 5779795; close PASS).
+Status: Roadmap created (6 phases, 21-26). Ready to discuss/plan Phase 21.
+Last activity: 2026-07-16 - Milestone v4.0 roadmap created (red-team folded)
 
-Total Phases: v1.0 = 8 (shipped), v2.0 = 5 (9-13, shipped), v3.0 = 7 (14-20, SHIPPED). v3.0: 7/7 complete.
-Completed Phases (all milestones): 14, 15, 16, 17, 18, 19, 20 (v3 complete).
+Total Phases: v1.0 = 8 (1-8), v2.0 = 5 (9-13), v3.0 = 7 (14-20) — all shipped. v4.0 = 6 (21-26).
+Completed Phases (all milestones): 1-20.
 
-Progress (v3.0): [██████████] 100% (7/7 phases) — SHIPPED
+Progress (v4.0): [----------] 0% (0/6 phases) — roadmap ready
 
 ## Performance Metrics
 
-- v1.0: 8/8 first-time-pass. v2.0: 5/5 shipped (MILESTONE-AUDIT PASS). v3.0 kickoff: 4-dim research + synthesis; roadmap red-team SHIP-WITH-CHANGES (3B/12M/4m all folded).
-- v3.0 Phase 14: passed first-time; 160 tests (137 baseline + 23 new evo), 0 regressions; ldd-clean static musl; zero new dependency graph growth.
+- v1.0: 8/8 first-time-pass. v2.0: 5/5 shipped (MILESTONE-AUDIT PASS). v3.0: 7/7 shipped (MILESTONE-AUDIT PASS; security review DONE, no High/Critical).
+- v3.0 close: 221 (default) / 233 (jstier4_qjs) tests green; static musl binary ~5.75 MB (ldd-clean); debt=0.
+- v4.0 kickoff: 4-dim research (redb/BOLA/multipart/DOM-taint, all HIGH-confidence, cited); roadmap red-team SHIP-WITH-CHANGES (2 blockers / 7 majors / 5 minors — ALL folded). Substrate claims independently verified TRUE (inject_as gating, HarnessResult headers/final_url, sequential run_scan, proto serde-only, redb MSRV met by 1.96.0 pin).
 
 ## Accumulated Context
 
 ### Decisions
 
-Full log in PROJECT.md. v1.0/v2.0 as before. **v3.0: paper-grounded evolutionary crawl (NDSS 2025 EvoCrawl). HYBRID substrate (single-static default over HTTP + Tier-4 QuickJS interaction sequences; opt-in Tier-5 browser sidecar as a SEPARATE crate for faithful DOM genes + execution XSS) + BLACK-BOX fitness proxies only (canary-echo primary for inferred submission; never read target DB/coverage). Deferred to v4: grey-box lab-mode fitness, cross-object IDOR, redb frontier, file-upload/multipart, non-Linux, full live-DOM XSS taint. Red-team folds: harness extensions (HarnessResult headers+final-URL, multi-field-submit method) in P15; gate-denied submission = NEUTRAL fitness; R_submit is a calibration GATE; determinism scoped to canned responses + coordinator barrier + fixture reset; sidecar = separate crate + CI negative control; value gate + nodt ablation in P17.**
+Full log in PROJECT.md. v1.0/v2.0/v3.0 as before. **v4.0: burn down the v4 backlog — (1) redb resumable frontier (opt-in persistence flag, off by default; redb is pure-Rust so single-static-musl default holds); (2) cross-object IDOR / object-enumeration BOLA (enumerate sibling objects at the id locus, feed the existing `replay_as` + `normalize` + `similarity` differential-replay core — v2 is same-object only); (3) file-upload/multipart interaction (new multipart send path through the v2 send-monopoly gates; restores the paper's w3 fill reward to the evo harness); (4) full live-DOM XSS taint in the opt-in Tier-5 sidecar (sidecar-only). Constraints held: single-static-musl default, multipart obeys send-monopoly gates, black-box fitness only. Deferred beyond v4: grey-box lab fitness (DB-binlog/coverage), non-Linux release engineering.**
 
-- **Phase 14 decisions:** Executor trait kept SYNCHRONOUS for P14 (no egress); default fitness Weights down-weight submission vs surface (RT:MAJOR-5). Phase-15 follow-ups (from P14 SUMMARY): decide Executor sync-vs-async for real HTTP; enrich SequenceOutcome with retained headers/final-URL; populate real RevealMap + gene elimination (P16); input-value heuristics are P15/EVO-04.
+### v4 subsystem extension points (grounded)
+
+- **IDOR (`src/detect/idor.rs`):** v2 = same-object cross-identity differential replay. Reusable core for cross-object: `Harness::replay_as` (gated GET-only), `normalize()` (UUID/epoch/CSRF stripping), `similarity()` (normalized-eq + Jaccard, thresholds 0.85 / 0.98 Firm). Cross-object adds an id-enumeration step at `Locus::PathSegment`/id-like `QueryParam` before the same decision procedure.
+- **Send harness (`src/detect/harness.rs`):** send monopoly via `inject`/`inject_as`/`replay_as`; gate order scope→method→destructive→budget→rate. Multipart send path must extend this, not bypass it.
+- **Evo executor (`src/evo/default_executor.rs`):** black-box fitness reuses `idor::normalize` for R_state novelty; w3 fill reward was dropped in v3 for lack of a send path — multipart restores it.
+- **Tier-5 sidecar:** chromiumoxide `SidecarExecutor` (v3 P19) with execution XSS + MutationObserver deps — the substrate for full live-DOM taint.
 
 ### Pending Todos
 
-None (v3 build todos tracked in the autonomous loop; next = Phase 15).
+None (v4 build todos tracked once the roadmap lands; next = requirements → roadmap).
 
 ### Blockers/Concerns
 
-- **REPO HYGIENE (needs co-driver decision):** the entire v2.0 scanner source — `src/detect/`, `tests/{common,detect_integration,idor_*}`, `.planning/phases/10-13/`, `.planning/codebase/`, `.smtc/memories/`, and modified `src/{auth,cli,main,report}.rs` + docs — is UNCOMMITTED/untracked in git. v2 was shipped on disk but its commits only captured planning docs. Not lost by a context clear (files persist on disk), but git history does not contain the v2 scanner. Decide whether to commit it (recommended) before/after resuming v3.
-- **SMTC LSP DOWN this session:** semantic layer fails init (service stopped); rust-analyzer is installed but SMTC can't hold it. Cap SMTC-derived claims at Structural tier; rely on cargo build/test/clippy (authoritative for Rust). Re-probe at next session start.
-- Permanent fidelity tension: default (no-browser) path is paper-grounded (faithful GA, approximated black-box signals); full fidelity only in the opt-in sidecar. Value risk surfaced early (P17 quantified value gate + nodt ablation).
+- **SMTC LSP was cold through v3:** semantic layer failed init; rust-analyzer installed but SMTC couldn't hold it. Cap SMTC-derived claims at Structural tier; cargo build/test/clippy is authoritative for Rust. Re-probe at phase-execution start.
+- Permanent fidelity tension carried from v3: default (no-browser) path is black-box-approximate; full fidelity only in the opt-in sidecar. v4 live-DOM taint deepens the sidecar side only.
 
 ## Session Continuity
 
-Last session: 2026-07-15
-Stopped at: PAUSED after Phase 14 (context-clear requested). Phase 14 committed d239785. Resume the autonomous build at Phase 15 — `anvil-autonomous --from 15` (discovers phases 15-20 from ROADMAP) or `anvil-discuss-phase 15`. Stand up the standing team at phase-execution start; re-probe SMTC LSP (cap tiers if still cold); consider committing the uncommitted v2 source first.
+Last session: 2026-07-16
+Stopped at: v4.0 ROADMAP created (6 phases 21-26; research + red-team folded). Next: `anvil-discuss-phase 21` (cross-object BOLA) or `anvil-plan-phase 21`. Stand up the standing team + re-probe SMTC LSP at phase-execution start.
 Resume file: None
