@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 
 use super::findings::{Confidence, Finding, Severity};
 use super::ScanReport;
+use crate::report::TaintFlowRecord;
 
 /// SARIF `level` enum value for a severity. The SARIF enum is exactly `none|note|warning|error`.
 fn sarif_level(sev: Severity) -> &'static str {
@@ -43,16 +44,20 @@ fn cwe_help_uri(cwe: Option<u32>) -> Option<String> {
     cwe.map(|n| format!("https://cwe.mitre.org/data/definitions/{n}.html"))
 }
 
-/// Stable 64-bit FNV-1a hash of `kind|endpoint|param`, hex-encoded, for `partialFingerprints`.
-/// Deterministic across runs so CI de-dupes the same logical finding.
-fn fingerprint(f: &Finding) -> String {
-    let key = format!("{}|{}|{}", f.kind, f.endpoint, f.param);
+/// Stable 64-bit FNV-1a hash of `key`, hex-encoded, for `partialFingerprints`. Deterministic across
+/// runs so CI de-dupes the same logical finding.
+fn fnv1a(key: &str) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325; // FNV offset basis
     for b in key.as_bytes() {
         hash ^= u64::from(*b);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3); // FNV prime
     }
     format!("{hash:016x}")
+}
+
+/// Fingerprint a finding by `kind|endpoint|param`.
+fn fingerprint(f: &Finding) -> String {
+    fnv1a(&format!("{}|{}|{}", f.kind, f.endpoint, f.param))
 }
 
 /// Build one SARIF `reportingDescriptor` (rule) from a representative finding of its kind.
@@ -96,10 +101,68 @@ fn result_for(f: &Finding) -> Value {
     })
 }
 
+/// CWE for DOM-based cross-site scripting — the class the `xss: taint` flow evidences.
+const TAINT_CWE: u32 = 79;
+/// GitHub code-scanning `security-severity` for a DOM-taint flow (medium; CVSS 6.1 base for
+/// reflected/DOM XSS). Kept as a STRING per GitHub's convention.
+const TAINT_SECURITY_SEVERITY: &str = "6.1";
+
+/// Build the single SARIF `reportingDescriptor` (rule) for the distinct `xss: taint` finding kind
+/// (OUT-07). Emitted once when the report carries any DOM-taint flow.
+fn taint_rule() -> Value {
+    json!({
+        "id": TaintFlowRecord::KIND,
+        "name": TaintFlowRecord::KIND,
+        "shortDescription": {
+            "text": "DOM taint flow (black-box marker/substring source→sink) surfaced by evocrawl"
+        },
+        "helpUri": cwe_help_uri(Some(TAINT_CWE)),
+        "properties": { "security-severity": TAINT_SECURITY_SEVERITY },
+    })
+}
+
+/// Build one SARIF `result` from a [`TaintFlowRecord`] (OUT-07). Rendered HONESTLY: a black-box
+/// marker/substring source→sink flow, tiered Firm (flow+execution) / Tentative (flow-alone), and
+/// NEVER presented as server-truth execution.
+fn taint_result(t: &TaintFlowRecord) -> Value {
+    json!({
+        "ruleId": TaintFlowRecord::KIND,
+        "level": "warning",
+        "message": {
+            "text": format!(
+                "{kind}: DOM taint flow {src} → {sink} ({conf}); black-box marker/substring, \
+                 NOT server-truth execution",
+                kind = TaintFlowRecord::KIND,
+                src = t.source,
+                sink = t.sink,
+                conf = confidence_str(t.confidence),
+            )
+        },
+        "locations": [{
+            "physicalLocation": {
+                "artifactLocation": { "uri": t.url }
+            }
+        }],
+        "properties": {
+            "security-severity": TAINT_SECURITY_SEVERITY,
+            "confidence": confidence_str(t.confidence),
+            "cwe": format!("CWE-{TAINT_CWE}"),
+            "fidelity": "dom-taint-marker",
+        },
+        "partialFingerprints": {
+            "evocrawl/v1": fnv1a(&format!(
+                "{}|{}|{}|{}", TaintFlowRecord::KIND, t.url, t.source, t.sink
+            )),
+        },
+    })
+}
+
 /// Map a [`ScanReport`] into a valid SARIF 2.1.0 log document.
 ///
 /// Emits a single run whose `tool.driver.rules` are deduped by `finding.kind` (first-seen order),
-/// with one `result` per finding.
+/// with one `result` per finding, plus the distinct `xss: taint` rule + one result per DOM-taint
+/// flow on the surface (OUT-07). Taint flows live on `surface.evo.taint_flows` (the ScanReport
+/// path), so they render here HONESTLY — never as a server-truth finding.
 pub fn to_sarif(report: &ScanReport) -> Value {
     // Dedup rules by kind, preserving first-seen order.
     let mut seen: Vec<&str> = Vec::new();
@@ -112,7 +175,15 @@ pub fn to_sarif(report: &ScanReport) -> Value {
         rules.push(rule_for(f));
     }
 
-    let results: Vec<Value> = report.findings.iter().map(result_for).collect();
+    let mut results: Vec<Value> = report.findings.iter().map(result_for).collect();
+
+    // v4 DOM-taint (OUT-07): one `xss: taint` rule + a result per flow, when the surface carries
+    // any. Empty on the default no-browser path ⇒ no rule/result added (byte-identical SARIF).
+    let taint = &report.surface.evo.taint_flows;
+    if !taint.is_empty() {
+        rules.push(taint_rule());
+        results.extend(taint.iter().map(taint_result));
+    }
 
     json!({
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",

@@ -74,6 +74,14 @@ pub struct TaintFlowRecord {
     pub confidence: Confidence,
 }
 
+impl TaintFlowRecord {
+    /// The distinct finding label this record surfaces as in every serialized output (OUT-07),
+    /// mirroring the sidecar's `TaintFinding::KIND`. Kept SEPARATE from `xss: execution` /
+    /// `xss: structural`: a black-box marker/substring source→sink flow, NEVER server-truth
+    /// execution (honest-fidelity guard, OUT-06/OUT-07).
+    pub const KIND: &'static str = "xss: taint";
+}
+
 /// Additive, serde-back-compatible evo-provenance (EVO-08a). Carries what the ESM discovered that
 /// plain BFS did not — kept in a distinct sub-struct so the pre-P17 surface fields are byte-for-byte
 /// unchanged and `detect::run_scan`/`CandidateExtractor` consume the surface as before. Empty when
@@ -419,6 +427,14 @@ impl AttackSurface {
             tag(&mut v, "discovered_endpoint");
             writeln!(w, "{}", serde_json::to_string(&v)?)?;
         }
+        // v4 DOM-taint (OUT-07): each confirmed source→sink flow surfaces as a distinct
+        // `xss: taint` record (black-box marker/substring, tiered Firm/Tentative). Empty on the
+        // default no-browser path ⇒ zero lines, so evo-off NDJSON stays byte-identical.
+        for t in &self.evo.taint_flows {
+            let mut v = serde_json::to_value(t)?;
+            tag(&mut v, TaintFlowRecord::KIND);
+            writeln!(w, "{}", serde_json::to_string(&v)?)?;
+        }
         Ok(())
     }
 
@@ -631,6 +647,39 @@ mod tests {
             assert!(v.get("kind").is_some(), "each record is tagged: {line}");
         }
         assert!(lines[0].contains("\"kind\":\"meta\""));
+    }
+
+    #[test]
+    fn ndjson_renders_taint_flows_as_distinct_xss_taint_records() {
+        // OUT-07: a DOM-taint flow on the surface surfaces as a distinct `xss: taint` NDJSON record
+        // (source→sink + tier), and the same fields appear in the flattened JSON under `evo`.
+        let mut s = sample();
+        s.evo = EvoProvenance {
+            taint_flows: vec![TaintFlowRecord {
+                url: "http://ex.com/render".into(),
+                source: "location".into(),
+                sink: "innerHTML".into(),
+                confidence: Confidence::Firm,
+            }],
+            ..Default::default()
+        };
+        let mut buf = Vec::new();
+        s.write_ndjson(&mut buf).unwrap();
+        let text = String::from_utf8(buf).unwrap();
+        let taint_line = text
+            .lines()
+            .find(|l| l.contains("xss: taint"))
+            .expect("an xss: taint NDJSON record");
+        let v: serde_json::Value = serde_json::from_str(taint_line).unwrap();
+        assert_eq!(v["kind"], TaintFlowRecord::KIND);
+        assert_eq!(v["source"], "location");
+        assert_eq!(v["sink"], "innerHTML");
+        assert_eq!(v["confidence"], "firm");
+
+        // JSON: the flow is carried under the flattened evo block (source→sink + tier).
+        let json = s.to_json_pretty().unwrap();
+        assert!(json.contains("\"taint_flows\""));
+        assert!(json.contains("\"innerHTML\""));
     }
 
     #[test]

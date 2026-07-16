@@ -99,6 +99,7 @@ this host (release, `x86_64-unknown-linux-musl`, stripped):
 | `jstier4_qjs` | `--features jstier4_qjs` | ~6.27 MB | ✅ |
 | `perf-alloc` | `--features perf-alloc` | ~5.57 MB | ✅ |
 | all-on | `--features jstier4_qjs,perf-alloc,jstier2_ts` | ~6.85 MB | ✅ |
+| `persist` (v4) | `--features persist` | ~+0.3 MB | ✅ (redb is pure-Rust) |
 
 Every combination reports `statically linked, stripped` / `not a dynamic executable`. The size deltas
 are the statically-linked C from each feature (QuickJS ≈ +0.8 MB, tree-sitter ≈ +0.5 MB, mimalloc
@@ -108,10 +109,12 @@ pure Rust (no feature flag, no new C/TLS dep) so the default static-musl binary 
 `test-bypass` is a **non-shipping negative-control** flag (see below), not part of the release
 matrix; it adds only `harness.rs::_bypass_direct_send`, no dependency and negligible size.
 
-`persist` (redb resumable frontier) is a **v4** non-goal. The **Tier-5 browser sidecar** is NOT a
-feature flag of the core — it is a **separate workspace member** (`evocrawl-sidecar`, built on gnu),
-so it can carry a real browser without touching the single-static-musl invariant of the default
-`evocrawl` binary.
+`persist` (redb resumable frontier) is a **shipped v4** feature, but **off by default**: it is pulled
+ONLY via `dep:redb` under `--features persist`, so the default single-static-musl graph gains **no**
+new dependency class (redb is pure-Rust — no C/OpenSSL/`*-sys`). See the banned-dep-**class** gate
+below. The **Tier-5 browser sidecar** is NOT a feature flag of the core — it is a **separate
+workspace member** (`evocrawl-sidecar`, built on gnu), so it can carry a real browser without
+touching the single-static-musl invariant of the default `evocrawl` binary.
 
 ## Tests
 
@@ -120,7 +123,8 @@ HTTP/1.1 fixture server; there are no external network calls. Tests run against 
 (fast); they do not require the musl toolchain.
 
 ```sh
-cargo test -p evocrawl                       # default feature set               (221 tests)
+cargo test -p evocrawl                        # default feature set              (276 tests)
+cargo test -p evocrawl --features persist     # + redb resumable-frontier tests  (282 tests)
 cargo test -p evocrawl --features jstier4_qjs # + Tier-4 QuickJS bound tests
 cargo test -p evocrawl --features jstier2_ts  # + tree-sitter CST fallback
 ```
@@ -132,7 +136,12 @@ ablation** as a release metric, and the deterministic **`xss: execution`** end-t
 stub sidecar), `evo_egress` (the **high-throughput gate** test — scope/method/destructive/budget/rate
 hold under concurrent evo egress), `sidecar_ipc` (the JSON-over-stdio protocol against a stub sidecar),
 and `sec_regression` (the hardened send-monopoly source-scan over all of `src/evo/**` + the BUILD-06
-browser-isolation source guards). The **real-Chrome** sidecar acceptance (`sidecar_exec_xss`) is
+browser-isolation source guards). **v4** adds the honest-output tests in `sarif_export` (cross-object
+BOLA → `idor`/CWE-639 with the reader/owner-evidence/leaked-id triple; the distinct `xss: taint`
+rule/result, CWE-79) and the **banned-dep-class gate** in `banned_dep_gate` (asserts the default
+graph carries no banned class + a negative control proving the gate FIRES on redb via
+`--features persist`). The `--features persist` suite adds the redb checkpoint/resume + fail-open
+tests (`tests/persist.rs`). The **real-Chrome** sidecar acceptance (`sidecar_exec_xss`) is
 `#[ignore]` + `--features sidecar` and runs **out-of-band**, never in the deterministic gate.
 
 Lint / format:
@@ -172,6 +181,15 @@ ldd target/x86_64-unknown-linux-musl/release/evocrawl                    # → n
 cargo tree -p evocrawl --target x86_64-unknown-linux-musl -e no-dev \
   | grep -iE 'chromiumoxide|native-tls|openssl-sys|[a-z0-9_]+-sys'       # → (only pure-Rust openssl-probe)
 scripts/isolation-gate.sh                                               # → PASS (exit 0)
+
+# banned-dep-CLASS gate (v4, BUILD-07): the DEFAULT graph carries NO banned CLASS — redb + browser +
+# OpenSSL/native-tls + any *-sys — with mime/mime_guess/base64 on an explicit allowlist (not a count).
+scripts/banned-dep-gate.sh                                              # → PASS (exit 0)
+scripts/banned-dep-gate.sh --negative-control                          # → PASS: gate FIRES on redb (via --features persist)
+cargo test -p evocrawl --test banned_dep_gate                          # exercises the gate + negative control from `cargo test`
+# NOTE: the cargo tree above resolves from Cargo.lock (the musl --target only selects the triple —
+# it does NOT need the musl toolchain). The musl static-LINK + `ldd` + reproducible-artifact leg is
+# CI-ONLY (run where the x86_64-linux-musl toolchain is present); do NOT `ldd` a stale target/ binary.
 
 # send-monopoly (v2 + v3): no direct reqwest outside detect/harness.rs, nor anywhere under src/evo/**
 cargo test -p evocrawl --test sec_regression                            # review03 + evo_send_monopoly green
@@ -243,3 +261,31 @@ requires `--evo`, falls back to the no-browser executor on spawn failure) and `-
 **self-labels its fidelity** (honest black-box labelling): `submission: inferred`, `state`/`surface:
 observed`, `xss: structural` on the default path, promoted to `xss: execution` only when the sidecar
 confirms real JS execution.
+
+## v4 surface (deeper findings, honest labels, resumable runs)
+
+**Cross-object IDOR/BOLA (`scan`).** Beyond same-object cross-identity replay, the IDOR detector
+enumerates a bounded, deterministic sibling window around each observed id — `--idor-enum-window <k>`
+(`W(base)=base±k ∪ {1,2}`, default 5), `--idor-enum-max <n>` (per-locus read cap, default 10) — and
+reports when the reader reads another owner's **different private** object. It emits an **`idor`
+finding (CWE-639)** whose evidence names the **reader / owner-evidence / leaked-id** triple. A third
+identity `userC` (`--idor-userc-*`) is the noise-subtraction control that unlocks **High/Firm**
+cross-object findings; without it, cross-object caps at **Medium/Tentative**. All reads are GET-only
+through the harness's reserved budget partition (send-monopoly holds).
+
+**Multipart file uploads (`crawl --evo`).** File-input forms drive pure-Rust multipart uploads
+(filename-derived MIME via `mime_guess`) as an attack action — behind `--evo-submit-forms`
+(default-deny). No browser/C dependency: reqwest's `multipart` feature pulls only the allowlisted
+pure-Rust `mime`/`mime_guess`/`base64` (banned-dep-class gate above).
+
+**`xss: taint` (Tier-5 sidecar).** DOM-taint flows (a core-minted marker reaching a hooked sink in
+**our** browser) surface as a **distinct** finding label — `kind: "xss: taint"` in JSON/NDJSON, an
+`xss: taint` rule/result (CWE-79, `warning`) in SARIF. Tiered **Firm** (flow+execution) / **Tentative**
+(flow-alone). Fidelity ceiling: **marker/substring** taint, not byte-precise engine taint — always
+labelled black-box, **never** presented as server-truth execution (OUT-06/OUT-07 honesty guard).
+
+**Resumable frontier (`--persist`/`--resume`).** Built with `--features persist` (redb, off by
+default). `--persist <file>` checkpoints frontier + dedup + evo snapshot to redb as the crawl
+proceeds; `--resume <file>` continues from the last checkpoint (already-crawled surface is not
+re-fetched) and **fails open** — a corrupt or config-mismatched db yields a fresh crawl + a warning,
+never a panic. redb is pure-Rust, so the default graph gains no dependency class.

@@ -1,0 +1,140 @@
+//! BUILD-07: the banned-dependency-CLASS gate + its negative control, exercised by `cargo test`.
+//!
+//! The DEFAULT `evocrawl` musl graph must carry NO banned dependency CLASS — redb, browser
+//! engines/drivers, OpenSSL / native-tls C stacks, or any `*-sys` C-FFI crate. This asserts
+//! dependency *classes* (never a raw crate-count diff); the pure-Rust reqwest-multipart crates
+//! (`mime`/`mime_guess`/`base64`, P22) are the ONLY permitted additions, on an explicit allowlist.
+//!
+//! Grounded on `cargo tree -p evocrawl -e no-dev` — deterministic + network-free: the graph is
+//! resolved from Cargo.lock, and the musl `--target` only selects the triple (it does NOT need the
+//! musl toolchain installed). The negative control proves the gate is not vacuous: the
+//! `--features persist` graph pulls redb, and the SAME class detector catches it.
+//!
+//! The musl static-LINK + `ldd` + reproducible-binary leg is CI-ONLY (the x86_64-linux-musl
+//! toolchain is absent in this environment); see `scripts/banned-dep-gate.sh`.
+
+use std::process::Command;
+
+const TARGET: &str = "x86_64-unknown-linux-musl";
+
+/// The crate names in the `evocrawl` dependency graph (`-e no-dev`) for the given extra `cargo tree`
+/// args (empty = the default graph). Parses each tree line down to its crate name.
+fn crate_names(extra: &[&str]) -> Vec<String> {
+    let cargo = option_env!("CARGO").unwrap_or("cargo");
+    let out = Command::new(cargo)
+        .args(["tree", "-p", "evocrawl", "--target", TARGET, "-e", "no-dev"])
+        .args(extra)
+        .output()
+        .expect("run cargo tree");
+    assert!(
+        out.status.success(),
+        "cargo tree failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).expect("cargo tree output is utf8");
+    let mut names = Vec::new();
+    for line in text.lines() {
+        // Strip the tree-drawing prefix (│ ├ └ ─ and spaces) up to the first crate-name char, then
+        // take the token before " v<version>" / " (*)" dedup marker / path.
+        let trimmed = line.trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
+        if let Some(name) = trimmed.split_whitespace().next()
+            && !name.is_empty()
+        {
+            names.push(name.to_string());
+        }
+    }
+    names
+}
+
+/// Banned dependency CLASSES present in `names`, sorted + deduped.
+fn banned_hits(names: &[String]) -> Vec<String> {
+    const BROWSER: &[&str] = &["chromiumoxide", "thirtyfour", "fantoccini", "headless_chrome"];
+    const TLS_C: &[&str] = &["openssl-sys", "native-tls", "hyper-tls", "aws-lc-sys"];
+    let mut hits: Vec<String> = names
+        .iter()
+        .filter(|n| {
+            let n = n.as_str();
+            n == "redb"
+                || BROWSER.contains(&n)
+                || TLS_C.contains(&n)
+                || n.ends_with("-sys") // any C-FFI *-sys crate (openssl-probe is NOT -sys → allowed)
+        })
+        .cloned()
+        .collect();
+    hits.sort();
+    hits.dedup();
+    hits
+}
+
+#[test]
+fn build07_default_graph_carries_no_banned_dependency_class() {
+    let names = crate_names(&[]);
+    // Sanity: the graph actually resolved (proves the detector sees real deps, not an empty parse).
+    assert!(
+        names.iter().any(|n| n == "reqwest"),
+        "cargo tree resolved the evocrawl graph"
+    );
+
+    let hits = banned_hits(&names);
+    assert!(
+        hits.is_empty(),
+        "BUILD-07: banned dependency CLASS in the DEFAULT graph: {hits:?} \
+         (redb/browser/OpenSSL/native-tls/*-sys must be absent)"
+    );
+
+    // Explicit ALLOWLIST (not a crate-count diff): the ONLY permitted pure-Rust default additions.
+    for allowed in ["mime", "mime_guess", "base64"] {
+        assert!(
+            names.iter().any(|n| n == allowed),
+            "allowlisted pure-Rust multipart crate present: {allowed}"
+        );
+    }
+}
+
+#[test]
+fn build07_negative_control_gate_fires_on_redb_via_persist() {
+    // Baseline: the default graph is clean.
+    assert!(
+        banned_hits(&crate_names(&[])).is_empty(),
+        "default graph clean baseline"
+    );
+
+    // Negative control: the `--features persist` graph pulls redb — a banned class. The SAME class
+    // detector MUST catch it, proving the gate is not vacuously green.
+    let persist_hits = banned_hits(&crate_names(&["--features", "persist"]));
+    assert!(
+        persist_hits.iter().any(|h| h == "redb"),
+        "NEGATIVE CONTROL: the gate must FIRE on redb in the persist graph, got: {persist_hits:?}"
+    );
+}
+
+#[test]
+fn build07_gate_script_runs_and_negative_control_fires() {
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/banned-dep-gate.sh");
+    assert!(script.exists(), "gate script exists: {}", script.display());
+
+    // Default mode PASSES on the clean default graph.
+    let pass = Command::new("sh")
+        .arg(&script)
+        .output()
+        .expect("run gate script");
+    assert!(
+        pass.status.success(),
+        "gate must PASS on the default graph:\n{}",
+        String::from_utf8_lossy(&pass.stdout)
+    );
+
+    // Negative control mode PROVES the gate fires (exit 0 = redb detected in the persist graph).
+    let nc = Command::new("sh")
+        .arg(&script)
+        .arg("--negative-control")
+        .output()
+        .expect("run gate negative control");
+    assert!(
+        nc.status.success(),
+        "negative control must prove the gate FIRES on redb:\n{}",
+        String::from_utf8_lossy(&nc.stdout)
+    );
+    let nc_out = String::from_utf8_lossy(&nc.stdout);
+    assert!(nc_out.contains("redb"), "negative control names redb: {nc_out}");
+}

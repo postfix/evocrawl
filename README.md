@@ -10,10 +10,13 @@ runtime `.so`), so you can drop it onto a box and run it with zero dependencies.
 headless browser, EvoCrawl uses a **cost-graduated analysis ladder** (Tiers 1–4) that escalates from
 cheap HTML parsing up to a bounded QuickJS logic engine only when a page justifies it.
 
-> **v2.0 — crawler + active detection.** The crawl + attack-surface + auth foundation (v1.0) now
-> carries **active vulnerability detection**: reflected/stored **XSS** and **IDOR/BOLA** detectors
-> run against the frozen surface behind the safety harness, and findings export as JSON, NDJSON, or
-> **SARIF 2.1.0** for code-scanning ingestion. See `.planning/REQUIREMENTS.md`.
+> **v4.0 — deeper findings, honest labels, resumable runs.** On the v2 active-detection + v3
+> evolutionary foundation, v4 adds **cross-object IDOR/BOLA** enumeration (a second/third identity
+> reads another owner's private objects), **multipart file-upload** attack genes (behind
+> `--evo-submit-forms`), an opt-in **resumable frontier** (`--persist`/`--resume`, redb), and a
+> distinct **`xss: taint`** DOM-taint tier from the Tier-5 sidecar. All new findings export as JSON,
+> NDJSON, or **SARIF 2.1.0** with **honest fidelity labels** (see [Honest fidelity](#honest-fidelity-self-labelled)).
+> See `.planning/REQUIREMENTS.md`.
 >
 > The JavaScript/Python files at the repository root are a **research POC (reference only)** — not the
 > product, not built by Cargo. Its analysis lives under `.planning/reference/evocrawl-poc/`.
@@ -139,6 +142,7 @@ Selected `crawl` options (run `evocrawl crawl --help` for the full list):
 | Re-login | `--relogin-max-attempts`, `--relogin-backoff-ms`, `--relogin-marker` |
 | Evolutionary (ESM) | `--evo`, `--evo-seed`, `--evo-generations`, `--evo-seq-len`, `--evo-submit-forms`, `--evo-max-requests` — see [Evolutionary crawling](#evolutionary-crawling---evo) |
 | Tier-5 sidecar | `--sidecar`, `--sidecar-bin` (opt-in real-Chrome browser worker; requires `--evo`) — see [Tier-5 browser sidecar](#tier-5-browser-sidecar---sidecar) |
+| Resumable frontier | `--persist <file>`, `--resume <file>` (redb checkpoint/resume; requires the `persist` build) — see [Resumable crawls](#resumable-crawls---persist--resume) |
 
 Config is layered **defaults → TOML (`--config`) → `EVOCRAWL_*` env → CLI flags** (later wins).
 Secrets should be supplied via env (`EVOCRAWL_AUTH_BASIC`, `EVOCRAWL_AUTH_BEARER`,
@@ -174,6 +178,8 @@ stays clean for `| jq`.
 | Output | `--format json\|ndjson\|sarif`, `-o/--output <file>` (stdout if omitted) |
 | Owner identity | `--auth-basic`, `--auth-digest`, `--auth-bearer`, `--api-key`, `--cookies`, `--cookies-json`, `--headers-file` |
 | IDOR 2nd identity | `--idor-auth-bearer`, `--idor-auth-basic`, `--idor-api-key`, `--idor-cookies`, `--idor-cookies-json`, `--idor-headers-file` |
+| IDOR 3rd identity (`userC`) | `--idor-userc-auth-bearer`, `--idor-userc-auth-basic`, `--idor-userc-api-key`, `--idor-userc-cookies`, `--idor-userc-cookies-json`, `--idor-userc-headers-file` — the triad noise-subtraction control |
+| Cross-object BOLA | `--idor-enum-window <k>` (delta-window half-width `W(base)=base±k ∪ {1,2}`; default `5`), `--idor-enum-max <n>` (per-locus sibling-read cap; default `10`) |
 
 **Identities & IDOR.** The owner-identity flags authenticate the primary scan (SEC-02: credentials
 are scoped to the seed origin only). **IDOR/BOLA needs a second identity** — supply at least one
@@ -182,11 +188,25 @@ reports only when a *different* authenticated identity retrieves the owner's non
 no `--idor-*` flag, IDOR is a documented no-op (a warning is logged). Form-login / OAuth2 sessions
 drive an identity via their **exported cookies** (`--cookies` / `--idor-cookies`).
 
+**Cross-object BOLA (v4).** Beyond the same-object same-id replay above, the detector **enumerates a
+bounded, deterministic sibling window** around each observed id (`--idor-enum-window`/`--idor-enum-max`)
+and reports when the reader reads *another* owner's **different private** object. Every such finding is
+an **IDOR finding (`kind: "idor"`, CWE-639)** whose `evidence` names the **reader / owner-evidence /
+leaked-id triple** (which identity read whose object, and which sibling ids leaked). A **third
+identity `userC`** (`--idor-userc-*`) is the noise-subtraction control that unlocks **High/Firm**
+cross-object findings; without it, cross-object caps at **Medium/Tentative** (documented honesty
+contract — a shared/personalized page is not reported as a leak). All reads are **GET-only** and go
+through the harness's reserved budget partition.
+
 **SARIF.** `--format sarif` emits a SARIF 2.1.0 log: one `run` whose `tool.driver.rules` are deduped
 by finding kind, one `result` per finding with `ruleId`, a `level` (`error`/`warning`/`note` from
 severity), a `security-severity` string, `cwe`, `confidence`, and a stable `partialFingerprints`
-hash (`kind|endpoint|param`) so CI de-dupes across re-runs. It ingests directly into GitHub code
-scanning and other SARIF consumers.
+hash (`kind|endpoint|param`) so CI de-dupes across re-runs. Cross-object BOLA rides the **`idor`**
+rule (CWE-639) with the reader/owner-evidence/leaked-id triple in the result message. DOM-taint flows
+surface as a **distinct `xss: taint` rule** (CWE-79, `warning`, `fidelity: dom-taint-marker`) — one
+result per source→sink flow, tiered Firm/Tentative, and explicitly labelled *black-box
+marker/substring, NOT server-truth execution*. It ingests directly into GitHub code scanning and
+other SARIF consumers.
 
 ## The analysis ladder
 
@@ -234,6 +254,13 @@ origin-scoped), so it submits forms **behind a login**; every evo request still 
 same `scope → method → destructive → budget → rate` gate chain as the rest of the tool (a
 gate-denied submit is neutral — never sent, never rewarded).
 
+**Multipart file uploads (v4).** When a discovered form carries a file input (`enctype:
+multipart/form-data`), the ESM's `fill → submit` genes synthesize **pure-Rust multipart uploads** —
+small, benign generated file parts with filename-derived MIME types — as a distinct attack action.
+Uploads are part of form submission, so they fire **only behind `--evo-submit-forms`** (default-deny),
+count as a client-side action through the same gate chain, and add **no** browser or C dependency
+(reqwest's `multipart` feature pulls only the allowlisted pure-Rust `mime`/`mime_guess`/`base64`).
+
 ### Honest fidelity (self-labelled)
 
 EvoCrawl is a **black-box** scanner: it never reads the target's database or code coverage. So every
@@ -249,6 +276,14 @@ summary, and the labels never overstate what was proven:
   **not** execution. When you run the opt-in Tier-5 sidecar (below) and a real Chrome actually
   executes the payload, the run + finding are promoted to **`xss: execution`** (the report layer
   surfaces the sidecar's execution confirmation; the detectors are untouched).
+- **`xss: taint`** — a **distinct** tier from `xss: structural`/`xss: execution`: the Tier-5 sidecar
+  observed a core-minted marker flow from a client-side **source** (`location`/`referrer`/…) to a
+  hooked **sink** (`innerHTML`/`eval`/…) *inside our own browser* (never the target's). It is
+  **Firm** only when real JS execution was ALSO confirmed on the same run (flow+execution);
+  a flow alone is **Tentative**. **Fidelity ceiling (documented):** this is **marker/substring**
+  taint, **not** byte-precise engine taint — a flow that base64/hash/split-rejoins the marker is
+  missed. It surfaces in JSON/NDJSON (`kind: "xss: taint"`) and SARIF (the `xss: taint` rule, CWE-79)
+  as a black-box signal, **never** presented as server-truth execution.
 
 This is deliberate: the EvoCrawl paper's headline coverage / form-submission figures were measured
 **grey-box** (server-side coverage instrumentation + a DB binlog on instrumented targets). v3 does
@@ -277,10 +312,18 @@ cargo build -p evocrawl-sidecar --release      # build the separate browser arti
 | `--sidecar` | Route evo genes through the Tier-5 browser sidecar (requires `--evo`). Falls back to the default no-browser executor if the sidecar cannot be spawned. |
 | `--sidecar-bin <path>` | Path to the `evocrawl-sidecar` binary (else `EVOCRAWL_SIDECAR_BIN`, else `evocrawl-sidecar` on `PATH`). |
 
-**Isolation invariant:** the two binaries are a physically-disjoint dependency graph. The default
-`evocrawl` build (`cargo tree -p evocrawl`) carries **no** browser/OpenSSL/native-tls/`*-sys` crate
-and `ldd`-checks as `not a dynamic executable`; the browser lives only in `evocrawl-sidecar`. A CI
-gate (`scripts/isolation-gate.sh`) enforces this and is proven fireable by a negative control.
+**Isolation invariant (banned dependency CLASSES).** The two binaries are a physically-disjoint
+dependency graph. The default `evocrawl` graph (`cargo tree -p evocrawl -e no-dev`) carries **no
+banned dependency class** — **redb**, browser engines/drivers, OpenSSL/native-tls, or any `*-sys`
+C-FFI crate — and `ldd`-checks as `not a dynamic executable`; the browser lives only in
+`evocrawl-sidecar` and redb only behind the off-by-default `persist` feature. The only pure-Rust
+default additions v4 permits are the reqwest-multipart crates `mime`/`mime_guess`/`base64` (an
+explicit allowlist, never a raw crate-count diff). Two CI gates enforce this and are each proven
+fireable by a negative control: `scripts/isolation-gate.sh` (browser) and
+`scripts/banned-dep-gate.sh` (the banned-dep-**class** gate — its `--negative-control` proves the
+gate FIRES when redb is grafted onto the default graph via `--features persist`). The
+**musl static-link + `ldd` + reproducible-artifact** leg runs in **CI** (where the x86_64-linux-musl
+toolchain is present); `cargo test` exercises the class gate + its negative control on any host.
 
 ## Feature flags
 
@@ -290,11 +333,36 @@ jstier2      = …             # Tier-2 static JS analysis (oxc; pure Rust)
 jstier2_ts   = …             # + error-tolerant tree-sitter CST fallback for broken/minified bundles
 jstier4_qjs  = …             # Tier-4 bounded QuickJS (rquickjs; static C via cc — still one binary)
 perf-alloc   = …             # mimalloc throughput allocator (static C via cc)
+persist      = ["dep:redb"]  # v4 resumable frontier (redb) — OFF by default; pulls ONLY redb
 ```
 
 `jstier4_qjs` and `perf-alloc` and `jstier2_ts` all keep the binary fully static (their C deps link
-statically via cc; no runtime `.so`). `persist` (on-disk resumable frontier / redb) and `render`
-(Tier 5) are **v2** and intentionally absent from the shipped matrix.
+statically via cc; no runtime `.so`). `persist` (on-disk resumable frontier / redb) is **off by
+default** so the shipped static-musl graph gains **no** new dependency class; build it explicitly with
+`--features persist` when you need `--persist`/`--resume`. Full-render Tier 5 lives in the separate
+`evocrawl-sidecar` artifact, never as a core feature flag.
+
+## Resumable crawls (`--persist` / `--resume`)
+
+Long crawls can checkpoint their state — the frontier, the dedup sets, and the evo engine snapshot
+(config / generation / population / ChaCha position) — to an on-disk **redb** file, so an
+interrupted run resumes without re-fetching already-crawled surface. This is an **opt-in `persist`
+build** (redb is off by default; the default binary neither links redb nor compiles the module):
+
+```sh
+cargo build -p evocrawl --release --features persist    # build with the redb frontier store
+
+# Checkpoint as we go (fresh crawl, writing state to run.redb):
+"$EVOCRAWL" crawl https://app.example.com/ --persist run.redb -o surface.json
+
+# Resume from the last checkpoint (already-crawled surface is not re-fetched):
+"$EVOCRAWL" crawl https://app.example.com/ --resume run.redb -o surface.json
+```
+
+| Flag | Meaning |
+|---|---|
+| `--persist <file>` | Checkpoint frontier + dedup + evo state to this redb file as the crawl proceeds. |
+| `--resume <file>` | Resume from the last checkpoint at this redb file. **Fails open** — a corrupt or config-mismatched database yields a fresh crawl + a warning, never a panic. |
 
 ## Testing
 

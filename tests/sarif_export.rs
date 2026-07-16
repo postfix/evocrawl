@@ -5,7 +5,7 @@ use evocrawl::crawl::StopReason;
 use evocrawl::detect::findings::{Confidence, Finding, ReproducibleRequest, Severity};
 use evocrawl::detect::sarif::to_sarif;
 use evocrawl::detect::ScanReport;
-use evocrawl::report::AttackSurface;
+use evocrawl::report::{AttackSurface, EvoProvenance, TaintFlowRecord};
 
 fn empty_surface(seed: &str) -> AttackSurface {
     AttackSurface {
@@ -199,4 +199,124 @@ fn sarif_cli_smoke() {
     assert_eq!(v["$schema"], "https://json.schemastore.org/sarif-2.1.0.json");
     assert_eq!(v["runs"][0]["tool"]["driver"]["name"], "evocrawl");
     assert!(v["runs"][0]["results"].is_array());
+}
+
+// ── OUT-07: v4 honest-label output (cross-object BOLA + `xss: taint`) ────────────────────────────
+
+/// A cross-object BOLA finding as the IDOR detector actually emits it (kind `idor`, CWE-639) — the
+/// evidence names the reader / owner-evidence / leaked-id triple.
+fn bola_cross_object_finding() -> Finding {
+    let mut f = finding("idor", Severity::High, Some(639), "/order/{id}", "id");
+    f.evidence = "cross-object BOLA at /order/{id}: reader='userA' enumerated + read \
+                  other='userB's private object(s) id[1041,1043] (similarity 0.99); \
+                  enforcement-witness=true; userC-confirmed"
+        .to_string();
+    f
+}
+
+/// A ScanReport whose surface carries DOM-taint flows (the sidecar path), plus arbitrary findings.
+fn report_with_taint(findings: Vec<Finding>, taint: Vec<TaintFlowRecord>) -> ScanReport {
+    let mut surface = empty_surface("https://example.test/");
+    surface.evo = EvoProvenance {
+        taint_flows: taint,
+        ..Default::default()
+    };
+    ScanReport {
+        surface,
+        findings,
+        finding_fidelity: Vec::new(),
+    }
+}
+
+#[test]
+fn sarif_bola_cross_object_renders_as_idor_cwe639_with_triad() {
+    let report = report_with(vec![bola_cross_object_finding()]);
+    let v = to_sarif(&report);
+
+    // Rule: idor, CWE-639 helpUri.
+    let rules = v["runs"][0]["tool"]["driver"]["rules"].as_array().unwrap();
+    let idor_rule = rules.iter().find(|r| r["id"] == "idor").expect("idor rule");
+    assert_eq!(idor_rule["helpUri"], "https://cwe.mitre.org/data/definitions/639.html");
+
+    // Result: ruleId idor, CWE-639, and the reader/owner-evidence/leaked-id triple in the message.
+    let r0 = &v["runs"][0]["results"][0];
+    assert_eq!(r0["ruleId"], "idor");
+    assert_eq!(r0["properties"]["cwe"], "CWE-639");
+    let msg = r0["message"]["text"].as_str().unwrap();
+    assert!(msg.contains("cross-object BOLA"), "triad evidence in message: {msg}");
+    assert!(msg.contains("reader='userA'"), "reader named: {msg}");
+    assert!(msg.contains("other='userB'"), "owner-evidence named: {msg}");
+    assert!(msg.contains("id[1041,1043]"), "leaked ids named: {msg}");
+}
+
+#[test]
+fn sarif_dom_taint_renders_as_distinct_xss_taint_rule_and_result() {
+    let taint = vec![
+        TaintFlowRecord {
+            url: "https://example.test/render".to_string(),
+            source: "location".to_string(),
+            sink: "innerHTML".to_string(),
+            confidence: Confidence::Tentative,
+        },
+        TaintFlowRecord {
+            url: "https://example.test/eval".to_string(),
+            source: "referrer".to_string(),
+            sink: "eval".to_string(),
+            confidence: Confidence::Firm,
+        },
+    ];
+    // Mix an xss detector finding in to prove taint is a DISTINCT kind, not folded into `xss`.
+    let report = report_with_taint(
+        vec![finding("xss", Severity::High, Some(79), "/search", "q")],
+        taint,
+    );
+    let v = to_sarif(&report);
+
+    // Schema envelope.
+    assert_eq!(v["$schema"], "https://json.schemastore.org/sarif-2.1.0.json");
+    assert_eq!(v["version"], "2.1.0");
+
+    // A distinct `xss: taint` rule exists alongside `xss`, with the CWE-79 helpUri.
+    let rules = v["runs"][0]["tool"]["driver"]["rules"].as_array().unwrap();
+    let ids: Vec<&str> = rules.iter().map(|r| r["id"].as_str().unwrap()).collect();
+    assert!(ids.contains(&"xss"), "structural xss rule present: {ids:?}");
+    assert!(ids.contains(&"xss: taint"), "distinct taint rule present: {ids:?}");
+    let taint_rule = rules.iter().find(|r| r["id"] == "xss: taint").unwrap();
+    assert_eq!(taint_rule["helpUri"], "https://cwe.mitre.org/data/definitions/79.html");
+
+    // Two taint results (Tentative + Firm), each honestly labelled, warning level, CWE-79.
+    let results = v["runs"][0]["results"].as_array().unwrap();
+    let taint_results: Vec<&serde_json::Value> =
+        results.iter().filter(|r| r["ruleId"] == "xss: taint").collect();
+    assert_eq!(taint_results.len(), 2, "one result per flow");
+    for r in &taint_results {
+        assert_eq!(r["level"], "warning");
+        assert_eq!(r["properties"]["cwe"], "CWE-79");
+        assert_eq!(r["properties"]["fidelity"], "dom-taint-marker");
+        let msg = r["message"]["text"].as_str().unwrap();
+        assert!(msg.contains("xss: taint"), "distinct label: {msg}");
+        assert!(msg.contains("→"), "source→sink arrow: {msg}");
+        // Honesty guard (OUT-07): never presented as server-truth execution.
+        assert!(
+            msg.contains("NOT server-truth") && msg.contains("black-box"),
+            "honest fidelity note: {msg}"
+        );
+    }
+    // Firm/Tentative tiers preserved.
+    let confs: Vec<&str> = taint_results
+        .iter()
+        .map(|r| r["properties"]["confidence"].as_str().unwrap())
+        .collect();
+    assert!(confs.contains(&"tentative") && confs.contains(&"firm"), "both tiers: {confs:?}");
+}
+
+#[test]
+fn sarif_no_taint_flows_adds_no_taint_rule() {
+    // Default no-browser path: no taint flows ⇒ no `xss: taint` rule/result (byte-identical SARIF).
+    let report = report_with(vec![finding("xss", Severity::High, Some(79), "/a", "p")]);
+    let v = to_sarif(&report);
+    let rules = v["runs"][0]["tool"]["driver"]["rules"].as_array().unwrap();
+    assert!(rules.iter().all(|r| r["id"] != "xss: taint"), "no taint rule when no flows");
+    let results = v["runs"][0]["results"].as_array().unwrap();
+    assert!(results.iter().all(|r| r["ruleId"] != "xss: taint"), "no taint results when no flows");
 }
