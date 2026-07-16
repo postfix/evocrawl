@@ -1,0 +1,18 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>evocrawl P24 DOM-taint fixture: location.hash -> innerHTML</title></head>
+<body>
+  <h1>DOM taint fixture</h1>
+
+  <!-- The canonical client-side DOM-XSS flow: page JS reads a SOURCE (location.hash) on load and
+       writes it into a SINK (innerHTML). The sidecar seeds location.hash with a core-minted marker
+       (via the navigation URL fragment); its innerHTML sink hook records a location -> innerHTML
+       flow on a FULL-marker match. No server involvement — the fragment never leaves the browser. -->
+  <div id="out"></div>
+
+  <script>
+    // location.hash reflected straight into innerHTML — the textbook DOM-XSS source->sink.
+    document.getElementById('out').innerHTML = decodeURIComponent(location.hash.slice(1));
+  </script>
+</body>
+</html>

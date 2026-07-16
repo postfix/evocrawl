@@ -270,6 +270,66 @@ impl UploadGen {
     }
 }
 
+// ── Client-side taint markers (TAINT-01/04) ──────────────────────────────────────
+
+/// The canonical client-side taint **sources** the sidecar seeds + tracks (TAINT-01), in a FIXED
+/// order so marker minting is deterministic. The sidecar's `INIT_SCRIPT` switches on these exact
+/// names when seeding each source; the core mints one high-entropy marker per name here.
+pub const TAINT_SOURCES: &[&str] =
+    &["location", "referrer", "postMessage", "storage", "windowName"];
+
+/// A deterministic 64-bit mix (SplitMix64) — the same fixed constants Rust's own `SmallRng` uses.
+/// Pure + portable (no platform hash), so a fixed seed yields identical marker bytes everywhere.
+fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = x;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// Seed-deterministic, high-entropy client-side **taint-marker** generator (TAINT-01/04; mirrors
+/// [`ValueGen`]/[`UploadGen`]'s monotonic-canary discipline). Each canonical source consumes a
+/// monotonically increasing index `n`; the marker is a pure function of `(seed, n)`, so a fixed run
+/// seed yields byte-identical markers across runs. The token is `esmtaint{source}{n}` + 32 hex chars
+/// of entropy — long enough that a sink match against the FULL marker can never be a short/low-entropy
+/// substring collision (RT:MINOR-4).
+#[derive(Debug)]
+pub struct TaintGen {
+    seed: u64,
+    counter: usize,
+}
+
+impl TaintGen {
+    /// A minted marker's high-entropy hex tail is 32 chars (two 64-bit words). A candidate flow
+    /// match must contain the whole token, whose length always exceeds this floor (RT:MINOR-4).
+    pub const MIN_ENTROPY_HEX: usize = 32;
+
+    /// Fresh generator keyed on the run `seed` (EVO-03 determinism source).
+    pub fn new(seed: u64) -> Self {
+        Self { seed, counter: 0 }
+    }
+
+    /// Mint the next high-entropy marker for `source` — a pure function of `(seed, index)`.
+    pub fn next_marker(&mut self, source: &str) -> String {
+        let n = self.counter;
+        self.counter += 1;
+        let a = splitmix64(self.seed ^ (n as u64).wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let b = splitmix64(a ^ 0xD1B5_4A32_D192_ED03);
+        format!("esmtaint{source}{n}{a:016x}{b:016x}")
+    }
+
+    /// Mint the full seed-derived marker set: one marker per canonical [`TAINT_SOURCES`] entry, in
+    /// order. This is the request-side taint channel the core hands the sidecar (TAINT-03).
+    pub fn mint_markers(seed: u64) -> Vec<(String, String)> {
+        let mut tg = Self::new(seed);
+        TAINT_SOURCES
+            .iter()
+            .map(|src| (src.to_string(), tg.next_marker(src)))
+            .collect()
+    }
+}
+
 // ── Default executor ─────────────────────────────────────────────────────────────
 
 /// The submit target (method + URL) a submit gene resolves to, keyed by the submit gene's ref.
@@ -923,5 +983,27 @@ mod tests {
         assert_eq!(genes[1].action, Action::Upload);
         assert_eq!(genes[1].value.as_deref(), Some("esm_upload0.txt"));
         assert_eq!(genes[2].action, Action::Submit);
+    }
+
+    // ── TaintGen / client-side taint markers (TAINT-01 / TAINT-04) ──────────────
+    #[test]
+    fn taint_markers_are_seed_deterministic_distinct_and_high_entropy() {
+        // Deterministic: two independent mints at the same seed are byte-identical.
+        let a = TaintGen::mint_markers(4242);
+        let b = TaintGen::mint_markers(4242);
+        assert_eq!(a, b, "marker minting must be a pure function of the run seed");
+        // One marker per canonical source, in the fixed source order.
+        let sources: Vec<&str> = a.iter().map(|(s, _)| s.as_str()).collect();
+        assert_eq!(sources, TAINT_SOURCES.to_vec());
+        // A different seed diverges (the markers actually depend on the seed).
+        assert_ne!(TaintGen::mint_markers(1), TaintGen::mint_markers(2));
+        // High-entropy + distinct per source: each marker carries its source, a 32-hex tail, and no
+        // two sources collide (so a full-token sink match can never be a low-entropy substring).
+        let mut seen = std::collections::HashSet::new();
+        for (src, marker) in &a {
+            assert!(marker.starts_with(&format!("esmtaint{src}")), "{marker}");
+            assert!(marker.len() > TaintGen::MIN_ENTROPY_HEX, "too short: {marker}");
+            assert!(seen.insert(marker.clone()), "duplicate marker: {marker}");
+        }
     }
 }

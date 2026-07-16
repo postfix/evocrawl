@@ -527,6 +527,7 @@ async fn candidate_extractor_ignores_evo_provenance() {
             revealed: vec!["item".to_string()],
         }],
         execution_xss: Vec::new(),
+        taint_flows: Vec::new(),
     };
     let after: Vec<(String, String, String)> = CandidateExtractor::extract(&surface)
         .iter()

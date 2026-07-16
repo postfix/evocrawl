@@ -14,6 +14,7 @@ use url::Url;
 use crate::crawl::{CrawlReport, StopReason};
 use crate::error::Result;
 use crate::surface::{DiscoveredEndpoint, Endpoint, PageForm, SurfaceInventory};
+use crate::detect::findings::Confidence;
 
 /// One discovered page in the report (OUT-01: per-URL status + auth state).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +52,28 @@ pub struct ExecutionXssRecord {
     pub detail: Vec<String>,
 }
 
+/// A confirmed source→sink **taint flow** surfaced by the opt-in Tier-5 sidecar as the distinct
+/// `xss: taint` finding (TAINT-02). Report-layer mirror of `evo::TaintFinding`: the core report crate
+/// must not depend on the browser sidecar types, so `crawl.rs` maps the executor finding 1:1 into
+/// this serde-friendly record. Present only when the sidecar confirmed a marker flow — the DEFAULT
+/// no-browser path never produces it, so it is `skip`-omitted and default output stays byte-identical.
+///
+/// Fidelity ceiling (documented, OUT-06 honesty guard): marker/substring taint, NOT byte-precise
+/// engine taint — a flow that base64/hash/split-rejoin TRANSFORMS the marker is missed. `confidence`
+/// is `Firm` only when real JS execution was ALSO confirmed on the same run (flow+execution); a flow
+/// alone is `Tentative` (RT:MINOR-4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaintFlowRecord {
+    /// The page URL the sidecar drove when the flow was observed.
+    pub url: String,
+    /// The canonical client-side source the marker tagged (`location`/`referrer`/…).
+    pub source: String,
+    /// The canonical sink the tainted value reached (`innerHTML`/`eval`/…).
+    pub sink: String,
+    /// `firm` = flow + execution; `tentative` = flow alone (RT:MINOR-4).
+    pub confidence: Confidence,
+}
+
 /// Additive, serde-back-compatible evo-provenance (EVO-08a). Carries what the ESM discovered that
 /// plain BFS did not — kept in a distinct sub-struct so the pre-P17 surface fields are byte-for-byte
 /// unchanged and `detect::run_scan`/`CandidateExtractor` consume the surface as before. Empty when
@@ -71,6 +94,10 @@ pub struct EvoProvenance {
     /// DEFAULT no-browser path, so it is `skip`-omitted and evo-off / default output is byte-identical.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub execution_xss: Vec<ExecutionXssRecord>,
+    /// Confirmed source→sink taint flows from the opt-in Tier-5 sidecar surfaced as `xss: taint`
+    /// findings (TAINT-02). Empty on the DEFAULT no-browser path, so `skip`-omitted (byte-identical).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub taint_flows: Vec<TaintFlowRecord>,
 }
 
 impl EvoProvenance {
@@ -80,6 +107,7 @@ impl EvoProvenance {
             && self.discovered_endpoints.is_empty()
             && self.reveal_edges.is_empty()
             && self.execution_xss.is_empty()
+            && self.taint_flows.is_empty()
     }
 }
 
@@ -576,6 +604,12 @@ mod tests {
                 revealed: vec!["token".into()],
             }],
             execution_xss: Vec::new(),
+            taint_flows: vec![TaintFlowRecord {
+                url: "http://ex.com/render".into(),
+                source: "location".into(),
+                sink: "innerHTML".into(),
+                confidence: Confidence::Tentative,
+            }],
         };
         let json = s.to_json_pretty().unwrap();
         assert!(json.contains("\"evo\""));

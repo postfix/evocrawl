@@ -35,7 +35,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 const INIT_SCRIPT: &str = r#"
 (function () {
   if (window.__evocrawl) return;
-  var st = { xss: [], revealed: [] };
+  var st = { xss: [], revealed: [], markers: [], flows: [] };
   window.__evocrawl = st;
   // Execution-XSS sentinels: a payload that actually EXECUTES calls these (never mere reflection).
   window.__xss = function (t) { try { st.xss.push('sentinel:' + String(t)); } catch (e) {} };
@@ -45,6 +45,68 @@ const INIT_SCRIPT: &str = r#"
   window.confirm = function (m) { st.xss.push('confirm:' + String(m)); return true; };
   var _prompt = window.prompt;
   window.prompt = function (m) { st.xss.push('prompt:' + String(m)); return ''; };
+  // ── DOM taint (TAINT-01): full-marker source→sink flow recording. `st.markers` is populated
+  // per-request by a second document-start script; a hooked SINK that receives a value containing
+  // the FULL high-entropy marker records a source→sink flow (RT:MINOR-4 — never a short substring).
+  function taintCheck(sink, val) {
+    try {
+      if (val == null) return;
+      var s = (typeof val === 'string') ? val : String(val);
+      if (!s) return;
+      var ms = st.markers;
+      for (var i = 0; i < ms.length; i++) {
+        var m = ms[i];
+        if (!m || !m.marker) continue;
+        if (s.indexOf(m.marker) === -1) continue; // FULL marker match only
+        var dup = false;
+        for (var j = 0; j < st.flows.length; j++) {
+          if (st.flows[j].source === m.source && st.flows[j].sink === sink) { dup = true; break; }
+        }
+        if (!dup) st.flows.push({ source: m.source, sink: sink });
+      }
+    } catch (e) {}
+  }
+  function hookMethod(obj, name, sink, argIdx) {
+    try {
+      var orig = obj[name];
+      if (typeof orig !== 'function') return;
+      obj[name] = function () { taintCheck(sink, arguments[argIdx]); return orig.apply(this, arguments); };
+    } catch (e) {}
+  }
+  function hookSetter(proto, name, sink) {
+    try {
+      var d = Object.getOwnPropertyDescriptor(proto, name);
+      if (!d || !d.set) return;
+      var os = d.set;
+      Object.defineProperty(proto, name, {
+        configurable: true, enumerable: d.enumerable, get: d.get,
+        set: function (v) { taintCheck(sink, v); return os.call(this, v); }
+      });
+    } catch (e) {}
+  }
+  // eval / Function (string code sinks).
+  try { var _eval = window.eval; window.eval = function (c) { taintCheck('eval', c); return _eval.apply(this, arguments); }; } catch (e) {}
+  try {
+    var _Fn = window.Function;
+    var FnHook = function () { for (var i = 0; i < arguments.length; i++) taintCheck('Function', arguments[i]); return _Fn.apply(this, arguments); };
+    FnHook.prototype = _Fn.prototype;
+    window.Function = FnHook;
+  } catch (e) {}
+  // HTML sinks.
+  hookSetter(Element.prototype, 'innerHTML', 'innerHTML');
+  hookSetter(Element.prototype, 'outerHTML', 'outerHTML');
+  hookMethod(Element.prototype, 'insertAdjacentHTML', 'insertAdjacentHTML', 1);
+  try { hookMethod(Document.prototype, 'write', 'document.write', 0); } catch (e) {}
+  // Attribute + script.src sinks.
+  hookMethod(Element.prototype, 'setAttribute', 'setAttribute', 1);
+  try { hookSetter(HTMLScriptElement.prototype, 'src', 'script.src'); } catch (e) {}
+  // String-argument timer sinks (a code string, not a function).
+  try { var _stmo = window.setTimeout; window.setTimeout = function (h) { if (typeof h === 'string') taintCheck('setTimeout', h); return _stmo.apply(this, arguments); }; } catch (e) {}
+  try { var _sivl = window.setInterval; window.setInterval = function (h) { if (typeof h === 'string') taintCheck('setInterval', h); return _sivl.apply(this, arguments); }; } catch (e) {}
+  // location assignment sinks (best-effort; Location props are often non-configurable).
+  try { hookMethod(Location.prototype, 'assign', 'location', 0); } catch (e) {}
+  try { hookMethod(Location.prototype, 'replace', 'location', 0); } catch (e) {}
+  try { hookSetter(Location.prototype, 'href', 'location'); } catch (e) {}
   // MutationObserver-based dependency tracking: record newly-added [name]/[id] elements.
   function record(el) {
     try {
@@ -203,10 +265,19 @@ impl Driver {
             .new_page("about:blank")
             .await
             .context("open page")?;
-        // Sentinel + observer + dispatcher injected before the target document's scripts run.
+        // Sentinel + observer + dispatcher + taint SINK hooks injected before the target's scripts.
         page.evaluate_on_new_document(INIT_SCRIPT)
             .await
             .context("inject init script")?;
+        // DOM taint (TAINT-01/04): seed the canonical SOURCES with the core-minted markers via a
+        // second document-start script (runs after INIT_SCRIPT, so `window.__evocrawl` exists). The
+        // `location` source is seeded by appending the marker to the navigation URL fragment below
+        // (client-only — a fragment never reaches the target server, keeping this black-box).
+        if !req.taint_markers.is_empty() {
+            page.evaluate_on_new_document(taint_seed_script(&req.taint_markers))
+                .await
+                .context("inject taint seed script")?;
+        }
 
         // CDP Fetch interception enforces scope + destructive-URL + method policy (criterion 3).
         let policy = Arc::new(req.policy.clone());
@@ -216,7 +287,10 @@ impl Driver {
         let intercept = spawn_interceptor(page.clone(), Arc::clone(&policy)).await?;
 
         // Navigate; a scope/destructive-blocked top navigation surfaces as a nav error we tolerate.
-        let nav_ok = page.goto(&req.url).await.is_ok();
+        // The `location` taint marker (if any) rides in the URL fragment so `location.hash`-reading
+        // page JS carries it toward a sink (the `location.hash → innerHTML` acceptance shape).
+        let nav_url = taint_nav_url(&req.url, &req.taint_markers);
+        let nav_ok = page.goto(&nav_url).await.is_ok();
         if nav_ok {
             let _ = page.wait_for_navigation().await;
         }
@@ -266,6 +340,9 @@ impl Driver {
                 resp.xss_execution = true;
                 resp.xss_detail = xss;
             }
+            // DOM taint (TAINT-04): a SINGLE post-settle poll read-back of the recorded source→sink
+            // flows (no event-push nondeterminism).
+            resp.taint_flows = read_flows(&page).await;
 
             // Canary echo (PRIMARY R_submit): a typed value appears in the final DOM.
             let content = page.content().await.unwrap_or_default();
@@ -402,6 +479,62 @@ async fn read_reveals(page: &Page) -> Vec<String> {
 
 async fn read_xss(page: &Page) -> Vec<String> {
     eval_str_array(page, "(window.__evocrawl && window.__evocrawl.xss) || []").await
+}
+
+/// Read back the recorded source→sink taint flows (TAINT-01/04) — a single post-settle poll of
+/// `window.__evocrawl.flows`, JSON-encoded so the `{source, sink}` pairs map straight into the wire.
+async fn read_flows(page: &Page) -> Vec<proto::WireTaintFlow> {
+    let expr = "JSON.stringify((window.__evocrawl && window.__evocrawl.flows) || [])";
+    match page.evaluate_expression(expr).await {
+        Ok(r) => r
+            .into_value::<String>()
+            .ok()
+            .and_then(|s| serde_json::from_str::<Vec<proto::WireTaintFlow>>(&s).ok())
+            .unwrap_or_default(),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Build the per-request document-start script that seeds the canonical JS-writable taint SOURCES
+/// with the core-minted markers and publishes them to `window.__evocrawl.markers` (TAINT-01/04). The
+/// `location` source is seeded via the URL fragment ([`taint_nav_url`]), not here. Runs after
+/// `INIT_SCRIPT`, so `window.__evocrawl` exists.
+fn taint_seed_script(markers: &[proto::WireTaintMarker]) -> String {
+    let json = serde_json::to_string(markers).unwrap_or_else(|_| "[]".to_string());
+    format!(
+        r#"
+(function () {{
+  var m = {json};
+  if (window.__evocrawl) window.__evocrawl.markers = m;
+  function seedReferrer(v) {{
+    try {{ Object.defineProperty(document, 'referrer', {{ configurable: true, get: function () {{ return v; }} }}); }} catch (e) {{}}
+  }}
+  for (var i = 0; i < m.length; i++) {{
+    var e = m[i];
+    try {{
+      if (e.source === 'windowName') {{ window.name = e.marker; }}
+      else if (e.source === 'storage') {{
+        try {{ localStorage.setItem('evocrawl_taint', e.marker); }} catch (x) {{}}
+        try {{ sessionStorage.setItem('evocrawl_taint', e.marker); }} catch (x) {{}}
+      }}
+      else if (e.source === 'referrer') {{ seedReferrer(e.marker); }}
+      else if (e.source === 'postMessage') {{ try {{ window.postMessage(e.marker, '*'); }} catch (x) {{}} }}
+    }} catch (x) {{}}
+  }}
+}})();
+"#
+    )
+}
+
+/// Append the `location` taint marker to the navigation URL's fragment so `location.hash`-reading
+/// page JS carries it toward a sink (TAINT-01). A fragment is client-only (never sent to the target
+/// server), keeping this black-box. Returns `url` unchanged when there is no `location` marker.
+fn taint_nav_url(url: &str, markers: &[proto::WireTaintMarker]) -> String {
+    match markers.iter().find(|m| m.source == "location") {
+        Some(m) if url.contains('#') => format!("{url}{}", m.marker),
+        Some(m) => format!("{url}#{}", m.marker),
+        None => url.to_string(),
+    }
 }
 
 async fn read_links(page: &Page) -> Vec<String> {

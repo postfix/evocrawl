@@ -32,6 +32,23 @@ pub struct WireGene {
     pub value: Option<String>,
 }
 
+/// A core-minted, seed-derived high-entropy taint marker for one canonical client-side **source**
+/// (TAINT-01/03, RT:MAJOR-2). The request-side taint channel: the core mints one marker per source
+/// (a pure function of the run seed) and the sidecar seeds that source with `marker` before any
+/// page script runs. When a hooked **sink** later receives a value containing the FULL `marker`
+/// (RT:MINOR-4 — never a short/low-entropy substring), the sidecar records a source→sink flow.
+///
+/// This crate stays browser-free: it only carries the `(source, marker)` pair over the wire; the
+/// seeding + sink-matching is the sidecar's job.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireTaintMarker {
+    /// The canonical source this marker tags — one of the sidecar's source vocabulary:
+    /// `location` | `referrer` | `postMessage` | `storage` | `windowName`.
+    pub source: String,
+    /// The high-entropy marker token seeded into that source (full-token matched at sinks).
+    pub marker: String,
+}
+
 /// The egress policy the sidecar enforces client-side via CDP Fetch/Network interception before the
 /// browser navigates or submits (criterion 3): the SAME `scope → destructive → rate` gates the core
 /// harness applies, re-expressed for the out-of-process browser (whose requests never flow through
@@ -63,6 +80,15 @@ pub struct SidecarRequest {
     /// The egress policy the sidecar must enforce for this sequence.
     #[serde(default)]
     pub policy: WirePolicy,
+    /// The run seed the core minted the taint markers from (TAINT-04 provenance channel,
+    /// RT:MAJOR-2). Carried so the request self-documents its deterministic marker derivation.
+    #[serde(default)]
+    pub taint_seed: u64,
+    /// Core-minted, seed-derived high-entropy taint markers — one per canonical source (TAINT-01/03,
+    /// RT:MAJOR-2). The sidecar seeds each named source with its marker before page scripts run.
+    /// Empty ⇒ taint tracking is off (the default; back-compatible via `#[serde(default)]`).
+    #[serde(default)]
+    pub taint_markers: Vec<WireTaintMarker>,
 }
 
 /// One reveal edge observed via the DOM `MutationObserver`: interacting via `trigger` added the
@@ -73,6 +99,20 @@ pub struct WireRevealEdge {
     pub trigger: String,
     /// The element refs (names/ids) that appeared in the DOM after that action.
     pub revealed: Vec<String>,
+}
+
+/// One source→sink **taint flow** observed in the sidecar's browser (TAINT-01/02): a core-minted
+/// source marker reached a hooked sink. The response-side mirror of [`WireRevealEdge`]. A flow is
+/// recorded only on a FULL marker match (RT:MINOR-4) — a short/low-entropy substring never flows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireTaintFlow {
+    /// The canonical source the matched marker tagged (`location`/`referrer`/`postMessage`/
+    /// `storage`/`windowName`).
+    pub source: String,
+    /// The canonical sink the tainted value reached (`eval`/`Function`/`innerHTML`/`outerHTML`/
+    /// `insertAdjacentHTML`/`document.write`/`setAttribute`/`script.src`/`setTimeout`/`setInterval`/
+    /// `location`).
+    pub sink: String,
 }
 
 /// One response line: the observed outcome of executing a [`SidecarRequest`].
@@ -129,6 +169,11 @@ pub struct SidecarResponse {
     /// URLs surfaced during execution (response-body links / navigations) — the frontier feed.
     #[serde(default)]
     pub discovered_urls: Vec<String>,
+    /// **Source→sink taint flows** observed this run (TAINT-01/02): a core-minted source marker
+    /// reached a hooked sink (full-marker match, RT:MINOR-4). Empty on the default path and whenever
+    /// no taint markers were supplied, so it is `skip`-omitted when empty and back-compatible.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub taint_flows: Vec<WireTaintFlow>,
     /// A sidecar-side error for THIS request (browser launch/nav/action failure). The core treats a
     /// non-`None` error as a neutral outcome — never a panic.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -161,11 +206,47 @@ mod tests {
                 destructive_blocklist: vec!["logout".to_string()],
                 rate_per_sec: 5,
             },
+            taint_seed: 42,
+            taint_markers: vec![WireTaintMarker {
+                source: "location".to_string(),
+                marker: "esmtaintlocation0a1b2c3d4e5f6071".to_string(),
+            }],
         };
         let line = serde_json::to_string(&req).unwrap();
         assert!(!line.contains('\n'), "wire line must be single-line JSON");
         let back: SidecarRequest = serde_json::from_str(&line).unwrap();
         assert_eq!(req, back);
+    }
+
+    #[test]
+    fn taint_flows_round_trip_and_are_omitted_when_empty() {
+        // A response carrying taint flows round-trips them (source→sink pairs preserved).
+        let resp = SidecarResponse {
+            xss_execution: true,
+            taint_flows: vec![
+                WireTaintFlow {
+                    source: "location".to_string(),
+                    sink: "innerHTML".to_string(),
+                },
+                WireTaintFlow {
+                    source: "referrer".to_string(),
+                    sink: "eval".to_string(),
+                },
+            ],
+            ..Default::default()
+        };
+        let line = serde_json::to_string(&resp).unwrap();
+        let back: SidecarResponse = serde_json::from_str(&line).unwrap();
+        assert_eq!(resp, back);
+
+        // Empty taint_flows is skip-omitted so pre-taint / default-path output is byte-identical.
+        let plain = SidecarResponse::default();
+        assert!(!serde_json::to_string(&plain).unwrap().contains("taint_flows"));
+        // Request without a taint channel deserializes to empty markers (back-compatible).
+        let old_req: SidecarRequest =
+            serde_json::from_str(r#"{"url":"http://x/","genes":[]}"#).unwrap();
+        assert_eq!(old_req.taint_seed, 0);
+        assert!(old_req.taint_markers.is_empty());
     }
 
     #[test]

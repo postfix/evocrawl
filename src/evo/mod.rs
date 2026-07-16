@@ -42,7 +42,7 @@ pub use deps::{NoReveal, ObservedRevealMap, RevealMap, StaticRevealMap};
 pub use execute::{EchoExecutor, Executor, SequenceOutcome, SubmitSignals};
 pub use fitness::{Fitness, WeightedFitness, Weights};
 pub use gene::{Action, ElementRef, Gene, Population, Scored, Sequence};
-pub use sidecar_executor::{ExecutionXss, SidecarExecutor};
+pub use sidecar_executor::{ExecutionXss, SidecarExecutor, TaintFinding};
 
 // ── Engine configuration ────────────────────────────────────────────────────────
 

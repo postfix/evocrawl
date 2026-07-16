@@ -59,6 +59,8 @@ fn proto_round_trip_request_is_single_line() {
             destructive_blocklist: vec!["logout".to_string()],
             rate_per_sec: 3,
         },
+        taint_seed: 9,
+        taint_markers: vec![],
     };
     let line = serde_json::to_string(&req).unwrap();
     assert!(!line.contains('\n'), "wire request must be single-line JSON");
@@ -107,6 +109,7 @@ async fn sidecar_ipc_client_maps_canned_response() {
             allow_destructive: true,
             ..Default::default()
         },
+        7,
     )
     .expect("spawn stub sidecar");
 
@@ -141,6 +144,13 @@ async fn sidecar_ipc_client_maps_canned_response() {
     assert_eq!(exec.discovered_urls(), &["http://127.0.0.1:9/deep".to_string()]);
     assert!(!exec.failed());
 
+    // TAINT (P24): the canned taint_flows maps to a distinct `xss: taint` finding; because the same
+    // response also confirmed execution, the honesty tier is Firm (flow+execution).
+    assert_eq!(exec.taint_findings().len(), 1);
+    let tf = &exec.taint_findings()[0];
+    assert_eq!((tf.source.as_str(), tf.sink.as_str()), ("location", "innerHTML"));
+    assert_eq!(tf.confidence, evocrawl::detect::findings::Confidence::Firm);
+
     // A second evaluation proves the line-delimited loop keeps working.
     let outcome2 = exec.evaluate(&seq).await;
     assert_eq!(outcome2.filled, 2);
@@ -157,6 +167,7 @@ async fn sidecar_ipc_client_degrades_gracefully_on_crash() {
         "/bin/true",
         "http://127.0.0.1/",
         WirePolicy::default(),
+        0,
     )
     .expect("spawn /bin/true");
 
@@ -180,6 +191,7 @@ fn sidecar_spawn_missing_binary_is_err() {
         "/nonexistent/evocrawl-sidecar-xyzzy-404",
         "http://127.0.0.1/",
         WirePolicy::default(),
+        0,
     );
     assert!(err.is_err(), "missing binary spawn is a graceful Err (coordinator falls back)");
 }

@@ -32,7 +32,8 @@ use evocrawl_sidecar_proto as proto;
 use super::deps::ObservedRevealMap;
 use super::execute::{Executor, SequenceOutcome, SubmitSignals};
 use super::gene::{Action, ElementRef, Gene, Sequence};
-use super::default_executor::ValueGen;
+use super::default_executor::{TaintGen, ValueGen};
+use crate::detect::findings::Confidence;
 use crate::surface::Form;
 
 /// An execution-confirmed XSS observation reported by the sidecar (the `xss: execution` tier).
@@ -42,6 +43,29 @@ pub struct ExecutionXss {
     pub url: String,
     /// The fired sentinel tag(s) / dialog message(s) proving REAL JS execution (not reflection).
     pub detail: Vec<String>,
+}
+
+/// A confirmed source→sink **taint flow** surfaced as the distinct `xss: taint` finding (TAINT-02),
+/// separate from the `xss: execution` / `xss: structural` tiers. A core-minted source marker reached
+/// a hooked sink in the sidecar's browser (full-marker match, RT:MINOR-4). The confidence encodes
+/// the honesty contract: `Firm` when real JS execution was ALSO confirmed on the same run
+/// (flow+execution), `Tentative` for a flow alone — marker-taint is not byte-precise (see the
+/// fidelity-ceiling note on [`SidecarExecutor::absorb`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaintFinding {
+    /// The page URL the sidecar drove when the flow was observed.
+    pub url: String,
+    /// The canonical client-side source the marker tagged (`location`/`referrer`/…).
+    pub source: String,
+    /// The canonical sink the tainted value reached (`innerHTML`/`eval`/…).
+    pub sink: String,
+    /// `Firm` = flow + execution on the same run; `Tentative` = flow alone (RT:MINOR-4).
+    pub confidence: Confidence,
+}
+
+impl TaintFinding {
+    /// The distinct finding kind this record surfaces as (separate from execution/structural).
+    pub const KIND: &'static str = "xss: taint";
 }
 
 /// A thin IPC client over the separate `evocrawl-sidecar` browser process (musl-clean; no browser
@@ -61,6 +85,12 @@ pub struct SidecarExecutor {
     reveal_map: ObservedRevealMap,
     /// Execution-confirmed XSS observations accumulated this run (EVO-10).
     execution_xss: Vec<ExecutionXss>,
+    /// Core-minted, seed-derived taint markers handed to the sidecar each request (TAINT-03).
+    taint_markers: Vec<proto::WireTaintMarker>,
+    /// The run seed the markers were minted from (TAINT-04 determinism provenance).
+    taint_seed: u64,
+    /// Confirmed `xss: taint` findings accumulated this run (TAINT-02), tiered Firm/Tentative.
+    taint_findings: Vec<TaintFinding>,
     /// URLs the sidecar surfaced this run, deduped in first-seen order (the frontier feed).
     discovered_urls: Vec<String>,
     /// Set once the child crashed / an IO or parse error occurred — subsequent evals are neutral.
@@ -69,8 +99,9 @@ pub struct SidecarExecutor {
 
 impl SidecarExecutor {
     /// Spawn the sidecar binary at `bin`, wiring its stdin/stdout for JSON IPC. `url` is the page
-    /// each sequence runs against; `policy` is the egress policy the sidecar enforces. Returns an
-    /// `Err` on spawn failure so the coordinator can fall back to the default no-browser path.
+    /// each sequence runs against; `policy` is the egress policy the sidecar enforces; `taint_seed`
+    /// is the run seed the taint markers are minted from (TAINT-04). Returns an `Err` on spawn
+    /// failure so the coordinator can fall back to the default no-browser path.
     ///
     /// `kill_on_drop` guarantees the sidecar (and the Chrome it owns) is reaped if this executor is
     /// dropped without an explicit [`SidecarExecutor::shutdown`].
@@ -78,6 +109,7 @@ impl SidecarExecutor {
         bin: &str,
         url: impl Into<String>,
         policy: proto::WirePolicy,
+        taint_seed: u64,
     ) -> std::io::Result<Self> {
         let mut child = Command::new(bin)
             .stdin(Stdio::piped())
@@ -91,6 +123,10 @@ impl SidecarExecutor {
         let stdout = child.stdout.take().ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::BrokenPipe, "sidecar stdout unavailable")
         })?;
+        let taint_markers = TaintGen::mint_markers(taint_seed)
+            .into_iter()
+            .map(|(source, marker)| proto::WireTaintMarker { source, marker })
+            .collect();
         Ok(Self {
             child,
             stdin: Some(stdin),
@@ -100,6 +136,9 @@ impl SidecarExecutor {
             value_gen: ValueGen::new(),
             reveal_map: ObservedRevealMap::new(),
             execution_xss: Vec::new(),
+            taint_markers,
+            taint_seed,
+            taint_findings: Vec::new(),
             discovered_urls: Vec::new(),
             failed: false,
         })
@@ -146,6 +185,12 @@ impl SidecarExecutor {
         &self.execution_xss
     }
 
+    /// Confirmed `xss: taint` findings this run (TAINT-02) — a source→sink flow, tiered Firm
+    /// (flow+execution) / Tentative (flow-alone). Distinct from [`execution_xss`](Self::execution_xss).
+    pub fn taint_findings(&self) -> &[TaintFinding] {
+        &self.taint_findings
+    }
+
     /// URLs the sidecar surfaced this run (deduped, first-seen order) — the frontier feed.
     pub fn discovered_urls(&self) -> &[String] {
         &self.discovered_urls
@@ -178,6 +223,8 @@ impl SidecarExecutor {
             url: self.url.clone(),
             genes,
             policy: self.policy.clone(),
+            taint_seed: self.taint_seed,
+            taint_markers: self.taint_markers.clone(),
         }
     }
 
@@ -224,6 +271,36 @@ impl SidecarExecutor {
                 url: self.url.clone(),
                 detail: resp.xss_detail.clone(),
             });
+        }
+        // Confirmed source→sink taint flows → the distinct `xss: taint` findings (TAINT-02).
+        //
+        // Fidelity ceiling (documented, RT:MINOR-4): this is MARKER (substring) taint, not
+        // byte-precise engine taint — a flow that base64/hash/split-rejoin TRANSFORMS the marker is
+        // MISSED (the full token no longer appears at the sink). Honesty tiering: a flow corroborated
+        // by real JS execution on the SAME run is `Firm` (flow+execution); a flow alone is
+        // `Tentative`. Only sources the core actually minted a marker for are accepted (defensive).
+        let flow_confidence = if resp.xss_execution {
+            Confidence::Firm
+        } else {
+            Confidence::Tentative
+        };
+        for flow in &resp.taint_flows {
+            let minted = self
+                .taint_markers
+                .iter()
+                .any(|m| m.source == flow.source);
+            if !minted {
+                continue; // drop a flow for a source we never seeded (spurious / drift guard)
+            }
+            let finding = TaintFinding {
+                url: self.url.clone(),
+                source: flow.source.clone(),
+                sink: flow.sink.clone(),
+                confidence: flow_confidence,
+            };
+            if !self.taint_findings.contains(&finding) {
+                self.taint_findings.push(finding);
+            }
         }
         // Frontier feed: newly-surfaced URLs, deduped first-seen.
         for u in &resp.discovered_urls {
@@ -314,7 +391,125 @@ mod tests {
             "/nonexistent/evocrawl-sidecar-xyzzy",
             "http://127.0.0.1/",
             proto::WirePolicy::default(),
+            0,
         );
         assert!(err.is_err(), "spawning a missing binary must be a graceful Err");
+    }
+
+    /// Spawn `cat` as a stand-in child so we can exercise the pure `absorb` / `to_request` folding
+    /// (which never touch the child's stdio) without the real browser sidecar binary. Requires a
+    /// tokio runtime because `tokio::process` registers the child's pipes with the reactor.
+    fn cat_executor(seed: u64) -> SidecarExecutor {
+        SidecarExecutor::spawn(
+            "cat",
+            "http://127.0.0.1:8080/page",
+            proto::WirePolicy::default(),
+            seed,
+        )
+        .expect("spawn `cat` as a stand-in child for absorb unit tests")
+    }
+
+    #[tokio::test]
+    async fn request_carries_seed_derived_taint_markers() {
+        let exec = cat_executor(1234);
+        let seq = Sequence::new(vec![Gene::new(
+            ElementRef::new("q".to_string()),
+            Action::TypeText,
+            Some("esm0".to_string()),
+        )]);
+        let req = exec.to_request(&seq);
+        assert_eq!(req.taint_seed, 1234);
+        // One marker per canonical source, in the fixed source order (TAINT-01/03).
+        let sources: Vec<&str> = req.taint_markers.iter().map(|m| m.source.as_str()).collect();
+        assert_eq!(
+            sources,
+            super::super::default_executor::TAINT_SOURCES.to_vec()
+        );
+        // Deterministic: a second executor at the same seed mints byte-identical markers.
+        let exec2 = cat_executor(1234);
+        assert_eq!(exec2.to_request(&seq).taint_markers, req.taint_markers);
+    }
+
+    #[tokio::test]
+    async fn absorb_maps_taint_flows_to_tiered_xss_taint_findings() {
+        let mut exec = cat_executor(7);
+        // Flow alone (no execution confirmed on this run) → Tentative (RT:MINOR-4).
+        let _ = exec.absorb(proto::SidecarResponse {
+            taint_flows: vec![proto::WireTaintFlow {
+                source: "location".to_string(),
+                sink: "innerHTML".to_string(),
+            }],
+            ..Default::default()
+        });
+        assert_eq!(exec.taint_findings().len(), 1);
+        let f = &exec.taint_findings()[0];
+        assert_eq!((f.source.as_str(), f.sink.as_str()), ("location", "innerHTML"));
+        assert_eq!(f.confidence, Confidence::Tentative);
+        assert_eq!(TaintFinding::KIND, "xss: taint");
+
+        // Flow + execution on the SAME run → Firm (flow+execution).
+        let _ = exec.absorb(proto::SidecarResponse {
+            xss_execution: true,
+            xss_detail: vec!["sentinel:1".to_string()],
+            taint_flows: vec![proto::WireTaintFlow {
+                source: "referrer".to_string(),
+                sink: "eval".to_string(),
+            }],
+            ..Default::default()
+        });
+        let firm = exec
+            .taint_findings()
+            .iter()
+            .find(|f| f.source == "referrer")
+            .expect("referrer flow recorded");
+        assert_eq!(firm.confidence, Confidence::Firm);
+    }
+
+    #[tokio::test]
+    async fn absorb_drops_unminted_source_and_dedups_flows() {
+        let mut exec = cat_executor(3);
+        let _ = exec.absorb(proto::SidecarResponse {
+            taint_flows: vec![
+                // A source the core never minted a marker for → dropped (drift/spurious guard).
+                proto::WireTaintFlow {
+                    source: "bogusSource".to_string(),
+                    sink: "innerHTML".to_string(),
+                },
+                proto::WireTaintFlow {
+                    source: "location".to_string(),
+                    sink: "innerHTML".to_string(),
+                },
+                // Exact duplicate → collapsed.
+                proto::WireTaintFlow {
+                    source: "location".to_string(),
+                    sink: "innerHTML".to_string(),
+                },
+            ],
+            ..Default::default()
+        });
+        assert_eq!(exec.taint_findings().len(), 1);
+        assert_eq!(exec.taint_findings()[0].source, "location");
+    }
+
+    /// RT:MINOR-4 — the Rust mirror of the sidecar's JS sink predicate
+    /// (`value.indexOf(fullMarker) !== -1`): a flow requires the WHOLE high-entropy marker to appear
+    /// at the sink; a short/low-entropy substring of it must NOT count. Kept in lock-step with the
+    /// `taintCheck` matcher in `sidecar/src/main.rs` INIT_SCRIPT.
+    fn js_sink_marker_hit(sink_value: &str, marker: &str) -> bool {
+        !marker.is_empty() && sink_value.contains(marker)
+    }
+
+    #[test]
+    fn taint_flow_requires_full_marker_match_not_substring() {
+        let markers = TaintGen::mint_markers(99);
+        let (_src, marker) = &markers[0];
+        // Markers are high-entropy and long (prefix + index + 32 hex tail) so a full match is safe.
+        assert!(marker.len() > TaintGen::MIN_ENTROPY_HEX);
+        // The FULL marker reaching a sink → a flow.
+        let full = format!("<div>{marker}</div>");
+        assert!(js_sink_marker_hit(&full, marker));
+        // A SHORT prefix substring of the marker → NO flow (never a low-entropy substring match).
+        let short = &marker[..8];
+        assert!(!js_sink_marker_hit(&format!("<div>{short}</div>"), marker));
     }
 }

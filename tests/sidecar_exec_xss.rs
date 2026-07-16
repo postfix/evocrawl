@@ -55,6 +55,7 @@ async fn execution_confirmed_xss_via_sidecar() {
         bin.to_str().unwrap(),
         fixture_url("xss_exec.html"),
         WirePolicy::default(),
+        0,
     )
     .expect("spawn sidecar");
 
@@ -97,6 +98,7 @@ async fn mutation_observer_dependency_tracking_via_sidecar() {
         bin.to_str().unwrap(),
         fixture_url("xss_exec.html"),
         WirePolicy::default(),
+        0,
     )
     .expect("spawn sidecar");
 
@@ -121,5 +123,39 @@ async fn mutation_observer_dependency_tracking_via_sidecar() {
             .any(|(_, r)| r.iter().any(|e| e.as_str() == "secret")),
         "expected the MutationObserver to reveal the `secret` input"
     );
+    exec.shutdown().await;
+}
+
+#[tokio::test]
+#[ignore = "requires real Chrome + built evocrawl-sidecar; run: cargo build -p evocrawl-sidecar && cargo test -p evocrawl --features sidecar --test sidecar_exec_xss -- --ignored --nocapture"]
+async fn dom_taint_location_hash_to_innerhtml_via_sidecar() {
+    // TAINT-04 acceptance: the canonical `location.hash → innerHTML` DOM-XSS flow, proven end-to-end
+    // in a REAL Chrome. The core mints a high-entropy `location` marker, the sidecar rides it in the
+    // URL fragment, the fixture's JS reads `location.hash` and assigns it to `innerHTML`, and the
+    // sidecar's innerHTML sink hook records a `location → innerHTML` flow (full-marker match).
+    let bin = sidecar_bin();
+    assert!(bin.exists(), "build the sidecar first (looked at {bin:?})");
+
+    let mut exec = SidecarExecutor::spawn(
+        bin.to_str().unwrap(),
+        fixture_url("taint_hash.html"),
+        WirePolicy::default(),
+        1337,
+    )
+    .expect("spawn sidecar");
+
+    // The flow fires on page load (no interaction needed); an empty sequence suffices.
+    let outcome = exec.evaluate(&Sequence::new(vec![])).await;
+    eprintln!("[taint] outcome = {outcome:?}");
+    eprintln!("[taint] taint_findings = {:?}", exec.taint_findings());
+    assert!(!exec.failed(), "sidecar reported a failure");
+
+    let flow = exec
+        .taint_findings()
+        .iter()
+        .find(|f| f.source == "location" && f.sink == "innerHTML")
+        .expect("expected a location → innerHTML taint flow");
+    // A plain marker string reaching innerHTML does NOT execute JS → flow-alone → Tentative.
+    assert_eq!(flow.confidence, evocrawl::detect::findings::Confidence::Tentative);
     exec.shutdown().await;
 }

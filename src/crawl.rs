@@ -32,7 +32,7 @@ use crate::login::{self, FormLogin};
 use crate::normalize::{Normalized, normalize};
 use crate::oauth::{self, OAuth2Grant, OAuth2Settings};
 use crate::ratelimit::HostRateLimiter;
-use crate::report::{EvoProvenance, ExecutionXssRecord, RevealEdge};
+use crate::report::{EvoProvenance, ExecutionXssRecord, RevealEdge, TaintFlowRecord};
 use crate::robots::RobotsCache;
 use crate::scope::{Scope, authority};
 use crate::session::{Outcome, ReAuth, ReloginGuard};
@@ -424,6 +424,9 @@ struct EsmOutput {
     /// Execution-confirmed XSS observations from the opt-in Tier-5 sidecar (EVO-10); empty on the
     /// DEFAULT no-browser path.
     execution_xss: Vec<ExecutionXssRecord>,
+    /// Confirmed source→sink taint flows from the opt-in Tier-5 sidecar surfaced as `xss: taint`
+    /// findings (TAINT-02); empty on the DEFAULT no-browser path.
+    taint_flows: Vec<TaintFlowRecord>,
     /// Snapshot of this page's completed evo engine (config/generation/population/ChaCha position)
     /// for crash-safe checkpointing (PERSIST-01/03). Populated only under the `persist` feature.
     #[cfg(feature = "persist")]
@@ -443,6 +446,7 @@ async fn run_esm(evo: EvoCtx, forms: Vec<Form>, page_url: String, depth: usize) 
         discovered_forms: Vec::new(),
         reveal_edges: Vec::new(),
         execution_xss: Vec::new(),
+        taint_flows: Vec::new(),
         #[cfg(feature = "persist")]
         engine_snapshot: None,
     };
@@ -452,7 +456,7 @@ async fn run_esm(evo: EvoCtx, forms: Vec<Form>, page_url: String, depth: usize) 
     // core stays browser-free — it exchanges JSON over the child's stdio. On spawn failure we fall
     // back to the default no-browser executor (graceful — never a panic).
     if let Some(spec) = &evo.sidecar {
-        match SidecarExecutor::spawn(&spec.bin, page_url.clone(), spec.policy.clone()) {
+        match SidecarExecutor::spawn(&spec.bin, page_url.clone(), spec.policy.clone(), evo.engine.seed) {
             Ok(mut exec) => {
                 let pool = exec.gene_pool(&forms);
                 if pool.is_empty() {
@@ -494,6 +498,23 @@ async fn run_esm(evo: EvoCtx, forms: Vec<Form>, page_url: String, depth: usize) 
                         .map(|x| ExecutionXssRecord {
                             url: x.url.clone(),
                             detail: x.detail.clone(),
+                        })
+                        .collect();
+                }
+                if !exec.taint_findings().is_empty() {
+                    tracing::warn!(
+                        page = %page_url,
+                        count = exec.taint_findings().len(),
+                        "sidecar confirmed DOM source→sink taint (fidelity: xss=taint)"
+                    );
+                    out.taint_flows = exec
+                        .taint_findings()
+                        .iter()
+                        .map(|f| TaintFlowRecord {
+                            url: f.url.clone(),
+                            source: f.source.clone(),
+                            sink: f.sink.clone(),
+                            confidence: f.confidence,
                         })
                         .collect();
                 }
@@ -627,6 +648,11 @@ fn apply_esm_batch(
         for x in esm.execution_xss {
             if !report.evo.execution_xss.contains(&x) {
                 report.evo.execution_xss.push(x);
+            }
+        }
+        for tf in esm.taint_flows {
+            if !report.evo.taint_flows.contains(&tf) {
+                report.evo.taint_flows.push(tf);
             }
         }
     }
