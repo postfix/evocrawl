@@ -235,6 +235,69 @@ async fn bola_enumeration_is_gated_get_only() {
     }
 }
 
+// ── BUILD-08: BOLA enumeration ORDER is deterministic across two runs ──────────────
+
+/// BUILD-08 — the BOLA sibling-enumeration ORDER is byte-identical across two runs at a fixed seed.
+/// Enumeration draws from a pure, sorted, RNG-free window (`enum_window_ids`) and issues its reads
+/// sequentially, so the exact ordered sequence of enumerated request paths is reproducible. Both
+/// runs use `req.path` (host/port stripped), so the only variable — the ephemeral fixture port —
+/// cannot perturb the compared sequences.
+#[tokio::test]
+async fn bola_enumeration_order_is_byte_identical_across_two_runs() {
+    async fn run() -> Vec<String> {
+        let server = FixtureServer::new().await;
+        let order: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        // A superset of every path the pass touches: the ±window ids, the {1,2} anchors, and the
+        // soft-404 sentinel (`base + SENTINEL_OFFSET`, mirrored from idor.rs).
+        let mut ids: Vec<u64> = (990..=1015).collect();
+        ids.extend([1u64, 2, 1001u64.wrapping_add(987_654_321)]);
+        for id in ids {
+            let rec = order.clone();
+            server.register(
+                &format!("/api/order/{id}"),
+                Arc::new(move |req: &FixtureRequest| {
+                    rec.lock().push(req.path.clone());
+                    match bearer_of(req).as_deref() {
+                        // Reader A and owner B both read B's private object → the full leak pass runs.
+                        Some("A") | Some("B") => (200, JSON.to_string(), private_body(id, "B")),
+                        Some(_) => (403, JSON.to_string(), "{\"error\":\"forbidden\"}".to_string()),
+                        None => (401, JSON.to_string(), "{\"error\":\"unauthorized\"}".to_string()),
+                    }
+                }),
+            );
+        }
+        // Base 1001 = userA's own (proper authz) — overwrites the range registration above.
+        let rec = order.clone();
+        server.register(
+            "/api/order/1001",
+            Arc::new(move |req: &FixtureRequest| {
+                rec.lock().push(req.path.clone());
+                match bearer_of(req).as_deref() {
+                    Some("A") => (200, JSON.to_string(), private_body(1001, "A")),
+                    Some(_) => (403, JSON.to_string(), "{\"error\":\"forbidden\"}".to_string()),
+                    None => (401, JSON.to_string(), "{\"error\":\"unauthorized\"}".to_string()),
+                }
+            }),
+        );
+
+        let seed = Url::parse(&server.base_url()).unwrap();
+        let owner = authed("A", "A", &seed);
+        let other = authed("B", "B", &seed);
+        let userc = authed("C", "C", &seed);
+        let base = format!("{}/api/order/1001", server.base_url());
+        let _ = scan_bola(&server, owner, vec![other], Some(userc), &base, 5, 10, 0).await;
+        order.lock().clone()
+    }
+
+    let a = run().await;
+    let b = run().await;
+    assert!(!a.is_empty(), "enumeration must issue requests");
+    assert_eq!(
+        a, b,
+        "BOLA enumeration order must be byte-identical across two runs at a fixed seed"
+    );
+}
+
 // ── SC3: personalized-but-not-leaked yields NO High without userC (RT:BLOCKER-2) ──
 
 fn register_personalized_fixture(server: &FixtureServer, ids: &[u64]) {

@@ -72,7 +72,7 @@ findings honestly, cuts a reproducible release, and closes the milestone.
 - [x] **Phase 22: File-upload / multipart interaction & w3 reward** - new gated `submit_form_multipart` (+ multipart-aware semantic repr); extractor captures `enctype`; `Action::Upload` gene + seed-deterministic `UploadGen`; restore paper w3 folded into `R_fill`; benign bounded payloads; digest+multipart handled; send-monopoly spec re-run here. **[DONE — 258 tests green; only mime/mime_guess added (pure-Rust); send-monopoly holds.]**
 - [x] **Phase 23: redb resumable frontier** - off-by-default `persist` feature + `FrontierStore` seam (`RedbStore`); `persist`-gated serde derives (default binary unchanged); `--persist`/`--resume`; atomic crash-safe checkpoints incl. ChaCha RNG position; deterministic evo resume; `schema_version` covers P22's `Action::Upload`; fail-open on corruption. **[DONE — default 258 / persist 264 tests green; default graph has NO redb (+224 B binary from a behavior-preserving crawl refactor, not persist code — satisfies PERSIST-05 OR-clause).]**
 - [x] **Phase 24: Full live-DOM XSS taint (opt-in Tier-5 sidecar)** - extend the sidecar `INIT_SCRIPT` with marker-taint (core-minted seed markers via a new request-side wire field + sink hooks); `WireTaintFlow` in proto; absorb in `SidecarExecutor`; honest `xss: taint` tier (full-entropy match; flow-alone=Tentative); deterministic poll read-back; isolation invariant unchanged. **[DONE — 263 default tests green; proto serde-only; default graph unchanged; Firm/Tentative honesty tiering + full-marker-match verified.]**
-- [ ] **Phase 25: Safety spec & determinism suite (mechanical gates)** - send-monopoly SMTC spec re-run + negative control + high-throughput multipart/BOLA test; deterministic network-free suite covering all new stochastic paths (BOLA order, `UploadGen` + semantic repr, taint markers, resumed-RNG) with fixture-state reset for the upload write path.
+- [x] **Phase 25: Safety spec & determinism suite (mechanical gates)** - send-monopoly SMTC spec re-run + negative control + high-throughput multipart/BOLA test; deterministic network-free suite covering all new stochastic paths (BOLA order, `UploadGen` + semantic repr, taint markers, resumed-RNG) with fixture-state reset for the upload write path. **[DONE — 269 default / 275 persist tests green; negative control FIRES; SMTC spec vacuous under cold LSP (text-scan is authoritative).]**
 - [ ] **Phase 26: Honest output, reproducible release & milestone close** - new findings in JSON/NDJSON/SARIF with honest labels; reproducible default + `persist` + sidecar artifacts; CI banned-dep-class gate; docs; independent security review + MILESTONE-AUDIT + archaeologist docs refresh.
 
 ## Phase Details
@@ -276,7 +276,7 @@ follows 25. Critical path: 22 → 23 → 25 → 26.
 | 22. File-upload / multipart & w3 reward | 1/1 | ✅ Complete | 2026-07-16 |
 | 23. redb resumable frontier | 1/1 | ✅ Complete | 2026-07-16 |
 | 24. Full live-DOM XSS taint (sidecar) | 1/1 | ✅ Complete | 2026-07-16 |
-| 25. Safety spec & determinism suite | 0/? | Not started | - |
+| 25. Safety spec & determinism suite | 1/1 | ✅ Complete | 2026-07-16 |
 | 26. Honest output, release & milestone close | 0/? | Not started | - |
 
 ## Requirement → Phase traceability

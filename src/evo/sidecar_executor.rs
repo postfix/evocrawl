@@ -491,6 +491,61 @@ mod tests {
         assert_eq!(exec.taint_findings()[0].source, "location");
     }
 
+    /// BUILD-08 — the taint `absorb` decision stream is byte-identical across two runs at a fixed
+    /// seed. `absorb` is a pure fold of (seed-minted markers, canned `SidecarResponse`s) → tiered
+    /// `TaintFinding`s; feeding two same-seed executors the SAME canned response sequence must yield
+    /// a byte-identical finding decision log (network-free: the responses are canned, no browser).
+    #[tokio::test]
+    async fn absorb_taint_decision_stream_is_byte_identical_across_two_runs() {
+        fn canned() -> Vec<proto::SidecarResponse> {
+            vec![
+                // Flow alone → Tentative.
+                proto::SidecarResponse {
+                    taint_flows: vec![proto::WireTaintFlow {
+                        source: "location".to_string(),
+                        sink: "innerHTML".to_string(),
+                    }],
+                    ..Default::default()
+                },
+                // Flow + execution on the same run → Firm; plus an unminted source (dropped) and an
+                // exact duplicate (collapsed) to exercise the full decision logic deterministically.
+                proto::SidecarResponse {
+                    xss_execution: true,
+                    xss_detail: vec!["sentinel:1".to_string()],
+                    taint_flows: vec![
+                        proto::WireTaintFlow {
+                            source: "referrer".to_string(),
+                            sink: "eval".to_string(),
+                        },
+                        proto::WireTaintFlow {
+                            source: "bogusSource".to_string(),
+                            sink: "innerHTML".to_string(),
+                        },
+                        proto::WireTaintFlow {
+                            source: "location".to_string(),
+                            sink: "innerHTML".to_string(),
+                        },
+                    ],
+                    ..Default::default()
+                },
+            ]
+        }
+
+        let run = || {
+            let mut exec = cat_executor(0xBEEF);
+            for resp in canned() {
+                let _ = exec.absorb(resp);
+            }
+            // The decision log = the ordered, tiered taint findings, rendered byte-for-byte.
+            format!("{:?}", exec.taint_findings())
+        };
+
+        let a = run();
+        let b = run();
+        assert!(a.contains("Firm") && a.contains("Tentative"), "both tiers must appear: {a}");
+        assert_eq!(a, b, "taint absorb decision stream must be byte-identical across two runs");
+    }
+
     /// RT:MINOR-4 — the Rust mirror of the sidecar's JS sink predicate
     /// (`value.indexOf(fullMarker) !== -1`): a flow requires the WHOLE high-entropy marker to appear
     /// at the sink; a short/low-entropy substring of it must NOT count. Kept in lock-step with the
