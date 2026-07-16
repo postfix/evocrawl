@@ -400,6 +400,132 @@ impl Engine {
     }
 }
 
+/// Checkpoint/resume surface for the ESM engine (PERSIST-01/03). **Entirely `persist`-gated** so the
+/// default single-static-musl build compiles NONE of it — [`Engine::run`] above stays byte-identical.
+/// The segment API ([`seed_population`](Engine::seed_population) +
+/// [`evolve_generations`](Engine::evolve_generations) + [`finalize`](Engine::finalize)) mirrors
+/// `run`'s RNG-call order exactly; splitting a run at a generation boundary and resuming a fresh
+/// engine whose ChaCha state is restored via `set_stream`/`set_word_pos` reproduces the
+/// byte-identical decision stream (proven by the PERSIST-03 test).
+#[cfg(feature = "persist")]
+impl Engine {
+    /// The engine's seed (checkpoint field).
+    pub fn seed(&self) -> u64 {
+        self.cfg.seed
+    }
+
+    /// The engine configuration (checkpoint field). `EngineConfig` is `Copy`.
+    pub fn config(&self) -> EngineConfig {
+        self.cfg
+    }
+
+    /// ChaCha stream number — persisted so a resumed run continues the identical decision stream.
+    pub fn get_stream(&self) -> u64 {
+        self.rng.get_stream()
+    }
+
+    /// Restore the ChaCha stream number captured by [`get_stream`](Self::get_stream).
+    pub fn set_stream(&mut self, stream: u64) {
+        self.rng.set_stream(stream);
+    }
+
+    /// ChaCha word position (offset from the stream start, in 32-bit words) — persisted so a resumed
+    /// run continues the identical decision stream.
+    pub fn get_word_pos(&self) -> u128 {
+        self.rng.get_word_pos()
+    }
+
+    /// Restore the ChaCha word position captured by [`get_word_pos`](Self::get_word_pos). A fresh
+    /// [`Engine::new`] with the same seed reconstitutes the key; `set_stream` + `set_word_pos` then
+    /// reproduce the exact `(seed, stream, word_pos)` state.
+    pub fn set_word_pos(&mut self, pos: u128) {
+        self.rng.set_word_pos(pos);
+    }
+
+    /// Build the initial population (random combinations for diversity), consuming RNG exactly as
+    /// [`run`](Self::run) does at its start.
+    pub fn seed_population(&mut self, pool: &[Gene]) -> Vec<Sequence> {
+        (0..self.cfg.population_size)
+            .map(|_| random_combination(pool, self.cfg.max_sequence_len, &mut self.rng))
+            .collect()
+    }
+
+    /// Evolve `sequences` across generations `[start_gen, start_gen + count)`, appending each
+    /// generation's [`GenerationLog`] to `log`, and return the working sequences entering generation
+    /// `start_gen + count`. Mirrors [`run`](Self::run)'s per-generation body verbatim so a
+    /// checkpoint/resume split reproduces `run`'s decision stream (PERSIST-03).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn evolve_generations(
+        &mut self,
+        pool: &[Gene],
+        executor: &mut dyn Executor,
+        fitness: &dyn Fitness,
+        reveal: &dyn RevealMap,
+        start_gen: usize,
+        count: usize,
+        mut sequences: Vec<Sequence>,
+        log: &mut RunLog,
+    ) -> Vec<Sequence> {
+        for gen_idx in start_gen..(start_gen + count) {
+            let mut pop = self.evaluate(&sequences, executor, fitness).await;
+            sort_population(&mut pop);
+
+            let observed = executor.observed_reveal();
+            let gen_reveal: &dyn RevealMap = match &observed {
+                Some(m) if !m.is_empty() => m,
+                _ => reveal,
+            };
+
+            let mut glog = GenerationLog {
+                index: gen_idx,
+                scores: pop.iter().map(|s| s.fitness).collect(),
+                decisions: Vec::new(),
+            };
+
+            let k = self.cfg.top_k.clamp(1, pop.len().max(1));
+            let parents = select_top_k(&pop, k);
+
+            let mut next: Vec<Sequence> = parents.iter().map(|s| s.item.clone()).collect();
+            while next.len() < self.cfg.population_size {
+                let roll: f64 = self.rng.random();
+                let child = if roll < self.cfg.random_combo_rate {
+                    glog.decisions.push("random_combination".to_string());
+                    random_combination(pool, self.cfg.max_sequence_len, &mut self.rng)
+                } else {
+                    let a = &parents[0].item;
+                    let b = parents.get(1).map(|s| &s.item).unwrap_or(a);
+                    let mut child = crossover(a, b);
+                    let mut decision = String::from("crossover");
+                    if self.rng.random_bool(self.cfg.mutation_rate) {
+                        child = mutate(&child, pool, gen_reveal, &mut self.rng);
+                        decision.push_str("+mutate");
+                    }
+                    glog.decisions.push(decision);
+                    child
+                };
+                next.push(child);
+            }
+
+            log.generations.push(glog);
+            sequences = next;
+        }
+        sequences
+    }
+
+    /// Final evaluation + sorted-generation barrier producing the run's kept output population
+    /// (mirrors [`run`](Self::run)'s tail).
+    pub async fn finalize(
+        &self,
+        sequences: &[Sequence],
+        executor: &mut dyn Executor,
+        fitness: &dyn Fitness,
+    ) -> Population {
+        let mut final_pop = self.evaluate(sequences, executor, fitness).await;
+        sort_population(&mut final_pop);
+        final_pop
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

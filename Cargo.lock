@@ -669,6 +669,7 @@ dependencies = [
  "parking_lot",
  "rand 0.9.5",
  "rand_chacha 0.9.0",
+ "redb",
  "regex",
  "reqwest",
  "reqwest_cookie_store",
@@ -2093,6 +2094,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "498cd0dc59d73224351ee52a95fee0f1a617a2eae0e7d9d720cc622c73a54186"
 dependencies = [
  "bitflags",
+]
+
+[[package]]
+name = "redb"
+version = "4.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8e925444704b5f17d32bf42f5b6e2df050bceebc3dcd6e71cc73dafe8092e839"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

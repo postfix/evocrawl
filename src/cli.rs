@@ -251,6 +251,20 @@ pub enum Command {
         /// `evocrawl-sidecar` on `PATH`). Only used with `--sidecar`.
         #[arg(long = "sidecar-bin")]
         sidecar_bin: Option<String>,
+
+        // --- resumable frontier (redb), Phase 23 (PERSIST-01..05) — requires the `persist` build ---
+        /// Checkpoint the frontier + dedup + evo state to this redb file for resumable crawls
+        /// (PERSIST-01). Absent, the crawl is pure in-memory. (Built only with `--features persist`.)
+        #[cfg(feature = "persist")]
+        #[arg(long = "persist")]
+        persist: Option<PathBuf>,
+
+        /// Resume a crawl from the last checkpoint at this redb file (PERSIST-02): already-crawled
+        /// surface is not re-fetched. Fails open (fresh crawl + warning) on a corrupt/incompatible
+        /// database. (Built only with `--features persist`.)
+        #[cfg(feature = "persist")]
+        #[arg(long = "resume")]
+        resume: Option<PathBuf>,
     },
 
     /// Run active detection over an existing attack-surface report produced by `crawl`.

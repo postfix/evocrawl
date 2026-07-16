@@ -10,6 +10,11 @@ resolver = "2"
 name = "evocrawl"
 version = "0.1.0"
 edition = "2024"
+# RT:MINOR-1: the `persist` feature pulls redb, whose MSRV is 1.90. Pin the package MSRV to 1.90 so
+# cargo asserts `rustc >= 1.90` at build time (a one-line, build-time assertion — already met by the
+# pinned 1.96.0 toolchain, so it is a checked fact, not an open build risk). The default build needs
+# only edition-2024's floor; 1.90 is a safe, higher floor that does not affect the default binary.
+rust-version = "1.90"
 
 [dependencies]
 anyhow = "1.0.103"
@@ -50,6 +55,13 @@ reqwest_cookie_store = "0.10"
 rquickjs = { version = "0.12", default-features = false, features = ["loader", "futures", "parallel"], optional = true }
 rustls = { version = "0.23.42", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 regex = "1.11"
+# Resumable, durable frontier (redb, PERSIST-01..05) — OFF by default. redb is pure-Rust (no C /
+# OpenSSL / *-sys), but it is still an off-by-default feature so the default single-static-musl graph
+# gains NO new dep class (banned-dep-class invariant). Pulled ONLY under `persist` via `dep:redb`.
+# The frontier URL is checkpointed as a String (`persist::QueueItemWire`), so persistence needs
+# NEITHER a serde derive on `QueueItem` NOR `url/serde` — the persist feature adds redb and nothing
+# else, and the default graph is untouched (RT:MAJOR-4).
+redb = { version = "4.1", optional = true }
 scraper = "0.27"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0"
@@ -88,7 +100,11 @@ test-bypass = []
 # always compiles. The test is ALSO `#[ignore]`; run it explicitly:
 #   cargo build -p evocrawl-sidecar && cargo test -p evocrawl --features sidecar -- --ignored
 sidecar     = []
-# persist (redb) remains a v2-optional/experimental flag — intentionally not declared here.
+# PERSIST-05: resumable, durable frontier behind an OFF-by-default feature. Pulls ONLY redb
+# (`dep:redb`) — the frontier URL is checkpointed as a String, so there is NO serde-of-`Url` and NO
+# `url/serde` edge introduced by persistence. The default graph gains NEITHER redb NOR any new dep
+# class (RT:MAJOR-4). redb's MSRV 1.90 is asserted via the package `rust-version` (RT:MINOR-1).
+persist     = ["dep:redb"]
 
 # STACK release profile: size-optimized, single-codegen-unit, fat-LTO, abort-on-panic, stripped.
 [profile.release]

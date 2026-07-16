@@ -424,6 +424,10 @@ struct EsmOutput {
     /// Execution-confirmed XSS observations from the opt-in Tier-5 sidecar (EVO-10); empty on the
     /// DEFAULT no-browser path.
     execution_xss: Vec<ExecutionXssRecord>,
+    /// Snapshot of this page's completed evo engine (config/generation/population/ChaCha position)
+    /// for crash-safe checkpointing (PERSIST-01/03). Populated only under the `persist` feature.
+    #[cfg(feature = "persist")]
+    engine_snapshot: Option<crate::persist::EvoSnapshot>,
 }
 
 /// Run one per-page ESM task (EVO-07): evolve fill→submit→reveal sequences over `forms` for
@@ -439,6 +443,8 @@ async fn run_esm(evo: EvoCtx, forms: Vec<Form>, page_url: String, depth: usize) 
         discovered_forms: Vec::new(),
         reveal_edges: Vec::new(),
         execution_xss: Vec::new(),
+        #[cfg(feature = "persist")]
+        engine_snapshot: None,
     };
 
     // Opt-in Tier-5 sidecar path (EVO-10): drive faithful DOM-interaction genes + MutationObserver
@@ -456,6 +462,16 @@ async fn run_esm(evo: EvoCtx, forms: Vec<Form>, page_url: String, depth: usize) 
                 let fitness = WeightedFitness::new(evo.engine.weights);
                 let mut engine = Engine::new(evo.engine);
                 let _log = engine.run(&pool, &mut exec, &fitness, &NoReveal).await;
+                #[cfg(feature = "persist")]
+                {
+                    out.engine_snapshot = Some(crate::persist::EvoSnapshot {
+                        config: evo.engine,
+                        generation: evo.engine.generations,
+                        population: _log.final_population.clone(),
+                        rng_stream: engine.get_stream(),
+                        rng_word_pos: engine.get_word_pos(),
+                    });
+                }
                 out.seed_urls = exec.discovered_urls().to_vec();
                 out.reveal_edges = exec
                     .reveal_map()
@@ -508,6 +524,16 @@ async fn run_esm(evo: EvoCtx, forms: Vec<Form>, page_url: String, depth: usize) 
     // `NoReveal` is only the seed reveal map; once the executor observes edges, `run` prefers its
     // accumulated `ObservedRevealMap` per generation (PM↔ESM loop).
     let log = engine.run(&pool, &mut exec, &fitness, &NoReveal).await;
+    #[cfg(feature = "persist")]
+    {
+        out.engine_snapshot = Some(crate::persist::EvoSnapshot {
+            config: evo.engine,
+            generation: evo.engine.generations,
+            population: log.final_population.clone(),
+            rng_stream: engine.get_stream(),
+            rng_word_pos: engine.get_word_pos(),
+        });
+    }
 
     // Gene elimination (paper §III-B-3): navigating genes' discovered URLs (redirect targets).
     let final_seqs: Vec<Sequence> = log.final_population.iter().map(|s| s.item.clone()).collect();
@@ -606,8 +632,38 @@ fn apply_esm_batch(
     }
 }
 
-/// Crawl from `seed` under `opts`, returning a flushed report.
+/// Crawl from `seed` under `opts`, returning a flushed report. Pure in-memory (default): with the
+/// `persist` feature OFF, or ON but without `--persist`/`--resume`, behavior is byte-identical to
+/// the pre-P23 crawl.
 pub async fn crawl(seed: &str, opts: CrawlOptions) -> Result<CrawlReport> {
+    crawl_core(
+        seed,
+        opts,
+        #[cfg(feature = "persist")]
+        None,
+    )
+    .await
+}
+
+
+/// Crawl with redb checkpoint/resume (PERSIST-01..04). `persist.resume` selects continue-from-last
+/// vs fresh-checkpoint; either way the crawl checkpoints to `persist.path`.
+#[cfg(feature = "persist")]
+pub async fn crawl_resumable(
+    seed: &str,
+    opts: CrawlOptions,
+    persist: crate::persist::PersistOptions,
+) -> Result<CrawlReport> {
+    crawl_core(seed, opts, Some(persist)).await
+}
+
+/// The crawl core. The `persist` parameter exists only under the `persist` feature; the default
+/// build has the exact pre-P23 signature + body (no checkpoint code compiled).
+async fn crawl_core(
+    seed: &str,
+    opts: CrawlOptions,
+    #[cfg(feature = "persist")] persist: Option<crate::persist::PersistOptions>,
+) -> Result<CrawlReport> {
     let seed_url = Url::parse(seed).map_err(|e| EvoError::Url {
         url: seed.to_string(),
         source: e,
@@ -772,6 +828,38 @@ pub async fn crawl(seed: &str, opts: CrawlOptions) -> Result<CrawlReport> {
     let mut esm_set: JoinSet<EsmOutput> = JoinSet::new();
     let mut evo_seen: std::collections::HashSet<String> = std::collections::HashSet::new();
 
+    // PERSIST: build the checkpoint driver and, when resuming, restore the frontier + dedup sets
+    // from the last valid checkpoint (fail-open on corrupt/incompatible/mismatched — see persist).
+    #[cfg(feature = "persist")]
+    let mut checkpoint = persist.map(|p| {
+        let ch = crate::persist::config_hash(seed, &opts);
+        crate::persist::CheckpointDriver::new(&p, ch)
+    });
+    #[cfg(feature = "persist")]
+    if let Some(driver) = checkpoint.as_mut()
+        && let Some(restored) = driver.take_resume()
+    {
+        // Already-crawled surface (visited) + remaining ordered work (queue) + scored flag resume
+        // exactly; evo_seen + the evo engine snapshot resume too (PERSIST-02/03).
+        frontier = Frontier::restore(
+            restored.queue,
+            restored.next_seq,
+            restored.scored,
+            restored.visited,
+        );
+        for k in restored.evo_seen {
+            evo_seen.insert(k);
+        }
+        if let Some(snap) = restored.evo {
+            driver.record_evo(snap);
+        }
+        tracing::info!(
+            queued = frontier.pending_len(),
+            visited = frontier.visited_count(),
+            "checkpoint restored"
+        );
+    }
+
     // Ctrl-C → graceful stop.
     let stop = Arc::new(AtomicBool::new(false));
     {
@@ -829,6 +917,14 @@ pub async fn crawl(seed: &str, opts: CrawlOptions) -> Result<CrawlReport> {
                         batch.push(o);
                     }
                 }
+                #[cfg(feature = "persist")]
+                if let Some(driver) = checkpoint.as_mut() {
+                    for o in &batch {
+                        if let Some(s) = &o.engine_snapshot {
+                            driver.record_evo(s.clone());
+                        }
+                    }
+                }
                 apply_esm_batch(batch, &mut frontier, &mut report, &opts, &scope, &mut evo_seen);
             }
             break;
@@ -851,6 +947,14 @@ pub async fn crawl(seed: &str, opts: CrawlOptions) -> Result<CrawlReport> {
                         while let Some(res) = esm_set.join_next().await {
                             if let Ok(o) = res {
                                 batch.push(o);
+                            }
+                        }
+                        #[cfg(feature = "persist")]
+                        if let Some(driver) = checkpoint.as_mut() {
+                            for o in &batch {
+                                if let Some(s) = &o.engine_snapshot {
+                                    driver.record_evo(s.clone());
+                                }
                             }
                         }
                         apply_esm_batch(
@@ -886,6 +990,11 @@ pub async fn crawl(seed: &str, opts: CrawlOptions) -> Result<CrawlReport> {
                     esm_set.spawn(async move { run_esm(evo, forms, page_url, depth).await });
                 }
                 absorb(out, &mut frontier, &mut report, &opts, &scope);
+                // PERSIST: count this fetched page toward the ~50-URL checkpoint interval.
+                #[cfg(feature = "persist")]
+                if let Some(driver) = checkpoint.as_mut() {
+                    driver.on_page(&frontier, &evo_seen);
+                }
             }
             Some(Err(e)) => report.errors.push(("<join>".to_string(), e.to_string())),
             None => {
@@ -898,6 +1007,15 @@ pub async fn crawl(seed: &str, opts: CrawlOptions) -> Result<CrawlReport> {
                     while let Some(res) = esm_set.join_next().await {
                         if let Ok(o) = res {
                             batch.push(o);
+                        }
+                    }
+                    // PERSIST: capture the latest completed evo engine snapshot before it's folded.
+                    #[cfg(feature = "persist")]
+                    if let Some(driver) = checkpoint.as_mut() {
+                        for o in &batch {
+                            if let Some(s) = &o.engine_snapshot {
+                                driver.record_evo(s.clone());
+                            }
                         }
                     }
                     apply_esm_batch(
@@ -918,6 +1036,12 @@ pub async fn crawl(seed: &str, opts: CrawlOptions) -> Result<CrawlReport> {
                 }
             }
         }
+    }
+
+    // PERSIST: force a final durable checkpoint on graceful stop / completion (design fork).
+    #[cfg(feature = "persist")]
+    if let Some(driver) = checkpoint.as_mut() {
+        driver.checkpoint_now(&frontier, &evo_seen);
     }
 
     // AUTH-06 report: bounded re-login stats (attempts/successes + whether it gave up).

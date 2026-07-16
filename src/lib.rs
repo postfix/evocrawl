@@ -32,6 +32,12 @@ pub mod session;
 pub mod surface;
 pub mod detect;
 
+/// Resumable, durable frontier via redb (PERSIST-01..05). OFF by default — the entire module is
+/// `persist`-feature-gated, so the default single-static-musl binary neither links redb nor
+/// compiles any persistence code (byte-identical default build).
+#[cfg(feature = "persist")]
+pub mod persist;
+
 #[cfg(feature = "jstier4_qjs")]
 pub mod qjs;
 

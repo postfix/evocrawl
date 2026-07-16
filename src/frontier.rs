@@ -126,6 +126,41 @@ impl Frontier {
     pub fn visited_count(&self) -> usize {
         self.visited.len()
     }
+
+    /// Number of items still queued to fetch (persist checkpoint logging).
+    #[cfg(feature = "persist")]
+    pub fn pending_len(&self) -> usize {
+        self.queue.len()
+    }
+
+    /// Snapshot the frontier for a checkpoint (PERSIST-01): the ordered queue (`QueueItem`s), the
+    /// `next_seq` counter, the `scored` flag, and the visited dedup keys. Order of `queue` is
+    /// preserved (it IS the remaining ordered work); the visited keys are sorted for a deterministic
+    /// checkpoint (set semantics — order is irrelevant on restore).
+    #[cfg(feature = "persist")]
+    pub fn snapshot(&self) -> (Vec<QueueItem>, u64, bool, Vec<String>) {
+        let queue: Vec<QueueItem> = self.queue.iter().cloned().collect();
+        let mut visited: Vec<String> = self.visited.iter().map(|e| e.key().clone()).collect();
+        visited.sort_unstable();
+        (queue, self.next_seq, self.scored, visited)
+    }
+
+    /// Rebuild a frontier from a checkpoint snapshot (PERSIST-02). The visited set is repopulated so
+    /// already-crawled URLs are NOT re-enqueued, and the queue + `next_seq` + `scored` resume the
+    /// remaining ordered work exactly.
+    #[cfg(feature = "persist")]
+    pub fn restore(queue: Vec<QueueItem>, next_seq: u64, scored: bool, visited: Vec<String>) -> Self {
+        let v = DashSet::new();
+        for k in visited {
+            v.insert(k);
+        }
+        Self {
+            queue: queue.into_iter().collect(),
+            visited: v,
+            scored,
+            next_seq,
+        }
+    }
 }
 
 #[cfg(test)]

@@ -97,6 +97,10 @@ async fn main() -> Result<()> {
             evo_max_requests,
             sidecar,
             sidecar_bin,
+            #[cfg(feature = "persist")]
+            persist,
+            #[cfg(feature = "persist")]
+            resume,
             ..
         } => {
             tracing::info!(%url, "crawling");
@@ -145,6 +149,28 @@ async fn main() -> Result<()> {
                 });
             }
 
+            #[cfg(feature = "persist")]
+            let report = match (persist.as_ref(), resume.as_ref()) {
+                (None, None) => crawl::crawl(url, opts).await?,
+                // --resume takes precedence (read the last checkpoint, then keep checkpointing there).
+                (_, Some(rp)) => {
+                    crawl::crawl_resumable(
+                        url,
+                        opts,
+                        evocrawl::persist::PersistOptions { path: rp.clone(), resume: true },
+                    )
+                    .await?
+                }
+                (Some(pp), None) => {
+                    crawl::crawl_resumable(
+                        url,
+                        opts,
+                        evocrawl::persist::PersistOptions { path: pp.clone(), resume: false },
+                    )
+                    .await?
+                }
+            };
+            #[cfg(not(feature = "persist"))]
             let report = crawl::crawl(url, opts).await?;
 
             // Build the structured attack surface (OUT-01) + human summary (OUT-02).
