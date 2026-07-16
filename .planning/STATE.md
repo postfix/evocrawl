@@ -1,15 +1,15 @@
 ---
 gsd_state_version: 1.0
-status: milestone_shipped
-stopped_at: "v4.0 Durability & Deep Detection SHIPPED + fully verified (6/6 phases 21-26; all committed). 276 default / 283 persist tests green; banned-dep-class gate + firing negative control; send-monopoly source-scan + firing bypass; security review PASSED (2 Info closed with tests); MILESTONE-AUDIT PASS. debt=0. BUILD-07/08 hardware legs VERIFIED LOCALLY (musl-tools installed): default + persist musl release binaries ldd-clean static-PIE, sidecar built, isolation-gate.sh PASS. SMTC LSP now WARM (rust-analyzer component installed + daemon restart; references/type lsp_verified). NEXT: anvil-new-milestone for v5+."
-last_updated: "2026-07-16T12:00:00.000Z"
-last_activity: 2026-07-16 - v4.0 milestone SHIPPED (phases 21-26; security review PASSED; MILESTONE-AUDIT PASS)
+status: defining_requirements
+stopped_at: "v5.0 State-aware model KICKED OFF (2026-07-16). Scope confirmed with co-driver: control-state vs actor-overlay separation (the one new primitive, north-star §3.2/§6.3) + target-revision pinning (§6.1) + widened relational-authz matrix (§13.3: cross-tenant/role/lifecycle) on the v4 BOLA engine. 5 req categories: PRINCIPAL, STATE, REVISION, AUTHZ, guardrail extensions. Targeted research (2 parallel researchers: state-model + authz-oracles) IN FLIGHT. NEXT: synthesize research → REQUIREMENTS.md → ROADMAP + red-team."
+last_updated: "2026-07-16T16:30:00.000Z"
+last_activity: 2026-07-16 - v5.0 kicked off (requirements being defined; targeted research in flight)
 progress:
-  total_phases: 6
-  completed_phases: 6
-  total_plans: 6
-  completed_plans: 6
-  percent: 100
+  total_phases: 0
+  completed_phases: 0
+  total_plans: 0
+  completed_plans: 0
+  percent: 0
 ---
 
 # Project State
@@ -19,14 +19,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-07-16)
 
 **Core value:** Reach the surface other crawlers can't — authenticated + JS-derived — as one fast static Rust binary.
-**Current focus:** v4.0 Durability & Deep Detection — redb resumable frontier (opt-in) + cross-object IDOR (object-enumeration BOLA) + file-upload/multipart interaction + full live-DOM XSS taint (sidecar). Single-static-musl default + black-box discipline held.
+**Current focus:** v5.0 State-aware model — the one new semantic primitive (actor-independent control-state vs per-actor actor-overlay), target-revision pinning, and a widened relational-authz matrix (cross-tenant/role/lifecycle) on v4's BOLA engine. Single-static-musl default + one gated send chokepoint + black-box discipline held; over-engineering cluster deferred per the 8 guardrails.
 
 ## Current Position
 
-Phase: v4.0 SHIPPED (all 6 phases 21-26 complete)
+Phase: v5.0 kickoff — defining requirements
 Plan: -
-Status: v4.0 SHIPPED + verified — 276 default / 283 persist tests; default+persist musl binaries ldd-clean static; security review PASSED; MILESTONE-AUDIT PASS. debt=0.
-Last activity: 2026-07-16 - v4.0 milestone shipped + closed
+Status: Requirements being defined (targeted research in flight). v4.0 shipped + closed (debt=0).
+Last activity: 2026-07-16 - v5.0 milestone kicked off
 
 Total Phases: v1.0 = 8 (1-8), v2.0 = 5 (9-13), v3.0 = 7 (14-20), v4.0 = 6 (21-26) — all shipped.
 Completed Phases (all milestones): 1-26.

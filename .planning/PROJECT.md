@@ -31,18 +31,18 @@ structured attack-surface inventory of a target app, as a single static Rust bin
 evolutionary state-exploration and the active vuln detectors (XSS/IDOR) are the product
 vision built ON this foundation — later milestones.
 
-## Current Milestone: v4.0 Durability & Deep Detection
+## Current Milestone: v5.0 State-aware model
 
-**Goal:** Burn down the v4 backlog — make the crawler *durable* (resumable frontier), the detection *deeper* (cross-object IDOR + full live-DOM XSS taint), and the interaction surface *wider* (file-upload/multipart) — without breaking the single-static-musl default or the black-box discipline.
+**Goal:** Introduce the *one* new semantic primitive on the shipped v1–v4 product — actor-independent **control-state** separated from per-actor **actor-overlay** — plus **target-revision pinning**, and widen the **relational-authz matrix** (cross-tenant / role / lifecycle) on top of v4's BOLA engine. One primitive at a time, no big-bang; all guardrails held.
 
 **Target features:**
-- **redb resumable frontier:** persistent, resumable crawl/evo frontier that survives interruption and restarts where it left off. Opt-in (persistence flag), off by default; redb is pure-Rust embedded so the single-static-musl default holds.
-- **Cross-object IDOR:** object-enumeration BOLA across identities' surfaces — extends the v2 same-object IDOR detector to enumerate and differentially replay sibling objects.
-- **File-upload / multipart interaction:** a new multipart send path so upload forms become exercisable and the paper's w3 fill reward returns to the evo harness. Routes through the v2 send-monopoly gates (no bypass).
-- **Full live-DOM XSS taint:** real taint tracking in the opt-in Tier-5 browser sidecar beyond today's execution oracle. Sidecar-only; never touches the default build.
-- Single-static-musl default and black-box fitness discipline both held throughout.
+- **Principal model:** extend `Identity` to carry `role_attributes` / `tenant_attributes` / `declared_relations` (north-star §6.2) — the substrate the widened authz matrix needs.
+- **Control-state vs actor-overlay separation:** model actor-independent `ControlState` distinct from per-actor `ActorStateOverlay` (§3.2/§6.3). A URL/observation is not a state identity; a control-state split occurs only when controlled replays demonstrate a different control predicate — never on cosmetic actor-visible differences.
+- **Target-revision pinning:** pin execution + model to a `TargetRevision` fingerprint (§6.1); a changed fingerprint creates a new revision / drift investigation and MUST NOT silently reuse old plans.
+- **Widened relational-authz matrix:** extend v4 BOLA (§13.3) beyond owner/peer/anonymous to cross-tenant isolation, lower-privilege role, and stale/revoked lifecycle relation trials — each with a sound black-box oracle + honesty contract (userC-style noise-subtraction: no High/Firm without the control).
+- Single-static-musl default (nothing new opt-in), one gated send chokepoint, and black-box fitness discipline all held throughout.
 
-**Explicitly deferred beyond v4.0:** grey-box target instrumentation (DB-binlog form-submission reward + Xdebug/Coverband code-coverage fitness = lab-mode fidelity); non-Linux (Windows/macOS) release engineering. The Linux musl static default remains the target.
+**Explicitly deferred beyond v5.0:** the over-engineering cluster from the north-star doc (belief-state IR engine, dependency hypergraph, resource lineage, Pareto/QD archive) stays deferred until a finding earns it; grey-box target instrumentation; protocol reconstruction (GraphQL/OpenAPI/WS = v6). One primitive per milestone, per the 8 adoption guardrails.
 
 ## Product Constraints (locked)
 
@@ -73,15 +73,17 @@ Info closed with tests); MILESTONE-AUDIT = **PASS**. **ldd/reproducible-musl-rel
 CI (musl C toolchain absent in the build env; banned-dep-CLASS verified via `cargo tree`).** See
 MILESTONES.md / MILESTONE-AUDIT.md.
 
-### No active milestone
+### Active milestone: v5.0 State-aware model (kicked off 2026-07-16)
 
-v4.0 shipped; next milestone TBD (post-v4 DAST-platform trajectory sketched in ROADMAP.md, governed
-by the 8 adoption guardrails).
+Requirements being defined (categories: PRINCIPAL, STATE, REVISION, AUTHZ + guardrail extensions).
+See "Current Milestone" above and ROADMAP.md.
 
-### Out of Scope for v4.0 (deferred to later milestones)
+### Out of Scope for v5.0 (deferred to later milestones)
 
-- **Grey-box target instrumentation** (the paper's DB-binlog form-submission reward + Xdebug/Coverband code-coverage fitness) — requires controlling+instrumenting the target; v4 stays black-box-proxy only. Optional lab/CI grey-box mode deferred.
-- Windows/macOS / non-Linux release engineering — Linux musl static default remains the target
+- **Over-engineering cluster** (belief-state IR engine, dependency hypergraph, resource lineage, Pareto/QD archive) — deferred until a finding earns it, per the 8 guardrails.
+- **Protocol reconstruction** (GraphQL/OpenAPI import + WebSocket adapter) — v6.0.
+- **Grey-box target instrumentation** (DB-binlog / coverage fitness) — still black-box only.
+- Windows/macOS / non-Linux release engineering — Linux musl static default remains the target.
 
 ## Key Decisions
 
@@ -117,4 +119,4 @@ invalidated → Out of Scope with reason; new ones → Active; decisions → Key
 **After each milestone:** full review; Core Value still right?; audit Out of Scope; update Context.
 
 ---
-*Last updated: 2026-07-16 — v4.0 milestone kicked off; unified evolutionary DAST architecture adopted as directional north-star (reviewed + 3 red-team passes); v3.0 shipped + Validated.*
+*Last updated: 2026-07-16 — v5.0 (State-aware model) kicked off; control-state/actor-overlay primitive + target-revision pinning + widened relational-authz matrix, per the north-star trajectory and 8 guardrails. v4.0 shipped + Validated.*

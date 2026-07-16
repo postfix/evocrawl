@@ -1,223 +1,223 @@
-# Requirements: EvoCrawl (Rust) — v4.0 Durability & Deep Detection
+# Requirements: EvoCrawl (Rust) — v5.0 State-aware model
 
-Milestone type: **brownfield build** on the shipped v1.0 + v2.0 + v3.0 foundation. Burn down the v4
-backlog — make the crawler **durable** (resumable frontier), the detection **deeper** (cross-object
-IDOR + full live-DOM XSS taint), and the interaction surface **wider** (file-upload/multipart) — under
-three locked co-driver constraints:
+Milestone type: **brownfield build** on the shipped v1.0 + v2.0 + v3.0 + v4.0 foundation. Introduce the
+**one new semantic primitive** — actor-independent **control-state** separated from per-actor
+**actor-overlay** — plus **target-revision pinning**, and **widen the relational-authz matrix**
+(cross-tenant / role / lifecycle) on v4's BOLA engine. First increment of the post-v4 DAST-platform
+trajectory, governed by the **8 adoption guardrails** (`docs/ideal_modern_dast_architecture_REVIEW.md`).
 
-1. **Single-static-musl default holds — banned dependency CLASSES, not a crate-count.** The default
-   `x86_64-unknown-linux-musl` binary stays one self-contained static binary with **no C / OpenSSL /
-   native-tls / `*-sys` / browser dependency**. redb persistence is an off-by-default Cargo feature;
-   live-DOM taint is sidecar-only; the multipart send path is a pure-Rust reqwest feature whose crates
-   (`mime`/`mime_guess`/`base64`) are enumerated + allowlisted. `[RT:BLOCKER-1]`
-2. **Send-monopoly preserved.** Every new send path obeys the v2 harness gate chain
-   (scope→method→destructive→budget→rate). No bypass; a gate-denied send is neutral.
-3. **Black-box fitness only.** No target instrumentation. Grey-box lab fitness (DB-binlog/coverage)
-   stays deferred. Page-JS instrumentation in *our* browser is our client, not the target's server.
+Grounded in `.planning/research/v5/` (SUMMARY + STATE-MODEL + AUTHZ-ORACLES, all source-cited +
+confidence-graded) and the north-star spec `docs/ideal_modern_dast_architecture_unified_evolutionary_v3.md`
+(§3.2, §6.1–6.3, §13.3–13.7, §22).
 
-Every requirement is **testable** and behavior-centric. Design is grounded in `.planning/research/v4/`
-(SUMMARY + per-feature files) and the paper `.planning/reference/paper/2025-366-paper.pdf` (§III–V).
-The independent red-team (`.planning/ROADMAP-REDTEAM.md`, verdict SHIP-WITH-CHANGES) is folded in —
-see the `[RT:…]` tags.
+## Locked constraints (verified EVERY phase)
 
-REQ-ID format: `CATEGORY-NN`. **New** categories: PERSIST, BOLA, UPLOAD, TAINT. **Extended** from
-v1/v2/v3: OUT, SEC, BUILD.
+1. **Single-static-musl default holds — banned dependency CLASSES, no new crate.** The default
+   `x86_64-unknown-linux-musl` binary stays one static binary (`ldd` = "not a dynamic executable") with
+   no C / OpenSSL / native-tls / `*-sys` / browser dependency. v5 adds **no new crate** — the state model
+   and widened matrix reuse existing crates (`serde`, `std`, the shipped detect/evo machinery). `cargo tree`
+   + the runnable banned-dep-class gate + firing negative control stay green.
+2. **Send-monopoly: ONE gated chokepoint.** Every new read funnels through the shared
+   `scope → method → destructive → budget → rate` gate chain via `Harness::replay_as_metered`. No new
+   send path; no change to the gate chain or `EnumBudget`. A gate-denied read is neutral.
+3. **Black-box only.** No target instrumentation. All state, revision, and relation signals are observed
+   externally. Operator-supplied inputs (tenant/role/revoked credentials, `--deployment-id`) are
+   configuration, not target instrumentation.
+4. **One primitive at a time.** v5 ships control-state/actor-overlay + revision pinning + the widened
+   matrix, and DEFERS the over-engineering cluster (belief-state IR, dependency hypergraph, resource
+   lineage, Pareto/QD archive, `SessionGeneration` struct) until a finding earns it (per guardrail 4).
 
-> **v1.0 (27 reqs) + v2.0 (23 reqs) + v3.0 (16 reqs) — all VALIDATED and SHIPPED.** See
-> `.planning/MILESTONE-AUDIT.md` and `MILESTONES.md`. Not re-listed here.
+Every requirement is **testable** and behavior-centric.
 
-## v4.0 Requirements
+REQ-ID format: `CATEGORY-NN`. **New** categories: PRINCIPAL, STATE, REVISION, AUTHZ. **Extended** from
+v1–v4: OUT, SEC, BUILD (numbering continues).
 
-### PERSIST — Resumable, durable frontier (redb)
+> **v1.0 (27) + v2.0 (23) + v3.0 (16) + v4.0 (22) reqs — all VALIDATED and SHIPPED.** See
+> `.planning/MILESTONES.md` / `MILESTONE-AUDIT.md`. Not re-listed here.
 
-- [ ] **PERSIST-01**: With `--persist <path>`, a `crawl`/`crawl --evo` run durably checkpoints its
-  state to a redb file. Absent the flag, behavior is byte-identical to today (pure in-memory). The
-  checkpoint captures the frontier queue (`QueueItem`s + `next_seq` + `scored`), the `visited` dedup
-  set, the `evo_seen` content-dedup set, and (under `--evo`) `EngineConfig` + current generation +
-  `Population`.
-- [ ] **PERSIST-02**: With `--resume <path>`, an interrupted run **continues from where it left off** —
-  the surface already crawled is NOT re-fetched (visited/dedup survive), the frontier resumes its
-  remaining ordered work, and the evo population/generation resume. Verified by a kill-mid-run → resume
-  → completes-remaining-work integration test.
-- [ ] **PERSIST-03**: A resumed **evo** run continues the **same GA decision stream** (deterministic
-  under a fixed seed given identical/canned observations) by persisting and restoring the ChaCha RNG
-  position `(seed, stream, word_pos)` — proven by a checkpoint-mid-run vs run-to-completion
-  byte-identical decision-log test on canned responses. The live-network non-reproducibility limit
-  (GA-layer determinism only) is documented, not over-promised. `[RT:MAJOR-6 carried]`
-- [ ] **PERSIST-04**: Checkpoints are **atomic and crash-safe**: a crash mid-checkpoint resumes from
-  the previous valid checkpoint (redb god-byte commit), and re-dispatched-but-incomplete work is
-  absorbed idempotently by dedup on resume. A corrupt, incompatible-`schema_version`, or
-  mismatched-`config_hash` db **fails open** (starts a fresh crawl with a warning) — it NEVER crashes
-  the process or silently resumes a different run. **A pre-`Action::Upload` checkpoint (older gene enum)
-  fails open cleanly via `schema_version`, never mis-resumes** `[RT:MAJOR-5]`. Verified by corrupt-db,
-  config-mismatch, and stale-schema tests.
-- [ ] **PERSIST-05**: Persistence is gated behind an **off-by-default `persist` Cargo feature** behind
-  a `FrontierStore` trait seam (no-op in-memory default + `RedbStore` impl). **The serde derives on
-  default-build types (`QueueItem`, etc.) are `#[cfg_attr(feature="persist", derive(Serialize,
-  Deserialize))]` and `url/serde` is pulled ONLY under `persist`** `[RT:MAJOR-4]`, so the **default**
-  musl-static binary neither links redb/serde-of-`Url` nor changes size — SC: a default `cargo build`
-  is byte-identical with vs without the persist plumbing (or `persist`-off `cargo tree` shows no redb
-  and no `url/serde` edge). Per-host GCRA rate state is intentionally NOT persisted (politeness, not
-  correctness). **redb MSRV 1.90 is already satisfied by the pinned 1.96.0 toolchain — a one-line
-  `rustc ≥ 1.90` assertion under `persist`, not an open build risk** `[RT:MINOR-1]`.
+## v5.0 Requirements
 
-### BOLA — Cross-object IDOR / object-enumeration (extends v2 IDOR, CWE-639)
+### PRINCIPAL — Principal & relation model
 
-- [ ] **BOLA-01**: The IDOR detector adds a **cross-object pass**: at an id-bearing locus
-  (`PathSegment` / id-like `QueryParam`) it parses the observed id and enumerates sibling ids over a
-  **bounded, deterministic delta window** (a pure function of `(base, window, anchors)` — no RNG — so
-  seed-reproducible), detecting when one identity reads **another identity's different private object**
-  (severity High, CWE-639). **Enumerable id shapes: pure Numeric AND numeric-suffixed composites
-  (`order-1042`, `1042.json`) — parse the numeric component; UUID/opaque/hashid are recorded
-  non-enumerable and skipped** (OWASP: GUIDs are the mitigation) `[RT:MINOR-5]`.
-- [ ] **BOLA-02**: Every enumerated read reuses the gated harness primitive (`inject_as`, GET-only) and
-  passes **all five send-monopoly gates**; the cross-object pass introduces **no new send path** and
-  **never writes** (non-GET candidates are method-gate-denied unless `--allow-destructive`). Proven by a
-  test asserting only gated GETs are issued.
-- [ ] **BOLA-03**: The cross-object decision applies **per-enumerated-id false-positive guards** so it
-  does not flood on the paper's dominant failure mode (public-resource misclassification — §V-C phpBB
-  374/385): (a) an **active per-id anonymous read** classifies PUBLIC/shared objects out; (b) a
-  per-identity **soft-404 / not-found template** classifies ABSENT out; (c) a **generic-template**
-  guard requires object distinctness across the window; (d) a finding requires the reader's object
-  fingerprint to match the **owner-evidence** identity's PRIVATE object (not merely "got a 2xx") AND
-  evidence that per-object authz exists somewhere in the window. **`[RT:BLOCKER-2]` The honesty contract
-  is structural, not confidence-only: a finding is Firm/High ONLY when the paper's triad `userC`
-  noise-subtraction was applied AND an enforcement-exists witness fired; WITHOUT `userC`, the detector
-  caps at Tentative** (`normalize()` alone does not strip per-user content, so the non-triad path is the
-  paper's 97%-FP path and must never ship as High). SC: **a personalized-but-not-leaked fixture** (same
-  object shell, different username/email) yields **no High finding** without `userC`.
-- [ ] **BOLA-04**: Enumeration is **bounded and cannot starve other detectors — by mechanism, not by
-  name** `[RT:MAJOR-1]`: enumeration draws from a **reserved budget partition separate from the shared
-  detect budget** (mirroring `EvoEgressConfig::budget_max`) so BOLA reads never deduct from the pool XSS
-  / same-object IDOR use; `--idor-enum-window` and `--idor-enum-max` cap per-locus reads; enumeration
-  order is deterministic under seed. Findings reuse the existing `seen` dedup (one finding per endpoint
-  × identity-pair, leaked ids listed in evidence). SC: a **negative-control** properly-authorized
-  endpoint yields no finding, AND **XSS still runs to completion when BOLA enumeration hits its cap**.
+- [ ] **PRINCIPAL-01**: The harness `Identity` carries data-only `RelationAttrs { role, tenant, lifecycle }`
+  (all optional), declarable per identity via CLI/config. Attaching attributes changes **no** send
+  behavior — `replay_as_metered`, the gate chain, `OriginScopedJar`, and `EnumBudget` are byte-identical;
+  an identity with no attributes behaves exactly as v4. **`[RT:MINOR-4]`** An identity *with* `role`/`tenant`/
+  `lifecycle` set makes the SAME requests through the SAME gate chain as the equivalent attribute-free
+  identity — attributes influence only post-response relation classification, never the send/method/scope/
+  budget/rate gates; verified by comparing request logs for identical-credential identities with vs without
+  `RelationAttrs`.
+- [ ] **PRINCIPAL-02**: A `RelationClass` enum encodes the §13.3 matrix rows
+  (`Owner, PeerSameTenant, CrossTenant, LowerRole, Anonymous, Privileged, Delegated, Revoked`) and is
+  derived for each configured identity (owner / others / userC / anonymous + the new tenant/role
+  identities) from its `RelationAttrs`, so a trial's relation is explicit, not implicit in a label.
 
-### UPLOAD — File-upload / multipart interaction (restores paper w3, closes RT:MAJOR-11)
+### REVISION — Target-revision pinning & drift
 
-- [ ] **UPLOAD-01**: The harness gains a **`submit_form_multipart`** send method (mirroring
-  `submit_form_multi`, **inside `harness.rs`**) that posts `multipart/form-data` with text parts +
-  in-memory synthesized `Part::bytes` file parts, routed through the **identical** send-monopoly gate
-  chain via `identity.auth_ctx.send`; reqwest `multipart` feature only (not `stream`) — the pure-Rust
-  crates it pulls are allowlisted per the banned-dep-class invariant `[RT:BLOCKER-1]`. **A
-  multipart-aware, semantic `build_repr_request`** `[RT:MAJOR-3]` records `Content-Type:
-  multipart/form-data`, the text fields, and each file as `file:<name> (<len> bytes, <mime>)` — never
-  the random boundary/wire bytes (the current `build_repr_request` hardcodes urlencoded and must not be
-  reused for multipart).
-- [ ] **UPLOAD-02**: Upload forms are **detected and exercised**: the extractor captures
-  `Form.enctype`, and a form is treated as multipart when `enctype ≈ multipart/form-data` OR it has any
-  `input.kind == "file"`. File inputs are driven by a new **`Action::Upload`** gene (no longer
-  mis-filled as garbage urlencoded text); text fields still flow through the unchanged urlencoded path.
-- [ ] **UPLOAD-03**: The paper's **w3 "uploaded files" reward** is restored — attached-file count
-  contributes to fitness, **folded into `R_fill`** (reuses `w_fill`; paper w2≈w3=20; no divergent
-  constant), and `SequenceOutcome` reports `uploaded`. Closes red-team **MAJOR-11**; the `execute.rs`
-  "uploads out of scope" debt comment is removed.
-- [ ] **UPLOAD-04**: Synthesized upload payloads are **benign, non-executable, size-bounded (request
-  cap), non-traversing (no `../`/null-byte/double-extension), and seed-deterministic** — fixed content
-  + a monotonic `esm_upload{n}` filename that doubles as a **reveal canary** (full-token matched). No
-  EICAR/webshell/attack payloads in the default crawler. **The semantic repr (UPLOAD-01) is
-  byte-identical across runs for a fixed seed — no reqwest boundary token appears in it** `[RT:MAJOR-3]`.
-- [ ] **UPLOAD-05**: Uploads stay behind the existing **destructive opt-in** (`--evo-submit-forms` →
-  `allow_destructive`); no upload is sent without it, the destructive-URL blocklist applies, and a
-  gate-denied upload is neutral (budget untouched). The **Digest-auth × multipart** incompatibility (a
-  consumed multipart body cannot be replayed on the 401 challenge) is handled explicitly — documented
-  as unsupported (Bearer/API-key/cookie/Basic work), not silently corrupt.
+- [ ] **REVISION-01**: At seed fetch, `crawl` computes a `TargetRevision`
+  `{ revision_id, asset_fingerprints, schema_fingerprint, build_headers, deployment_id, first_seen,
+  last_confirmed }` from black-box signals it already observes: content-hashed static-asset paths
+  (primary); `schema_fingerprint` = **the endpoint templates extracted from the seed URL's response alone**
+  (forms + links visible on the seed page before any crawl edges are followed) — NOT the accumulated
+  post-crawl `SurfaceInventory` `[RT:BLOCKER-1]` (so `revision_id` exists during the crawl to stamp each
+  `ControlState`, and is independent of crawl coverage); and seed build/version headers. `revision_id` is a
+  stable digest over these; `--deployment-id` (CLI/env), when supplied, is authoritative and dominates the
+  digest.
+- [ ] **REVISION-02**: The `TargetRevision` is pinned onto the `AttackSurface`/`CrawlReport` and every
+  `ControlState` carries its `target_revision`; control-states NEVER span revisions. Requires a
+  seed-only response-header widening (`Server`/`X-Powered-By`/`X-*-Version`) that does **not** alter the
+  per-request hot path.
+- [ ] **REVISION-03**: On `--resume`, the persisted plan is **never silently reused across a fingerprint
+  change** (§6.1). `revision_id` is folded into the resume-validation key (alongside `persist::config_hash`);
+  a drifted target takes the existing **fail-open** path — invalidate the persisted frontier/dedup/evo
+  checkpoint, re-investigate from the seed, warn — never a silent mis-resume. Verified by a
+  drift-injected resume → fresh-crawl-with-warning integration test. (Continuous mid-run re-fingerprinting
+  is explicitly DEFERRED.) **`[RT:MINOR-5]` Known limitation:** a redeploy that changes no black-box
+  observable signal (same asset paths, same seed-page template set, same build headers) AND supplies no
+  `--deployment-id` is NOT detected as drift — the scanner correctly continues the existing plan (correct
+  under the black-box constraint); operators needing cross-deploy revision tracking MUST supply a fresh
+  `--deployment-id` per deploy.
+- [ ] **REVISION-04**: `--deployment-id <ID>` (and `EVOCRAWL_DEPLOYMENT_ID` env) is accepted and, when
+  present, makes `revision_id` authoritative/deterministic regardless of the auto signals.
 
-### TAINT — Full live-DOM XSS taint (opt-in Tier-5 sidecar)
+### STATE — Control-state vs actor-overlay (the one new primitive)
 
-- [ ] **TAINT-01**: The sidecar's injected `INIT_SCRIPT` gains a **marker-taint** layer that tags
-  canonical client-side **sources** (location/URL, `document.referrer`, `postMessage` data, `localStorage`/
-  `sessionStorage`, `window.name`) with **core-minted, seed-derived high-entropy markers** and hooks
-  canonical **sinks** (`eval`/`Function`, `innerHTML`/`outerHTML`/`insertAdjacentHTML`/`document.write`,
-  `setAttribute`, `script.src`, string `setTimeout`/`setInterval`, `location` assignment); a
-  source-marker reaching a sink is recorded as a **source→sink flow**. **A flow requires a FULL
-  high-entropy marker match, not a short/low-entropy substring** `[RT:MINOR-4]`.
-- [ ] **TAINT-02**: A confirmed source→sink flow surfaces as a **distinct, honestly-labelled finding**
-  (`xss: taint`), separate from the existing `xss: execution`/`xss: structural` tiers; **flow+execution
-  = Firm, flow-alone = Tentative** `[RT:MINOR-4]`. The **marker/substring-taint fidelity ceiling**
-  (misses base64/hash/split-rejoin-transformed flows; not byte-precise like Foxhound) is documented; the
-  report layer's honesty/docs-guard discipline (OUT-06) is not violated.
-- [ ] **TAINT-03**: DOM taint is **sidecar-only and adds no banned dependencies**. New wire types keep
-  the `proto` crate browser-free — **a request-side channel `taint_seed`/`taint_markers` on
-  `SidecarRequest` (core-minted from the run seed) `[RT:MAJOR-2]`** AND the response-side
-  `WireTaintFlow` + `taint_flows` on `SidecarResponse` (mirroring `WireRevealEdge`). The default
-  single-static-musl build is unchanged and the **sidecar isolation invariant holds**
-  (`scripts/isolation-gate.sh` + `tests/sec_regression.rs` pass unmodified).
-- [ ] **TAINT-04**: Taint collection is **deterministic and black-box** — markers expand
-  deterministically from the run seed (reuse `ValueGen` discipline) via the request-side channel, and a
-  single post-`settle()` poll read-back (no event-push nondeterminism); the page-JS instrumentation runs
-  in *our* Chrome (our client), never instruments the target's server. **The source→sink flow itself is
-  proven by a real-Chrome `#[ignore]` acceptance (fixture `location.hash → innerHTML`); the network-free
-  suite covers marker minting + proto `absorb` only** `[RT:MINOR-3]`. Scope is same-origin/top-frame
-  (documented).
+- [ ] **STATE-01**: The scanner models an **actor-independent `ControlState`**
+  `{ state_id, target_revision, route_class, structure_signature, client_class, workflow_phase, confidence }`.
+  `state_id = hash(target_revision, route_class, structure_signature, client_class)`; `route_class` reuses
+  the shipped route templating (`surface::canonical` / `candidate::template_for_url`), `structure_signature`
+  = the sorted-deduped set of normalized interaction keys (links+forms, content-stripped, via the shipped
+  extractors + `idor::normalize`), `client_class` = the shipped `ladder::Signals` bitset. **`[RT:MINOR-1]`
+  Canonical `structure_signature` encoding (fixed for cross-run determinism):** each key = the normalized
+  link-href/form-action template + sorted form input names, joined `action|name1,name2`; keys sorted
+  lexicographically, joined with `\n`; an empty interaction set encodes as `""`; a golden-value fixture
+  pins page → signature → `state_id`. **`[RT:MINOR-2]`** `workflow_phase` is **always `None` in v5** (no
+  transition-inference mechanism ships until v10); tests assert `workflow_phase == None` for every v5
+  `ControlState`.
+- [ ] **STATE-02**: Control-state collapse/split obeys the demonstrated rule. **`[RT:MAJOR-5]` Collapse is
+  by `structure_signature` EQUALITY** (two observations collapse iff their normalized `structure_signature`
+  strings are equal ⇒ equal `state_id`; `idor::normalize` strips cosmetic value variation before hashing);
+  τ (`idor::SIMILARITY_THRESHOLD = 0.85`) governs **content** similarity in the BOLA differential, NOT
+  structure-signature collapse — the `HashMap<state_id, …>` index provides equality collapse only, no fuzzy
+  clustering. Content AND actor-visible differences are ignored for collapse. A **SPLIT** occurs **only**
+  when a fixed-actor replay demonstrates the same action yields a divergent `structure_signature`. Verified
+  by tests: same-URL/different-content collapses; different-actor-view collapses; a demonstrated fixed-actor
+  structural transition splits.
+- [ ] **STATE-03**: Per-actor observation differences are recorded as an **`ActorStateOverlay`**
+  `{ state_id, principal, relation, role, tenant, visible_actions, visible_fields, observation_evidence }`
+  layered over a SHARED `state_id` — it **NEVER** triggers a control-state split. This preserves the v4
+  BOLA differential invariant (owner and peer occupy one control state; the only free variable is the
+  actor). Verified by a test asserting owner + peer overlays share one `state_id`.
+- [ ] **STATE-04**: The evo/crawl pipeline maintains a **deterministic** `ControlState` index — the evo
+  executor's R_state novelty set is promoted from `HashSet<normalized_body>` to
+  `HashMap<state_id, ControlState>`, assigned at the existing `crawl::apply_esm_batch` determinism barrier
+  through the `persist` checkpoint (with a `SCHEMA_VERSION` bump); the default binary graph gains no
+  serde-edge growth beyond the `persist` feature. **`[RT:MINOR-6]`** serde derives on `ControlState`/
+  `ActorStateOverlay`/`TargetRevision` use **`#[cfg_attr(feature = "persist", derive(Serialize,
+  Deserialize))]`** (the v4 RT:MAJOR-4 / `QueueItemWire` pattern) so the default build links no serde impls
+  for them. Verified by a determinism test (identical seed + observations ⇒ identical state assignment).
 
-### OUT — Honest findings output (extends v1/v2/v3 OUT)
+### AUTHZ — Widened relational-authz matrix
 
-- [ ] **OUT-07**: The new v4 findings surface in the existing **JSON / NDJSON / SARIF 2.1.0** output
-  with correct `kind`/CWE/confidence and **honest fidelity labels** — cross-object BOLA as an IDOR
-  finding (CWE-639) whose evidence names the reader/owner-evidence/leaked-id triple; DOM taint as
-  `xss: taint` distinct from execution/structural. The SARIF rule/result mapping is extended and
-  validated by a schema-checked output test; no proxy signal is presented as server-truth.
+- [ ] **AUTHZ-01**: A **cross-tenant isolation** oracle extends the v4 differential: `owner` (tenant A,
+  positive control + fingerprint) vs a same-role tenant-B `trialB`, with a same-role tenant-B/C `ctrlB2`
+  as the **tenant-noise control** (userC generalized to the tenant axis). A leak requires `trialB` to read
+  A's object (`similarity ≥ τ`) while `ctrlB2` does **not** (globally-shared/per-tenant-identical content
+  is suppressed), plus the public/soft-404/generic-template guards and an enforcement witness.
+  **`[RT:MAJOR-2]`** A finding reaches `SECURITY_BOUNDARY_VIOLATION_VALIDATED` (§13.7(3)) **only when ALL
+  of:** (i) the full control set is satisfied (ctrlB2 tenant-noise subtraction confirmed + enforcement
+  witness fired); (ii) ≥2 distinct tenant-namespaced resources are observed in-window (distinct `tenant=`
+  claim / subdomain / object-id namespace) evidencing the app models tenant isolation; (iii) `trialB` sees
+  A's private object while `ctrlB2` does not — else `SUSPICIOUS_ACCESS_DIFFERENTIAL`. **`[RT:MAJOR-3]`**
+  When `ctrlB2` is not configured, cross-tenant findings are **capped at Medium/Tentative** with coverage
+  label *"tenant noise-control absent — personalization not excluded"*; **no High/Firm cross-tenant finding
+  is emitted without ctrlB2**.
+- [ ] **AUTHZ-02**: A **read-only lower-privilege BFLA** oracle (GET / GET-functions only) extends the
+  differential: a lower-privilege `trialLow` vs a high-context positive control, with a second low-priv
+  `ctrlLow2` role-noise control and a **mandatory role-restriction witness**. **`[RT:MAJOR-1]` The
+  role-restriction witness is a SEPARATE boolean fired ONLY by enforcement signals (401/403/deny-kw) on
+  `trialLow`'s own sibling reads** — enforcement signals from the owner's or anonymous's reads do NOT
+  satisfy it (an anonymous 403 must never promote a `trialLow` 2xx to High/Firm). It proves the target
+  access is inconsistent enforcement, not an open-by-design endpoint. Emits `SUSPICIOUS_ACCESS_DIFFERENTIAL`
+  absent an operator role policy; **never assumes** admin-always or same-role-denied.
+- [ ] **AUTHZ-03**: A **lifecycle/revoked** oracle is implemented but **defaults to "not assessed"**: it
+  runs only with an operator-supplied revoked credential (`--revoked-*` identity), and a finding requires
+  a **revocation-took-effect control** (the revoked session must be denied on a known-protected endpoint)
+  — else the trial is `INCONCLUSIVE`. When no revoked credential is supplied, the relation reports
+  *"requires revoked-actor credential / not assessed"*, **never** "clean". Mutating BFLA, delegated/shared,
+  and dedicated-admin trials are explicitly out of scope for v5.
+- [ ] **AUTHZ-04**: The **generalized honesty contract** governs every relation trial: each declares a
+  required control set; `High/Firm` confidence requires the matched noise/isolation control confirmed AND
+  the enforcement/took-effect witness fired — otherwise capped at `Medium/Tentative` with an attached
+  per-relation **§22 coverage status**. **`[RT:BLOCKER-2]` The complete §13.3 row set (all 8) appears in
+  every v5 target report** with default coverage labels: Owner / PeerSameTenant / Anonymous = *assessed*
+  (v4); CrossTenant = *assessed* or *capability-unavailable* (no tenant-B principal); LowerRole = *assessed*
+  or *capability-unavailable* (no low-priv principal); Revoked = *not-assessed* (default) or *assessed*
+  (operator credential); **Privileged** and **Delegated** = *v5-not-assessed (no oracle in v5)*. Omitting
+  any of the 8 rows is a bug. No fabricated policy: absent an operator policy and a generic boundary, the
+  verdict is `SUSPICIOUS_ACCESS_DIFFERENTIAL`.
+- [ ] **AUTHZ-05**: The widened matrix respects the reserved budget: all relation reads draw from the
+  **single** `EnumBudget` partition (never the shared detect pool), the sibling window is enumerated
+  **once per identity and classified against all relations** (no per-relation re-enumeration), and the
+  trial-actor set is capped at one representative + one control per relation class (no tenant×role
+  cartesian explosion). **`[RT:MAJOR-4]` The default `reserved_budget` is calibrated for worst-case ~70
+  gated GETs/candidate** (7 identities — owner/anon/userC + trialB/ctrlB2 + trialLow/ctrlLow2 — × window 10;
+  ≈1.5–2× the v4 default, a concrete floor). The budget-accounting test verifies BOTH: (a) with all v5
+  identities on a 10-candidate fixture the `EnumBudget` partition is **not exhausted before all candidates
+  are classified** (no silent false-negative from early exhaustion); (b) the shared detect budget is never
+  decremented by an enumeration read.
 
-### SEC — Scanner safety under v4 (extends v1/v2/v3 SEC)
+### OUT — Honest v5 output (extends v1–v4 OUT)
 
-- [ ] **SEC-05**: The **module-scoped send-monopoly whole-crate SMTC spec** is **re-run** to cover the
-  new v4 egress. Because the spec scopes the `detect`/`evo` modules (2-source cap), a
-  `submit_form_multipart` method kept **inside `harness.rs`** is **auto-covered**, and BOLA enumeration
-  reuses the already-covered `inject_as` — so no spec source is added `[RT:MINOR-2]`. The spec fails if
-  any `evo::`/`detect::` symbol reaches request-send outside the shared gate module, is proven fireable
-  by a negative control, and a test demonstrates scope/method/destructive/budget/rate guards hold under
-  **high-throughput multipart upload and BOLA enumeration**. **The re-run + negative control run from
-  Phase 22 onward** (the moment the multipart egress lands), not only at the hardening phase.
+- [ ] **OUT-08**: v5 findings serialize honestly across JSON / NDJSON / SARIF 2.1.0: the new finding
+  classes (`SUSPICIOUS_ACCESS_DIFFERENTIAL`, cross-tenant `SECURITY_BOUNDARY_VIOLATION_VALIDATED`) and the
+  per-relation **coverage status** (assessed / tested-inconclusive / capability-unavailable / not-assessed /
+  v5-not-assessed) appear in output. **`[RT:BLOCKER-2]`** The coverage table contains **exactly the 8 §13.3
+  rows** (Privileged + Delegated carry *v5-not-assessed*); a relation is never silently omitted.
 
-### BUILD — Packaging & quality (extends v1/v2/v3 BUILD)
+### SEC — Send-monopoly & isolation hold for the widened matrix (extends v1–v4 SEC)
 
-- [ ] **BUILD-07**: The **default** `x86_64-unknown-linux-musl` build remains a **single static binary**
-  whose CI gate asserts **banned dependency CLASSES** `[RT:BLOCKER-1]` — `ldd` = "not a dynamic
-  executable"; `cargo tree` asserts redb + browser/OpenSSL/native-tls/`*-sys` are **absent** from the
-  default graph, with the multipart pure-Rust crates (`mime`/`mime_guess`/`base64`) on an explicit
-  allowlist (never a raw crate-count diff), and a **negative control** (adding redb or a browser dep to
-  the default graph fails CI).
-- [ ] **BUILD-08**: v4 ships a **deterministic, network-free test suite** extension covering every new
-  stochastic path (BOLA enumeration order, `UploadGen` payloads + the **semantic multipart repr**
-  `[RT:MAJOR-3]`, taint marker minting + `absorb`, resumed-RNG decision stream). **Upload/mutation
-  integration tests either reset fixture state per run or drive off canned/recorded responses; multipart
-  determinism is exercised via `UploadGen` + the semantic repr, not a live stateful POST** `[RT:MAJOR-6]`;
-  redb-backed tests reset/scope their db per run. The release is reproducible: the default static musl
-  binary + a separately-built `persist`-feature binary + the separate `evocrawl-sidecar` artifact.
+- [ ] **SEC-06**: The send-monopoly + identity-isolation invariants cover the widened matrix and new
+  identities: all relation reads go through `Harness::replay_as_metered` (module-scoped send-monopoly spec
+  auto-covers them, with a firing negative control); every new tenant/role/revoked `Identity` is
+  origin-scoped (`OriginScopedJar`) with credentials gated on `AuthScope` — a tenant-B identity cannot
+  leak tenant-A cookies/headers cross-origin. Verified by source-scan + isolation tests.
 
-## v5.0+ (Deferred — the product vision beyond this milestone)
-- **Grey-box / instrumented lab-mode fitness** — the paper's DB-binlog submission reward +
-  Xdebug/Coverband coverage fitness + coverage-benchmark parity (requires instrumenting the target).
-- **Byte-precise engine-level DOM taint** (Foxhound/DOMsday-class) — needs a modified browser; breaks
-  the user-provided-Chrome premise. v4 ships marker/substring taint only.
-- **Sibling-id sourcing from list/index endpoints** for BOLA (producer→consumer recall beyond the delta
-  window); blind-XSS out-of-band collaborator; WAF-evasion payload evolution.
-- Non-Linux (Windows/macOS) release engineering; distributed/multi-node crawling.
+### BUILD — Packaging & determinism (extends v1–v4 BUILD)
 
-## Out of Scope (v4.0, with reasoning)
-- **Reading the target DB/binlog or coverage instrumentation** — grey-box; banned. Fitness stays
-  black-box; lab-mode grey-box is v5.
-- **A browser in the default build** — breaks single-static-musl; the sidecar (incl. DOM taint) is
-  out-of-process + opt-in.
-- **Byte-precise DOM taint** — requires a modified browser; v4 is marker taint, honestly labelled.
-- **Enumerating UUID/opaque id spaces** — non-enumerable by design (OWASP mitigation); wasted budget.
-- **Attack upload payloads** (EICAR/webshells/traversal) — out of the default black-box crawler's
-  remit; benign synthesized files only.
-- **New detector *engines*** — v4 extends the shipped IDOR detector (cross-object) and the sidecar XSS
-  oracle (taint); it does not add a new detector kind.
+- [ ] **BUILD-09**: The default musl static binary is unchanged by v5 — **no new dependency** (the state
+  model + widened matrix add only pure-Rust/`serde`/`std` code on existing crates). `ldd` = static;
+  `cargo tree` + the banned-dep-class gate + firing negative control stay green; the `persist`-feature and
+  `evocrawl-sidecar` artifacts still build; the release is reproducible.
+- [ ] **BUILD-10**: A deterministic, network-free test-suite extension covers every new stochastic/ordered
+  path: control-state assignment order, revision fingerprinting + drift-triggered invalidation, and each
+  relation oracle's leak/suppress/witness/honesty-cap decision (against canned/recorded responses, fixture
+  state reset per run). Persisted `ControlState`/`TargetRevision` tests reset/scope their db per run.
+
+## Out of Scope (v5.0, with reasoning)
+
+- **The over-engineering cluster** — `latent_predicate_set`, `BeliefState`, `restoration_recipe_refs`,
+  full resource-lifecycle type + resource lineage, `SessionGeneration` struct, typed dependency
+  hypergraph, Pareto/QD archive, belief-state IR engine. Deferred until a concrete finding earns it
+  (guardrail 4); each has an explicit earning trigger in `STATE-MODEL.md §7`.
+- **Protocol reconstruction** (GraphQL/OpenAPI import, WebSocket adapter, `protocol_fingerprints`) — v6.0.
+- **Mutating BFLA / destructive relation trials / resource factory (POST creation)** — blocked by the
+  send-monopoly method gate; needs `allow_destructive` + cleanup obligations. Operator-approved
+  destructive mode, deferred.
+- **Continuous mid-run re-fingerprinting** — §6.1 is satisfied by pin-at-seed + compare-on-resume; the
+  long-running-crawl-survives-redeploy variant waits until it is needed.
+- **Grey-box target instrumentation** (DB-binlog / coverage fitness) — still black-box only.
+- **Windows/macOS / non-Linux release engineering** — Linux musl static default remains the target.
 
 ## Traceability
 
 | REQ-ID | Phase |
 |---|---|
-| BOLA-01, BOLA-02, BOLA-03, BOLA-04 | 21 |
-| UPLOAD-01, UPLOAD-02, UPLOAD-03, UPLOAD-04, UPLOAD-05 | 22 |
-| PERSIST-01, PERSIST-02, PERSIST-03, PERSIST-04, PERSIST-05 | 23 |
-| TAINT-01, TAINT-02, TAINT-03, TAINT-04 | 24 |
-| SEC-05, BUILD-08 | 25 |
-| OUT-07, BUILD-07 | 26 |
+| PRINCIPAL-01, PRINCIPAL-02 | 27 |
+| REVISION-01, REVISION-02, REVISION-03, REVISION-04 | 28 |
+| STATE-01, STATE-02, STATE-03, STATE-04 | 29 |
+| AUTHZ-01, AUTHZ-02, AUTHZ-03, AUTHZ-04, AUTHZ-05 | 30 |
+| OUT-08, SEC-06, BUILD-10 | 31 |
+| BUILD-09 | 32 |
 
-_All 22 v4.0 requirements mapped (BOLA 4, UPLOAD 5, PERSIST 5, TAINT 4, SEC 1, BUILD 2, OUT 1).
-Coverage: 100%._
+_v5.0 requirement count: 19 (PRINCIPAL 2, REVISION 4, STATE 4, AUTHZ 5, OUT 1, SEC 1, BUILD 2)._
