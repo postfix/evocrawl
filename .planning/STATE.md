@@ -1,9 +1,9 @@
 ---
 gsd_state_version: 1.0
 status: roadmap_created
-stopped_at: v4.0 Durability & Deep Detection — ROADMAP created (6 phases, 21-26; red-team SHIP-WITH-CHANGES, all 14 findings folded). Next = discuss/plan Phase 21 (cross-object BOLA). Phase numbering continues from v3.0 (last phase 20). SMTC daemon up; LSP semantic layer to be re-probed at phase-execution start (cap tiers at Structural if cold). Stand up the standing team at phase-execution start.
-last_updated: "2026-07-16T01:00:00.000Z"
-last_activity: 2026-07-16 - v4.0 roadmap created (research + red-team folded).
+stopped_at: "v4.0 ROADMAP created (6 phases, 21-26; red-team folded) AND the unified evolutionary DAST architecture adopted as directional north-star (reviewed + 3 converging red-team passes; 8 guardrails; post-v4 v5-v10 trajectory in ROADMAP). All committed (eef9e47), git clean, debt=0. NEXT = discuss/plan Phase 21 (cross-object IDOR/BOLA) via anvil-discuss-phase 21 or anvil-plan-phase 21. At phase-execution start: stand up the standing team + re-probe SMTC LSP (cap tiers at Structural if cold, as it was all through v3). North-star docs: docs/ideal_modern_dast_architecture_unified_evolutionary_v3.md (vision) + docs/ideal_modern_dast_architecture_REVIEW.md (adopt/defer guardrails) + .planning/architecture-review/ (3 red-team passes)."
+last_updated: "2026-07-16T02:00:00.000Z"
+last_activity: 2026-07-16 - DAST architecture reviewed + red-teamed + adopted as north-star; ROADMAP reconciled.
 progress:
   total_phases: 0
   completed_phases: 0
@@ -64,5 +64,5 @@ None (v4 build todos tracked once the roadmap lands; next = requirements → roa
 ## Session Continuity
 
 Last session: 2026-07-16
-Stopped at: v4.0 ROADMAP created (6 phases 21-26; research + red-team folded). Next: `anvil-discuss-phase 21` (cross-object BOLA) or `anvil-plan-phase 21`. Stand up the standing team + re-probe SMTC LSP at phase-execution start.
+Stopped at: v4.0 ROADMAP created (6 phases 21-26; red-team folded) + unified DAST architecture adopted as north-star (review + 3 red-team passes; committed eef9e47). Next: `anvil-discuss-phase 21` (cross-object BOLA) or `anvil-plan-phase 21`. Stand up the standing team + re-probe SMTC LSP at phase-execution start. North-star: docs/ideal_modern_dast_architecture_unified_evolutionary_v3.md + docs/ideal_modern_dast_architecture_REVIEW.md (8 guardrails) + .planning/architecture-review/.
 Resume file: None
