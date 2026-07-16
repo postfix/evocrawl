@@ -186,6 +186,45 @@ the black-box + gated invariants hold across the wire. Spawn failure degrades gr
 default executor (never a panic). The default binary graph is enforced browser/OpenSSL/`*-sys`-free
 by `scripts/isolation-gate.sh` (`cargo tree` + `ldd`) with a fireable negative control.
 
+## v4.0 — Durability & Deep Detection
+
+v4 deepens detection and adds an off-by-default durable frontier, all under the same locked
+invariants (single-static-musl default, send monopoly, black-box, deterministic tests).
+
+- **Cross-object BOLA / object enumeration (`detect/idor.rs`)** — the v2 same-object IDOR pass is now
+  a first pass; a second `cross_object_pass` enumerates sibling ids in a pure, RNG-free window
+  `W(base)=base±1..k ∪ {1,2}` (`enum_window_ids`). Enumeration reads spend a **reserved `EnumBudget`**
+  partition (`harness.rs`) distinct from the shared detect budget, so BOLA can never starve XSS /
+  same-object IDOR; the new GET-only `Harness::replay_as_metered` is a sixth send entry point behind
+  the identical five-gate chain. **Honesty contract**: High/Firm only when a third `--idor-userc-*`
+  identity confirms the leak (userC ≉ reader) AND an enforcement witness (401/403 or an access-denied
+  keyword) fired; without userC findings cap at Medium/Tentative and self-label the gap.
+- **Multipart / file-upload egress** — `Form.enctype` + `Form::is_multipart()` (`surface.rs`),
+  `Action::Upload` fill-genes fed by `UploadGen` (deterministic benign `esm_upload{n}.txt`), and
+  `Harness::submit_form_multipart` (a new send site: identical gate chain, multipart-always-POST,
+  Digest×multipart refused, boundary-free semantic repr for reproducible findings). reqwest gains the
+  pure-Rust `multipart`+`mime_guess` deps only. Opt-in reuses `--evo-submit-forms`.
+- **DOM-taint sidecar (opt-in Tier-5)** — a client-side source→sink flow surfaces as the **distinct
+  `xss: taint` finding** (CWE-79), kept separate from `xss: structural`/`execution` (a marker flow,
+  never server-truth execution; detection-only, not fed to fitness). The core mints seed-derived
+  high-entropy markers per source (`TaintGen`), ships them over the browser-free `proto` wire
+  (`taint_seed`/`taint_markers` → `taint_flows`); the sidecar `INIT_SCRIPT` hooks the DOM sinks
+  (innerHTML/eval/setAttribute/script.src/location/…) and records a flow on a FULL marker match.
+  `absorb` tiers findings Firm (flow+execution) / Tentative (flow-alone); JSON/NDJSON/SARIF emit the
+  distinct label (`fidelity: dom-taint-marker`).
+- **Resumable frontier — the `persist` feature** — entirely `#[cfg(feature="persist")]`-gated, so the
+  default binary neither links redb nor changes its dependency graph. The seam is the `FrontierStore`
+  trait (`NoopStore`/`RedbStore`, `persist.rs`); a checkpoint is one JSON blob in one redb
+  `Durability::Immediate` write txn (crash-safe, never torn). Fail-open on corrupt file / stale
+  `SCHEMA_VERSION` / mismatched `config_hash` (never mis-resumes a different run). The evo ChaCha
+  `(seed, stream, word_pos)` is checkpointed so a resumed run continues the identical GA decision
+  stream (`--persist`/`--resume`).
+- **Banned-dependency-CLASS CI gate** — `scripts/banned-dep-gate.sh` extends `isolation-gate.sh` with
+  the redb class: `cargo tree` asserts banned *classes* (redb / browser / OpenSSL-native-tls / any
+  `*-sys`) are absent from the default musl graph (`mime`/`mime_guess`/`base64` allowlisted), with a
+  `--negative-control` proving the gate fires on redb grafted via `--features persist`. The musl
+  static-link/`ldd`/reproducible-artifact leg is CI-only.
+
 ## Data / control flow (one crawl)
 
 ```mermaid
@@ -213,10 +252,12 @@ flowchart TD
 | `jstier4_qjs` | off | Tier-4 bounded QuickJS (rquickjs; static C via cc) | yes |
 | `perf-alloc` | off | mimalloc allocator (static C via cc) | yes |
 | `test-bypass` | off | Compiles the `harness.rs` direct-send **negative control** (`_bypass_direct_send`) — proves the SMTC `send-monopoly` spec catches a bypass. Never for production. | yes |
+| `persist` | off | redb resumable/durable crawl frontier (`--persist`/`--resume`); adds exactly one crate, `redb` | yes |
 
 The **Tier-5 browser sidecar** ships as a **separate workspace member** (`evocrawl-sidecar`, a
 GNU-target binary carrying `chromiumoxide`), NOT a feature of the core — so the default `evocrawl`
-graph never links a browser (BUILD-06). `persist` (redb resumable frontier) is a **v4** non-goal.
+graph never links a browser (BUILD-06). The **`persist`** feature (redb resumable frontier) shipped in
+v4 as an off-by-default flag (above), gated so the default graph is byte-identical.
 
 ## Invariants (held every phase, re-verified at release)
 

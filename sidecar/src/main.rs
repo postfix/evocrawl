@@ -421,9 +421,23 @@ async fn spawn_interceptor(
 /// The egress gate applied to every intercepted browser request (mirrors the core harness gate
 /// order: scope → destructive-URL → method/destructive default-deny).
 fn request_allowed(ev: &EventRequestPaused, policy: &proto::WirePolicy) -> bool {
-    let url = ev.request.url.as_str();
-    let method = ev.request.method.to_ascii_uppercase();
+    url_allowed(
+        ev.request.url.as_str(),
+        &ev.request.method.to_ascii_uppercase(),
+        policy,
+    )
+}
 
+/// Pure egress-gate decision over a URL + upper-cased method (mirrors the core harness gate order:
+/// scope → destructive-URL → method/destructive default-deny). Split out so it is unit-testable
+/// without a live CDP event.
+fn url_allowed(url: &str, method: &str, policy: &proto::WirePolicy) -> bool {
+    // Belt-and-suspenders (security-review Info-2): a black-box browser scan must NEVER fetch a
+    // local file, regardless of scope config. Default-deny the `file:` scheme up front rather than
+    // letting non-http(s) schemes fall through the scope gate.
+    if url.len() >= 5 && url[..5].eq_ignore_ascii_case("file:") {
+        return false;
+    }
     // Scope: if a host allowlist is configured, the request host must match one entry.
     if !policy.allowed_hosts.is_empty() {
         match host_authority(url) {
@@ -435,7 +449,8 @@ fn request_allowed(ev: &EventRequestPaused, policy: &proto::WirePolicy) -> bool 
                     return false;
                 }
             }
-            // Non-http(s) (data:/about:/file:) requests bypass the host allowlist.
+            // Non-http(s) (data:/about:/blob:) requests carry no host to match; they fall through
+            // the scope gate (file: is already denied above).
             None => {}
         }
     }
@@ -448,7 +463,7 @@ fn request_allowed(ev: &EventRequestPaused, policy: &proto::WirePolicy) -> bool 
         return false;
     }
     // Destructive method default-deny: POST/PUT/DELETE/PATCH require allow_destructive.
-    let destructive_method = matches!(method.as_str(), "POST" | "PUT" | "DELETE" | "PATCH");
+    let destructive_method = matches!(method, "POST" | "PUT" | "DELETE" | "PATCH");
     if destructive_method && !policy.allow_destructive {
         return false;
     }
@@ -619,4 +634,44 @@ fn host_authority(url: &str) -> Option<(String, String)> {
 
 fn host_of(url: &str) -> Option<String> {
     host_authority(url).map(|(h, _)| h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::proto::WirePolicy;
+    use super::url_allowed;
+
+    fn policy(hosts: &[&str], destructive: bool) -> WirePolicy {
+        WirePolicy {
+            allowed_hosts: hosts.iter().map(|s| s.to_string()).collect(),
+            allow_destructive: destructive,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn file_scheme_is_always_denied() {
+        assert!(!url_allowed("file:///etc/passwd", "GET", &policy(&[], false)));
+        assert!(!url_allowed("FILE:///etc/passwd", "GET", &policy(&["ex.com"], false)));
+    }
+
+    #[test]
+    fn in_scope_get_allowed_out_of_scope_denied() {
+        let p = policy(&["ex.com"], false);
+        assert!(url_allowed("http://ex.com/a", "GET", &p));
+        assert!(!url_allowed("http://evil.com/a", "GET", &p));
+    }
+
+    #[test]
+    fn non_http_non_file_schemes_pass_scope_gate() {
+        let p = policy(&["ex.com"], false);
+        assert!(url_allowed("about:blank", "GET", &p));
+        assert!(url_allowed("data:text/html,x", "GET", &p));
+    }
+
+    #[test]
+    fn destructive_method_requires_allow() {
+        assert!(!url_allowed("http://ex.com/a", "POST", &policy(&["ex.com"], false)));
+        assert!(url_allowed("http://ex.com/a", "POST", &policy(&["ex.com"], true)));
+    }
 }

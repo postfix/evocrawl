@@ -333,17 +333,28 @@ impl CheckpointDriver {
             match RedbStore::open(&opts.path) {
                 Ok(s) => Some(s),
                 Err(_) => {
-                    let _ = std::fs::remove_file(&opts.path);
-                    match RedbStore::open(&opts.path) {
-                        Ok(s) => Some(s),
-                        Err(e) => {
-                            tracing::warn!(
-                                error = %e,
-                                path = %opts.path.display(),
-                                "persist database could not be created; persistence disabled"
-                            );
-                            None
+                    // SEC review Info-1: only delete-and-recreate a file that is empty or already a
+                    // redb database — NEVER silently clobber an operator's unrelated file mistakenly
+                    // passed to --persist. Otherwise fail open (persistence disabled).
+                    if safe_to_recreate(&opts.path) {
+                        let _ = std::fs::remove_file(&opts.path);
+                        match RedbStore::open(&opts.path) {
+                            Ok(s) => Some(s),
+                            Err(e) => {
+                                tracing::warn!(
+                                    error = %e,
+                                    path = %opts.path.display(),
+                                    "persist database could not be created; persistence disabled"
+                                );
+                                None
+                            }
                         }
+                    } else {
+                        tracing::warn!(
+                            path = %opts.path.display(),
+                            "persist path is an existing non-redb file; refusing to overwrite it — persistence disabled (fail-open)"
+                        );
+                        None
                     }
                 }
             }
@@ -421,5 +432,68 @@ impl CheckpointDriver {
             // A failed write leaves the prior committed checkpoint intact (crash-safe) — warn only.
             tracing::warn!(error = %e, "checkpoint write failed; prior checkpoint remains valid");
         }
+    }
+}
+
+/// Whether the persist-only branch may delete-and-recreate `path`: true only when the file is empty
+/// or already a redb database (its content begins with redb's `redb` magic prefix). Guards against
+/// silently clobbering an operator's unrelated file mistakenly passed to `--persist`
+/// (security-review Info-1); a short/foreign file is preserved and persistence fails open instead.
+fn safe_to_recreate(path: &std::path::Path) -> bool {
+    use std::io::Read;
+    match std::fs::File::open(path) {
+        Ok(mut f) => {
+            let mut buf = [0u8; 4];
+            match f.read(&mut buf) {
+                Ok(0) => true,                 // empty file — nothing to lose
+                Ok(n) => &buf[..n] == b"redb", // redb magic prefix — our own (corrupt) db
+                Err(_) => false,               // unreadable content — do not delete
+            }
+        }
+        Err(_) => true, // no such file / cannot open — nothing to delete
+    }
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::safe_to_recreate;
+    use std::io::Write;
+
+    fn tmp(name: &str) -> std::path::PathBuf {
+        let mut p = std::env::temp_dir();
+        p.push(format!("evocrawl_persist_guard_{}_{name}", std::process::id()));
+        p
+    }
+
+    #[test]
+    fn allows_empty_and_redb_but_preserves_foreign_file() {
+        // empty file → safe to recreate
+        let empty = tmp("empty");
+        std::fs::File::create(&empty).unwrap();
+        assert!(safe_to_recreate(&empty));
+        std::fs::remove_file(&empty).ok();
+
+        // redb-magic file → our own (possibly corrupt) db → safe to recreate
+        let redb = tmp("redb");
+        std::fs::File::create(&redb)
+            .unwrap()
+            .write_all(b"redb\x1a\x0a garbage")
+            .unwrap();
+        assert!(safe_to_recreate(&redb));
+        std::fs::remove_file(&redb).ok();
+
+        // operator's unrelated file → MUST be preserved (never deletable)
+        let foreign = tmp("notes");
+        std::fs::File::create(&foreign)
+            .unwrap()
+            .write_all(b"important operator notes")
+            .unwrap();
+        assert!(!safe_to_recreate(&foreign));
+        std::fs::remove_file(&foreign).ok();
+
+        // missing file → nothing to lose
+        let missing = tmp("missing");
+        std::fs::remove_file(&missing).ok();
+        assert!(safe_to_recreate(&missing));
     }
 }

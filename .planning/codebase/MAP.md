@@ -126,3 +126,132 @@ egress policy client-side via CDP Fetch interception (`request_allowed`, mirrors
 - Safety: `.smtc/analyzers/send-monopoly.yaml` (sources `[detect,evo]`) + the fireable source-scan
   test (`evo_send_monopoly_no_direct_reqwest_in_evo`, load-bearing while SMTC LSP is down);
   `scripts/isolation-gate.sh` (+ `--negative-control`).
+
+---
+
+# v4.0 addendum — Durability & Deep Detection (phases 21–26)
+
+v4 deepens detection (cross-object BOLA, multipart upload, DOM taint) and adds durability (an
+off-by-default resumable frontier), all under the **same locked invariants**: single-static-musl
+default (banned dep *classes*, not a crate diff), send-monopoly (every send through `harness.rs`),
+black-box only, deterministic tests. Baseline after v4: **276 default / 282 `--features persist`**
+tests green.
+
+## Cross-object BOLA / object enumeration (`src/detect/idor.rs`, phase 21)
+The v2 IDOR detector (same-object cross-identity replay) is now a **first pass**; a second
+`cross_object_pass` enumerates sibling objects around an observed id.
+- `IdorDetector::new(others, anonymous)` keeps its signature; opt in via
+  `.with_cross_object(user_c: Option<Arc<Identity>>, window: u64, max_per_locus: usize, reserved_budget: usize)`.
+- `run` = `same_object_pass` (v2 logic, unchanged; runs first so its dedup keys suppress a redundant
+  cross-object finding) → `cross_object_pass`.
+- **Enumeration window**: `IdShape`/`parse_id` classify the locus value — a single contiguous digit
+  run (incl. `word-123` / `123.json` composites, see `candidate.rs::is_numeric_composite`) is
+  `Numeric`; UUID/opaque/multi-run is `NonEnumerable` (recorded + skipped, per OWASP GUID-mitigation).
+  `enum_window_ids(base, k, max)` = pure `W(base) = base±1..k ∪ {1,2}`, sorted, capped, **RNG-free**
+  ⇒ byte-identical enumeration order across runs.
+- **Reserved `EnumBudget`** (`harness.rs`): a `(budget: Arc<AtomicUsize>, budget_max)` partition
+  **distinct** from `ScanConfig`'s shared detect budget (mirrors `EvoEgressConfig::budget_max`), so
+  enumeration reads can **never starve** XSS / same-object IDOR (RT:MAJOR-1 — a mechanism, not a
+  naming convention). `new(0)` ⇒ unlimited. All four `ScanConfig` gate-4 blocks + the reserved one
+  now decrement through the extracted `try_spend(budget, budget_max)` (single atomic `fetch_update`
+  convention, race-free under load — `tests/safety_throughput.rs`).
+- **userC triad honesty contract**: High/Firm is unlocked **only** when a third identity `user_c`
+  confirmed the leak (userC ≉ reader ⇒ personalization/shared-noise subtracted) **and** an
+  enforcement witness fired (401/403 or a built-in `ACCESS_DENIED_KEYWORDS` body). Without `--idor-userc-*`
+  the pass caps findings at **Medium/Tentative** and self-labels the evidence ("no userC —
+  personalization NOT excluded"). FP guards: (a) public / (b) soft-404 / (c) generic-template /
+  (d) enforcement-exists.
+- **`Harness::replay_as_metered(identity, candidate, &EnumBudget)`** — a sixth send entry point:
+  GET-only verbatim replay, the identical five-gate chain, but gate 4 spends the RESERVED partition.
+  Send monopoly intact (still originates in `harness.rs`).
+
+## Multipart / file-upload egress (phase 22)
+- `src/surface.rs` — `Form.enctype: Option<String>` (`#[serde(default)]`, report back-compat) +
+  `Form::is_multipart()` (enctype ≈ `multipart/form-data` OR any `input.kind=="file"`);
+  `extract.rs::forms_from_doc` captures the trimmed/lower-cased `enctype`.
+- `src/detect/harness.rs` — `pub struct MultipartFile{field,filename,content,mime}`;
+  `Harness::submit_form_multipart` (mirrors `submit_form_multi`, IDENTICAL five-gate chain,
+  multipart-always-POST method gate, **Digest×multipart refused explicitly** — the diqwest 401 replay
+  can't re-send a consumed body; Bearer/API-key/cookie/Basic work); `build_multipart_repr_request`
+  emits a **boundary-free semantic repr** (`file:<name> (<len> bytes, <mime>)`) for reproducible,
+  deterministic findings. `Cargo.toml`: reqwest `multipart` feature (NOT `stream`) + pure-Rust
+  `mime_guess`.
+- `src/evo/gene.rs` — `Action::Upload`: a **fill-class** action (sorts before submit, like
+  `TypeText`/`Select`); its value is the `esm_upload{n}` canary filename.
+- `src/evo/default_executor.rs` — `UploadGen` (deterministic `esm_upload{n}.txt`, MIME via
+  `mime_guess::from_path`, benign/non-executable/≤4096 B/non-traversing) + `SynthUpload`; `gene_pool`
+  routes file inputs to `Action::Upload`; `evaluate` partitions upload genes into `MultipartFile`s
+  and routes multipart forms to `submit_form_multipart` (else the unchanged `submit_form_multi`).
+  Opt-in reuses `--evo-submit-forms`→`allow_destructive`; a gate-denied upload is a NEUTRAL fitness
+  outcome.
+- `src/evo/fitness.rs` — the paper's w2+w3 fold into one `R_fill = (filled + uploaded) * w_fill`.
+- `sidecar_executor.rs::action_wire(Action::Upload)=="upload"`; the sidecar has no v4 upload path
+  (`absorb` sets `uploaded: 0`).
+
+## Resumable frontier — the `persist` feature (`src/persist.rs`, phase 23)
+**Off by default.** The entire module is `#[cfg(feature = "persist")]`-gated (`persist = ["dep:redb"]`),
+so the default single-static-musl binary neither links redb nor compiles any of it — the default
+dependency graph is byte-identical (proven: +224 B is only the `crawl`→`crawl_core` wrapper).
+- **Seam** = the `FrontierStore` trait (`NoopStore` no-op default / `RedbStore` redb-backed).
+- `SCHEMA_VERSION = 1` (the P22+ gene enum incl. `Action::Upload`); `Checkpoint`
+  {`FrontierSnapshot`, `EvoSnapshot`, `config_hash`}; `QueueItemWire` persists the frontier URL as a
+  **`String`** (NOT a `serde`-derived `Url`) so persist adds **exactly one crate, redb**, and no
+  `url/serde` edge (RT:MAJOR-4). `PersistOptions`/`ResumeState`/`CheckpointDriver`
+  (`take_resume`/`record_evo`/`on_page`/`checkpoint_now`) drive it.
+- **Atomicity**: one JSON blob, one key, one redb write txn, `Durability::Immediate` ⇒ a crash leaves
+  the *previous* committed checkpoint intact, never torn. **Fail-open**: corrupt file / stale
+  `SCHEMA_VERSION` / mismatched `config_hash` all start fresh with a warning, never crash, never
+  mis-resume a different run. `config_hash` **excludes run budgets** (a resume may raise `max_pages`
+  to finish). Per-host GCRA rate state is deliberately NOT persisted (politeness ≠ correctness).
+- **Determinism**: `EvoSnapshot` persists the ChaCha `(seed, stream, word_pos)` via
+  `Engine::set_stream`/`set_word_pos`; the segment API `seed_population`/`evolve_generations`/`finalize`
+  mirrors `run`'s RNG-call order so a resumed engine continues the identical GA decision stream
+  (GA-layer determinism only — live-network runs are not bit-reproducible, documented not promised).
+- Wiring: `frontier.rs` gains cfg-gated `pending_len`/`snapshot`/`restore`; `crawl.rs` `crawl` →
+  `crawl_core` wrapper + cfg-gated `crawl_resumable`; `cli.rs`/`main.rs` cfg-gated `--persist`/`--resume`
+  (resume wins). Interval: generation boundary + ~50 pages (`CHECKPOINT_EVERY_PAGES`) + graceful stop.
+
+## DOM taint — deep XSS detection (phase 24, opt-in Tier-5 sidecar)
+A confirmed client-side source→sink flow surfaces as the **distinct `xss: taint` finding** — kept
+SEPARATE from `xss: structural` / `xss: execution` (honest-fidelity: a marker/substring flow, NEVER
+server-truth execution). **Detection-only in v4** (does NOT feed evo fitness).
+- **Wire (`proto/src/lib.rs`, serde-only, browser-free)**: `WireTaintMarker{source,marker}`,
+  `WireTaintFlow{source,sink}`; `SidecarRequest.taint_seed`/`.taint_markers`;
+  `SidecarResponse.taint_flows` (all `#[serde(default)]`, response one `skip_serializing_if` empty ⇒
+  default output byte-identical).
+- **Core (`src/evo/`)**: `default_executor.rs` `TaintGen`/`splitmix64` mint one marker per source
+  (`TAINT_SOURCES`), seed-derived, distinct, high-entropy (`esmtaint{source}{n}{32 hex}`).
+  `sidecar_executor.rs` — `TaintFinding{url,source,sink,confidence}` (`KIND = "xss: taint"`);
+  executor carries `taint_markers`/`taint_seed`/`taint_findings`; `spawn(…, taint_seed)` mints them,
+  `to_request` ships them, `absorb` maps `taint_flows`→tiered findings (**Firm** = flow+execution,
+  **Tentative** = flow-alone, RT:MINOR-4), **drops unminted sources** + dedups; `taint_findings()`
+  accessor.
+- **Sidecar (`sidecar/src/main.rs`)**: `INIT_SCRIPT` (document-start) hooks sinks — eval/Function,
+  innerHTML/outerHTML/insertAdjacentHTML/document.write, setAttribute, script.src, string
+  setTimeout/setInterval, location — routing each through `taintCheck(sink, val)` which records a flow
+  only on a **FULL** marker match (never a short substring). `taint_seed_script` seeds
+  window.name/storage/referrer/postMessage; `taint_nav_url` rides the `location` marker in the URL
+  **fragment** (client-only ⇒ black-box); `read_flows` = one post-settle poll.
+- **Report (`report.rs` / `crawl.rs`)**: `TaintFlowRecord` (`KIND = "xss: taint"`, CWE-79) +
+  `EvoProvenance.taint_flows` (mirrors `execution_xss`, `skip`-omitted when empty); crawl's sidecar
+  branch maps `exec.taint_findings()` into it. `sarif.rs` `taint_rule()`/`taint_result()` emit a
+  distinct `xss: taint` SARIF rule (`fidelity: dom-taint-marker`); NDJSON emits one distinct record
+  per flow. Cross-object BOLA needed NO SARIF change (already `kind:"idor"`, CWE-639).
+
+## Banned-dependency-CLASS CI gate (`scripts/banned-dep-gate.sh`, phase 26)
+Extends `scripts/isolation-gate.sh` (BUILD-06) with the redb class. Asserts via
+`cargo tree -p evocrawl --target x86_64-unknown-linux-musl -e no-dev` that banned CLASSES
+(`redb`, browser engines/drivers, OpenSSL/native-tls C stacks, any `[a-z0-9_]+-sys`) are ABSENT from
+the **default** graph — a class check, NOT a crate-count diff. `mime`/`mime_guess`/`base64` are on an
+explicit allowlist; pure-Rust `openssl-probe` is not `*-sys` and is allowed. `--negative-control`
+runs the SAME detector on the `--features persist` graph and asserts redb IS detected (the gate
+FIRES). Mirrored in `cargo test` (`tests/banned_dep_gate.rs`). The musl static-LINK + `ldd` +
+reproducible-artifact leg is **CI-ONLY** (the `x86_64-linux-musl-gcc` toolchain is absent locally;
+the `cargo tree` selects the triple from `Cargo.lock` and needs no toolchain) — marked so, never faked.
+
+## New v4 test surface
+`tests/bola_integration.rs` (BOLA + enumeration-order determinism), `tests/upload_egress.rs`
+(multipart), `tests/persist.rs` (`#![cfg(feature="persist")]`, fail-open/atomicity/resume),
+`tests/safety_throughput.rs` (send-monopoly gate chain + reserved budget under `CONCURRENCY=200`),
+`tests/banned_dep_gate.rs`, plus taint IPC/acceptance in `tests/sidecar_ipc.rs` /
+`tests/sidecar_exec_xss.rs` (+`tests/fixtures/taint_hash.html`).
