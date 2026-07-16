@@ -7,6 +7,18 @@ resumable frontier), the detection **deeper** (cross-object IDOR/BOLA + full liv
 and the interaction surface **wider** (file-upload/multipart) — under the three locked constraints
 (single-static-musl default, send-monopoly, black-box fitness).
 
+**North-star (adopted 2026-07-16).** v4.0 is the **first increment toward a unified evolutionary DAST
+platform** — the vision in `docs/ideal_modern_dast_architecture_unified_evolutionary_v3.md`, adopted
+as *directional north-star* (not as-written conformance contract) per the independent review
+`docs/ideal_modern_dast_architecture_REVIEW.md` (3 converging red-team passes). IDOR/BOLA is not the
+product's center; it is the **first campaign family** of a relational-authorization engine (§13) that
+grows, alongside a widening set of per-class vulnerability oracles, over the post-v4 milestones charted
+below. The eight adoption guardrails (browser/OAST/persistence stay opt-in; send-monopoly stays a
+single chokepoint; every vuln family ships only with a real black-box oracle + honest coverage status;
+the unified model is adopted one primitive at a time, never a big-bang rewrite; over-engineering
+deferred until a finding earns it) govern every milestone after v4. v4.0's scope is unchanged by this
+adoption — it already advances the spec (relational authz, wider interaction surface, durability).
+
 **Risk-first ordering.** Phase 21 tackles the **highest correctness risk first** — cross-object BOLA,
 whose public-resource false-positive mode is the EvoCrawl paper's own dominant failure (§V-C: phpBB
 374/385 FPs) — as a detection-only extension reusing the gated `inject_as` primitive, so the FP-guard
@@ -281,6 +293,42 @@ follows 25. Critical path: 22 → 23 → 25 → 26.
 _All 22 v4.0 requirements mapped (BOLA 4, UPLOAD 5, PERSIST 5, TAINT 4, SEC 1, BUILD 2, OUT 1).
 Coverage: 100%._
 
+## Post-v4 trajectory toward the DAST platform (north-star)
+
+Honestly-scoped, non-committal sketch of how the shipped product grows into
+`docs/ideal_modern_dast_architecture_unified_evolutionary_v3.md`, governed by the eight adoption
+guardrails (see `docs/ideal_modern_dast_architecture_REVIEW.md`). Each milestone is **one grounded
+increment**; scope/phases are set at that milestone's kickoff (not pre-committed here). Ordering is
+capability-dependency, not a promise of dates.
+
+| Milestone | Theme | Adds (north-star capability) | Grounded on | Stays opt-in |
+|---|---|---|---|---|
+| **v4.0** (in flight) | Durability & deep detection | Cross-object BOLA (§13 first family), multipart/w3, redb frontier, DOM taint | v1–v3 | browser, redb |
+| **v5.0** | State-aware model | The **one new primitive**: control-state vs actor-overlay separation (§3.2/§6.3) + target-revision pinning (§6.1); relational-authz matrix widened (§13.3: cross-tenant, roles, lifecycle) | v4 authz + surface | — |
+| **v6.0** | Protocol reconstruction | GraphQL + OpenAPI import & recovery (§9), WebSocket adapter; typed dependency edges grown from the shipped edge-list (`evo/deps.rs`) toward §6.8 **only as findings demand** | v3 evo + v5 model | GraphQL/WS adapters (feature-gated for musl) |
+| **v7.0** | Injection oracle suite | Per-class black-box oracles, each shipped only when real: reflected/stored/DOM XSS (have), SQLi/NoSQLi/cmd/SSTI (differential + error + boolean oracles), path traversal/LFI, open redirect, header/host injection | v2 detect engine | destructive families |
+| **v8.0** | Out-of-band + opt-in collaborator | An **OAST collaborator as an opt-in out-of-process capability** (like the Tier-5 sidecar) unlocking SSRF, blind SQLi/cmd, OOB XXE, RFI — reported "requires OAST / not assessed" when absent | v7 oracles | OAST (always opt-in) |
+| **v9.0** | Auth & session depth | JWT (alg/none) + OAuth-flow abuse, session fixation, CSRF (sound oracle: drop anti-CSRF token + confirm), CORS, mass-assignment write-oracle, secret-in-JS + info-disclosure | v1 auth + v5 actors | — |
+| **v10.0** | Business logic & workflow | Typed invariants + stateful scenarios (§14, incrementally — not the full IR engine up front), workflow/state-machine bypass, source-to-sink chains (§16); races/smuggling remain explicit opt-in | v5 model + v6 protocol | dangerous families |
+
+**Cross-cutting, every milestone (the guardrails, restated as gates):**
+- Single-static-musl **default** binary held (`ldd`-clean, no C/OpenSSL/`*-sys`/browser); browser, OAST,
+  redb, and any `*-sys` protocol adapter are **opt-in / separate artifact**, never in the default graph.
+- **One** gated send chokepoint — every new executor/OAST/adapter extends the harness gate chain + the
+  SMTC send-monopoly spec; no parallel unpoliced send plane.
+- **No vuln family ships without a real black-box oracle** + a normative per-family capability
+  declaration + an honest vuln-class → coverage-status entry (§22). "Not assessed" is never "clean".
+- The unified semantic model grows **one primitive at a time, each justified by a finding it unlocks**
+  — never the 21-crate / big-bang rewrite. The over-engineering cluster (invariant IR engine, dependency
+  hypergraph, belief states, resource lineage, Pareto/QD archive) stays **deferred** until earned.
+- Product-conformance gates (semantic, per-milestone) are kept **separate** from the research-scale
+  benchmark (§25), which is optional/paper-track, not a product gate.
+
+**Explicitly NOT adopted from the doc as-written:** browser/OAST/persistence as *required* (§26
+"inseparable" + line 2376); the "covers all DAST vulns" claim as a headline (earned per-class instead);
+the §25.10 "MVP" (it is a post-MVP target set); the 21-crate refactor; the research-scale benchmark as
+a product gate. See the review's eight guardrails for the full rationale.
+
 ## Records
 
 ```yaml
@@ -316,6 +364,45 @@ gate_result:
       - "2 blockers folded: banned-dep-CLASS invariant wording so multipart's pure-Rust crates are compliant + testable (BLOCKER-1); userC noise-subtraction made structural — Firm/High only with userC, else Tentative (BLOCKER-2)"
       - "7 majors folded: reserved BOLA budget partition (MAJOR-1); request-side taint marker channel on SidecarRequest (MAJOR-2); multipart-aware semantic build_repr_request (MAJOR-3); persist-gated serde derives keep default binary unchanged (MAJOR-4); P22→P23 gene-enum coupling + schema_version auto-bump (MAJOR-5); fixture-state reset for upload write egress (MAJOR-6); Phase 25 split into 25 gates + 26 output/release/close (MAJOR-7)"
       - "5 minors folded: MSRV de-risked to one-line assertion (MINOR-1); SEC-05 reframed module-scoped + run-from-P22 (MINOR-2); taint coverage scope stated (MINOR-3); full-entropy marker-match FP rule (MINOR-4); numeric-suffix id scope settled in-scope (MINOR-5)"
+  record_author: architect
+  accountable_owner: architect
+```
+
+```yaml
+decision:
+  id: decision/dast-architecture-northstar
+  subject_ref: docs/ideal_modern_dast_architecture_unified_evolutionary_v3.md
+  statement: "Adopt the unified evolutionary DAST architecture as directional north-star (not as-written conformance contract)."
+  author: architect
+  chosen: "Adopt the reconstruction + evidence + relational-authz + family-oracle SPINE (most already shipped in v1-v3) as the multi-milestone north-star; grow vuln coverage per-class one grounded increment at a time; v4.0 is the first increment (BOLA = first §13 campaign family). Governed by eight guardrails."
+  why: "Three independent red-team passes (coverage, constraint-fit, consistency) converge: the direction is right and mostly already shipped, but the doc as-written silently requires the browser (breaks single-static-musl), leaves 'all DAST vulns' unearned (non-normative §17, no per-class oracles, unspecified OAST), and specifies a data-plane rewrite (21 crates, unified model, over-engineering cluster) whose MVP is 80-90% of the platform while §26 forbids incremental adoption."
+  status: locked
+  dependency_scope: cross_role
+  rejected_alternatives:
+    - {alternative: "Adopt the doc as-written as the conformance contract", reason: "Breaks the locked single-static-musl default (browser promoted to required), over-claims coverage, and mandates a big-bang data-plane rewrite"}
+    - {alternative: "Reject the architecture; keep the flat AttackSurface model", reason: "The evolutionary-reconstruction + relational-authz + coverage-honesty direction is sound and mostly already shipped; the right move is incremental adoption, not rejection"}
+  record_author: architect
+  accountable_owner: architect
+```
+
+```yaml
+gate_result:
+  kind: design_gate
+  id: gate/dast-architecture-review
+  gates_subject: docs/ideal_modern_dast_architecture_unified_evolutionary_v3.md
+  evaluator: "CoverageRedTeam + ConstraintFitRedTeam + ConsistencyRedTeam (3 independent passes)"
+  verdict: pass_with_debt
+  status: accepted
+  method: [independent-adversarial-review, code-grounded]
+  remediation_owner: architect
+  pass_with_debt_details:
+    acceptance_basis: "Adopted as directional north-star with eight guardrails; see docs/ideal_modern_dast_architecture_REVIEW.md and .planning/architecture-review/{coverage,constraint-fit,consistency}-redteam.md. Three passes converge: adopt the spine, reject as-written conformance."
+    accepted_debt:
+      - "Browser/OAST/persistence kept opt-in via capability-registry + coverage-status (the doc's own §9.3/§22.2 escape it never invokes in §26/MVP) — resolves ConstraintFit BLOCKER-1"
+      - "'All DAST vulns' earned per-class: every family needs a real black-box oracle + normative capability decl + coverage-status entry before it ships; OAST is an opt-in out-of-process collaborator — resolves Coverage BLOCKER-1/2/3"
+      - "Unified model adopted one primitive at a time (start: control-state/actor-overlay, v5), not the 21-crate big-bang; over-engineering cluster deferred until a finding earns it — resolves ConstraintFit MAJOR-1, Consistency MAJOR-2"
+      - "§25.10 read as post-MVP target set; product-conformance gates split from research-scale benchmark — resolves Consistency BLOCKER-1/2, MAJOR-3"
+      - "Send-monopoly kept a single chokepoint; every new executor/OAST extends the gate chain + SMTC spec — resolves ConstraintFit MAJOR-2"
   record_author: architect
   accountable_owner: architect
 ```
