@@ -1,9 +1,9 @@
 ---
 gsd_state_version: 1.0
-status: in_progress
-stopped_at: "Phase 31 (Honest output, safety spec & determinism) SHIPPED + verified (commits deee063/3f3cfbc/f5c1c25). OUT-08: §13.3 8-row coverage table + v5 finding classes render in JSON/NDJSON/SARIF 2.1.0 (SARIF property bag; RT:BLOCKER-2 exactly 8 rows, Priv+Deleg=v5-not-assessed). SEC-06: send-monopoly source-scan covers the widened matrix + negative control FIRES under test-bypass (driver-confirmed); new tenant/role/revoked identities origin-scoped. BUILD-10: determinism matrix complete. 341 default / 352 persist tests green (driver-confirmed). NEXT: Phase 32 (Reproducible release, docs & milestone close) — build/docs then PAUSE at the close gate (security review + MILESTONE-AUDIT)."
-last_updated: "2026-07-17T05:00:00.000Z"
-last_activity: 2026-07-17 - Phase 31 shipped (autonomous run)
+status: milestone_close_gate
+stopped_at: "Phase 32 MECHANICAL half DONE + verified (commits db13507/8033898). BUILD-09: no new crate (Cargo.toml/Cargo.lock byte-unchanged across all v5; default graph 267 crates, persist +redb only; banned-dep-gate PASS + negative-control FIRES — driver-confirmed); persist + sidecar build clean; 341 default / 352 persist green; musl static-LINK/ldd/reproducibility CI-ONLY (toolchain absent, honestly marked). Docs/MAP/MILESTONES refreshed. Phases 27-31 all SHIPPED + verified. PAUSED at the milestone-close GATE per autonomous contract: awaiting co-driver go-ahead for the independent SECURITY REVIEW + MILESTONE-AUDIT (v5.0 milestone remains OPEN; no security/audit verdict fabricated)."
+last_updated: "2026-07-17T06:00:00.000Z"
+last_activity: 2026-07-17 - Phase 32 build/docs done; paused at close gate
 progress:
   total_phases: 0
   completed_phases: 0
@@ -23,10 +23,10 @@ See: .planning/PROJECT.md (updated 2026-07-16)
 
 ## Current Position
 
-Phase: 32 — Reproducible release, docs & milestone close (in progress; build/docs then PAUSE gate)
+Phase: 32 — Reproducible release, docs & milestone close (build/docs DONE; PAUSED at close gate)
 Plan: -
-Status: Phases 27-31 SHIPPED + verified (341/352 tests green). All v5 build phases done. Phase 32 = BUILD-09 release verify + docs/MAP/MILESTONES refresh, then milestone-close gate (security review + MILESTONE-AUDIT) PAUSES for co-driver.
-Last activity: 2026-07-17 - Phase 31 shipped
+Status: Phases 27-31 SHIPPED + verified (341/352 green); phase 32 BUILD-09 + docs done. PAUSED for co-driver: security review + MILESTONE-AUDIT are the close gate.
+Last activity: 2026-07-17 - Phase 32 build/docs done
 
 Total Phases: v1.0 = 8 (1-8), v2.0 = 5 (9-13), v3.0 = 7 (14-20), v4.0 = 6 (21-26) — all shipped.
 Completed Phases (all milestones): 1-31.
