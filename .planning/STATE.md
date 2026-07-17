@@ -1,9 +1,9 @@
 ---
 gsd_state_version: 1.0
-status: milestone_close_gate
-stopped_at: "Phase 32 MECHANICAL half DONE + verified (commits db13507/8033898). BUILD-09: no new crate (Cargo.toml/Cargo.lock byte-unchanged across all v5; default graph 267 crates, persist +redb only; banned-dep-gate PASS + negative-control FIRES — driver-confirmed); persist + sidecar build clean; 341 default / 352 persist green; musl static-LINK/ldd/reproducibility CI-ONLY (toolchain absent, honestly marked). Docs/MAP/MILESTONES refreshed. Phases 27-31 all SHIPPED + verified. PAUSED at the milestone-close GATE per autonomous contract: awaiting co-driver go-ahead for the independent SECURITY REVIEW + MILESTONE-AUDIT (v5.0 milestone remains OPEN; no security/audit verdict fabricated)."
-last_updated: "2026-07-17T06:00:00.000Z"
-last_activity: 2026-07-17 - Phase 32 build/docs done; paused at close gate
+status: milestone_shipped
+stopped_at: "v5.0 State-aware model SHIPPED + CLOSED (phases 27-32). 19/19 reqs met; 341 default / 352 persist tests green; no new crate (Cargo.lock byte-unchanged; banned-dep-gate PASS + firing negative control); send-monopoly held (all reads via replay_as_metered; source-scan fires under test-bypass); the one new primitive (control-state vs actor-overlay) proven with the BOLA-fatal split rule; widened relational-authz matrix under the generalized honesty contract. Independent SECURITY REVIEW PASSED (no High/Critical; 3 Info tracked; commit 68d0728). MILESTONE-AUDIT = PASS (f41c48a; architect re-read from HEAD). debt=0. Autonomous run: 6 phases, 0 design-fork/blocker escalations, each driver-confirmed. CI-only (not re-run locally): musl static-LINK/ldd/reproducibility. NEXT: anvil-new-milestone for v6 (protocol reconstruction), per the post-v4 trajectory + 8 guardrails."
+last_updated: "2026-07-17T07:00:00.000Z"
+last_activity: 2026-07-17 - v5.0 SHIPPED + closed (autonomous run)
 progress:
   total_phases: 0
   completed_phases: 0
@@ -23,15 +23,15 @@ See: .planning/PROJECT.md (updated 2026-07-16)
 
 ## Current Position
 
-Phase: 32 — Reproducible release, docs & milestone close (build/docs DONE; PAUSED at close gate)
+Phase: — (v5.0 CLOSED; next milestone not yet kicked off)
 Plan: -
-Status: Phases 27-31 SHIPPED + verified (341/352 green); phase 32 BUILD-09 + docs done. PAUSED for co-driver: security review + MILESTONE-AUDIT are the close gate.
-Last activity: 2026-07-17 - Phase 32 build/docs done
+Status: v5.0 SHIPPED + closed (phases 27-32; 341/352 green; security review PASSED; MILESTONE-AUDIT PASS; debt=0). NEXT: anvil-new-milestone for v6.
+Last activity: 2026-07-17 - v5.0 shipped + closed
 
-Total Phases: v1.0 = 8 (1-8), v2.0 = 5 (9-13), v3.0 = 7 (14-20), v4.0 = 6 (21-26) — all shipped.
-Completed Phases (all milestones): 1-31.
+Total Phases: v1.0 = 8 (1-8), v2.0 = 5 (9-13), v3.0 = 7 (14-20), v4.0 = 6 (21-26), v5.0 = 6 (27-32) — all shipped.
+Completed Phases (all milestones): 1-32.
 
-Progress (v4.0): [==========] 100% (6/6 phases) — SHIPPED
+Progress (v5.0): [==========] 100% (6/6 phases) — SHIPPED
 
 ## Performance Metrics
 
@@ -65,5 +65,5 @@ None (v4 build todos tracked once the roadmap lands; next = requirements → roa
 ## Session Continuity
 
 Last session: 2026-07-17
-Stopped at: Phase 27 (Principal & relation model) CONTEXT gathered + committed (60b4538); 8 decisions locked, ledger-clean. NEXT: anvil-plan-phase 27.
-Resume file: .planning/phases/27/CONTEXT.md
+Stopped at: v5.0 SHIPPED + closed (autonomous run, phases 27-32). Security review PASSED (68d0728); MILESTONE-AUDIT PASS (f41c48a); 341/352 tests green; debt=0. NEXT: anvil-new-milestone for v6.
+Resume file: None
