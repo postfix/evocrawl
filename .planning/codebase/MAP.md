@@ -255,3 +255,127 @@ the `cargo tree` selects the triple from `Cargo.lock` and needs no toolchain) �
 `tests/safety_throughput.rs` (send-monopoly gate chain + reserved budget under `CONCURRENCY=200`),
 `tests/banned_dep_gate.rs`, plus taint IPC/acceptance in `tests/sidecar_ipc.rs` /
 `tests/sidecar_exec_xss.rs` (+`tests/fixtures/taint_hash.html`).
+
+---
+
+# v5.0 addendum — State-aware relational authorization (phases 27–31)
+
+v5 makes authorization **relation-aware** on the shipped v1–v4 product: identities carry relation
+attributes, the target is pinned to a revision, control state is separated from per-actor overlays,
+and the IDOR/BOLA matrix widens to three §13.3 relation rows — all under the **same locked
+invariants**: single-static-musl default (**no new crate** — pure-Rust code on existing crates),
+send-monopoly (every relation read via `harness.rs::replay_as_metered`), black-box only, deterministic
+net-free tests. Baseline after v5: **341 default / 352 `--features persist`** tests green.
+
+## Relation model (`src/detect/relation.rs`, phase 27)
+Data-only relation attributes + a derived class + the coverage data model. **New top-level detect
+module.**
+- `RoleClass(String)`, `TenantId(String)`, `enum Lifecycle { Active (default), Revoked }`,
+  `struct RelationAttrs { role, tenant, lifecycle }` (all optional).
+- `enum RelationClass` — the 8 §13.3 rows verbatim + in order: `Owner, PeerSameTenant, CrossTenant,
+  LowerRole, Anonymous, Privileged, Delegated, Revoked`. Serde is `#[cfg_attr(feature="persist", …)]`
+  -gated (P29) so the default graph gains no serde edge.
+- `RelationClass::derive(subject, owner)` — pure, RNG-free; precedence `Revoked > CrossTenant >
+  LowerRole > PeerSameTenant`. Conservative: no `CrossTenant` unless both tenants known+differ;
+  `LowerRole` only for the explicit `role=="low"` trial tag; `Privileged`/`Delegated` never
+  auto-derived in v5.
+- `CoverageStatus` + `RelationCoverage { class, status, note }` (P30) — the honest per-relation
+  coverage rows; `RelationCoverage` gets a MANUAL `Serialize`/`Deserialize` to stable snake_case
+  labels (P31, leaving `RelationClass`'s persist-gated serde untouched).
+- Wiring: `Identity.relation: Option<RelationAttrs>` (`harness.rs`, `with_relation`/`relation()`,
+  defaulted `None` in 4 constructors = byte-identical v4); `IdorDetector::classify_identities` +
+  `IdentityRelation { label, class }` (`idor.rs`).
+
+## Target revision (`src/revision.rs`, phase 28)
+A black-box `TargetRevision`, pinned at the seed, stamped on the report, drift-aware on resume.
+**New top-level module** (mirrors `src/state.rs`).
+- `TargetRevision { revision_id, asset_fingerprints, schema_fingerprint, build_headers,
+  deployment_id, first_seen, last_confirmed }` (`Serialize+Deserialize+Default`, unconditional — it
+  rides on the already-serde `AttackSurface`/`CrawlReport`). `compute(seed_links, seed_forms,
+  asset_paths, build_headers, deployment_id, now)`.
+- `revision_id` = `DefaultHasher` (same machinery as `persist::config_hash`; no hashing crate),
+  16-hex; `--deployment-id`/`EVOCRAWL_DEPLOYMENT_ID` **dominant** (digest over the id alone ⇒
+  deterministic). `schema_fingerprint` from the seed page's OWN links + form actions via
+  `surface::canonical` (NOT the post-crawl surface ⇒ depth-invariant). `asset_fingerprints` = resolved
+  `[contenthash]` path strings (bodies never fetched).
+- Wiring: `crawl::build_seed_revision` (one seed-only GET before the loop; per-request hot path
+  byte-identical); stamped on `CrawlReport`/`AttackSurface` (`#[serde(default)]`); `revision_id`
+  folded into `persist::config_hash` so a drifted revision ⇒ shipped fail-open re-crawl (no new
+  persisted field). `--deployment-id` on `crawl` (`cli.rs`/`main.rs`).
+
+## Control state vs actor overlay (`src/state.rs`, phase 29)
+The milestone's **one** new semantic primitive. **New top-level module.**
+- `ControlState { state_id: u64, target_revision, route_class, structure_signature, client_class,
+  workflow_phase, confidence }` — actor-independent; `state_id = DefaultHasher(target_revision,
+  route_class, structure_signature, client_class)`. `workflow_phase` always `None` (RT:MINOR-2).
+- `ActorStateOverlay { state_id, principal, relation, role, tenant, visible_actions, visible_fields,
+  observation_evidence }` — layers over a SHARED `state_id`. `observe(state, …)` takes the
+  ControlState's `state_id` directly ⇒ **over-split impossible by construction**; owner+peer share one
+  `state_id` ⇒ the v4 BOLA differential stays sound.
+- Pure builders: `structure_signature(link_hrefs, forms)` (the EQUALITY-ONLY collapse key —
+  `idor::normalize → surface::canonical → template|names`), `signature_for_page`, `route_class(url)`,
+  `client_class(&Signals)` (6 tier flags → u8), `compute_state_id`. Serde persist-gated (no default
+  serde edge). Collapse is a `HashMap<state_id, …>` — **never** τ-fuzzy (τ = content-similarity only).
+- Wiring: `crawl.rs` coordinator-level `HashMap<u64, ControlState>` assigned at the `apply_esm_batch`
+  barrier AFTER `sort_by(page_url)` (deterministic); restored from + checkpointed to persist.
+  `persist.rs` **`SCHEMA_VERSION` 1→2**; `Checkpoint.control_states`/`ResumeState.control_states` (a
+  v1 checkpoint fails open two ways). `RelationClass` gained gated serde here.
+
+## Widened relational-authz matrix (`src/detect/idor.rs` extensions, phase 30)
+The milestone DIFFERENTIATOR — v4's `cross_object_pass` gains `classify_relations` AFTER the peer
+loop, reusing the v4 differential machinery **verbatim** (same owner+anon window reads, same
+`reader_absent`/`looks_absent`/`all_mutually_similar`/`is_enforcement_signal`/τ guards, same single
+reserved `EnumBudget`). No new send path, no gate-chain change.
+- `RelationTrial { trial, control }` + `RelationTrials { cross_tenant, lower_role, revoked }` (all
+  `None` ⇒ byte-identical v4); builder `IdorDetector::with_relations(RelationTrials)` (v4's
+  `with_cross_object` untouched); each class capped at ONE trial + ONE control. Each trial/control
+  window enumerated once (`enum_window_for`) and classified against ALL relations in a FIXED order.
+- `classify_cross_tenant` (AUTHZ-01, CWE-639) — ctrlB2 tenant-noise subtraction;
+  `SECURITY_BOUNDARY_VIOLATION_VALIDATED` only on the full conjunction (control + witness + ≥2
+  namespaces via `TENANT_RE`/`tenant_namespaces` + trialB-sees/ctrlB2-doesn't); else capped /
+  `SUSPICIOUS_ACCESS_DIFFERENTIAL`.
+- `classify_bfla` (AUTHZ-02, CWE-285) — role-restriction witness fires ONLY on trialLow's own
+  denials; no witness ⇒ suppress; ctrlLow2 confirms role-general.
+- `classify_lifecycle` (AUTHZ-03, CWE-613) — off by default; needs revoked cred + revocation-took-
+  effect control, else INCONCLUSIVE.
+- Finding classes ride `Finding.kind` (`security_boundary_violation_validated` |
+  `suspicious_access_differential`); axis/CWE/namespaces/witness/coverage-note in `evidence` (no new
+  `Finding` field). `IdorDetector::coverage_status()` returns the complete 8-row §13.3 set in fixed
+  order (RT:BLOCKER-2). CLI: 42 new `scan` flags (`--idor-trialb-*`/`--idor-ctrlb2-*`/
+  `--idor-triallow-*`/`--idor-ctrllow2-*` + `--revoked-*` + per-identity relation attrs); reserved
+  `EnumBudget` defaults to 2× `budget_max` when relations configured.
+
+## Honest output, safety spec & determinism (phase 31 — OUT-08 rendering)
+RENDERS + PROVES what P27–30 built (no new capability, no new crate; output is read-only).
+- **Coverage rendering (`src/detect/mod.rs`, `src/detect/idor.rs`, `src/detect/sarif.rs`,
+  `src/report.rs`, `src/main.rs`):** `coverage: Vec<RelationCoverage>` threaded onto `ScanReport`
+  (serde-default, skip-if-empty) via a new `Detector::coverage()` trait method (default empty;
+  `IdorDetector` overrides → `coverage_status()`); `run_scan` collects it. Rendered in JSON (nested
+  array), NDJSON (`kind:"coverage"` per row via `ScanReport::write_ndjson`), and SARIF
+  (`runs[0].properties["evocrawl/coverage"]`, pure `serde_json`). **Exactly 8 rows** in every format;
+  `Privileged`+`Delegated` = `v5_not_assessed`; a non-exercised applicable relation =
+  `capability_unavailable` (never omitted). Default (xss-only / no-relation) output byte-identical.
+  New finding kinds render with correct kind/level/CWE.
+- **Send-monopoly (`tests/sec_regression.rs`):** `review03_send_monopoly_no_direct_reqwest_in_detect`
+  rewritten recursive + control-aware + genuinely **fireable** (mirrors the evo pattern) — covers
+  idor.rs's widened matrix; harness.rs's `#[cfg(feature="test-bypass")]` `_bypass_direct_send` is the
+  negative control that FIRES under `--features test-bypass`. `tests/sec06_isolation.rs` (new) proves
+  each new identity (trialB/ctrlB2/trialLow/ctrlLow2/revoked) is origin-scoped. smtc Rust-sink=0
+  (carried v4 limitation) — the cargo source-scan is the load-bearing gate.
+- **Determinism (BUILD-10):** the existing suite already covers every new stochastic/ordered path;
+  the one new ordered path (coverage rendering) gained `coverage_rendering_is_deterministic`.
+
+## New v5 test surface
+`tests/relation_model.rs` (byte-identical + classification, P27), `tests/idor_cli.rs` (+CLI accept/
+reject), `tests/revision.rs` + `tests/revision_drift.rs` (P28, drift persist-gated), `tests/
+state_model.rs` (P29, the 8 collapse/split/overlay invariants) + `tests/persist.rs` extensions
+(control-state index round-trip, schema fail-open), `tests/authz_matrix.rs` (P30, FP-defeating
+fixtures), `tests/output_coverage.rs` + `tests/sec06_isolation.rs` (P31, new).
+
+## BUILD-09 release verification (phase 32)
+`cargo tree -p evocrawl -e no-dev` (default + `--features persist`) confirms the v5 default graph
+gained **no new crate** (persist still adds only `redb`, shipped v4); `scripts/banned-dep-gate.sh`
+PASS + `--negative-control` FIRES on the persist/redb graph; `tests/banned_dep_gate.rs` green. The
+default / `--features persist` / `evocrawl-sidecar` artifacts all build. The musl static-**LINK** +
+`ldd`-clean + reproducible-artifact legs are **CI-ONLY** (the `x86_64-linux-musl` toolchain is absent
+locally — the `cargo tree` triple-selection needs no toolchain and IS run) — marked so, never faked.

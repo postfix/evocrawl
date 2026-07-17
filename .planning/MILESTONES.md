@@ -86,3 +86,50 @@ control. SMTC LSP was warmed (`rustup component add rust-analyzer`); nav/type no
 
 **Deferred to v5+:** grey-box lab-mode fitness (DB-binlog/coverage), byte-precise engine-level DOM
 taint, BOLA sibling-id sourcing from index endpoints, non-Linux targets.
+
+## 🚧 v5.0 — State-aware relational authorization (phases 27–31 SHIPPED; close pending)
+
+**Goal:** turn the shipped v1–v4 crawler/scanner into a **state-aware relational-authz** engine —
+identities carry relation attributes, the target is pinned to a revision (drift-aware on resume),
+control state is separated from per-actor overlays, and the IDOR/BOLA differential widens to three
+§13.3 relation rows (cross-tenant isolation, read-only lower-privilege BFLA, operator-gated
+lifecycle) under a generalized honesty contract with an honest per-relation coverage table — all
+with **no new crate**, staying a single static musl binary under the send-monopoly + black-box +
+deterministic-test invariants.
+
+**Shipped (Phases 27–31):**
+- P27 Principal & relation model (`src/detect/relation.rs`) — data-only `RelationAttrs` on `Identity`
+  (byte-identical v4 when absent) + a pure `RelationClass::derive` encoding the 8 §13.3 rows;
+  owner/`--idor-*`/`--idor-userc-*` `--role`/`--tenant`/`--lifecycle` flags (PRINCIPAL-01, -02).
+- P28 Target-revision pinning & drift (`src/revision.rs`) — black-box `TargetRevision` pinned at a
+  seed-only probe (per-request hot path byte-identical), stamped on the surface, `--deployment-id`
+  dominant + deterministic, drift folded into `config_hash` ⇒ shipped fail-open re-crawl on resume
+  (REVISION-01..04).
+- P29 Control-state vs actor-overlay (`src/state.rs`) — the one new primitive: actor-independent
+  `ControlState` + per-actor `ActorStateOverlay` sharing one `state_id`; equality-only collapse
+  (over-split impossible by construction; owner+peer share state ⇒ BOLA differential sound); crawl-side
+  index at the `apply_esm_batch` barrier; persist `SCHEMA_VERSION` 1→2 (STATE-01..04).
+- P30 Widened relational-authz matrix (`src/detect/idor.rs`) — cross-tenant / read-only BFLA /
+  operator-gated lifecycle classifiers reusing the v4 differential machinery verbatim, under the
+  generalized honesty contract; 8-row `coverage_status()`; 42 new `scan` flags; reserved `EnumBudget`
+  partition (AUTHZ-01..05).
+- P31 Honest output, safety spec & determinism — renders the 8-row §13.3 coverage table + v5 finding
+  classes across JSON/NDJSON/SARIF (OUT-08); fireable detect send-monopoly source-scan + new-identity
+  origin-scoping (SEC-06); deterministic net-free suite over every new stochastic path (BUILD-10).
+
+**Requirement roster (19):** PRINCIPAL-01/02 · REVISION-01/02/03/04 · STATE-01/02/03/04 ·
+AUTHZ-01/02/03/04/05 · OUT-08 · SEC-06 · BUILD-09 · BUILD-10.
+
+**Evidence (phases 27–31):** 5 phase gates PASS; **341 (default) / 352 (`--features persist`)** tests
+green; **no new crate** (`cargo tree` default graph unchanged, persist adds only redb); banned-dep-class
+gate PASS + firing negative control; fireable send-monopoly source-scan (fires under `test-bypass`);
+clippy == the 17-warning HEAD baseline (zero new). The musl static-link + `ldd` + reproducible-artifact
+legs are CI-only (toolchain absent locally); smtc Rust-sink detection = 0 (carried v4 limitation — the
+cargo source-scan is the load-bearing gate).
+
+**Phase 32 (BUILD-09 release verification):** COMPLETE for the runnable legs — `cargo tree` triple
+selection (no new crate), banned-dep-class gate + firing negative control, `evocrawl` (default +
+`--features persist`) + `evocrawl-sidecar` builds, 341/352 suites, docs + MAP + this entry refreshed.
+**Close still pending:** the independent **security review** (no High/Critical) and the
+**MILESTONE-AUDIT** (built system re-read against the milestone intent) are the co-driver/architect
+gate, run after a human pause — NOT yet performed.
