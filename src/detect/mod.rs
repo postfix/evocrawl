@@ -19,6 +19,7 @@ pub mod candidate;
 pub mod findings;
 pub mod harness;
 pub mod idor;
+pub mod relation;
 pub mod sarif;
 pub mod test_detector;
 pub mod xss;

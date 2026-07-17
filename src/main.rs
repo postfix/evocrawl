@@ -16,6 +16,7 @@ use evocrawl::destructive::default_blocklist;
 use evocrawl::detect::{self, DetectorRegistry};
 use evocrawl::auth::{build_jar, parse_headers_file, Auth, AuthScope};
 use evocrawl::detect::harness::{Identity, ScanConfig};
+use evocrawl::detect::relation::{Lifecycle, RelationAttrs, RoleClass, TenantId};
 use evocrawl::fetch;
 use evocrawl::ratelimit::HostRateLimiter;
 use evocrawl::report::{AttackSurface, ReportFormat};
@@ -53,6 +54,7 @@ fn build_scan_identity(
     cookies: Option<&std::path::Path>,
     cookies_json: Option<&std::path::Path>,
     headers_file: Option<&std::path::Path>,
+    relation: Option<RelationAttrs>,
 ) -> Result<Arc<Identity>> {
     let scope = AuthScope::new(seed);
     let has_import = cookies.is_some() || cookies_json.is_some() || headers_file.is_some();
@@ -62,9 +64,35 @@ fn build_scan_identity(
         None => reqwest::header::HeaderMap::new(),
     };
     let jar = build_jar(cookies, cookies_json)?;
-    Ok(Arc::new(Identity::authenticated_with_jar(
-        label, auth, scope, headers, jar,
-    )?))
+    let mut identity = Identity::authenticated_with_jar(label, auth, scope, headers, jar)?;
+    if let Some(rel) = relation {
+        identity = identity.with_relation(rel);
+    }
+    Ok(Arc::new(identity))
+}
+
+/// Build data-only [`RelationAttrs`] from a bundle of relation flags (PRINCIPAL-01, Phase 27).
+///
+/// Returns `Ok(None)` when the attrs are fully default (no `role`, no `tenant`, `lifecycle=active`)
+/// so the identity's `relation` stays `None` — the byte-identical-v4 anchor (MH-01). Errors on an
+/// unrecognized lifecycle value (only `active`/`revoked`, case-insensitive, are accepted).
+fn build_relation_attrs(
+    role: Option<&str>,
+    tenant: Option<&str>,
+    lifecycle: Option<&str>,
+) -> Result<Option<RelationAttrs>> {
+    let lc = match lifecycle {
+        None => Lifecycle::Active,
+        Some(s) if s.eq_ignore_ascii_case("active") => Lifecycle::Active,
+        Some(s) if s.eq_ignore_ascii_case("revoked") => Lifecycle::Revoked,
+        Some(s) => anyhow::bail!("invalid lifecycle value {s:?}: expected 'active' or 'revoked'"),
+    };
+    let role = role.map(|r| RoleClass(r.to_string()));
+    let tenant = tenant.map(|t| TenantId(t.to_string()));
+    if role.is_none() && tenant.is_none() && lc == Lifecycle::Active {
+        return Ok(None);
+    }
+    Ok(Some(RelationAttrs { role, tenant, lifecycle: lc }))
 }
 
 #[tokio::main]
@@ -199,12 +227,18 @@ async fn main() -> Result<()> {
             cookies,
             cookies_json,
             headers_file,
+            role,
+            tenant,
+            lifecycle,
             idor_auth_bearer,
             idor_auth_basic,
             idor_api_key,
             idor_cookies,
             idor_cookies_json,
             idor_headers_file,
+            idor_role,
+            idor_tenant,
+            idor_lifecycle,
             idor_enum_window,
             idor_enum_max,
             idor_userc_auth_bearer,
@@ -213,6 +247,9 @@ async fn main() -> Result<()> {
             idor_userc_cookies,
             idor_userc_cookies_json,
             idor_userc_headers_file,
+            idor_userc_role,
+            idor_userc_tenant,
+            idor_userc_lifecycle,
         } => {
             tracing::info!(?surface, "scanning attack surface");
 
@@ -256,6 +293,7 @@ async fn main() -> Result<()> {
                 cookies.as_deref(),
                 cookies_json.as_deref(),
                 headers_file.as_deref(),
+                build_relation_attrs(role.as_deref(), tenant.as_deref(), lifecycle.as_deref())?,
             )?;
 
             // 4. Build the optional IDOR second identity from the `--idor-*` flags. Only present
@@ -277,6 +315,11 @@ async fn main() -> Result<()> {
                     idor_cookies.as_deref(),
                     idor_cookies_json.as_deref(),
                     idor_headers_file.as_deref(),
+                    build_relation_attrs(
+                        idor_role.as_deref(),
+                        idor_tenant.as_deref(),
+                        idor_lifecycle.as_deref(),
+                    )?,
                 )?)
             } else {
                 None
@@ -301,6 +344,11 @@ async fn main() -> Result<()> {
                     idor_userc_cookies.as_deref(),
                     idor_userc_cookies_json.as_deref(),
                     idor_userc_headers_file.as_deref(),
+                    build_relation_attrs(
+                        idor_userc_role.as_deref(),
+                        idor_userc_tenant.as_deref(),
+                        idor_userc_lifecycle.as_deref(),
+                    )?,
                 )?)
             } else {
                 None

@@ -323,6 +323,16 @@ pub enum Command {
         #[arg(long = "headers-file")]
         headers_file: Option<PathBuf>,
 
+        /// Owner-identity role tag (relation attr; only `low`, case-insensitive, maps to LowerRole).
+        #[arg(long = "role")]
+        role: Option<String>,
+        /// Owner-identity tenant id (the reference frame for cross-tenant classification of others).
+        #[arg(long = "tenant")]
+        tenant: Option<String>,
+        /// Owner-identity credential lifecycle: `active` (default) or `revoked`.
+        #[arg(long = "lifecycle")]
+        lifecycle: Option<String>,
+
         /// IDOR second-identity Bearer token (differential replay vs the owner).
         #[arg(long = "idor-auth-bearer")]
         idor_auth_bearer: Option<String>,
@@ -341,6 +351,18 @@ pub enum Command {
         /// IDOR second-identity extra headers file.
         #[arg(long = "idor-headers-file")]
         idor_headers_file: Option<PathBuf>,
+
+        /// IDOR second-identity role tag (relation attr; only `low`, case-insensitive, maps to
+        /// LowerRole — the scanner never ranks roles).
+        #[arg(long = "idor-role")]
+        idor_role: Option<String>,
+        /// IDOR second-identity tenant id (relation attr; compared to the owner's tenant for
+        /// cross-tenant classification).
+        #[arg(long = "idor-tenant")]
+        idor_tenant: Option<String>,
+        /// IDOR second-identity credential lifecycle: `active` (default) or `revoked`.
+        #[arg(long = "idor-lifecycle")]
+        idor_lifecycle: Option<String>,
 
         // --- cross-object BOLA enumeration (Phase 21, BOLA-01..04) ---
         /// Cross-object delta-window half-width `k` (`W(base)=base±k ∪ {1,2}`). Default 5.
@@ -370,6 +392,17 @@ pub enum Command {
         /// IDOR third-identity (`userC`) extra headers file.
         #[arg(long = "idor-userc-headers-file")]
         idor_userc_headers_file: Option<PathBuf>,
+
+        /// IDOR third-identity (`userC`) role tag (relation attr; only `low`, case-insensitive,
+        /// maps to LowerRole — the scanner never ranks roles).
+        #[arg(long = "idor-userc-role")]
+        idor_userc_role: Option<String>,
+        /// IDOR third-identity (`userC`) tenant id (relation attr; compared to the owner's tenant).
+        #[arg(long = "idor-userc-tenant")]
+        idor_userc_tenant: Option<String>,
+        /// IDOR third-identity (`userC`) credential lifecycle: `active` (default) or `revoked`.
+        #[arg(long = "idor-userc-lifecycle")]
+        idor_userc_lifecycle: Option<String>,
     },
 }
 

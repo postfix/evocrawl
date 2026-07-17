@@ -44,6 +44,7 @@ use crate::report::AttackSurface;
 use super::candidate::{Candidate, CandidateExtractor, Locus};
 use super::findings::{Confidence, Finding, Severity};
 use super::harness::{EnumBudget, Harness, HarnessError, HarnessResult, Identity};
+use super::relation::RelationClass;
 use super::Detector;
 
 /// Similarity at/above which two bodies are treated as "the same object" (default per IDOR-04).
@@ -94,6 +95,18 @@ pub struct IdorDetector {
     seen: Mutex<HashSet<String>>,
 }
 
+/// One identity's derived relation, as computed by [`IdorDetector::classify_identities`]
+/// (PRINCIPAL-02, Phase 27). Data-only: carries the identity's label and its [`RelationClass`];
+/// attached to the identities the detector already holds without altering any replay/gate behavior.
+/// Not yet surfaced in findings/output (that is Phase 31, DX-01).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdentityRelation {
+    /// The identity's human-readable label (`"owner"`, `"other"`, `"userC"`, `"anonymous"`).
+    pub label: String,
+    /// The identity's derived relation class.
+    pub class: RelationClass,
+}
+
 impl IdorDetector {
     /// Build the detector from its extra identities + an anonymous identity.
     ///
@@ -135,6 +148,44 @@ impl IdorDetector {
         self.enum_max = max_per_locus;
         self.enum_budget = EnumBudget::new(reserved_budget);
         self
+    }
+
+    /// Classify every identity this detector holds into its [`RelationClass`], relative to the
+    /// owner (PRINCIPAL-02, Phase 27).
+    ///
+    /// **Pure + side-effect free (MH-01 / DX-02):** this computes classification only — it never
+    /// issues a request, spends budget, or touches `replay_as`/the gate chain, so attaching or
+    /// reading relation attrs cannot change any send behavior. Output order is stable and
+    /// deterministic (MH-04): owner, each `others` member (in order), `user_c` (if present),
+    /// anonymous.
+    ///
+    /// `Owner` and `Anonymous` are positional (D-06); every other identity is derived against the
+    /// owner's `RelationAttrs` via [`RelationClass::derive`] (D-01/D-02/D-07). Identities without
+    /// declared attrs default to attribute-free ([`RelationAttrs::default`]).
+    pub fn classify_identities(&self, owner: &Identity) -> Vec<IdentityRelation> {
+        let owner_attrs = owner.relation().cloned().unwrap_or_default();
+        let derive = |id: &Identity| IdentityRelation {
+            label: id.label.clone(),
+            class: RelationClass::derive(
+                &id.relation().cloned().unwrap_or_default(),
+                &owner_attrs,
+            ),
+        };
+
+        let mut classes = Vec::with_capacity(self.others.len() + 3);
+        classes.push(IdentityRelation {
+            label: owner.label.clone(),
+            class: RelationClass::Owner,
+        });
+        classes.extend(self.others.iter().map(|o| derive(o)));
+        if let Some(uc) = &self.user_c {
+            classes.push(derive(uc));
+        }
+        classes.push(IdentityRelation {
+            label: self.anonymous.label.clone(),
+            class: RelationClass::Anonymous,
+        });
+        classes
     }
 
     /// Human-readable parameter name for a candidate (for finding output).

@@ -18,6 +18,7 @@ use crate::scope::{authority, Scope};
 
 use super::candidate::{Candidate, Locus};
 use super::findings::ReproducibleRequest;
+use super::relation::RelationAttrs;
 
 // ── Identity ─────────────────────────────────────────────────────────────────
 
@@ -33,6 +34,10 @@ pub struct Identity {
     pub client: reqwest::Client,
     /// Auth context for this identity (SEC-02: credentials gated on `AuthScope`).
     pub auth_ctx: AuthContext,
+    /// Data-only relation attributes (PRINCIPAL-01, Phase 27). `None` == attribute-free ==
+    /// byte-identical v4 (MH-01 / RT:MINOR-4). Never influences the send path or gate chain;
+    /// consumed only by post-response relation classification.
+    pub relation: Option<RelationAttrs>,
 }
 
 impl Identity {
@@ -56,6 +61,7 @@ impl Identity {
             label: "anonymous".to_string(),
             client,
             auth_ctx,
+            relation: None,
         })
     }
 
@@ -81,6 +87,7 @@ impl Identity {
             label: label.into(),
             client,
             auth_ctx,
+            relation: None,
         })
     }
 
@@ -109,6 +116,7 @@ impl Identity {
             label: label.into(),
             client,
             auth_ctx,
+            relation: None,
         })
     }
 
@@ -142,7 +150,23 @@ impl Identity {
             label: label.into(),
             client,
             auth_ctx,
+            relation: None,
         })
+    }
+
+    /// Attach data-only relation attributes (PRINCIPAL-01, Phase 27). Builder form: consumes and
+    /// returns `self`. Touches **only** the `relation` field — the client, cookie jar, and auth
+    /// context are untouched, so an identity with attrs makes byte-identical requests through the
+    /// same gate chain as the equivalent attribute-free identity (MH-01 / RT:MINOR-4).
+    pub fn with_relation(mut self, relation: RelationAttrs) -> Self {
+        self.relation = Some(relation);
+        self
+    }
+
+    /// This identity's relation attributes, if declared (`None` == attribute-free == byte-identical
+    /// v4). Used by post-response relation classification only.
+    pub fn relation(&self) -> Option<&RelationAttrs> {
+        self.relation.as_ref()
     }
 }
 
