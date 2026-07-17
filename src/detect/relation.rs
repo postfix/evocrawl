@@ -58,6 +58,7 @@ pub struct RelationAttrs {
 /// the anonymous identity → `Anonymous`) — never via [`RelationClass::derive`] (D-06). `Privileged`
 /// and `Delegated` exist here to encode the matrix in full but are never auto-derived in v5.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "persist", derive(serde::Serialize, serde::Deserialize))]
 pub enum RelationClass {
     /// The resource owner (positional; the harness's primary identity).
     Owner,

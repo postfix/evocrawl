@@ -30,6 +30,7 @@ pub mod revision;
 pub mod robots;
 pub mod scope;
 pub mod session;
+pub mod state;
 pub mod surface;
 pub mod detect;
 

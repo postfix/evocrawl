@@ -34,6 +34,7 @@ use crate::oauth::{self, OAuth2Grant, OAuth2Settings};
 use crate::ratelimit::HostRateLimiter;
 use crate::report::{EvoProvenance, ExecutionXssRecord, RevealEdge, TaintFlowRecord};
 use crate::revision::{self, TargetRevision};
+use crate::state::{ControlState, route_class, structure_signature};
 use crate::robots::RobotsCache;
 use crate::scope::{Scope, authority};
 use crate::session::{Outcome, ReAuth, ReloginGuard};
@@ -609,9 +610,26 @@ fn apply_esm_batch(
     opts: &CrawlOptions,
     scope: &Scope,
     evo_seen: &mut std::collections::HashSet<String>,
+    control_states: &mut std::collections::HashMap<u64, ControlState>,
 ) {
     batch.sort_by(|a, b| a.page_url.cmp(&b.page_url));
     for esm in batch {
+        // STATE-04: assign this page's ControlState at the determinism barrier (AFTER the stable
+        // `page_url` sort, so assignment order cannot leak scheduling nondeterminism). Novelty = a
+        // NEW `state_id` (the promoted R_state-novelty semantics); a re-observed state collapses and
+        // is `confirm`ed. `client_class` is 0 here — the ESM form/link plane does not carry the
+        // page's ladder tier `Signals` (documented caveat, CONTEXT).
+        {
+            let rc = Url::parse(&esm.page_url)
+                .map(|u| route_class(&u))
+                .unwrap_or_else(|_| esm.page_url.clone());
+            let sig = structure_signature(&esm.seed_urls, &esm.discovered_forms);
+            let cs = ControlState::new(report.target_revision.revision_id.clone(), rc, sig, 0);
+            control_states
+                .entry(cs.state_id)
+                .and_modify(ControlState::confirm)
+                .or_insert(cs);
+        }
         let base = Url::parse(&esm.page_url).ok();
         let child_depth = esm.depth + 1;
         for raw in &esm.seed_urls {
@@ -936,6 +954,10 @@ async fn crawl_core(
     // The ESM task set + the content-dedup key set for evo-discovered URL feedback (idor::normalize).
     let mut esm_set: JoinSet<EsmOutput> = JoinSet::new();
     let mut evo_seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // STATE-04: the deterministic control-state index (state_id → ControlState), assigned at the
+    // `apply_esm_batch` barrier and round-tripped through the persist checkpoint.
+    let mut control_states: std::collections::HashMap<u64, ControlState> =
+        std::collections::HashMap::new();
 
     // PERSIST: build the checkpoint driver and, when resuming, restore the frontier + dedup sets
     // from the last valid checkpoint (fail-open on corrupt/incompatible/mismatched — see persist).
@@ -960,6 +982,9 @@ async fn crawl_core(
         );
         for k in restored.evo_seen {
             evo_seen.insert(k);
+        }
+        for cs in restored.control_states {
+            control_states.insert(cs.state_id, cs);
         }
         if let Some(snap) = restored.evo {
             driver.record_evo(snap);
@@ -1036,7 +1061,7 @@ async fn crawl_core(
                         }
                     }
                 }
-                apply_esm_batch(batch, &mut frontier, &mut report, &opts, &scope, &mut evo_seen);
+                apply_esm_batch(batch, &mut frontier, &mut report, &opts, &scope, &mut evo_seen, &mut control_states);
             }
             break;
         }
@@ -1075,6 +1100,7 @@ async fn crawl_core(
                             &opts,
                             &scope,
                             &mut evo_seen,
+                            &mut control_states,
                         );
                         break;
                     }
@@ -1104,7 +1130,7 @@ async fn crawl_core(
                 // PERSIST: count this fetched page toward the ~50-URL checkpoint interval.
                 #[cfg(feature = "persist")]
                 if let Some(driver) = checkpoint.as_mut() {
-                    driver.on_page(&frontier, &evo_seen);
+                    driver.on_page(&frontier, &evo_seen, &control_states);
                 }
             }
             Some(Err(e)) => report.errors.push(("<join>".to_string(), e.to_string())),
@@ -1136,6 +1162,7 @@ async fn crawl_core(
                         &opts,
                         &scope,
                         &mut evo_seen,
+                        &mut control_states,
                     );
                     continue;
                 }
@@ -1152,7 +1179,7 @@ async fn crawl_core(
     // PERSIST: force a final durable checkpoint on graceful stop / completion (design fork).
     #[cfg(feature = "persist")]
     if let Some(driver) = checkpoint.as_mut() {
-        driver.checkpoint_now(&frontier, &evo_seen);
+        driver.checkpoint_now(&frontier, &evo_seen, &control_states);
     }
 
     // AUTH-06 report: bounded re-login stats (attempts/successes + whether it gave up).

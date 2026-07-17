@@ -22,7 +22,7 @@
 //! the identical GA decision stream — GA-layer determinism only (a fixed seed + canned/seed
 //! responses). Live-network runs are NOT bit-reproducible; that limit is documented, not promised.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use redb::{Database, Durability, ReadableDatabase, TableDefinition};
@@ -33,12 +33,15 @@ use url::Url;
 use crate::crawl::CrawlOptions;
 use crate::evo::{EngineConfig, Population};
 use crate::frontier::{Frontier, QueueItem};
+use crate::state::ControlState;
 
-/// Persisted-schema version. **Bump on ANY change to a persisted type's shape.** Version `1` is the
-/// P22+ schema whose gene enum includes [`crate::evo::Action::Upload`]; a pre-Upload checkpoint
-/// carries a different (lower) version and therefore fails open cleanly, never mis-resuming its
-/// older `Population` gene enum (RT:MAJOR-5).
-pub const SCHEMA_VERSION: u32 = 1;
+/// Persisted-schema version. **Bump on ANY change to a persisted type's shape.** Version `2` (v5,
+/// STATE-04) adds the [`ControlState`] index to the checkpoint; version `1` was the P22+ schema
+/// whose gene enum includes [`crate::evo::Action::Upload`]. A checkpoint with any other version
+/// fails open cleanly (fresh crawl + warning), never mis-resuming an older shape (RT:MAJOR-5). The
+/// bump auto-invalidates every v1 checkpoint two ways: the load-time `schema_version` check
+/// ([`CheckpointDriver::new`]) AND the `config_hash` fold (`SCHEMA_VERSION` is hashed into it).
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// Default checkpoint interval in crawled pages (design fork): checkpoint every ~50 fetched URLs, on
 /// each evo generation boundary (captured via [`CheckpointDriver::record_evo`]), and on graceful
@@ -64,6 +67,9 @@ pub struct Checkpoint {
     pub frontier: FrontierSnapshot,
     /// The evo content-dedup set (`idor::normalize` keys) so evo-surfaced URLs aren't re-enqueued.
     pub evo_seen: Vec<String>,
+    /// The deterministic control-state index (STATE-04): every [`ControlState`] assigned at the
+    /// `crawl::apply_esm_batch` barrier, serialized sorted by `state_id` for a stable blob.
+    pub control_states: Vec<ControlState>,
     /// The evo engine snapshot (present only under `--evo`).
     pub evo: Option<EvoSnapshot>,
 }
@@ -270,6 +276,8 @@ pub struct ResumeState {
     pub visited: Vec<String>,
     /// Evo content-dedup keys to restore.
     pub evo_seen: Vec<String>,
+    /// Control-state index to restore (STATE-04).
+    pub control_states: Vec<ControlState>,
     /// Evo engine snapshot to restore (present only for `--evo` checkpoints).
     pub evo: Option<EvoSnapshot>,
 }
@@ -390,6 +398,7 @@ impl CheckpointDriver {
             scored: ck.frontier.scored,
             visited: ck.frontier.visited,
             evo_seen: ck.evo_seen,
+            control_states: ck.control_states,
             evo: ck.evo,
         })
     }
@@ -401,19 +410,34 @@ impl CheckpointDriver {
     }
 
     /// Called after each fetched page: checkpoint every [`CHECKPOINT_EVERY_PAGES`] pages.
-    pub fn on_page(&mut self, frontier: &Frontier, evo_seen: &HashSet<String>) {
+    pub fn on_page(
+        &mut self,
+        frontier: &Frontier,
+        evo_seen: &HashSet<String>,
+        control_states: &HashMap<u64, ControlState>,
+    ) {
         self.since_last += 1;
         if self.since_last >= CHECKPOINT_EVERY_PAGES {
-            self.write(frontier, evo_seen);
+            self.write(frontier, evo_seen, control_states);
         }
     }
 
     /// Force a checkpoint now (graceful stop / completion — design fork).
-    pub fn checkpoint_now(&mut self, frontier: &Frontier, evo_seen: &HashSet<String>) {
-        self.write(frontier, evo_seen);
+    pub fn checkpoint_now(
+        &mut self,
+        frontier: &Frontier,
+        evo_seen: &HashSet<String>,
+        control_states: &HashMap<u64, ControlState>,
+    ) {
+        self.write(frontier, evo_seen, control_states);
     }
 
-    fn write(&mut self, frontier: &Frontier, evo_seen: &HashSet<String>) {
+    fn write(
+        &mut self,
+        frontier: &Frontier,
+        evo_seen: &HashSet<String>,
+        control_states: &HashMap<u64, ControlState>,
+    ) {
         self.since_last = 0;
         let Some(store) = self.store.as_mut() else {
             return;
@@ -422,6 +446,9 @@ impl CheckpointDriver {
         let queue: Vec<QueueItemWire> = queue.iter().map(QueueItemWire::from_item).collect();
         let mut evo_seen: Vec<String> = evo_seen.iter().cloned().collect();
         evo_seen.sort_unstable();
+        // Serialize the control-state index sorted by `state_id` for a stable, deterministic blob.
+        let mut control_states: Vec<ControlState> = control_states.values().cloned().collect();
+        control_states.sort_by_key(|c| c.state_id);
         let ckpt = Checkpoint {
             schema_version: SCHEMA_VERSION,
             config_hash: self.config_hash,
@@ -432,6 +459,7 @@ impl CheckpointDriver {
                 visited,
             },
             evo_seen,
+            control_states,
             evo: self.latest_evo.clone(),
         };
         if let Err(e) = store.save(&ckpt) {
