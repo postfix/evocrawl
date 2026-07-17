@@ -1,9 +1,9 @@
 ---
 gsd_state_version: 1.0
 status: in_progress
-stopped_at: "Phase 29 (Control-state vs actor-overlay — the one new primitive, highest design risk) SHIPPED + verified (commits a991b74/8aaa784). ControlState (src/state.rs; collapse-by-structure_signature-EQUALITY RT:MAJOR-5, τ untouched) + ActorStateOverlay over a SHARED state_id (owner+peer share one state_id — BOLA differential invariant proven); deterministic HashMap<state_id,ControlState> index at the apply_esm_batch barrier; persist SCHEMA_VERSION 1→2, default-graph serde-edge-free (cfg_attr persist). All 8 load-bearing invariant tests pass. 315 default / 326 persist tests green (driver-confirmed: state_model 8/8, persist 8/8). NEXT: Phase 30 (Widened relational-authz matrix — dominant FP risk)."
-last_updated: "2026-07-17T03:00:00.000Z"
-last_activity: 2026-07-17 - Phase 29 shipped (autonomous run)
+stopped_at: "Phase 30 (Widened relational-authz matrix — dominant FP risk) SHIPPED + verified (commits 73d07bd/4130548). Cross-tenant + read-only BFLA + operator-gated lifecycle oracles in src/detect/idor.rs, reusing the v4 differential machinery verbatim (replay_as_metered / normalize / similarity / guards / userC contract); generalized honesty contract (High/Firm needs matched control + witness); all 8 §13.3 coverage rows; RT:MAJOR-1/2/3 folds enforced. 329 default / 340 persist tests green (driver-confirmed: authz_matrix 12/12; 14 FP-defeating fixtures pass). No new crate; send-monopoly held (all reads via replay_as_metered). NEXT: Phase 31 (Honest output, safety spec & determinism)."
+last_updated: "2026-07-17T04:00:00.000Z"
+last_activity: 2026-07-17 - Phase 30 shipped (autonomous run)
 progress:
   total_phases: 0
   completed_phases: 0
@@ -23,13 +23,13 @@ See: .planning/PROJECT.md (updated 2026-07-16)
 
 ## Current Position
 
-Phase: 30 — Widened relational-authz matrix (next; autonomous run in flight; DOMINANT FP risk)
+Phase: 31 — Honest output, safety spec & determinism (next; autonomous run in flight)
 Plan: -
-Status: Phases 27-29 SHIPPED + verified (315/326 tests green). Autonomous v5.0 run driving 27-32. NEXT: Phase 30 (cross-tenant + read-only BFLA + operator-gated lifecycle, generalized honesty contract).
-Last activity: 2026-07-17 - Phase 29 shipped
+Status: Phases 27-30 SHIPPED + verified (329/340 tests green). Autonomous v5.0 run driving 27-32. NEXT: Phase 31 (OUT-08 coverage in all formats + SEC-06 send-monopoly spec re-run + BUILD-10 determinism suite).
+Last activity: 2026-07-17 - Phase 30 shipped
 
 Total Phases: v1.0 = 8 (1-8), v2.0 = 5 (9-13), v3.0 = 7 (14-20), v4.0 = 6 (21-26) — all shipped.
-Completed Phases (all milestones): 1-29.
+Completed Phases (all milestones): 1-30.
 
 Progress (v4.0): [==========] 100% (6/6 phases) — SHIPPED
 
