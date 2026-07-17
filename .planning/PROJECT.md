@@ -31,18 +31,20 @@ structured attack-surface inventory of a target app, as a single static Rust bin
 evolutionary state-exploration and the active vuln detectors (XSS/IDOR) are the product
 vision built ON this foundation — later milestones.
 
-## Current Milestone: v5.0 State-aware model
+## Current Milestone: v6.0 Protocol reconstruction
 
-**Goal:** Introduce the *one* new semantic primitive on the shipped v1–v4 product — actor-independent **control-state** separated from per-actor **actor-overlay** — plus **target-revision pinning**, and widen the **relational-authz matrix** (cross-tenant / role / lifecycle) on top of v4's BOLA engine. One primitive at a time, no big-bang; all guardrails held.
+**Goal:** Give the shipped v1–v5 crawler/scanner **protocol-aware reach** — recover and exercise GraphQL and REST/OpenAPI operations, and adapt to WebSocket surfaces — through a uniform **protocol-adapter contract** (north-star §9.2) whose every send still flows through the one gated harness chokepoint, with honest per-adapter capability reporting (§9.3) and typed dependency edges grown from the shipped `evo/deps.rs` edge-list **only as a finding demands**. One increment, all guardrails held; GraphQL/WS/OpenAPI adapters **feature-gated** so the single-static-musl default binary is byte-unchanged.
 
 **Target features:**
-- **Principal model:** extend `Identity` to carry `role_attributes` / `tenant_attributes` / `declared_relations` (north-star §6.2) — the substrate the widened authz matrix needs.
-- **Control-state vs actor-overlay separation:** model actor-independent `ControlState` distinct from per-actor `ActorStateOverlay` (§3.2/§6.3). A URL/observation is not a state identity; a control-state split occurs only when controlled replays demonstrate a different control predicate — never on cosmetic actor-visible differences.
-- **Target-revision pinning:** pin execution + model to a `TargetRevision` fingerprint (§6.1); a changed fingerprint creates a new revision / drift investigation and MUST NOT silently reuse old plans.
-- **Widened relational-authz matrix:** extend v4 BOLA (§13.3) beyond owner/peer/anonymous to cross-tenant isolation, lower-privilege role, and stale/revoked lifecycle relation trials — each with a sound black-box oracle + honesty contract (userC-style noise-subtraction: no High/Firm without the control).
-- Single-static-musl default (nothing new opt-in), one gated send chokepoint, and black-box fitness discipline all held throughout.
+- **Protocol-adapter contract:** a `ProtocolAdapter` seam (§9.2: discover / import / normalize / synthesize / execute / mutate / correlate / report_capability) that **no adapter bypasses** — every synthesized message executes through the existing `Harness` send-monopoly gate chain.
+- **OpenAPI / REST recovery:** import an OpenAPI v3 description into typed operations + description-free REST recovery from observed traffic, route templates, and JS call sites (§9.4); fold recovered operations into the crawl frontier + detection surface.
+- **GraphQL recovery:** discover the endpoint, recover the schema via introspection (when open) or from observed operations / `__typename` / validation errors (§9.5); preserve the schema-existence vs operation-reachability vs field-authz vs resource-authz distinction; feed operations to the surface.
+- **WebSocket adapter:** discover and connect WS endpoints, normalize observed messages, synthesize/execute messages through the gated send path (feature-gated client).
+- **Capability registry + honest reporting:** each adapter reports `SUPPORTED / DISCOVERY_ONLY / DEGRADED / POLICY_BLOCKED / UNAVAILABLE / NOT_OBSERVED / UNASSESSED` (§9.3); `NOT_OBSERVED` is never `NOT_PRESENT`.
+- **Typed dependency edges (finding-gated):** grow `evo/deps.rs` toward §6.8 typed edges (producer-consumer value flow, token freshness) **only where a recovered operation demands an ordering the current untyped reveal-map can't express** — not the full hypergraph.
+- Single-static-musl default + one gated send chokepoint + black-box fitness + adapters-opt-in all held throughout.
 
-**Explicitly deferred beyond v5.0:** the over-engineering cluster from the north-star doc (belief-state IR engine, dependency hypergraph, resource lineage, Pareto/QD archive) stays deferred until a finding earns it; grey-box target instrumentation; protocol reconstruction (GraphQL/OpenAPI/WS = v6). One primitive per milestone, per the 8 adoption guardrails.
+**Explicitly deferred beyond v6.0:** gRPC/protobuf, AsyncAPI, WSDL/XML, and persisted-query-manifest adapters (ship a protocol family only when a target demands it); the full typed dependency **hypergraph** + the rest of the over-engineering cluster (deferred until a finding earns it, guardrail 4); mutating/destructive protocol operations (blocked by the send-monopoly method gate — needs `allow_destructive` + cleanup); grey-box instrumentation; non-Linux targets.
 
 ## Product Constraints (locked)
 
@@ -73,17 +75,36 @@ Info closed with tests); MILESTONE-AUDIT = **PASS**. **ldd/reproducible-musl-rel
 CI (musl C toolchain absent in the build env; banned-dep-CLASS verified via `cargo tree`).** See
 MILESTONES.md / MILESTONE-AUDIT.md.
 
-### Active milestone: v5.0 State-aware model (kicked off 2026-07-16)
+### Validated (v5.0 — State-aware relational authorization, SHIPPED 2026-07-17)
 
-Requirements being defined (categories: PRINCIPAL, STATE, REVISION, AUTHZ + guardrail extensions).
-See "Current Milestone" above and ROADMAP.md.
+**v5.0 (19 requirements)** — all validated (PRINCIPAL ×2 / REVISION ×4 / STATE ×4 / AUTHZ ×5 / OUT-08 /
+SEC-06 / BUILD-09/10): principal relation model (`RelationAttrs` + `RelationClass::derive` over the 8 §13.3
+rows), target-revision pinning + drift-aware resume, the one new primitive (actor-independent `ControlState`
+vs per-actor `ActorStateOverlay`, equality-only collapse ⇒ BOLA differential sound), and a widened
+relational-authz matrix (cross-tenant / read-only BFLA / operator-gated lifecycle) under a generalized
+honesty contract with an 8-row coverage table. **No new crate** (Cargo.lock byte-unchanged; persist adds
+only redb); 341 (default) / 352 (`persist`) tests green; send-monopoly + banned-dep-class gates held with
+firing negative controls; independent security review **PASSED** (no High/Critical; 3 Info tracked);
+MILESTONE-AUDIT = **PASS**. See MILESTONES.md / MILESTONE-AUDIT.md.
 
-### Out of Scope for v5.0 (deferred to later milestones)
+### Active milestone: v6.0 Protocol reconstruction (kicked off 2026-07-17)
 
-- **Over-engineering cluster** (belief-state IR engine, dependency hypergraph, resource lineage, Pareto/QD archive) — deferred until a finding earns it, per the 8 guardrails.
-- **Protocol reconstruction** (GraphQL/OpenAPI import + WebSocket adapter) — v6.0.
+Requirements being defined (categories: ADAPTER, OPENAPI, GRAPHQL, WS, CAP + DEPS + guardrail extensions
+OUT / SEC / BUILD). See "Current Milestone" above and ROADMAP.md.
+
+### Out of Scope for v6.0 (deferred to later milestones)
+
+- **Other protocol families** — gRPC/protobuf, AsyncAPI/event metadata, WSDL/XML, persisted-query manifests:
+  ship an adapter only when a real target demands it (§9.1 lists them; §9.2 contract makes them additive).
+- **Full typed dependency hypergraph** (§6.8 `DependencyHyperedge` with N-ary prerequisites) + the rest of
+  the over-engineering cluster — deferred until a finding earns it (guardrail 4); v6 grows only the typed
+  edges a recovered operation concretely needs.
+- **Mutating / destructive protocol operations** (POST/PUT/DELETE synthesis, resource-factory bootstrap
+  §9.4) — blocked by the send-monopoly method gate; needs `allow_destructive` + cleanup obligations.
+- **Injection oracles on recovered operations** (GraphQL/REST-specific SQLi/SSTI/etc.) — v7 injection-oracle
+  suite; v6 recovers + exercises surface + reuses the existing XSS/IDOR detectors, no new vuln family.
 - **Grey-box target instrumentation** (DB-binlog / coverage fitness) — still black-box only.
-- Windows/macOS / non-Linux release engineering — Linux musl static default remains the target.
+- **Windows/macOS / non-Linux release engineering** — Linux musl static default remains the target.
 
 ## Key Decisions
 
@@ -99,6 +120,7 @@ See "Current Milestone" above and ROADMAP.md.
 | v3.0 = paper-grounded evolutionary crawl (NDSS 2025 EvoCrawl); hybrid substrate — single-static default + opt-in Tier-5 browser sidecar; black-box fitness proxies only | "Stay close to the paper," but the paper is intrinsically browser+grey-box (TestCafe/rrweb/DB-binlog/coverage-agent); the hybrid keeps the deployability guarantee by default while making the faithful DOM search available via an opt-in sidecar; black-box fitness keeps it a general-purpose scanner (no target instrumentation) | Accepted (v3.0 kickoff 2026-07-15, co-driver design-fork resolution) |
 | v4.0 = burn down the v4 backlog: redb resumable frontier (opt-in) + cross-object IDOR (object-enumeration BOLA) + file-upload/multipart interaction + full live-DOM XSS taint (sidecar) | Extends each v3 subsystem at its known limitation: crawl gains durability, IDOR gains sibling-object enumeration (v2 is same-object only), the evo/send harness gains a multipart send path (restores the paper's w3 reward), the Tier-5 sidecar gains real taint. Single-static-musl default + black-box discipline both held; grey-box lab fitness stays deferred | Accepted (v4.0 kickoff 2026-07-16, co-driver) |
 | **North-star:** unified evolutionary DAST platform (`docs/ideal_modern_dast_architecture_unified_evolutionary_v3.md`) adopted as *directional* vision, NOT as-written conformance | 3 converging independent red-teams (`docs/ideal_modern_dast_architecture_REVIEW.md`): the spine (evolutionary reconstruction, relational authz §13, family oracles, coverage honesty) is right and mostly already shipped, but as-written it silently requires the browser (breaks single-static-musl), leaves "all DAST vulns" unearned, and mandates a 21-crate data-plane rewrite. Adopt incrementally under 8 guardrails; grow vuln coverage per-class; IDOR/BOLA = first campaign family, not the center | Accepted (2026-07-16, co-driver) — governs v5+ trajectory |
+| v6.0 = protocol reconstruction: uniform `ProtocolAdapter` contract (§9.2) + OpenAPI/REST recovery (§9.4) + GraphQL recovery (§9.5) + WebSocket adapter + honest capability registry (§9.3); typed dependency edges grown finding-gated | Next capability-dependency increment on the north-star trajectory (v3 evo + v5 model): the crawler can now reach relational/state surface but is blind to API/WS surface a modern app exposes. Adapters are feature-gated so the single-static-musl default is byte-unchanged; "no adapter bypasses the universal execution service" folds directly into the send-monopoly guardrail; honest capability status folds into the coverage guardrail. gRPC/AsyncAPI/hypergraph deferred until earned | Accepted (v6.0 kickoff 2026-07-17, co-driver) |
 
 ## Context
 
@@ -119,4 +141,4 @@ invalidated → Out of Scope with reason; new ones → Active; decisions → Key
 **After each milestone:** full review; Core Value still right?; audit Out of Scope; update Context.
 
 ---
-*Last updated: 2026-07-16 — v5.0 (State-aware model) kicked off; control-state/actor-overlay primitive + target-revision pinning + widened relational-authz matrix, per the north-star trajectory and 8 guardrails. v4.0 shipped + Validated.*
+*Last updated: 2026-07-17 — v6.0 (Protocol reconstruction) kicked off; ProtocolAdapter contract + OpenAPI/REST + GraphQL recovery + WebSocket adapter + honest capability registry, per the north-star §9 trajectory and 8 guardrails. v5.0 shipped + Validated.*
