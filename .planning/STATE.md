@@ -1,9 +1,9 @@
 ---
 gsd_state_version: 1.0
-status: phase_context_ready
-stopped_at: "Phase 27 (Principal & relation model) CONTEXT gathered + committed (60b4538). 8 design decisions locked via 4 discussed gray areas (derivation policy, declaration surface, attribute typing, owner-reference model); typed decision + design_gate records emitted, ledger-clean. Phase = data-only RelationAttrs{role,tenant,lifecycle} on Identity + RelationClass enum (8 §13.3 rows) + pure hybrid derivation, plumbing only on the existing 4 identities; byte-identical/no-send-change held. NEXT: anvil-plan-phase 27."
-last_updated: "2026-07-17T00:00:00.000Z"
-last_activity: 2026-07-17 - Phase 27 context gathered (discuss-phase)
+status: in_progress
+stopped_at: "Phase 27 (Principal & relation model) SHIPPED + verified (commits f01b480/640aae6/9e17d72). RelationAttrs{role,tenant,lifecycle} + RelationClass(8 §13.3 rows) on Identity via pure hybrid derivation (src/detect/relation.rs); byte-identical (relation:None==v4), no new crate, send-monopoly untouched. 285 default / 292 persist tests green (driver-confirmed). Autonomous run in flight. NEXT: Phase 28 (Target-revision pinning & drift)."
+last_updated: "2026-07-17T01:00:00.000Z"
+last_activity: 2026-07-17 - Phase 27 shipped (autonomous run)
 progress:
   total_phases: 0
   completed_phases: 0
@@ -23,13 +23,13 @@ See: .planning/PROJECT.md (updated 2026-07-16)
 
 ## Current Position
 
-Phase: 27 — Principal & relation model (context gathered; ready for planning)
+Phase: 28 — Target-revision pinning & drift (next; autonomous run in flight)
 Plan: -
-Status: Phase 27 CONTEXT committed (60b4538). 8 decisions locked (hybrid derivation, flat-flags+config, newtypes+Lifecycle enum, structural Owner/Anon + no-fabricated-CrossTenant). NEXT: anvil-plan-phase 27.
-Last activity: 2026-07-17 - Phase 27 context gathered
+Status: Phase 27 SHIPPED + verified (285/292 tests green). Autonomous v5.0 run driving phases 27-32. NEXT: Phase 28.
+Last activity: 2026-07-17 - Phase 27 shipped
 
 Total Phases: v1.0 = 8 (1-8), v2.0 = 5 (9-13), v3.0 = 7 (14-20), v4.0 = 6 (21-26) — all shipped.
-Completed Phases (all milestones): 1-26.
+Completed Phases (all milestones): 1-27.
 
 Progress (v4.0): [==========] 100% (6/6 phases) — SHIPPED
 
