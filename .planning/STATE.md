@@ -1,9 +1,9 @@
 ---
 gsd_state_version: 1.0
 status: in_progress
-stopped_at: "Phase 27 (Principal & relation model) SHIPPED + verified (commits f01b480/640aae6/9e17d72). RelationAttrs{role,tenant,lifecycle} + RelationClass(8 §13.3 rows) on Identity via pure hybrid derivation (src/detect/relation.rs); byte-identical (relation:None==v4), no new crate, send-monopoly untouched. 285 default / 292 persist tests green (driver-confirmed). Autonomous run in flight. NEXT: Phase 28 (Target-revision pinning & drift)."
-last_updated: "2026-07-17T01:00:00.000Z"
-last_activity: 2026-07-17 - Phase 27 shipped (autonomous run)
+stopped_at: "Phase 28 (Target-revision pinning & drift) SHIPPED + verified (commits 56aec4a/0038978/38f9a19). Black-box TargetRevision pinned at seed (src/revision.rs; seed-only schema_fingerprint RT:BLOCKER-1; --deployment-id/EVOCRAWL_DEPLOYMENT_ID authoritative); revision folded into persist config_hash so drift takes the shipped fail-open path (no SCHEMA_VERSION bump). 295 default / 304 persist tests green (driver-confirmed). Caveat: one bounded seed-only probe GET per crawl, off the hot path. Autonomous run in flight. NEXT: Phase 29 (Control-state vs actor-overlay — highest design risk)."
+last_updated: "2026-07-17T02:00:00.000Z"
+last_activity: 2026-07-17 - Phase 28 shipped (autonomous run)
 progress:
   total_phases: 0
   completed_phases: 0
@@ -23,13 +23,13 @@ See: .planning/PROJECT.md (updated 2026-07-16)
 
 ## Current Position
 
-Phase: 28 — Target-revision pinning & drift (next; autonomous run in flight)
+Phase: 29 — Control-state vs actor-overlay (next; autonomous run in flight; HIGHEST design risk)
 Plan: -
-Status: Phase 27 SHIPPED + verified (285/292 tests green). Autonomous v5.0 run driving phases 27-32. NEXT: Phase 28.
-Last activity: 2026-07-17 - Phase 27 shipped
+Status: Phases 27+28 SHIPPED + verified (295/304 tests green). Autonomous v5.0 run driving 27-32. NEXT: Phase 29 (prove the control-state split rule + BOLA differential invariant).
+Last activity: 2026-07-17 - Phase 28 shipped
 
 Total Phases: v1.0 = 8 (1-8), v2.0 = 5 (9-13), v3.0 = 7 (14-20), v4.0 = 6 (21-26) — all shipped.
-Completed Phases (all milestones): 1-27.
+Completed Phases (all milestones): 1-28.
 
 Progress (v4.0): [==========] 100% (6/6 phases) — SHIPPED
 
