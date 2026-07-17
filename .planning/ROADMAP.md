@@ -333,46 +333,43 @@ Ordering is capability-dependency, not a promise of dates.
 decision:
   record_author: architect
   accountable_owner: architect
-  id: decision/v6-protocol-reconstruction
-  status: accepted
-  title: "v6.0 = protocol reconstruction (GraphQL + OpenAPI/REST + WebSocket) via a uniform ProtocolAdapter contract"
-  context: >
-    Next capability-dependency increment on the north-star trajectory (v3 evo + v5 model). The crawler
-    reaches relational/state surface but is blind to the API/WS surface a modern app exposes. Confirmed by
-    co-driver 2026-07-17. Full scope (WS gated execute + full GraphQL fallback ladder) selected.
-  decision: >
+  id: D-v6-protocol-reconstruction
+  subject_ref: .planning/ROADMAP.md
+  statement: "v6.0 = protocol reconstruction (GraphQL + OpenAPI/REST + WebSocket) via a uniform ProtocolAdapter contract"
+  author: architect
+  chosen: >
     Add GraphQL, REST/OpenAPI, and WebSocket adapters behind a uniform §9.2 ProtocolAdapter contract, all
     feature-gated OFF by default so the single-static-musl default binary is byte-unchanged. Every send
     stays behind the one gated harness chokepoint (a new gated JSON-body door + a gated WS door). Honest
     §9.3 capability registry; reuse the existing XSS/IDOR/BOLA detectors (no new vuln family). Grow only
     the producer-consumer dependency edges a recovered operation demands (full §6.8 hypergraph deferred).
-  consequences:
-    - "New gated JSON-body harness send + Locus::JsonBody is the shared execution substrate (Phase 34)."
-    - "Recovered surface types store owned String, not serde_json::Value, to keep AttackSurface: Eq (RT:B1)."
-    - "WebSocket is the first true non-reqwest egress; the cargo send-monopoly source-scan is extended to reach adapter modules in Phase 33 before it lands (research C3 / RT:M-A)."
-    - "reqwest-websocket (upgrades the reqwest client) preferred over tokio-tungstenite for §9.2 cleanliness — WS-client design-fork resolved at Phase 37."
+    Full scope (WS gated execute + full GraphQL fallback ladder), co-driver-confirmed 2026-07-17.
+  why: >
+    Next capability-dependency increment on the north-star trajectory (v3 evo + v5 model): the crawler
+    reaches relational/state surface but is blind to the API/WS surface a modern app exposes. Feature-
+    gating keeps the single-static-musl default byte-unchanged; "no adapter bypasses the universal
+    execution service" folds into the send-monopoly guardrail; honest capability status folds into the
+    coverage guardrail. New gated JSON-body harness send + Locus::JsonBody is the shared execution
+    substrate (Phase 34); recovered surface types store owned String to keep AttackSurface: Eq.
+  status: locked
+  dependency_scope: cross_role
+  rejected_alternatives:
+    - alternative: "tokio-tungstenite for the WS client"
+      reason: "standalone/parallel client (mild §9.2 tension) + duplicate webpki-roots; reqwest-websocket upgrades the existing reqwest client, staying send-monopoly-clean. Fork finalized at Phase 37."
+    - alternative: "gRPC/AsyncAPI/WSDL adapters + the full typed §6.8 hypergraph in v6"
+      reason: "deferred until a finding earns each (guardrail 4); the §9.2 contract is additive."
 
 gate_result:
   record_author: architect
   accountable_owner: architect
+  id: G-v6-roadmap-redteam
+  kind: design_gate
+  gates_subject: .planning/ROADMAP.md
   evaluator: anvil-roadmap-red-team
-  id: gate_result/v6-roadmap-redteam
-  gate: roadmap-pre-mortem
-  status: pass
-  verdict: ship-with-changes
-  title: "v6.0 roadmap independent red-team — SHIP-WITH-CHANGES (coverage PASS)"
-  detail: >
-    Independent pre-mortem (.planning/ROADMAP-REDTEAM-v6.md): requirement coverage 100% 1:1; grounding
-    verified accurate against shipped code; risk-first ordering sound. 2 blockers + 6 majors + 5 minors,
-    ALL folded into this ROADMAP (see [RT:...] tags) before approval.
-  folds:
-    - "B1: owned-String surface types (AttackSurface keeps Eq)."
-    - "B2: full cfg(any(proto-*)) gating of shared-file edits + P39 byte-hash of the default binary."
-    - "M-A: cargo source-scan extended to reach src/protocol/** (load-bearing); .smtc best-effort only."
-    - "M-B: reqwest-feature passthrough via proto-ws, base graph unchanged."
-    - "M-C: WS-client-tuned bypass tokens added at P37 per the fork."
-    - "M-D: proto-ws-only static WS discovery via jstier2; qjs shim scoped to jstier4_qjs."
-    - "M-E: P35/P36 flagged risk peaks, planned as multiple sub-plans."
-    - "M-F: serde_yml/serde_yaml absence check added to P35."
-    - "m1-m5: dependency-note softening, P33 scan-wording, CoverageStatus-plumbing clarification, GraphQL batch/alias + WS auth-carrier criteria, REQUIREMENTS traceability filled."
+  verdict: pass
+  status: accepted
+  method:
+    - "Independent pre-mortem (.planning/ROADMAP-REDTEAM-v6.md): requirement coverage 100% 1:1; grounding verified against shipped code; risk-first ordering sound."
+    - "Verdict SHIP-WITH-CHANGES: 2 blockers + 6 majors + 5 minors, ALL folded into this ROADMAP (see [RT:...] tags) before approval — no residual debt."
+    - "B1 owned-String surface types; B2 full cfg(any(proto-*)) gating + P39 byte-hash; M-A cargo source-scan reaches src/protocol/**; M-B reqwest-feature passthrough; M-C WS-tuned bypass tokens; M-D proto-ws static WS discovery; M-E P35/P36 multi-plan risk peaks; M-F serde_yml/yaml absence check; m1-m5 folded."
 ```
