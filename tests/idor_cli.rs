@@ -154,3 +154,92 @@ async fn idor_cli_single_identity_no_finding() {
         "expected no idor finding without a second identity, got: {findings:?}"
     );
 }
+
+/// Run the built binary's `scan` and return only the process exit status (does not assert success).
+/// Used to prove a bad `--*-lifecycle` value is rejected.
+async fn scan_cli_status(surface: &std::path::Path, extra_args: &[&str]) -> std::process::ExitStatus {
+    let out_path = surface.with_extension("out.json");
+    let mut args: Vec<String> = vec![
+        "scan".to_string(),
+        surface.to_string_lossy().to_string(),
+        "--scan".to_string(),
+        "idor".to_string(),
+        "-o".to_string(),
+        out_path.to_string_lossy().to_string(),
+    ];
+    args.extend(extra_args.iter().map(|s| s.to_string()));
+    let bin = env!("CARGO_BIN_EXE_evocrawl").to_string();
+    let status = tokio::task::spawn_blocking(move || {
+        std::process::Command::new(bin)
+            .args(&args)
+            .env("RUST_LOG", "off")
+            .status()
+            .expect("failed to spawn evocrawl binary")
+    })
+    .await
+    .expect("spawn_blocking join failed");
+    let _ = std::fs::remove_file(&out_path);
+    let _ = std::fs::remove_file(surface);
+    status
+}
+
+/// PRINCIPAL-01 / SC2 end-to-end: the new relation flags (`--tenant`, `--idor-role`,
+/// `--idor-tenant`, `--idor-lifecycle`) are accepted by the CLI and change NO scan behavior — the
+/// same cross-identity IDOR finding still fires, identical to the attribute-free run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn idor_cli_relation_flags_accepted_and_finding_unchanged() {
+    let server = FixtureServer::new().await;
+    server.register("/idor/object/1", object_handler(1));
+    server.register("/idor/object/2", object_handler(2));
+    let base = server.base_url();
+
+    let page = format!("{base}/idor/object/2");
+    let surface = write_surface(&base, &page);
+
+    let report = run_scan_cli(
+        &surface,
+        &[
+            "--auth-bearer", "owner-a",
+            "--tenant", "A",
+            "--idor-auth-bearer", "owner-b",
+            "--idor-tenant", "B",
+            "--idor-role", "low",
+            "--idor-lifecycle", "active",
+        ],
+    )
+    .await;
+
+    let findings = idor_findings(&report);
+    assert_eq!(
+        findings.len(),
+        1,
+        "relation attrs must not change the finding set, report: {report}"
+    );
+    assert_eq!(findings[0].get("cwe").and_then(|c| c.as_u64()), Some(639));
+}
+
+/// The `--idor-lifecycle` value is validated: an unrecognized value is rejected (non-zero exit),
+/// while `active`/`revoked` (case-insensitive) are accepted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn idor_cli_invalid_lifecycle_is_rejected() {
+    let server = FixtureServer::new().await;
+    server.register("/idor/object/1", object_handler(1));
+    server.register("/idor/object/2", object_handler(2));
+    let base = server.base_url();
+    let page = format!("{base}/idor/object/2");
+    let surface = write_surface(&base, &page);
+
+    let status = scan_cli_status(
+        &surface,
+        &[
+            "--auth-bearer", "owner-a",
+            "--idor-auth-bearer", "owner-b",
+            "--idor-lifecycle", "bogus",
+        ],
+    )
+    .await;
+    assert!(
+        !status.success(),
+        "an invalid --idor-lifecycle value must be rejected (non-zero exit)"
+    );
+}
