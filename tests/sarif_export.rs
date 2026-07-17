@@ -46,6 +46,7 @@ fn report_with(findings: Vec<Finding>) -> ScanReport {
         surface: empty_surface("https://example.test/"),
         findings,
         finding_fidelity: Vec::new(),
+        coverage: Vec::new(),
     }
 }
 
@@ -227,6 +228,7 @@ fn report_with_taint(findings: Vec<Finding>, taint: Vec<TaintFlowRecord>) -> Sca
         surface,
         findings,
         finding_fidelity: Vec::new(),
+        coverage: Vec::new(),
     }
 }
 
@@ -321,4 +323,55 @@ fn sarif_no_taint_flows_adds_no_taint_rule() {
     assert!(rules.iter().all(|r| r["id"] != "xss: taint"), "no taint rule when no flows");
     let results = v["runs"][0]["results"].as_array().unwrap();
     assert!(results.iter().all(|r| r["ruleId"] != "xss: taint"), "no taint results when no flows");
+}
+
+// ── OUT-08: v5 relation finding kinds + coverage property bag render honestly ────────────────────
+
+/// A cross-tenant `SECURITY_BOUNDARY_VIOLATION_VALIDATED` finding as the IDOR detector emits it
+/// (High, CWE-639) renders with the correct rule id, SARIF level `error`, and CWE.
+#[test]
+fn sarif_v5_boundary_violation_renders_high_cwe639() {
+    let f = finding(
+        "security_boundary_violation_validated",
+        Severity::High,
+        Some(639),
+        "/orders/{id}",
+        "id",
+    );
+    let v = to_sarif(&report_with(vec![f]));
+    let rule = v["runs"][0]["tool"]["driver"]["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "security_boundary_violation_validated")
+        .expect("v5 boundary-violation rule present");
+    assert!(rule["helpUri"].as_str().unwrap().contains("639.html"));
+    let res = &v["runs"][0]["results"][0];
+    assert_eq!(res["ruleId"], "security_boundary_violation_validated");
+    assert_eq!(res["level"], "error"); // High → error
+    assert_eq!(res["properties"]["cwe"], "CWE-639");
+}
+
+/// A read-only BFLA `SUSPICIOUS_ACCESS_DIFFERENTIAL` finding (Medium, CWE-285) renders with the
+/// correct rule id, SARIF level `warning`, confidence, and CWE.
+#[test]
+fn sarif_v5_suspicious_access_differential_renders_cwe285() {
+    let mut f = finding("suspicious_access_differential", Severity::Medium, Some(285), "/admin/{id}", "id");
+    f.confidence = Confidence::Tentative;
+    let v = to_sarif(&report_with(vec![f]));
+    let res = &v["runs"][0]["results"][0];
+    assert_eq!(res["ruleId"], "suspicious_access_differential");
+    assert_eq!(res["level"], "warning"); // Medium → warning
+    assert_eq!(res["properties"]["cwe"], "CWE-285");
+    assert_eq!(res["properties"]["confidence"], "tentative");
+}
+
+/// A report WITHOUT coverage (empty) adds NO `properties` bag to the run (SARIF back-compat).
+#[test]
+fn sarif_no_coverage_adds_no_properties() {
+    let v = to_sarif(&report_with(vec![finding("idor", Severity::High, Some(639), "/a", "id")]));
+    assert!(
+        v["runs"][0].get("properties").is_none(),
+        "empty coverage ⇒ no run properties (byte-identical SARIF)"
+    );
 }

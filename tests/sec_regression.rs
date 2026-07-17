@@ -204,9 +204,70 @@ async fn f09_01_normal_body_still_parsed() {
 // Negative control: `echo 'use reqwest;' > src/detect/bad.rs` → test FAILS.
 // ---------------------------------------------------------------------------
 
-/// REVIEW-03 / ENGINE-02 send-monopoly: no file under src/detect/ except harness.rs
-/// may import reqwest or call .send()/.execute() directly.
-/// This is the fireable enforcement for the architectural send-monopoly invariant.
+/// Scan one `src/detect/**` source file, returning `(real_violations, control_violations)`.
+///
+/// `is_harness` marks `src/detect/harness.rs` — the SANCTIONED sender, whose ordinary `reqwest`/
+/// `.send(`/`.execute(` usage is the send-monopoly's single chokepoint and is therefore ignored.
+/// The `#[cfg(feature = "test-bypass")]` `_bypass_direct_send` NEGATIVE CONTROL (which lives in
+/// harness.rs) is still extracted so the scan can FIRE under `--features test-bypass`. Every other
+/// detect file (idor.rs, xss.rs, sarif.rs, mod.rs, relation.rs, …) may NOT reach `reqwest` at all.
+fn scan_detect_file(path: &std::path::Path, is_harness: bool) -> (Vec<String>, Vec<String>) {
+    let source = std::fs::read_to_string(path).expect("read detect file");
+    let mut real = Vec::new();
+    let mut control = Vec::new();
+    let mut pending = false; // saw the test-bypass cfg attr; the next fn is the control
+    let mut in_control = false;
+    let mut depth: i32 = 0;
+    let mut opened = false;
+
+    for (lineno, line) in source.lines().enumerate() {
+        let t = line.trim();
+        if t.starts_with("//") || t.starts_with("*") || t.starts_with("/*") {
+            continue; // skip comments (doc comments mention reqwest in prose)
+        }
+        if t == "#[cfg(feature = \"test-bypass\")]" {
+            pending = true;
+            continue;
+        }
+        if pending && t.contains("fn ") {
+            in_control = true;
+            pending = false;
+            depth = 0;
+            opened = false;
+        }
+        let has_token =
+            t.contains("reqwest") || t.contains(".send(") || t.contains(".execute(");
+        if in_control {
+            if has_token {
+                control.push(format!("{}:{}: `{t}`", path.display(), lineno + 1));
+            }
+            let opens = t.matches('{').count() as i32;
+            let closes = t.matches('}').count() as i32;
+            depth += opens - closes;
+            if opens > 0 {
+                opened = true;
+            }
+            if opened && depth <= 0 {
+                in_control = false;
+            }
+        } else if has_token && !is_harness {
+            // The sanctioned sender (harness.rs) may reach reqwest freely; every other detect file
+            // must not — that is the send-monopoly.
+            real.push(format!("{}:{}: `{t}`", path.display(), lineno + 1));
+        }
+    }
+    (real, control)
+}
+
+/// REVIEW-03 / ENGINE-02 / SEC-06 send-monopoly (HARDENED P31): no file anywhere under
+/// `src/detect/**` reaches `reqwest` directly or calls `.send(`/`.execute(` except the sanctioned
+/// sender `harness.rs`. This covers the P30 widened relational-authz matrix (all of `idor.rs`'s
+/// cross-tenant / BFLA / lifecycle reads funnel through `Harness::replay_as_metered`).
+///
+/// **Genuinely fireable:** `--features test-bypass` compiles in harness.rs's `_bypass_direct_send`
+/// NEGATIVE CONTROL, which this scan then counts as a violation (FAIL) — proving the check catches a
+/// direct-send bypass inside detect::. Any real direct-reqwest line outside the control fails on
+/// every build.
 #[test]
 fn review03_send_monopoly_no_direct_reqwest_in_detect() {
     let detect_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/detect");
@@ -215,39 +276,45 @@ fn review03_send_monopoly_no_direct_reqwest_in_detect() {
     if !detect_dir.exists() {
         return;
     }
-
     let harness = detect_dir.join("harness.rs");
-    let mut violations: Vec<String> = Vec::new();
 
-    for entry in std::fs::read_dir(&detect_dir).expect("read src/detect/") {
-        let entry = entry.expect("dir entry");
-        let path = entry.path();
-        // Only Rust source files.
-        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
-            continue;
-        }
-        // Harness is the only file allowed to touch reqwest.
-        if path == harness {
-            continue;
-        }
-        let source = std::fs::read_to_string(&path).expect("read file");
-        // Check for direct reqwest usage (import or call).
-        for (lineno, line) in source.lines().enumerate() {
-            let stripped = line.trim();
-            if stripped.starts_with("//") || stripped.starts_with("*") {
-                continue; // skip comments
-            }
-            if stripped.contains("reqwest") || stripped.contains(".send().await") || stripped.contains(".execute().await") {
-                violations.push(format!(
-                    "{}:{}: `{}`",
-                    path.display(),
-                    lineno + 1,
-                    stripped
-                ));
-            }
-        }
+    let mut files: Vec<std::path::PathBuf> = Vec::new();
+    collect_rs_files(&detect_dir, &mut files);
+
+    // Coverage assertion: the scan MUST include the load-bearing widened-matrix file (idor.rs) and
+    // the sanctioned sender (harness.rs, which carries the negative control). If either is renamed
+    // out of src/detect/, this fails loudly rather than silently un-covering it.
+    let scanned: std::collections::BTreeSet<String> = files
+        .iter()
+        .filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(String::from))
+        .collect();
+    for required in ["idor.rs", "harness.rs", "xss.rs", "sarif.rs"] {
+        assert!(
+            scanned.contains(required),
+            "send-monopoly scan must cover src/detect/**/{required} (found: {scanned:?})"
+        );
     }
 
+    let mut real: Vec<String> = Vec::new();
+    let mut control: Vec<String> = Vec::new();
+    for path in &files {
+        let (r, c) = scan_detect_file(path, *path == harness);
+        real.extend(r);
+        control.extend(c);
+    }
+
+    // Sanity: the negative-control function must exist so this test can fire.
+    assert!(
+        !control.is_empty(),
+        "expected the `_bypass_direct_send` control in src/detect/harness.rs"
+    );
+
+    // Real violations always fail; the control counts ONLY under `--features test-bypass`, making
+    // the check genuinely fireable on a deliberate bypass.
+    let mut violations = real;
+    if cfg!(feature = "test-bypass") {
+        violations.extend(control);
+    }
     assert!(
         violations.is_empty(),
         "send-monopoly violated — detect:: code outside harness.rs reaches reqwest:\n{}",
