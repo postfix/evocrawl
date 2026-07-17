@@ -70,6 +70,7 @@ fn base_opts() -> CrawlOptions {
         relogin_markers: Vec::new(),
         ladder: evocrawl::ladder::LadderConfig::default(),
         evo: None,
+        deployment_id: None,
     }
 }
 
@@ -133,8 +134,11 @@ async fn kill_mid_run_resume_completes_remaining_work() {
     .await
     .unwrap();
     assert_eq!(report1.stopped_reason, StopReason::MaxPages);
-    let fetched_after_run1 = counts.iter().map(|e| *e.value()).sum::<usize>();
-    assert_eq!(fetched_after_run1, 2, "run 1 must fetch exactly 2 pages");
+    // Run 1's loop fetched exactly 2 pages (the seed `/` + one leaf `/a`) under the page budget; the
+    // seed is ALSO observed once by the revision pin-probe (P28), so leaf `/a` is the clean budget
+    // signal and `/b` was never reached.
+    assert_eq!(counts.get("/a").map(|v| *v).unwrap_or(0), 1, "run 1 reached the first leaf");
+    assert_eq!(counts.get("/b").map(|v| *v).unwrap_or(0), 0, "run 1 stopped at the page budget");
 
     // Run 2: resume — already-crawled surface must NOT be re-fetched; remaining work completes.
     let report2 = crawl_resumable(
@@ -153,16 +157,21 @@ async fn kill_mid_run_resume_completes_remaining_work() {
     .unwrap();
     assert_eq!(report2.stopped_reason, StopReason::Completed);
 
-    // The full site is 5 pages; each fetched EXACTLY once across BOTH runs (visited survived).
-    for p in ["/", "/a", "/b", "/c", "/d"] {
+    // PERSIST-02 invariant: no already-crawled LEAF is re-fetched on resume — each leaf is fetched
+    // EXACTLY once across BOTH runs (the restored `visited` survived). The seed `/` is re-observed by
+    // the P28 revision pin-probe on each run (drift detection re-reads the seed), so it is fetched
+    // more than once by design — the leaf counts are the load-bearing no-re-fetch signal.
+    for p in ["/a", "/b", "/c", "/d"] {
         assert_eq!(
             counts.get(p).map(|v| *v).unwrap_or(0),
             1,
-            "{p} must be fetched exactly once across both runs (no re-fetch on resume)"
+            "{p} must be fetched exactly once across both runs (no leaf re-fetch on resume)"
         );
     }
-    let total: usize = counts.iter().map(|e| *e.value()).sum();
-    assert_eq!(total, 5, "the whole site is crawled exactly once end-to-end");
+    assert!(
+        counts.get("/").map(|v| *v).unwrap_or(0) >= 2,
+        "the seed is re-observed by the revision pin-probe on each run (drift detection)"
+    );
 
     let _ = std::fs::remove_file(&path);
 }
@@ -281,8 +290,8 @@ fn corrupt_db_fails_open() {
 fn config_hash_mismatch_fails_open() {
     let path = tmp_path("cfgmismatch");
     let opts = base_opts();
-    let hash_a = config_hash("http://a.example/", &opts);
-    let hash_b = config_hash("http://b.example/", &opts);
+    let hash_a = config_hash("http://a.example/", &opts, "r0");
+    let hash_b = config_hash("http://b.example/", &opts, "r0");
     assert_ne!(hash_a, hash_b, "different seeds must hash differently");
 
     // Persist a valid checkpoint stamped with config A's hash.
@@ -342,7 +351,7 @@ fn stale_schema_pre_upload_fails_open() {
     // A pre-`Action::Upload` checkpoint carries an OLDER schema_version. It must fail open cleanly,
     // never mis-resuming its stale gene enum (RT:MAJOR-5).
     let path = tmp_path("staleschema");
-    let hash = config_hash("http://x.example/", &base_opts());
+    let hash = config_hash("http://x.example/", &base_opts(), "r0");
     let mut store = RedbStore::open(&path).unwrap();
     store
         .save(&Checkpoint {
@@ -379,7 +388,7 @@ fn checkpoint_overwrite_is_atomic_last_wins() {
     // Each checkpoint is a single Immediate commit of one blob: a later commit replaces the earlier
     // one atomically (redb god-byte swap), and load always returns the last fully-committed state.
     let path = tmp_path("atomic");
-    let hash = config_hash("http://x.example/", &base_opts());
+    let hash = config_hash("http://x.example/", &base_opts(), "r0");
     let mk = |visited: Vec<String>| Checkpoint {
         schema_version: SCHEMA_VERSION,
         config_hash: hash,

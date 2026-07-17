@@ -197,6 +197,7 @@ fn base_opts(ladder: LadderConfig) -> CrawlOptions {
         relogin_markers: Vec::new(),
         ladder,
         evo: None,
+        deployment_id: None,
     }
 }
 

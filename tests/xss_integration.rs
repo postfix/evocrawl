@@ -45,6 +45,7 @@ fn html_encode(s: &str) -> String {
 fn surface_from_urls(seed: &str, pages: &[&str]) -> AttackSurface {
     AttackSurface {
         seed: seed.to_string(),
+        target_revision: Default::default(),
         stopped_reason: StopReason::MaxPages,
         pages: pages
             .iter()

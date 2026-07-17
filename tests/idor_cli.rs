@@ -37,6 +37,7 @@ fn object_handler(id: u32) -> Handler {
 fn write_surface(base: &str, page: &str) -> std::path::PathBuf {
     let surface = AttackSurface {
         seed: base.to_string(),
+        target_revision: Default::default(),
         stopped_reason: StopReason::MaxPages,
         pages: vec![PageEntry {
             url: page.to_string(),

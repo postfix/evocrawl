@@ -184,6 +184,7 @@ fn base_opts() -> CrawlOptions {
         relogin_markers: Vec::new(),
         ladder: evocrawl::ladder::LadderConfig::default(),
         evo: None,
+        deployment_id: None,
     }
 }
 
@@ -488,6 +489,7 @@ async fn candidate_extractor_ignores_evo_provenance() {
     // A surface with a page (query param) + a form field → real candidates.
     let mut surface = AttackSurface {
         seed: "http://ex.com/".to_string(),
+        target_revision: Default::default(),
         stopped_reason: StopReason::Completed,
         pages: vec![PageEntry {
             url: "http://ex.com/item?id=1".to_string(),

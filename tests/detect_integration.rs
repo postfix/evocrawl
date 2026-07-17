@@ -93,6 +93,7 @@ fn surface_from_urls(seed: &str, pages: &[&str]) -> AttackSurface {
     use evocrawl::report::PageEntry;
     AttackSurface {
         seed: seed.to_string(),
+        target_revision: Default::default(),
         stopped_reason: StopReason::MaxPages,
         pages: pages
             .iter()

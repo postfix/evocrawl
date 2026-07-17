@@ -10,6 +10,7 @@ use evocrawl::report::{AttackSurface, EvoProvenance, TaintFlowRecord};
 fn empty_surface(seed: &str) -> AttackSurface {
     AttackSurface {
         seed: seed.to_string(),
+        target_revision: Default::default(),
         stopped_reason: StopReason::Completed,
         pages: vec![],
         forms: vec![],
@@ -166,6 +167,7 @@ fn sarif_cli_smoke() {
     // Write a minimal (findings-free) attack surface the binary can scan.
     let surface = AttackSurface {
         seed: "https://example.test/".to_string(),
+        target_revision: Default::default(),
         stopped_reason: StopReason::Completed,
         pages: vec![],
         forms: vec![],
