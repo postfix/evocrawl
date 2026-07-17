@@ -1,9 +1,9 @@
 ---
 gsd_state_version: 1.0
-status: roadmap_ready
-stopped_at: "v5.0 State-aware model ROADMAP COMMITTED (febf683). 6 phases (27-32), 19 reqs (PRINCIPAL 2, REVISION 4, STATE 4, AUTHZ 5, OUT 1, SEC 1, BUILD 2), 100% mapped. Targeted research (state-model + authz-oracles, cited+graded) synthesized in-band; independent roadmap red-team (REVISE-AND-RESUBMIT: 2 blockers / 5 majors / 6 minors) folded in full via [RT:...] tags. No new crate; single-static-musl + one gated send chokepoint + black-box discipline held. NEXT: anvil-discuss-phase 27 (Principal & relation model)."
-last_updated: "2026-07-16T17:00:00.000Z"
-last_activity: 2026-07-16 - v5.0 roadmap approved + committed (febf683)
+status: phase_context_ready
+stopped_at: "Phase 27 (Principal & relation model) CONTEXT gathered + committed (60b4538). 8 design decisions locked via 4 discussed gray areas (derivation policy, declaration surface, attribute typing, owner-reference model); typed decision + design_gate records emitted, ledger-clean. Phase = data-only RelationAttrs{role,tenant,lifecycle} on Identity + RelationClass enum (8 §13.3 rows) + pure hybrid derivation, plumbing only on the existing 4 identities; byte-identical/no-send-change held. NEXT: anvil-plan-phase 27."
+last_updated: "2026-07-17T00:00:00.000Z"
+last_activity: 2026-07-17 - Phase 27 context gathered (discuss-phase)
 progress:
   total_phases: 0
   completed_phases: 0
@@ -23,10 +23,10 @@ See: .planning/PROJECT.md (updated 2026-07-16)
 
 ## Current Position
 
-Phase: 27 — Principal & relation model (next up; not started)
+Phase: 27 — Principal & relation model (context gathered; ready for planning)
 Plan: -
-Status: v5.0 roadmap committed (6 phases, 19 reqs, red-team folded). v4.0 shipped + closed (debt=0). NEXT: anvil-discuss-phase 27.
-Last activity: 2026-07-16 - v5.0 roadmap approved + committed
+Status: Phase 27 CONTEXT committed (60b4538). 8 decisions locked (hybrid derivation, flat-flags+config, newtypes+Lifecycle enum, structural Owner/Anon + no-fabricated-CrossTenant). NEXT: anvil-plan-phase 27.
+Last activity: 2026-07-17 - Phase 27 context gathered
 
 Total Phases: v1.0 = 8 (1-8), v2.0 = 5 (9-13), v3.0 = 7 (14-20), v4.0 = 6 (21-26) — all shipped.
 Completed Phases (all milestones): 1-26.
@@ -64,6 +64,6 @@ None (v4 build todos tracked once the roadmap lands; next = requirements → roa
 
 ## Session Continuity
 
-Last session: 2026-07-16
-Stopped at: v4.0 SHIPPED + fully verified (phases 21-26; security review PASSED; MILESTONE-AUDIT PASS; default+persist static-PIE musl binaries ldd-clean; isolation-gate PASS; SMTC LSP warm). NEXT: `anvil-new-milestone` for v5+ (post-v4 DAST-platform trajectory in ROADMAP.md, governed by the 8 adoption guardrails).
-Resume file: None
+Last session: 2026-07-17
+Stopped at: Phase 27 (Principal & relation model) CONTEXT gathered + committed (60b4538); 8 decisions locked, ledger-clean. NEXT: anvil-plan-phase 27.
+Resume file: .planning/phases/27/CONTEXT.md
