@@ -27,6 +27,7 @@ pub mod xss;
 use self::candidate::Candidate;
 use self::findings::Finding;
 use self::harness::{Harness, Identity, ScanConfig};
+use self::relation::RelationCoverage;
 
 // ── Detector trait ────────────────────────────────────────────────────────────
 
@@ -54,6 +55,14 @@ pub trait Detector: Send + Sync {
         candidate: &'a Candidate,
         harness: &'a Harness,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<Finding>>> + Send + 'a>>;
+
+    /// The per-relation §13.3 coverage this detector assessed (OUT-08, RT:BLOCKER-2). Defaults to
+    /// empty; the [`idor::IdorDetector`] overrides it to return the complete 8-row set so a
+    /// non-exercised applicable relation is reported, never silently omitted. `run_scan` threads it
+    /// onto the [`ScanReport`].
+    fn coverage(&self) -> Vec<RelationCoverage> {
+        Vec::new()
+    }
 }
 
 // ── DetectorRegistry ──────────────────────────────────────────────────────────
@@ -116,6 +125,13 @@ pub struct ScanReport {
     /// only for an evo-derived run (empty ⇒ omitted, so non-evo scan JSON is byte-identical).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub finding_fidelity: Vec<FindingFidelity>,
+    /// The per-relation §13.3 coverage table (OUT-08 / RT:BLOCKER-2): the complete 8-row set from
+    /// the IDOR detector (Privileged + Delegated = v5-not-assessed). `#[serde(default,
+    /// skip_serializing_if)]` keeps default output back-compat — a `--scan xss` / pre-v5 run with no
+    /// IDOR detector emits an empty vec, omitted from JSON, so old consumers/golden tests are
+    /// unaffected.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coverage: Vec<RelationCoverage>,
 }
 
 impl ScanReport {
@@ -157,6 +173,29 @@ impl ScanReport {
             ));
         }
         s
+    }
+
+    /// Stream the full scan report as newline-delimited JSON (OUT-08): the surface records, then one
+    /// `kind:"finding"` record per finding, then one `kind:"coverage"` record per §13.3 relation row.
+    /// Single source of truth for the NDJSON scan path (main.rs + tests). The coverage rows preserve
+    /// the detector's fixed §13.3 order (deterministic), and the 8-row table is never truncated.
+    pub fn write_ndjson<W: std::io::Write>(&self, w: &mut W) -> anyhow::Result<()> {
+        self.surface.write_ndjson(w)?;
+        for finding in &self.findings {
+            let mut v = serde_json::to_value(finding)?;
+            if let serde_json::Value::Object(m) = &mut v {
+                m.insert("kind".to_string(), serde_json::Value::String("finding".to_string()));
+            }
+            writeln!(w, "{}", serde_json::to_string(&v)?)?;
+        }
+        for cov in &self.coverage {
+            let mut v = serde_json::to_value(cov)?;
+            if let serde_json::Value::Object(m) = &mut v {
+                m.insert("kind".to_string(), serde_json::Value::String("coverage".to_string()));
+            }
+            writeln!(w, "{}", serde_json::to_string(&v)?)?;
+        }
+        Ok(())
     }
 }
 
@@ -211,9 +250,16 @@ pub async fn run_scan(
             .collect()
     };
 
+    let coverage: Vec<RelationCoverage> = registry
+        .detectors
+        .iter()
+        .flat_map(|d| d.coverage())
+        .collect();
+
     Ok(ScanReport {
         surface,
         findings,
         finding_fidelity,
+        coverage,
     })
 }

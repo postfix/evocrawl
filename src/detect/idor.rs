@@ -1119,6 +1119,13 @@ impl Detector for IdorDetector {
         "idor"
     }
 
+    /// OUT-08 / RT:BLOCKER-2: surface the complete §13.3 8-row coverage table so `run_scan` threads
+    /// it onto the report and every output format renders it (a non-exercised applicable relation is
+    /// reported, never silently omitted).
+    fn coverage(&self) -> Vec<RelationCoverage> {
+        self.coverage_status()
+    }
+
     /// Select id-bearing candidates: every `PathSegment` (already id-shaped by the extractor) plus
     /// `QueryParam`s whose name is id-like (see [`is_id_like_param`]).
     fn candidates(&self, surface: &AttackSurface) -> Vec<Candidate> {

@@ -624,17 +624,8 @@ async fn main() -> Result<()> {
                     writeln!(out, "{json}")?;
                 }
                 ReportFormat::Ndjson => {
-                    report.surface.write_ndjson(&mut out)?;
-                    for finding in &report.findings {
-                        let mut v = serde_json::to_value(finding)?;
-                        if let serde_json::Value::Object(m) = &mut v {
-                            m.insert(
-                                "kind".to_string(),
-                                serde_json::Value::String("finding".to_string()),
-                            );
-                        }
-                        writeln!(out, "{}", serde_json::to_string(&v)?)?;
-                    }
+                    // Surface records + per-finding records + the §13.3 coverage table (OUT-08).
+                    report.write_ndjson(&mut out)?;
                 }
                 ReportFormat::Sarif => {
                     let v = detect::sarif::to_sarif(&report);

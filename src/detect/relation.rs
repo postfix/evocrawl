@@ -146,6 +146,99 @@ pub struct RelationCoverage {
     pub note: String,
 }
 
+impl RelationClass {
+    /// Stable snake_case wire label for output (OUT-08). Matches `finding.kind` casing so a
+    /// consumer sees `cross_tenant` / `peer_same_tenant`, not the Rust variant name.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            RelationClass::Owner => "owner",
+            RelationClass::PeerSameTenant => "peer_same_tenant",
+            RelationClass::CrossTenant => "cross_tenant",
+            RelationClass::LowerRole => "lower_role",
+            RelationClass::Anonymous => "anonymous",
+            RelationClass::Privileged => "privileged",
+            RelationClass::Delegated => "delegated",
+            RelationClass::Revoked => "revoked",
+        }
+    }
+
+    /// Parse a wire label back to a [`RelationClass`] (output round-trip, OUT-08).
+    pub fn from_wire(s: &str) -> Option<RelationClass> {
+        Some(match s {
+            "owner" => RelationClass::Owner,
+            "peer_same_tenant" => RelationClass::PeerSameTenant,
+            "cross_tenant" => RelationClass::CrossTenant,
+            "lower_role" => RelationClass::LowerRole,
+            "anonymous" => RelationClass::Anonymous,
+            "privileged" => RelationClass::Privileged,
+            "delegated" => RelationClass::Delegated,
+            "revoked" => RelationClass::Revoked,
+            _ => return None,
+        })
+    }
+}
+
+impl CoverageStatus {
+    /// Stable snake_case wire label for output (OUT-08).
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            CoverageStatus::Assessed => "assessed",
+            CoverageStatus::AssessedControlAbsent => "assessed_control_absent",
+            CoverageStatus::CapabilityUnavailable => "capability_unavailable",
+            CoverageStatus::NotAssessed => "not_assessed",
+            CoverageStatus::NotAssessedV5 => "v5_not_assessed",
+        }
+    }
+
+    /// Parse a wire label back to a [`CoverageStatus`] (output round-trip, OUT-08).
+    pub fn from_wire(s: &str) -> Option<CoverageStatus> {
+        Some(match s {
+            "assessed" => CoverageStatus::Assessed,
+            "assessed_control_absent" => CoverageStatus::AssessedControlAbsent,
+            "capability_unavailable" => CoverageStatus::CapabilityUnavailable,
+            "not_assessed" => CoverageStatus::NotAssessed,
+            "v5_not_assessed" => CoverageStatus::NotAssessedV5,
+            _ => return None,
+        })
+    }
+}
+
+// OUT-08: `RelationCoverage` serializes with stable snake_case labels for every output format
+// (JSON/NDJSON/SARIF). Implemented MANUALLY so `RelationClass`'s own serde stays
+// `#[cfg_attr(feature = "persist", …)]`-gated (RT:MINOR-6 / STATE-04 default-graph invariant): the
+// output layer never depends on the persist-checkpoint enum encoding.
+impl serde::Serialize for RelationCoverage {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut st = s.serialize_struct("RelationCoverage", 3)?;
+        st.serialize_field("relation", self.class.as_str())?;
+        st.serialize_field("status", self.status.as_str())?;
+        st.serialize_field("note", &self.note)?;
+        st.end()
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for RelationCoverage {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Wire {
+            relation: String,
+            status: String,
+            note: String,
+        }
+        let w = Wire::deserialize(d)?;
+        Ok(RelationCoverage {
+            class: RelationClass::from_wire(&w.relation).ok_or_else(|| {
+                serde::de::Error::custom(format!("unknown relation class: {}", w.relation))
+            })?,
+            status: CoverageStatus::from_wire(&w.status).ok_or_else(|| {
+                serde::de::Error::custom(format!("unknown coverage status: {}", w.status))
+            })?,
+            note: w.note,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -185,19 +185,28 @@ pub fn to_sarif(report: &ScanReport) -> Value {
         results.extend(taint.iter().map(taint_result));
     }
 
+    // OUT-08: the per-relation §13.3 coverage table (RT:BLOCKER-2) rides as a run-level property bag
+    // (`runs[0].properties`) — a freeform PropertyBag, 2.1.0-valid. `RelationCoverage: Serialize`
+    // renders each row as {relation, status, note} in the detector's fixed §13.3 order. Empty (no
+    // IDOR detector / pre-v5 run) ⇒ no `properties` key added (byte-identical SARIF).
+    let mut run = json!({
+        "tool": {
+            "driver": {
+                "name": "evocrawl",
+                "informationUri": "https://github.com/postfix/evocrawl",
+                "version": env!("CARGO_PKG_VERSION"),
+                "rules": rules,
+            }
+        },
+        "results": results,
+    });
+    if !report.coverage.is_empty() {
+        run["properties"] = json!({ "evocrawl/coverage": report.coverage });
+    }
+
     json!({
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
         "version": "2.1.0",
-        "runs": [{
-            "tool": {
-                "driver": {
-                    "name": "evocrawl",
-                    "informationUri": "https://github.com/postfix/evocrawl",
-                    "version": env!("CARGO_PKG_VERSION"),
-                    "rules": rules,
-                }
-            },
-            "results": results,
-        }],
+        "runs": [run],
     })
 }
