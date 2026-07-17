@@ -31,6 +31,7 @@ use evocrawl::persist::{
 };
 
 use common::{FixtureRequest, FixtureServer};
+use evocrawl::state::ControlState;
 
 // ── helpers ──────────────────────────────────────────────────────────────────────
 
@@ -227,6 +228,7 @@ async fn evo_resume_byte_identical_decision_log() {
                 visited: Vec::new(),
             },
             evo_seen: Vec::new(),
+            control_states: Vec::new(),
             evo: Some(snap),
         })
         .unwrap();
@@ -313,6 +315,7 @@ fn config_hash_mismatch_fails_open() {
                 visited: vec!["http://a.example/".into()],
             },
             evo_seen: Vec::new(),
+            control_states: Vec::new(),
             evo: None,
         })
         .unwrap();
@@ -364,6 +367,7 @@ fn stale_schema_pre_upload_fails_open() {
                 visited: vec!["http://x.example/".into()],
             },
             evo_seen: Vec::new(),
+            control_states: Vec::new(),
             evo: None,
         })
         .unwrap();
@@ -399,6 +403,7 @@ fn checkpoint_overwrite_is_atomic_last_wins() {
             visited,
         },
         evo_seen: Vec::new(),
+        control_states: Vec::new(),
         evo: None,
     };
     let mut store = RedbStore::open(&path).unwrap();
@@ -414,5 +419,100 @@ fn checkpoint_overwrite_is_atomic_last_wins() {
     let store2 = RedbStore::open(&path).unwrap();
     let loaded = store2.load().expect("committed checkpoint survives");
     assert_eq!(loaded.frontier.visited.len(), 2, "last commit wins");
+    let _ = std::fs::remove_file(&path);
+}
+
+// ── STATE-04: the control-state index round-trips through the checkpoint ────────────
+#[test]
+fn control_state_index_survives_checkpoint_roundtrip() {
+    let path = tmp_path("cstate");
+    let hash = config_hash("http://x.example/", &base_opts(), "r0");
+    // Two distinct control states (distinct structure ⇒ distinct state_id), one re-confirmed so its
+    // confidence is non-default — round-tripping it byte-exact proves the f64 survives too.
+    let cs1 = ControlState::new("rev-abc", "http://x.example/", "sigA|", 0);
+    let mut cs2 = ControlState::new("rev-abc", "http://x.example/item/{id}", "sigB|name", 3);
+    cs2.confirm();
+    assert_ne!(cs1.state_id, cs2.state_id);
+    let mut states = vec![cs1, cs2];
+    states.sort_by_key(|c| c.state_id);
+
+    let mut store = RedbStore::open(&path).unwrap();
+    store
+        .save(&Checkpoint {
+            schema_version: SCHEMA_VERSION,
+            config_hash: hash,
+            frontier: FrontierSnapshot {
+                queue: Vec::new(),
+                next_seq: 0,
+                scored: false,
+                visited: Vec::new(),
+            },
+            evo_seen: Vec::new(),
+            control_states: states.clone(),
+            evo: None,
+        })
+        .unwrap();
+    drop(store);
+
+    // Resume through the REAL driver path → the index is restored verbatim (STATE-04).
+    let mut driver = CheckpointDriver::new(
+        &PersistOptions {
+            path: path.clone(),
+            resume: true,
+        },
+        hash,
+    );
+    let resumed = driver.take_resume().expect("matching hash + schema resumes");
+    let mut restored = resumed.control_states;
+    restored.sort_by_key(|c| c.state_id);
+    assert_eq!(
+        restored, states,
+        "control-state index must survive save/restore verbatim (incl. confidence + workflow_phase)"
+    );
+    assert!(
+        restored.iter().all(|c| c.workflow_phase.is_none()),
+        "every persisted v5 ControlState has workflow_phase == None"
+    );
+    drop(driver);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn schema_v1_checkpoint_fails_open() {
+    // A v1 (SCHEMA_VERSION == 1) checkpoint predates the STATE-04 control-state index. On resume it
+    // MUST fail open (fresh crawl + warning), never mis-resuming an older shape. (SCHEMA_VERSION is
+    // now 2; a bump auto-invalidates every v1 checkpoint.)
+    let path = tmp_path("schemav1");
+    let hash = config_hash("http://x.example/", &base_opts(), "r0");
+    assert_eq!(SCHEMA_VERSION, 2, "v5 STATE-04 bumped the schema to 2");
+    let mut store = RedbStore::open(&path).unwrap();
+    store
+        .save(&Checkpoint {
+            schema_version: 1, // an explicit pre-STATE-04 checkpoint
+            config_hash: hash,
+            frontier: FrontierSnapshot {
+                queue: Vec::new(),
+                next_seq: 0,
+                scored: false,
+                visited: vec!["http://x.example/".into()],
+            },
+            evo_seen: Vec::new(),
+            control_states: Vec::new(),
+            evo: None,
+        })
+        .unwrap();
+    drop(store);
+
+    let mut driver = CheckpointDriver::new(
+        &PersistOptions {
+            path: path.clone(),
+            resume: true,
+        },
+        hash,
+    );
+    assert!(
+        driver.take_resume().is_none(),
+        "a SCHEMA_VERSION-1 checkpoint must fail open, never mis-resume"
+    );
     let _ = std::fs::remove_file(&path);
 }
