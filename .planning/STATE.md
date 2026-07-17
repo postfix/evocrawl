@@ -1,9 +1,9 @@
 ---
 gsd_state_version: 1.0
 status: in_progress
-stopped_at: "Phase 30 (Widened relational-authz matrix — dominant FP risk) SHIPPED + verified (commits 73d07bd/4130548). Cross-tenant + read-only BFLA + operator-gated lifecycle oracles in src/detect/idor.rs, reusing the v4 differential machinery verbatim (replay_as_metered / normalize / similarity / guards / userC contract); generalized honesty contract (High/Firm needs matched control + witness); all 8 §13.3 coverage rows; RT:MAJOR-1/2/3 folds enforced. 329 default / 340 persist tests green (driver-confirmed: authz_matrix 12/12; 14 FP-defeating fixtures pass). No new crate; send-monopoly held (all reads via replay_as_metered). NEXT: Phase 31 (Honest output, safety spec & determinism)."
-last_updated: "2026-07-17T04:00:00.000Z"
-last_activity: 2026-07-17 - Phase 30 shipped (autonomous run)
+stopped_at: "Phase 31 (Honest output, safety spec & determinism) SHIPPED + verified (commits deee063/3f3cfbc/f5c1c25). OUT-08: §13.3 8-row coverage table + v5 finding classes render in JSON/NDJSON/SARIF 2.1.0 (SARIF property bag; RT:BLOCKER-2 exactly 8 rows, Priv+Deleg=v5-not-assessed). SEC-06: send-monopoly source-scan covers the widened matrix + negative control FIRES under test-bypass (driver-confirmed); new tenant/role/revoked identities origin-scoped. BUILD-10: determinism matrix complete. 341 default / 352 persist tests green (driver-confirmed). NEXT: Phase 32 (Reproducible release, docs & milestone close) — build/docs then PAUSE at the close gate (security review + MILESTONE-AUDIT)."
+last_updated: "2026-07-17T05:00:00.000Z"
+last_activity: 2026-07-17 - Phase 31 shipped (autonomous run)
 progress:
   total_phases: 0
   completed_phases: 0
@@ -23,13 +23,13 @@ See: .planning/PROJECT.md (updated 2026-07-16)
 
 ## Current Position
 
-Phase: 31 — Honest output, safety spec & determinism (next; autonomous run in flight)
+Phase: 32 — Reproducible release, docs & milestone close (in progress; build/docs then PAUSE gate)
 Plan: -
-Status: Phases 27-30 SHIPPED + verified (329/340 tests green). Autonomous v5.0 run driving 27-32. NEXT: Phase 31 (OUT-08 coverage in all formats + SEC-06 send-monopoly spec re-run + BUILD-10 determinism suite).
-Last activity: 2026-07-17 - Phase 30 shipped
+Status: Phases 27-31 SHIPPED + verified (341/352 tests green). All v5 build phases done. Phase 32 = BUILD-09 release verify + docs/MAP/MILESTONES refresh, then milestone-close gate (security review + MILESTONE-AUDIT) PAUSES for co-driver.
+Last activity: 2026-07-17 - Phase 31 shipped
 
 Total Phases: v1.0 = 8 (1-8), v2.0 = 5 (9-13), v3.0 = 7 (14-20), v4.0 = 6 (21-26) — all shipped.
-Completed Phases (all milestones): 1-30.
+Completed Phases (all milestones): 1-31.
 
 Progress (v4.0): [==========] 100% (6/6 phases) — SHIPPED
 
