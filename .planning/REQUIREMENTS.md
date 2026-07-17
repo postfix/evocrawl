@@ -173,6 +173,16 @@ from v1–v5: OUT, SEC, BUILD (numbering continues).
 
 | REQ-ID | Phase |
 |---|---|
-| _(filled by ROADMAP.md)_ | |
+| ADAPTER-01, ADAPTER-02 | 33 |
+| SEND-04 | 33 |
+| SEND-01, SEND-02 | 34 |
+| OPENAPI-01, OPENAPI-02, OPENAPI-03, OPENAPI-04 | 35 |
+| DEPS-01 | 35 |
+| GRAPHQL-01, GRAPHQL-02, GRAPHQL-03 | 36 |
+| WS-01, WS-02 | 37 |
+| SEND-03 | 37 |
+| OUT-09 | 38 |
+| SEC-07 | 38 |
+| BUILD-11, BUILD-12 | 39 |
 
 _v6.0 requirement count: 20 (ADAPTER 2, SEND 4, OPENAPI 4, GRAPHQL 3, WS 2, DEPS 1, OUT 1, SEC 1, BUILD 2)._

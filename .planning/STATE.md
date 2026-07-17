@@ -23,15 +23,15 @@ See: .planning/PROJECT.md (updated 2026-07-17)
 
 ## Current Position
 
-Phase: Not started (defining requirements)
+Phase: Not started (roadmap approved; discuss phase 33 next)
 Plan: -
-Status: v6.0 Protocol reconstruction — defining requirements → roadmap.
+Status: v6.0 Protocol reconstruction — roadmap APPROVED (7 phases, 33-39; 20 reqs; red-team SHIP-WITH-CHANGES folded). Ready to build. NEXT: /anvil-discuss-phase 33.
 Last activity: 2026-07-17 - Milestone v6.0 started
 
-Total Phases: v1.0 = 8 (1-8), v2.0 = 5 (9-13), v3.0 = 7 (14-20), v4.0 = 6 (21-26), v5.0 = 6 (27-32) — all shipped. v6.0 = TBD (starts phase 33).
+Total Phases: v1.0 = 8 (1-8), v2.0 = 5 (9-13), v3.0 = 7 (14-20), v4.0 = 6 (21-26), v5.0 = 6 (27-32) — all shipped. v6.0 = 7 (33-39).
 Completed Phases (all milestones): 1-32.
 
-Progress (v6.0): [          ] 0% — defining requirements
+Progress (v6.0): [          ] 0% (0/7 phases) — roadmap approved, build not started
 
 ## Performance Metrics
 
@@ -56,7 +56,7 @@ Full log in PROJECT.md. v1.0–v3.0 as before. **v4.0:** redb resumable frontier
 
 ### Pending Todos
 
-Requirements → roadmap for v6.0 (in progress via anvil-new-milestone). Build todos land once the roadmap is approved.
+Roadmap approved (phases 33-39). NEXT = /anvil-discuss-phase 33 (Adapter contract, capability registry & guardrail extension). Per-phase build todos land at execute time.
 
 ### Blockers/Concerns
 

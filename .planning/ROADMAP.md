@@ -1,278 +1,331 @@
-# Roadmap: EvoCrawl (Rust) — v5.0 State-aware model
+# Roadmap: EvoCrawl (Rust) — v6.0 Protocol reconstruction
 
 ## Overview
 
-Introduce the **one new semantic primitive** on the shipped v1–v4 product — actor-independent
-**control-state** separated from per-actor **actor-overlay** (§3.2/§6.3) — plus **target-revision
-pinning** (§6.1), and **widen the relational-authz matrix** (§13.3: cross-tenant / role / lifecycle) on
-v4's BOLA engine. First increment of the post-v4 DAST-platform trajectory, under the three locked
-constraints (single-static-musl default, one gated send chokepoint, black-box fitness) and the 8
-adoption guardrails.
+Give the shipped v1–v5 crawler/scanner **protocol-aware reach** — recover and exercise **GraphQL** and
+**REST/OpenAPI** operations and adapt to **WebSocket** surfaces — through a uniform **`ProtocolAdapter`
+contract** (§9.2) whose every send flows through the one gated harness chokepoint, with an honest
+per-adapter **capability registry** (§9.3). Next capability-dependency increment of the post-v4
+DAST-platform trajectory (grounded on v3 evo + v5 model), under the three locked constraints
+(single-static-musl default, one gated send chokepoint, black-box) and the 8 adoption guardrails.
 
-**Why this is low-risk to build.** Every piece reuses shipped v4 code with **no new crate**: the
-control-state signature reuses `idor::normalize`/`similarity` + the evo `extract_forms`/`extract_links`
-harvester + `ladder::Signals`; the widened matrix reuses `Harness::replay_as_metered`, the `EnumBudget`
-partition, the public/soft-404/generic-template guards, the `enforcement_witness`, and the userC
-noise-subtraction honesty contract **verbatim**; the drift seam reuses `persist.rs`'s fail-open resume
-guard. The single-static-musl default is untouched.
+**Why this is tractable to build.** Every adapter is a **feature-gated (`proto-graphql`/`proto-openapi`/
+`proto-ws`), OFF-by-default** addition, so the default single-static-musl binary is **byte-unchanged** by
+construction. GraphQL needs **no new crate** (reqwest + serde_json already in-tree; the introspection
+query is a `const &str` + roll-your-own serde structs); OpenAPI adds one pure-Rust crate (`oas3`); WS adds
+one that **upgrades the existing reqwest client** (`reqwest-websocket` → reuses rustls+ring, cookies, auth
+→ no parallel client). Recovered operations reuse the shipped surface (`DiscoveredEndpoint`), the existing
+XSS/IDOR/BOLA detectors (via a new `Locus::JsonBody`), and the v5 coverage-table output plumbing. `[RT:B1]`
+Recovered schema/variables/body are stored as **owned `String`** (SDL string / canonical JSON string),
+**not** `serde_json::Value`, so `AttackSurface` keeps its `derive(Eq)` (Value is not `Eq`).
 
-**Dependency-forced, risk-first ordering.** PRINCIPAL (identity attributes) and REVISION (`revision_id`,
-which `ControlState.state_id` is keyed on) are low-risk foundations that MUST precede STATE by data
-dependency. Phase 29 then lands the **one new primitive** and proves its highest-risk rule early — the
-control-state **split rule**, which is *catastrophic to the v4 BOLA differential if wrong* (owner and
-peer MUST share one control state). Phase 30 is the **differentiator + dominant FP risk** — the widened
-authz matrix, whose cross-tenant/role false-positive mode is the EvoCrawl paper's own dominant failure
-(§V-C). Phase 31 hardens (send-monopoly spec re-run + determinism suite + honest coverage output); Phase
-32 verifies the reproducible release, refreshes docs, and closes the milestone (security review + audit).
+**Dependency-forced, risk-first ordering.** The two highest-risk facts are front-loaded. Phase 33 lays the
+**contract + capability registry + the guardrail extensions** (banned-dep-class matrix per adapter graph;
+the **cargo source-scan** extended to reach the adapter modules — `[RT:M-A]` load-bearing, not the
+2-source-capped `.smtc` spec — with a firing negative control) so the send-monopoly / banned-dep discipline
+exists **before** any real adapter, especially before the WS non-reqwest egress (research C3). Phase 34
+lands the **shared execution substrate** — the new gated JSON-body harness door + `Locus::JsonBody` — that
+GraphQL execution hard-needs (`[RT:m1]` REST GET does not, but the conservative 34→35→36 order still
+holds). Phases 35–37 add adapters in increasing transport risk: **REST** (GET works on today's harness),
+**GraphQL** (JSON door), **WebSocket** (the first true non-reqwest egress, gated one-shot). `[RT:M-E]`
+**P35 and P36 are the milestone risk peaks** (most reqs + nearly all novel recovery logic) — each is
+planned as **multiple sub-plans**, not one. Phase 38 renders the honest capability table + verifies the
+isolation invariant across all egress; Phase 39 hardens (net-free determinism suite + banned-dep matrix +
+byte-hash + reproducible release) and closes the milestone (security review + audit).
 
-> Grounded in `.planning/research/v5/SUMMARY.md` (+ STATE-MODEL / AUTHZ-ORACLES, source-cited +
-> confidence-graded) and the north-star spec
-> `docs/ideal_modern_dast_architecture_unified_evolutionary_v3.md` (§3.2, §6.1–6.3, §13.3–13.7, §22).
+> Grounded in `.planning/research/v6/SUMMARY.md` (+ STACK / FEATURES / ARCHITECTURE / PITFALLS, all
+> source-cited + confidence-graded) and the north-star spec
+> `docs/ideal_modern_dast_architecture_unified_evolutionary_v3.md` (§9.1–9.5, §6.8, §7, §19).
 >
-> **Red-team folds:** the independent pre-mortem (`.planning/ROADMAP-REDTEAM-v5.md`, verdict
-> **REVISE-AND-RESUBMIT** — 2 blockers / 5 majors / 6 minors) is folded in full — see the `[RT:…]` tags
-> in `REQUIREMENTS.md` and the phase success criteria below. Key folds: schema_fingerprint scoped to the
-> seed page (BLOCKER-1); all 8 §13.3 rows in output incl. Privileged/Delegated = v5-not-assessed
-> (BLOCKER-2); BFLA role-restriction witness scoped to `trialLow` (MAJOR-1); concrete §13.7(3) upgrade
-> gate (MAJOR-2); ctrlB2-absent cap (MAJOR-3); quantified budget floor ~70 GETs/candidate (MAJOR-4);
-> equality (not τ-fuzzy) control-state collapse (MAJOR-5).
+> **Red-team folds:** the independent pre-mortem (`.planning/ROADMAP-REDTEAM-v6.md`, verdict
+> **SHIP-WITH-CHANGES**, coverage PASS — 2 blockers / 6 majors / 5 minors) is folded in full; see the
+> `[RT:…]` tags in the standing invariants + phase success criteria. Key folds: owned-String surface
+> types (B1); full `#[cfg(any(proto-*))]` gating of shared-file edits + a P39 byte-hash (B2);
+> cargo-source-scan reaches `src/protocol/**` (M-A); reqwest-feature passthrough via `proto-ws` (M-B);
+> WS-client-tuned bypass tokens (M-C); `proto-ws`-only static WS discovery (M-D); P35/P36 as multi-plan
+> risk peaks (M-E); `serde_yml`/`serde_yaml` absence check (M-F).
 
 ## Standing invariants (verified EVERY phase)
 
-- **Single static binary, banned dependency CLASSES, NO new crate:** the default-feature
-  `x86_64-unknown-linux-musl` build stays fully static (`ldd` → "not a dynamic executable") and gains
-  **no new dependency at all** in v5 — the state model + widened matrix are pure-Rust code on existing
-  crates (`serde`/`std`/the shipped detect+evo machinery). `cargo tree` + the runnable banned-dep-class
-  gate + firing negative control stay green; redb stays the off-by-default `persist` feature; the
-  sidecar stays a separate crate.
-- **Send-monopoly holds — ONE chokepoint:** every new relation read funnels through
-  `Harness::replay_as_metered` and the shared `scope → method → destructive → budget → rate` gate chain.
-  No new send path; no change to the gate chain or `EnumBudget`. The module-scoped SMTC send-monopoly
-  spec auto-covers the widened matrix; a gate-denied read is neutral.
-- **Black-box only:** no target instrumentation. State, revision, and relation signals are observed
-  externally; operator-supplied tenant/role/revoked credentials + `--deployment-id` are configuration,
-  not instrumentation.
-- **Honesty contract (hard):** no `High/Firm` relation finding without its matched control + enforcement
-  witness; every applicable relation carries a per-relation §22 coverage status in output (a
-  non-exercised relation is reported, never silently omitted); no fabricated `POLICY_VIOLATION` —
-  `[RT:MINOR-3]` the correct no-operator-policy differential verdict IS `SUSPICIOUS_ACCESS_DIFFERENTIAL`
-  (a legitimate finding class, not something forbidden); only a satisfied §13.7(3) generic boundary or a
-  declared operator policy may produce `SECURITY_BOUNDARY_VIOLATION_VALIDATED` / `POLICY_VIOLATION_VALIDATED`.
-- **One primitive at a time:** the over-engineering cluster (belief-state IR, dependency hypergraph,
-  resource lineage, Pareto/QD archive, `SessionGeneration` struct) stays DEFERRED with explicit earning
-  triggers (`STATE-MODEL.md §7`).
+- **Single static binary, banned dependency CLASSES, byte-unchanged default:** the default-feature
+  `x86_64-unknown-linux-musl` build stays fully static (`ldd` → "not a dynamic executable"); all three
+  `proto-*` features are OFF by default so the default `cargo tree -e no-dev` graph is **unchanged**. No
+  C / OpenSSL / native-tls / `aws-lc-sys` / `*-sys` in any graph; every rustls-touching dep is
+  `default-features=false` (ring only). `[RT:B2]` **Every v6 edit to a shared/non-adapter file** (the
+  `Detector` trait, `AttackSurface`, `main.rs` registration, `cli.rs`, `sarif.rs`) is wholly
+  `#[cfg(any(feature="proto-graphql",feature="proto-openapi",feature="proto-ws"))]`-gated with **zero
+  un-gated lines** — including any new trait method and its collection loop — so no default codegen changes
+  (a proxy-passing but binary-changing edit like an unconditional trait method is forbidden).
+- **Send-monopoly holds — ONE chokepoint (§9.2):** every protocol send (JSON body + WebSocket frame)
+  funnels through `src/detect/harness.rs` and the shared `scope → method → destructive → budget → rate`
+  gate chain. No adapter has a send path outside the harness. `[RT:M-A]` The **load-bearing** enforcement
+  is the cargo source-scan (`tests/sec_regression.rs`); it is extended to recurse every tree that holds
+  adapter code — either a new `src/protocol/**` recursion (mirroring `scan_evo_file`) **or** all
+  adapter+recovery code lives under `src/detect/**` (already scanned) — with a firing `test-bypass`
+  negative control. The `.smtc` spec is best-effort only (2-source-capped + non-load-bearing here).
+- **Black-box only:** no target instrumentation. Discovery/recovery/exercise use only externally
+  observable signals; a spec file/URL or endpoint override is operator configuration, not instrumentation.
+- **Honesty contract (hard, §9.3):** every adapter ships a real `report_capability()` over the 7-status
+  lattice; `NOT_OBSERVED` is **never** `NOT_PRESENT`; a feature-disabled adapter reports `UNAVAILABLE`
+  (present in the table), never omitted; introspection-disabled ⇒ `DEGRADED`, never "clean". The
+  schema-existence / operation-reachability / field-authz / resource-authz distinction is never collapsed
+  into a fabricated authorization finding.
+- **No new vuln family:** v6 recovers + exercises surface and reuses the shipped XSS/IDOR/BOLA detectors
+  only. Mutating/destructive protocol ops stay behind the destructive gate (read-only default). The full
+  typed §6.8 hypergraph + the over-engineering cluster stay DEFERRED until a finding earns it (guardrail 4).
 
 ## Phases
 
 | # | Phase | Goal | Requirements | Success criteria |
 |---|---|---|---|---|
-| 27 | Principal & relation model | Give identities data-only relation attributes + an explicit relation class | PRINCIPAL-01, PRINCIPAL-02 | 3 |
-| 28 | Target-revision pinning & drift | Pin execution/model to a black-box `TargetRevision`; drift never silently reuses a plan | REVISION-01..04 | 4 |
-| 29 | Control-state vs actor-overlay | The one new primitive: actor-independent control-state + per-actor overlay, split rule proven | STATE-01..04 | 4 |
-| 30 | Widened relational-authz matrix | Cross-tenant + read-only BFLA (ship) + lifecycle (operator-gated), generalized honesty contract | AUTHZ-01..05 | 5 |
-| 31 | Honest output, safety spec & determinism | Coverage labels in all formats; send-monopoly spec re-run covers the matrix; deterministic net-free suite | OUT-08, SEC-06, BUILD-10 | 4 |
-| 32 | Reproducible release, docs & close | No-new-dep static release verified; docs refreshed; security review + milestone audit | BUILD-09 | 3 |
+| 33 | Adapter contract, capability registry & guardrail extension | The `ProtocolAdapter` seam + §9.3 registry + banned-dep/send-monopoly discipline extended before any real adapter | ADAPTER-01, ADAPTER-02, SEND-04 | 6 |
+| 34 | Gated JSON-body execution substrate | The new gated `inject_json` harness door + `Locus::JsonBody` so recovered ops run through existing detectors | SEND-01, SEND-02 | 4 |
+| 35 | REST / OpenAPI adapter **(risk peak — multi-plan)** | Import + description-free recovery + evidence fusion + id producer-consumer → BOLA/IDOR; read-only GET execute | OPENAPI-01..04, DEPS-01 | 6 |
+| 36 | GraphQL adapter **(risk peak — multi-plan)** | Introspection + full §9.5 fallback ladder (DEGRADED) + exercise via JSON door; four-way distinction preserved | GRAPHQL-01..03 | 5 |
+| 37 | WebSocket adapter | Discover + normalize + the gated one-shot WS send door, origin-scoped | WS-01, WS-02, SEND-03 | 6 |
+| 38 | Honest output & isolation | Capability table + recovered surface across JSON/NDJSON/SARIF; credential-scoping invariant across all egress | OUT-09, SEC-07 | 4 |
+| 39 | Determinism, release & close | Net-free determinism suite + banned-dep matrix + byte-hash + reproducible release; security review + milestone audit | BUILD-11, BUILD-12 | 5 |
 
-### Phase 27 — Principal & relation model
+### Phase 33 — Adapter contract, capability registry & guardrail extension
 
-**Goal:** Extend the harness `Identity` with data-only relation attributes and derive an explicit
-`RelationClass` per identity — the substrate the widened matrix and the actor-overlay both key on —
-**without changing any send behavior**.
+**Goal:** Establish the `ProtocolAdapter` trait + the §9.3 capability registry + the feature scaffolding,
+and **extend the banned-dep-class and (cargo) send-monopoly discipline to cover the adapter modules** — so
+the guardrails exist before any real adapter (especially the WS egress) lands.
 
-**Requirements:** PRINCIPAL-01, PRINCIPAL-02.
-
-**Success criteria (observable):**
-1. An identity can be declared with `role` / `tenant` / `lifecycle` attributes via CLI/config, and its
-   `RelationClass` (owner / peer / cross-tenant / lower-role / anonymous / revoked …) is derived from them.
-2. An identity with **no** relation attributes behaves byte-identically to v4 (same requests, same gates,
-   same findings) — proven by an unchanged-v4-behavior test.
-3. `RelationClass` covers the §13.3 rows verbatim and is attached to the existing owner/others/userC/anon
-   identities the `IdorDetector` already holds.
-
-**Notes / risk:** low risk — data-only additions to `Identity` + CLI wiring; **no** change to
-`replay_as_metered`, the gate chain, `OriginScopedJar`, or `EnumBudget`. Foundation that unblocks 29+30.
-
-### Phase 28 — Target-revision pinning & drift
-
-**Goal:** Compute a black-box `TargetRevision` at seed and pin execution + model to it; a fingerprint
-change on resume takes the existing fail-open path — never a silent mis-resume (§6.1).
-
-**Requirements:** REVISION-01, REVISION-02, REVISION-03, REVISION-04.
+**Requirements:** ADAPTER-01, ADAPTER-02, SEND-04.
 
 **Success criteria (observable):**
-1. A `crawl` run computes a stable `revision_id` from content-hashed asset paths + **seed-page-only**
-   endpoint-template hash `[RT:BLOCKER-1]` (the seed response's own forms/links, NOT the post-crawl
-   `SurfaceInventory` — so `revision_id` exists during the crawl and is independent of crawl coverage) +
-   seed build/version headers; `--deployment-id`/`EVOCRAWL_DEPLOYMENT_ID`, when supplied, is authoritative.
-   Same seed page structure ⇒ same `schema_fingerprint` regardless of subsequent crawl depth.
-2. The `TargetRevision` is stamped on the `AttackSurface`/`CrawlReport`; a seed-only header widening
-   (`Server`/`X-Powered-By`/`X-*-Version`) leaves the per-request hot path unchanged.
-3. A `--resume` against a **drifted** target (changed `revision_id`) invalidates the persisted
-   frontier/dedup/evo checkpoint and re-investigates from the seed with a warning — verified by a
-   drift-injected resume integration test — never a silent reuse.
-4. Re-running the same target with the same `--deployment-id` yields the same `revision_id` (deterministic).
+1. A `ProtocolAdapter` trait exposes the 8 §9.2 methods + `capability_id`; `proto-graphql`/`proto-openapi`/
+   `proto-ws` cargo features exist (OFF by default) and compile with stub adapters reporting
+   `UNAVAILABLE`/`NOT_OBSERVED`. `[RT:B1]` `cargo build --features proto-graphql,proto-openapi,proto-ws`
+   (all three together) compiles.
+2. A **new** `CapabilityStatus` enum (7 §9.3 statuses) + `AdapterCapability` record exist; `[RT:m3]` they
+   reuse the v5 **rendering / SARIF-PropertyBag / coverage-table plumbing** (not the 5-variant v5
+   `CoverageStatus` type). `report_capability()` is exercised by a test; `NOT_OBSERVED` is provably
+   distinct from any "not present" rendering.
+3. `[RT:m2]` P33 establishes the banned-dep **mechanism**: the class gate is extended to also scan the
+   `--features proto-*` graphs and PASSES (vacuously at P33, since `oas3`/`reqwest-websocket` are not deps
+   until P35/P37), with a **synthetic** firing negative control (a deliberately bad TLS/`*-sys` wiring is
+   detected). The substantive per-adapter-graph scans land in P35 SC1 / P37 SC4 / P39 SC2.
+4. `[RT:M-A][RT:M-C]` The **cargo source-scan** (`tests/sec_regression.rs`) is extended so every tree that
+   will hold adapter code is recursed (a `src/protocol/**` recursion mirroring `scan_evo_file`, or all
+   adapter code kept under the already-scanned `src/detect/**`); a `#[cfg(feature="test-bypass")]` negative
+   control **fires** on a direct reqwest send placed in an adapter module, and a `src/protocol` coverage
+   assertion is added. The token list is **reqwest-tuned** at P33; WS-client-specific tokens are added in
+   P37 once the fork is resolved.
+5. `[RT:B2]` Every shared-file touch in this phase (the `Detector` trait if extended, `AttackSurface`,
+   `main.rs`, `cli.rs`, `sarif.rs`) is fully `#[cfg(any(proto-*))]`-gated — verified by an
+   unchanged-v5-behavior/output test on the default build.
+6. Default binary behavior + output are byte-unchanged (`cargo tree -e no-dev` default graph == v5 HEAD).
 
-**Notes / risk:** medium-low — reuses the shipped `persist::config_hash` fail-open seam; the correctness
-risk is the drift-invalidation path (verified by the injected-drift test). `revision_id` is required by
-Phase 29's `state_id`, so this precedes STATE by data dependency. Continuous mid-run re-fingerprinting is
-DEFERRED.
+**Notes / risk:** medium — the risk is *discipline coverage*, not code volume. Front-loading SEND-04
+mitigates research C3 (WS as a hidden second send plane) before WS exists. No real protocol logic yet.
 
-### Phase 29 — Control-state vs actor-overlay (the one new primitive)
+### Phase 34 — Gated JSON-body execution substrate
 
-**Goal:** Model actor-independent `ControlState` distinct from per-actor `ActorStateOverlay`, with the
-demonstrated split/collapse rule — the north-star's one new primitive — **preserving the v4 BOLA
-differential invariant**.
+**Goal:** Add the one new gated harness send path for `application/json` bodies + the `Locus::JsonBody`
+candidate arm — the shared substrate GraphQL execution requires — **without** a parallel client and
+**without** changing the gate chain.
 
-**Requirements:** STATE-01, STATE-02, STATE-03, STATE-04.
-
-**Success criteria (observable):**
-1. `ControlState { state_id, target_revision, route_class, structure_signature, client_class, … }` is
-   assigned from shipped signals (route templating via `surface::canonical` / `candidate::template_for_url`
-   + normalized links/forms + `ladder::Signals`), keyed under the Phase-28 `revision_id`.
-2. **Collapse/split rule proven by test:** collapse is by `structure_signature` **equality** `[RT:MAJOR-5]`
-   (equal normalized signature ⇒ equal `state_id`; `idor::normalize` strips cosmetic value variation; τ is
-   for content similarity, not structure collapse — no fuzzy clustering). same-URL/different-content
-   collapses; different-actor-view collapses; a demonstrated fixed-actor structural transition splits.
-   Over-splitting on actor-visible difference is impossible by construction (it updates an overlay field,
-   never `state_id`).
-3. `ActorStateOverlay` layers per-actor `visible_actions`/`visible_fields` over a **shared** `state_id`;
-   a test asserts owner + peer overlays share one `state_id` (the BOLA differential invariant).
-4. The evo/crawl `ControlState` index is deterministic (identical seed + observations ⇒ identical state
-   assignment) and round-trips through the `persist` checkpoint (with a `SCHEMA_VERSION` bump); the
-   default binary graph gains no serde-edge growth beyond the `persist` feature.
-
-**Notes / risk:** **highest design risk in the milestone** — the split rule is catastrophic to BOLA if
-wrong. Proven early via the STATE-02/STATE-03 invariant tests. Couples to the `persist` schema
-(`SCHEMA_VERSION` auto-bump, as v4 MAJOR-5). Depends on Phase 27 (overlay relation/role/tenant fields)
-+ Phase 28 (`revision_id`).
-
-### Phase 30 — Widened relational-authz matrix
-
-**Goal:** Widen v4's BOLA matrix over the shared control-states/overlays to cross-tenant isolation +
-read-only lower-privilege BFLA (SHIP) and an operator-gated lifecycle/revoked oracle (default "not
-assessed"), all under the generalized honesty contract — reusing the v4 differential machinery.
-
-**Requirements:** AUTHZ-01, AUTHZ-02, AUTHZ-03, AUTHZ-04, AUTHZ-05.
+**Requirements:** SEND-01, SEND-02.
 
 **Success criteria (observable):**
-1. **Cross-tenant** oracle: a tenant-B actor reading tenant-A's object is a leak ONLY when the tenant-B/C
-   noise control does NOT see it (globally-shared/per-tenant-identical content suppressed) + guards +
-   enforcement witness. `SECURITY_BOUNDARY_VIOLATION_VALIDATED` (§13.7(3)) requires ALL of `[RT:MAJOR-2]`:
-   full control set satisfied + ≥2 distinct tenant-namespaced resources observed in-window + trialB-sees /
-   ctrlB2-doesn't — else `SUSPICIOUS_ACCESS_DIFFERENTIAL`. **`[RT:MAJOR-3]`** with `ctrlB2` absent,
-   cross-tenant caps at Medium/Tentative (coverage "tenant noise-control absent") — no High/Firm without it;
-   a globally-shared-resource fixture yields no High/Firm.
-2. **Read-only BFLA** oracle: a lower-priv access is a finding ONLY with a role-restriction witness fired
-   by **`trialLow`'s own** in-window denials `[RT:MAJOR-1]` (an anonymous/owner 403 never satisfies it);
-   never assumes admin-always/same-role-denied; emits `SUSPICIOUS_ACCESS_DIFFERENTIAL` absent an operator
-   policy. Fixture: owner+anon 403 on a sibling while trialLow gets 2xx everywhere ⇒ NO BFLA finding.
-3. **Lifecycle** oracle runs only with an operator revoked credential + a revocation-took-effect control;
-   absent the credential it reports *"requires revoked-actor credential / not assessed"*, never "clean".
-4. **Honesty contract** enforced across all relations: no `High/Firm` without matched control + witness;
-   every finding and non-finding carries its per-relation coverage status — verified by tests exercising
-   leak / suppress / missing-control-cap paths.
-5. **Budget respected:** all relation reads draw from the single `EnumBudget`; the sibling window is
-   enumerated once/identity and classified against all relations; trial-actor set capped per class. The
-   default `reserved_budget` supports ~70 gated GETs/candidate `[RT:MAJOR-4]` (7 identities × window 10,
-   ≈1.5–2× v4); the accounting test verifies BOTH the partition is not exhausted before all candidates are
-   classified AND the shared detect pool is never decremented.
+1. A new gated `Harness::inject_json` sends a JSON body through the identical `scope → method →
+   destructive → budget → rate` chain and the sole `identity.auth_ctx.send()`; a fixture JSON endpoint is
+   exercised end-to-end via an in-process server test (uses reqwest's already-available `json`).
+2. POST/PUT/PATCH/DELETE JSON sends are destructive-gated (`allow_destructive` required); a gate-denied
+   JSON send returns a **neutral** result (no request leaves) — proven by test.
+3. A new `Locus::JsonBody{ path }` lets a `Candidate` inject a payload into a nested JSON field; the
+   existing XSS and IDOR oracles run unchanged on a JSON-body candidate.
+4. Extending `Locus` does not break deserialization of a v5-era surface JSON (Candidates are not part of
+   the surface contract) — regression test; the send-monopoly source-scan still PASSES for `harness.rs`.
 
-**Notes / risk:** **dominant FP risk** (paper §V-C). Reuses `replay_as_metered`/`normalize`/`similarity`/
-guards/userC contract verbatim. Depends on Phase 27 (relation tags) + Phase 29 (overlays share
-`state_id`). SEC-06's send-monopoly/isolation coverage runs from here.
+**Notes / risk:** medium — the correctness risk is the destructive-gate + neutral-denial semantics on the
+new path. `[RT:m1]` Hard dependency for P36 (GraphQL POST); P35's read-only GET does not need it, but the
+conservative 34→35→36 order is kept.
 
-### Phase 31 — Honest output, safety spec & determinism
+### Phase 35 — REST / OpenAPI adapter (risk peak — plan as multiple sub-plans)
 
-**Goal:** Surface the v5 findings + per-relation coverage honestly across all formats, prove the
-send-monopoly + isolation invariants cover the widened matrix, and extend the deterministic network-free
-test suite over every new stochastic/ordered path.
+**Goal:** Recover REST operations from an OpenAPI v3 description **and** description-free from observed
+signals, fold them into the surface with evidence provenance, and drive the existing IDOR/BOLA via id
+producer-consumer edges — read-only, gated. `[RT:M-E]` Plan as ≥2 sub-plans (e.g. *spec-import + read-only
+exec* | *description-free recovery + producer-consumer correlation*).
 
-**Requirements:** OUT-08, SEC-06, BUILD-10.
+**Requirements:** OPENAPI-01, OPENAPI-02, OPENAPI-03, OPENAPI-04, DEPS-01.
 
 **Success criteria (observable):**
-1. v5 findings + new classes + per-relation coverage status appear honestly in JSON / NDJSON / SARIF
-   2.1.0; the coverage table carries **exactly the 8 §13.3 rows** `[RT:BLOCKER-2]` (Privileged + Delegated
-   = v5-not-assessed); a non-exercised applicable relation is reported, never silently omitted.
-2. The module-scoped send-monopoly SMTC spec/source-scan covers the widened matrix (all reads via
-   `replay_as_metered`) with a firing negative control; new tenant/role/revoked identities are
-   origin-scoped (no cross-origin credential leak) — verified by isolation tests.
-3. The determinism suite covers control-state assignment order, revision fingerprinting +
-   drift-invalidation, and each relation oracle's leak/suppress/witness/honesty-cap decision (canned
-   responses, fixture reset per run; persisted-state tests scope their db per run).
-4. Full default + `persist` test suites green.
+1. Importing an OpenAPI v3 spec (JSON; YAML via the musl-clean `oas3 yaml-spec` backend) yields typed REST
+   operations (paths/methods/params/requestBody/security/servers) in the surface; the `proto-openapi`
+   graph is banned-dep-clean (`--features proto-openapi`: no `*-sys`/native-tls/aws-lc-rs).
+2. `[RT:M-F]` `cargo tree --features proto-openapi` contains **neither `serde_yml` nor `serde_yaml`** (the
+   supply-chain rule — pure-Rust, so invisible to the `*-sys` gate) — asserted by a test / cargo-deny check.
+3. Description-free recovery reconstructs operations from observed traffic + route templates + JS call
+   sites; recovered endpoints appear in the normalized endpoint inventory.
+4. A stale spec operation and a live observed route for the same resource **coexist** as competing evidence
+   with provenance; the operation is marked confirmed-reachable only after a controlled discriminator probe
+   — never from the spec alone (§9.1) — proven by a stale-spec fixture test.
+5. A create→read/delete-by-id producer-consumer edge (DEPS-01) drives a multi-step IDOR/BOLA differential
+   through the existing detectors; read-only GET operations are synthesized + executed via the harness.
+6. Mutating operations are **not** auto-fired: without `allow_destructive` they are reported
+   `POLICY_BLOCKED`/`DISCOVERY_ONLY`, verified by a test asserting no POST/PUT/DELETE leaves.
 
-**Notes / risk:** low — mechanical hardening + output; the SMTC send-monopoly spec is the same
-module-scoped one v4 uses (Rust-sink detection still yields 0 in `smtc` — the cargo source-scan test
-remains the load-bearing gate, carried from v4).
+**Notes / risk:** milestone risk peak (5 reqs, 4 subsystems). Lowest transport risk (GET on today's
+harness; POST reuses Phase-34's door). Dominant risk H3 (trusting a stale spec) — mitigated by SC4.
 
-### Phase 32 — Reproducible release, docs & milestone close
+### Phase 36 — GraphQL adapter (risk peak — plan as multiple sub-plans)
 
-**Goal:** Verify the no-new-dep static release, refresh docs, and close the milestone (security review +
-milestone audit).
+**Goal:** Discover a GraphQL endpoint, recover the schema (introspection **or** the full §9.5 fallback
+ladder when introspection is disabled), and exercise recovered operations through the existing detectors —
+preserving the four-way authz distinction. `[RT:M-E]` Plan as ≥2 sub-plans (e.g. *introspection import +
+exercise* | *the DEGRADED fallback ladder*).
 
-**Requirements:** BUILD-09.
+**Requirements:** GRAPHQL-01, GRAPHQL-02, GRAPHQL-03.
 
 **Success criteria (observable):**
-1. Default musl static binary is `ldd`-clean with **no new dependency** (`cargo tree` + banned-dep-class
-   gate + firing negative control green); `persist` + `evocrawl-sidecar` artifacts build; release
-   reproducible.
-2. `docs/` refreshed to reflect the state-aware model + widened matrix (archaeologist); `MILESTONES.md`
-   updated.
-3. Independent security review PASSED (no High/Critical) and MILESTONE-AUDIT = PASS (built system re-read
-   against the milestone intent, not the SUMMARYs).
+1. Against an introspection-open fixture, the canonical introspection document recovers
+   operation/field/input-type/output-type facts into the surface (no new crate; roll-your-own serde model;
+   `[RT:B1]` schema/variables stored as owned `String`).
+2. Against an introspection-**disabled** fixture, recovery reports `DEGRADED` and still recovers operations
+   via the fallback ladder: observed ops, embedded documents (jstier2), persisted-query manifests,
+   validation-error field-suggestion probing, and `__typename` — bounded by a reserved enumeration budget
+   that never decrements the detect budget.
+3. `[RT:m4]` Bounded probing treats a server rejection (400/429/complexity limit) as **signal, not error**;
+   query batching/aliasing stays within the reserved budget and never trips a DoS-shaped amplification
+   (deterministic, bounded).
+4. A recovered GraphQL operation with a string argument is exercised as a `Candidate` (via the Phase-34
+   JSON door) through the existing XSS/IDOR/BOLA detectors — no new vuln family.
+5. The schema-existence / operation-reachability / field-authz / resource-authz layers are tracked as
+   distinct evidence; a field present-for-owner / forbidden-for-peer does **not** by itself emit a
+   fabricated authz finding (four-way distinction preserved) — proven by test.
 
-**Notes / risk:** low — BUILD-09's banned-dep-class gate is a standing invariant checked every phase;
-this phase is its formal verification + the close.
+**Notes / risk:** milestone risk peak. FP risk M1 (four-authz confusion) + H2 (introspection-off honesty),
+both folded into explicit criteria. Depends on Phase 34's JSON door.
+
+### Phase 37 — WebSocket adapter
+
+**Goal:** Discover + normalize WebSocket surfaces and add the gated one-shot WS send door — the first true
+non-reqwest egress — under the send-monopoly discipline extended in Phase 33.
+
+**Requirements:** WS-01, WS-02, SEND-03.
+
+**Success criteria (observable):**
+1. `[RT:M-D]` WebSocket upgrade endpoints are discovered from HTML/JS via the always-on `jstier2` oxc
+   analysis (static `ws://|wss://` literal + `new WebSocket(...)` recovery, a `proto-ws`-only path); the
+   dynamic `qjs.rs` `websocket`/`eventsource` recorder shim additionally applies under `--features
+   proto-ws,jstier4_qjs`. Observed messages are normalized (direction, frame type, envelope/subprotocol,
+   correlation id) into the surface.
+2. A new gated `Harness` WS send performs a bounded one-shot connect → send → receive → close through the
+   identity's client, re-applying `scope → destructive → budget → rate`; WS TLS uses the process ring
+   provider (no second crypto provider). `[RT:M-B]` Any reqwest feature `RequestBuilder::upgrade()` needs
+   is enabled via `proto-ws = ["dep:reqwest-websocket", "reqwest/<feature>"]` — the **base** reqwest
+   feature set (default graph) stays unchanged; `upgrade()` compiles under the unchanged base set.
+   Exercised against an in-process fixture WS server.
+3. WS credentials are **origin-scoped**: a cross-origin WS endpoint does not receive the seed origin's
+   cookies/tokens (AuthScope honored) — proven by an isolation test. `[RT:m4]` Cookie + header auth carriers
+   are supported via the reqwest-client upgrade; `?access_token=` query and first-message auth are handled
+   or explicitly reported `DEGRADED`/`DISCOVERY_ONLY` (scoped honestly).
+4. `[RT:M-C]` The `proto-ws` graph is banned-dep-clean (no `*-sys`/native-tls/aws-lc-rs); the send-monopoly
+   negative control is extended to the chosen WS client's connect/send surface (per the design-fork
+   outcome) and **fires** on a direct WS connect placed inside the adapter.
+5. **Design-fork (resolve at this phase's discuss/plan with `anvil-design-options`):** `reqwest-websocket`
+   (preferred, send-monopoly-clean — upgrades the reqwest client, no parallel plane) vs `tokio-tungstenite`
+   (standalone; would need the scan-token + duplicate-roots handling). `[RT:gate_result recorded here]`
+6. Default binary byte-unchanged; `proto-ws` off ⇒ WS types/fields absent from output.
+
+**Notes / risk:** highest transport risk (C3 second send plane, H1 crypto provider, M2 WS auth) — all
+front-loaded into Phase 33's discipline + the `reqwest-websocket` upgrade path.
+
+### Phase 38 — Honest output & isolation
+
+**Goal:** Render the recovered surface + per-adapter capability table across all output formats, and verify
+the credential-scoping/isolation invariant across every protocol egress.
+
+**Requirements:** OUT-09, SEC-07.
+
+**Success criteria (observable):**
+1. GraphQL/REST operations + WS endpoints appear in JSON/NDJSON surface output; the per-adapter capability
+   table renders all §9.3 status rows (including `NOT_OBSERVED`/`UNAVAILABLE`) — none silently omitted —
+   mirroring v5's coverage-table pattern.
+2. v6 findings + the capability table serialize into valid SARIF 2.1.0 (schema-validated).
+3. `NOT_OBSERVED` never renders as `NOT_PRESENT` and a feature-disabled adapter renders `UNAVAILABLE` — a
+   test asserts the string discipline across all three formats.
+4. SEC-07: an isolation test proves no protocol identity/connection leaks credentials cross-origin, with a
+   firing negative control; all protocol egress is confirmed to route through the harness (source-scan).
+
+**Notes / risk:** low-medium — reuses the v5 coverage-table + SARIF plumbing. Consolidates the honesty +
+isolation invariants once all adapters produce data.
+
+### Phase 39 — Determinism, release & close
+
+**Goal:** Prove determinism + net-free testability over every new path, verify the byte-unchanged default
+release + clean adapter graphs, refresh docs, and close the milestone.
+
+**Requirements:** BUILD-11, BUILD-12.
+
+**Success criteria (observable):**
+1. A deterministic, network-free suite covers every new stochastic/ordered path (GraphQL/REST bounded-
+   probing order, WS read window) against in-process fixture servers with seeded RNG + per-run state reset;
+   byte-identical decision logs across runs.
+2. BUILD-11: the default `cargo tree -e no-dev` graph == v5; the banned-dep-class gate + firing negative
+   control PASS across the default and all three `--features proto-*` graphs (`aws-lc-sys`/`native-tls`/
+   `*-sys` absent). `[RT:B2]` The v6 default musl release binary is **byte-hashed** against the pinned v5
+   release hash under the reproducible-build toolchain (CI, where the musl toolchain is present); locally,
+   the honest claim is "default dep-graph + behavior + output unchanged" (the musl-link/ldd/reproducible
+   legs are CI-only, per the v4/v5 caveat).
+3. Each adapter feature builds; the default binary + feature-gated artifacts release reproducibly.
+4. Docs (`docs/`, MAP) refreshed by the archaeologist.
+5. Independent **security review** (no High/Critical) + **MILESTONE-AUDIT** (built system re-read against
+   v6 intent) run at close.
+
+**Notes / risk:** low — hardening + close. The CI-only musl-link/ldd/reproducible legs carry the v4/v5
+environment caveat (toolchain absent locally; banned-dep-class half runs anywhere via `cargo tree`).
 
 ## Traceability
 
 | REQ-ID | Phase |
 |---|---|
-| PRINCIPAL-01, PRINCIPAL-02 | 27 |
-| REVISION-01, REVISION-02, REVISION-03, REVISION-04 | 28 |
-| STATE-01, STATE-02, STATE-03, STATE-04 | 29 |
-| AUTHZ-01, AUTHZ-02, AUTHZ-03, AUTHZ-04, AUTHZ-05 | 30 |
-| OUT-08, SEC-06, BUILD-10 | 31 |
-| BUILD-09 | 32 |
+| ADAPTER-01, ADAPTER-02 | 33 |
+| SEND-04 | 33 |
+| SEND-01, SEND-02 | 34 |
+| OPENAPI-01, OPENAPI-02, OPENAPI-03, OPENAPI-04 | 35 |
+| DEPS-01 | 35 |
+| GRAPHQL-01, GRAPHQL-02, GRAPHQL-03 | 36 |
+| WS-01, WS-02 | 37 |
+| SEND-03 | 37 |
+| OUT-09 | 38 |
+| SEC-07 | 38 |
+| BUILD-11, BUILD-12 | 39 |
 
-_All 19 v5.0 requirements mapped (PRINCIPAL 2, REVISION 4, STATE 4, AUTHZ 5, OUT 1, SEC 1, BUILD 2).
-Coverage: 100%._
+_All 20 v6.0 requirements mapped (ADAPTER 2, SEND 4, OPENAPI 4, GRAPHQL 3, WS 2, DEPS 1, OUT 1, SEC 1,
+BUILD 2). Coverage: 100% (red-team-verified 1:1)._
 
-## Post-v4 trajectory toward the DAST platform (north-star)
+## Post-v5 trajectory toward the DAST platform (north-star)
 
 Honestly-scoped, non-committal sketch of how the shipped product grows into
 `docs/ideal_modern_dast_architecture_unified_evolutionary_v3.md`, governed by the eight adoption
-guardrails (see `docs/ideal_modern_dast_architecture_REVIEW.md`). Each milestone is **one grounded
-increment**; scope/phases are set at that milestone's kickoff (not pre-committed here). Ordering is
-capability-dependency, not a promise of dates.
+guardrails. Each milestone is **one grounded increment**; scope/phases are set at that milestone's kickoff.
+Ordering is capability-dependency, not a promise of dates.
 
 | Milestone | Theme | Adds (north-star capability) | Grounded on | Stays opt-in |
 |---|---|---|---|---|
-| **v4.0** (SHIPPED) | Durability & deep detection | Cross-object BOLA (§13 first family), multipart/w3, redb frontier, DOM taint | v1–v3 | browser, redb |
-| **v5.0** (in flight) | State-aware model | The **one new primitive**: control-state vs actor-overlay separation (§3.2/§6.3) + target-revision pinning (§6.1); relational-authz matrix widened (§13.3: cross-tenant, roles, lifecycle) | v4 authz + surface | — |
-| **v6.0** | Protocol reconstruction | GraphQL + OpenAPI import & recovery (§9), WebSocket adapter; typed dependency edges grown from the shipped edge-list (`evo/deps.rs`) toward §6.8 **only as findings demand** | v3 evo + v5 model | GraphQL/WS adapters (feature-gated for musl) |
-| **v7.0** | Injection oracle suite | Per-class black-box oracles, each shipped only when real: reflected/stored/DOM XSS (have), SQLi/NoSQLi/cmd/SSTI (differential + error + boolean oracles), path traversal/LFI, open redirect, header/host injection | v2 detect engine | destructive families |
-| **v8.0** | Out-of-band + opt-in collaborator | An **OAST collaborator as an opt-in out-of-process capability** (like the Tier-5 sidecar) unlocking SSRF, blind SQLi/cmd, OOB XXE, RFI — reported "requires OAST / not assessed" when absent | v7 oracles | OAST (always opt-in) |
-| **v9.0** | Auth & session depth | JWT (alg/none) + OAuth-flow abuse, session fixation, CSRF (sound oracle: drop anti-CSRF token + confirm), CORS, mass-assignment write-oracle, secret-in-JS + info-disclosure | v1 auth + v5 actors | — |
-| **v10.0** | Business logic & workflow | Typed invariants + stateful scenarios (§14, incrementally — not the full IR engine up front), workflow/state-machine bypass, source-to-sink chains (§16); races/smuggling remain explicit opt-in | v5 model + v6 protocol | dangerous families |
+| **v5.0** (SHIPPED) | State-aware model | control-state vs actor-overlay (§3.2/§6.3) + target-revision pinning (§6.1); relational-authz matrix widened (§13.3) | v4 authz + surface | — |
+| **v6.0** (in flight) | Protocol reconstruction | uniform `ProtocolAdapter` (§9.2) + OpenAPI/REST recovery (§9.4) + GraphQL recovery (§9.5) + WebSocket adapter + honest capability registry (§9.3); producer-consumer edges grown finding-gated | v3 evo + v5 model | GraphQL/OpenAPI/WS adapters (feature-gated) |
+| **v7.0** | Injection oracle suite | Per-class black-box oracles, each shipped only when real: reflected/stored/DOM XSS (have), SQLi/NoSQLi/cmd/SSTI, path traversal/LFI, open redirect, header/host injection — now over the v6-recovered protocol surface | v2 detect engine + v6 protocol | destructive families |
+| **v8.0** | Out-of-band + opt-in collaborator | An OAST collaborator as an opt-in out-of-process capability unlocking SSRF, blind SQLi/cmd, OOB XXE, RFI | v7 oracles | OAST (always opt-in) |
+| **v9.0** | Auth & session depth | JWT (alg/none) + OAuth-flow abuse, session fixation, CSRF, CORS, mass-assignment write-oracle, secret-in-JS + info-disclosure | v1 auth + v5 actors | — |
+| **v10.0** | Business logic & workflow | Typed invariants + stateful scenarios (§14, incrementally), workflow/state-machine bypass, source-to-sink chains (§16); races/smuggling explicit opt-in | v5 model + v6 protocol | dangerous families |
 
 **Cross-cutting, every milestone (the guardrails, restated as gates):**
 - Single-static-musl **default** binary held (`ldd`-clean, no C/OpenSSL/`*-sys`/browser); browser, OAST,
-  redb, and any `*-sys` protocol adapter are **opt-in / separate artifact**, never in the default graph.
+  redb, and any protocol adapter are **opt-in / separate artifact**, never in the default graph.
 - **One** gated send chokepoint — every new executor/OAST/adapter extends the harness gate chain + the
-  SMTC send-monopoly spec; no parallel unpoliced send plane.
-- **No vuln family ships without a real black-box oracle** + a normative per-family capability
-  declaration + an honest vuln-class → coverage-status entry (§22). "Not assessed" is never "clean".
-- The unified semantic model grows **one primitive at a time, each justified by a finding it unlocks**
-  — never the 21-crate / big-bang rewrite. The over-engineering cluster (invariant IR engine, dependency
-  hypergraph, belief states, resource lineage, Pareto/QD archive) stays **deferred** until earned.
+  send-monopoly source-scan; no parallel unpoliced send plane.
+- **No vuln family ships without a real black-box oracle** + a normative per-family capability declaration
+  + an honest vuln-class → coverage-status entry (§22). "Not assessed" is never "clean".
+- The unified semantic model grows **one primitive at a time, each justified by a finding it unlocks** —
+  never the 21-crate / big-bang rewrite. The over-engineering cluster stays **deferred** until earned.
 - Product-conformance gates (semantic, per-milestone) are kept **separate** from the research-scale
   benchmark (§25), which is optional/paper-track, not a product gate.
-
-**Explicitly NOT adopted from the doc as-written:** browser/OAST/persistence as *required* (§26
-"inseparable" + line 2376); the "covers all DAST vulns" claim as a headline (earned per-class instead);
-the §25.10 "MVP" (it is a post-MVP target set); the 21-crate refactor; the research-scale benchmark as
-a product gate. See the review's eight guardrails for the full rationale.
 
 ## Records
 
@@ -280,19 +333,46 @@ a product gate. See the review's eight guardrails for the full rationale.
 decision:
   record_author: architect
   accountable_owner: architect
-  id: decision/v5-state-aware-model
-  subject_ref: .planning/ROADMAP.md
-  statement: "v5.0 scope + dependency-forced, risk-first phase ordering."
-  author: architect
-  status: proposed
-  dependency_scope: local_only
-  chosen: "Ship the north-star's one new primitive (control-state vs actor-overlay, §3.2/§6.3) + target-revision pinning (§6.1) + a widened relational-authz matrix (§13.3), all reusing v4 machinery verbatim with NO new crate. Order forced by data dependency (PRINCIPAL + REVISION before STATE; STATE before AUTHZ) and risk-first within that (prove the BOLA-fatal control-state split rule in P29, then the dominant-FP authz matrix in P30). SHIP cross-tenant + read-only BFLA; operator-gate lifecycle to default 'not assessed'; DEFER mutating BFLA, delegated/admin, and the over-engineering cluster with explicit earning triggers."
-  why: "The overlay sharing one state_id is what makes the widened authz differential sound (§3.2), so the primitive must land before/with the matrix; reusing the v4 differential + userC contract keeps FP risk bounded and adds no new crate (single-static-musl held); one-primitive-at-a-time honours guardrail 4. Independent pre-mortem folded (REVISE-AND-RESUBMIT: 2 blockers / 5 majors / 6 minors, all folded)."
-  rejected_alternatives:
-    - alternative: "Ship the authz matrix on relation tags alone (skip the control-state primitive)"
-      reason: "The overlay sharing one state_id is what makes the widened differential sound (§3.2); and the charter's headline IS the one new primitive"
-    - alternative: "Full server-side revocation forcing for lifecycle"
-      reason: "Not reliably black-box; operator-gated default 'not assessed' is the honest line"
-    - alternative: "Continuous mid-run re-fingerprinting"
-      reason: "Deferred — §6.1 is satisfied by pin-at-seed + compare-on-resume; earns its place when a long crawl must survive a mid-run redeploy"
+  id: decision/v6-protocol-reconstruction
+  status: accepted
+  title: "v6.0 = protocol reconstruction (GraphQL + OpenAPI/REST + WebSocket) via a uniform ProtocolAdapter contract"
+  context: >
+    Next capability-dependency increment on the north-star trajectory (v3 evo + v5 model). The crawler
+    reaches relational/state surface but is blind to the API/WS surface a modern app exposes. Confirmed by
+    co-driver 2026-07-17. Full scope (WS gated execute + full GraphQL fallback ladder) selected.
+  decision: >
+    Add GraphQL, REST/OpenAPI, and WebSocket adapters behind a uniform §9.2 ProtocolAdapter contract, all
+    feature-gated OFF by default so the single-static-musl default binary is byte-unchanged. Every send
+    stays behind the one gated harness chokepoint (a new gated JSON-body door + a gated WS door). Honest
+    §9.3 capability registry; reuse the existing XSS/IDOR/BOLA detectors (no new vuln family). Grow only
+    the producer-consumer dependency edges a recovered operation demands (full §6.8 hypergraph deferred).
+  consequences:
+    - "New gated JSON-body harness send + Locus::JsonBody is the shared execution substrate (Phase 34)."
+    - "Recovered surface types store owned String, not serde_json::Value, to keep AttackSurface: Eq (RT:B1)."
+    - "WebSocket is the first true non-reqwest egress; the cargo send-monopoly source-scan is extended to reach adapter modules in Phase 33 before it lands (research C3 / RT:M-A)."
+    - "reqwest-websocket (upgrades the reqwest client) preferred over tokio-tungstenite for §9.2 cleanliness — WS-client design-fork resolved at Phase 37."
+
+gate_result:
+  record_author: architect
+  accountable_owner: architect
+  evaluator: anvil-roadmap-red-team
+  id: gate_result/v6-roadmap-redteam
+  gate: roadmap-pre-mortem
+  status: pass
+  verdict: ship-with-changes
+  title: "v6.0 roadmap independent red-team — SHIP-WITH-CHANGES (coverage PASS)"
+  detail: >
+    Independent pre-mortem (.planning/ROADMAP-REDTEAM-v6.md): requirement coverage 100% 1:1; grounding
+    verified accurate against shipped code; risk-first ordering sound. 2 blockers + 6 majors + 5 minors,
+    ALL folded into this ROADMAP (see [RT:...] tags) before approval.
+  folds:
+    - "B1: owned-String surface types (AttackSurface keeps Eq)."
+    - "B2: full cfg(any(proto-*)) gating of shared-file edits + P39 byte-hash of the default binary."
+    - "M-A: cargo source-scan extended to reach src/protocol/** (load-bearing); .smtc best-effort only."
+    - "M-B: reqwest-feature passthrough via proto-ws, base graph unchanged."
+    - "M-C: WS-client-tuned bypass tokens added at P37 per the fork."
+    - "M-D: proto-ws-only static WS discovery via jstier2; qjs shim scoped to jstier4_qjs."
+    - "M-E: P35/P36 flagged risk peaks, planned as multiple sub-plans."
+    - "M-F: serde_yml/serde_yaml absence check added to P35."
+    - "m1-m5: dependency-note softening, P33 scan-wording, CoverageStatus-plumbing clarification, GraphQL batch/alias + WS auth-carrier criteria, REQUIREMENTS traceability filled."
 ```
