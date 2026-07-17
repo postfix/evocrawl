@@ -1,11 +1,11 @@
 ---
 gsd_state_version: 1.0
-status: defining_requirements
-stopped_at: "v7.0 Injection oracle suite kicked off 2026-07-17. Milestone goal + 7 in-band oracle families confirmed by co-driver; PROJECT.md scaffolded (v6.0 → Validated, v7.0 Current/Active). NEXT: research decision → define REQUIREMENTS.md → roadmap. Phase numbering continues from 39 → v7.0 starts at phase 40."
-last_updated: "2026-07-17T17:00:00.000Z"
-last_activity: 2026-07-17 - v7.0 kickoff (anvil-new-milestone) — requirements being defined
+status: roadmap_ready
+stopped_at: "v7.0 Injection oracle suite — kickoff complete. Research (4 dimensions, zero-new-crate verdict) → REQUIREMENTS.md (17 reqs) → ROADMAP.md (6 phases, 40-45) drafted + independently red-teamed (SHIP-WITH-CHANGES, coverage PASS, 2 blockers/7 majors folded). NEXT: co-driver roadmap approval, then autonomous execution from phase 40."
+last_updated: "2026-07-17T17:45:00.000Z"
+last_activity: 2026-07-17 - v7.0 roadmap created + red-team folded; awaiting approval → autonomous run
 progress:
-  total_phases: 0
+  total_phases: 6
   completed_phases: 0
   total_plans: 0
   completed_plans: 0
@@ -22,15 +22,15 @@ See: .planning/PROJECT.md (updated 2026-07-17)
 **Current focus:** v7.0 Injection oracle suite — per-class black-box injection oracles (SSTI / open-redirect / path-traversal-LFI / SQLi error+boolean / NoSQLi / header-host / reflected-cmdi) over the v6-recovered protocol surface, through the v2 detect engine + the one gated `Harness` send chokepoint. Blind/OOB deferred to v8; single-static-musl default byte-unchanged; each family ships only with a real in-band oracle + honest coverage status.
 
 ## Current Position
-Phase: Not started — **v7.0 defining requirements**. v6.0 SHIPPED+CLOSED (phases 33-39). NEXT ACTION (this workflow): research decision → define REQUIREMENTS.md → roadmap. Phase numbering continues: v7.0 starts at **phase 40**.
-Plan: -
-Status: v7.0 kicked off — milestone goal + 7 in-band oracle families confirmed by co-driver (SSTI / open-redirect / path-traversal-LFI / SQLi / NoSQLi / header-host / reflected-cmdi; blind/OOB → v8). PROJECT.md updated; STATE.md reset.
-Last activity: 2026-07-17 - v7.0 kickoff via anvil-new-milestone.
+Phase: 40 (NEXT) — **v7.0 roadmap ready**. Kickoff complete: research → requirements (17) → roadmap (6 phases, 40-45) red-teamed + folded. NEXT ACTION: co-driver roadmap approval, then autonomous execution begins at phase 40 (Injection foundation & honesty spine). v6.0 SHIPPED+CLOSED (33-39).
+Plan: v7.0 = 6 phases. 40 foundation+honesty spine → 41 SSTI+cmdi → 42 open-redirect+path-traversal → 43 SQLi+NoSQLi → 44 header/host (DEGRADED) → 45 output+determinism+close. See ROADMAP.md + ROADMAP-REDTEAM-v7.md.
+Status: v7.0 kicked off — 7 in-band oracle families (blind/OOB → v8). Zero new crates; one off-by-default `inject` feature; default binary byte-unchanged. Roadmap red-teamed SHIP-WITH-CHANGES (PASS), all blockers/majors folded.
+Last activity: 2026-07-17 - v7.0 roadmap + red-team complete.
 
-Total Phases: v1.0 = 8 (1-8), v2.0 = 5 (9-13), v3.0 = 7 (14-20), v4.0 = 6 (21-26), v5.0 = 6 (27-32), v6.0 = 7 (33-39) — all SHIPPED. v7.0 = phase 40+.
-Completed Phases (all milestones): 1-39. NEXT: v7.0 (phase 40+).
+Total Phases: v1.0 = 8 (1-8), v2.0 = 5 (9-13), v3.0 = 7 (14-20), v4.0 = 6 (21-26), v5.0 = 6 (27-32), v6.0 = 7 (33-39) — all SHIPPED. v7.0 = 6 (40-45).
+Completed Phases (all milestones): 1-39. NEXT: v7.0 phase 40.
 
-Progress (v7.0): [----------] 0% (requirements being defined)
+Progress (v7.0): [----------] 0% (6 phases planned; execution not started)
 
 ## Performance Metrics
 
