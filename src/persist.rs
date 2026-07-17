@@ -206,17 +206,23 @@ impl FrontierStore for RedbStore {
 
 // ── Config identity hash ─────────────────────────────────────────────────────────
 
-/// A deterministic hash of the crawl-**identity**-defining config: the target, the scope, and the
-/// crawl policy (what is crawlable) + evo config. Two runs with the same identity share a hash, so a
-/// resume against a *different target/scope/policy* fails open (PERSIST-04). **Run BUDGETS are
-/// deliberately excluded** (`max_pages`, `max_depth`, `crawl_timeout`, `concurrency`, `rate`): a
-/// resume legitimately raises the page budget to finish remaining work, so those must not
-/// invalidate the checkpoint. Uses `DefaultHasher` (fixed SipHash keys ⇒ stable across processes).
-pub fn config_hash(seed: &str, opts: &CrawlOptions) -> u64 {
+/// A deterministic hash of the crawl-**identity**-defining config: the target, the scope, the crawl
+/// policy (what is crawlable) + evo config, and the seed-pinned `revision_id` (REVISION-03). Two
+/// runs with the same identity AND the same target revision share a hash, so a resume against a
+/// *different target/scope/policy* OR a **drifted target revision** fails open (PERSIST-04 /
+/// REVISION-03): the drifted `revision_id` changes the hash ⇒ the existing mismatch path invalidates
+/// the checkpoint and re-investigates from the seed with a warning, never a silent mis-resume.
+/// **Run BUDGETS are deliberately excluded** (`max_pages`, `max_depth`, `crawl_timeout`,
+/// `concurrency`, `rate`): a resume legitimately raises the page budget to finish remaining work, so
+/// those must not invalidate the checkpoint. Uses `DefaultHasher` (fixed SipHash keys ⇒ stable
+/// across processes).
+pub fn config_hash(seed: &str, opts: &CrawlOptions, revision_id: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     SCHEMA_VERSION.hash(&mut h);
     seed.hash(&mut h);
+    // REVISION-03: a drifted target revision changes the identity hash → fail-open re-investigation.
+    revision_id.hash(&mut h);
     opts.scope_hosts.hash(&mut h);
     opts.includes.hash(&mut h);
     opts.excludes.hash(&mut h);

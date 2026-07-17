@@ -26,6 +26,7 @@ pub mod normalize;
 pub mod oauth;
 pub mod ratelimit;
 pub mod report;
+pub mod revision;
 pub mod robots;
 pub mod scope;
 pub mod session;

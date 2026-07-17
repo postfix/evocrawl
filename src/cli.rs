@@ -252,6 +252,13 @@ pub enum Command {
         #[arg(long = "sidecar-bin")]
         sidecar_bin: Option<String>,
 
+        // --- target-revision pinning, Phase 28 (REVISION-04) ---
+        /// Operator-supplied deployment id. When set (or via `EVOCRAWL_DEPLOYMENT_ID`), it is
+        /// authoritative and makes the pinned `revision_id` deterministic regardless of the auto
+        /// black-box signals — supply a fresh id per deploy for cross-deploy drift tracking.
+        #[arg(long = "deployment-id")]
+        deployment_id: Option<String>,
+
         // --- resumable frontier (redb), Phase 23 (PERSIST-01..05) — requires the `persist` build ---
         /// Checkpoint the frontier + dedup + evo state to this redb file for resumable crawls
         /// (PERSIST-01). Absent, the crawl is pure in-memory. (Built only with `--features persist`.)

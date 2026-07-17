@@ -125,6 +125,7 @@ async fn main() -> Result<()> {
             evo_max_requests,
             sidecar,
             sidecar_bin,
+            deployment_id,
             #[cfg(feature = "persist")]
             persist,
             #[cfg(feature = "persist")]
@@ -176,6 +177,12 @@ async fn main() -> Result<()> {
                     sidecar_bin,
                 });
             }
+
+            // REVISION-04: `--deployment-id` (direct flag, P15 convention) with an
+            // `EVOCRAWL_DEPLOYMENT_ID` env fallback. When present it is authoritative for `revision_id`.
+            opts.deployment_id = deployment_id
+                .clone()
+                .or_else(|| std::env::var("EVOCRAWL_DEPLOYMENT_ID").ok());
 
             #[cfg(feature = "persist")]
             let report = match (persist.as_ref(), resume.as_ref()) {

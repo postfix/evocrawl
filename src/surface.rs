@@ -142,7 +142,7 @@ impl SurfaceInventory {
 /// - Path: dynamic segments → `{id}`; each contributes a param named after the preceding static
 ///   segment (`/item/1` → `item`), or `seg{index}` when there is none.
 /// - Query: keys collected (values dropped); appended to the template as sorted `?a&b`.
-fn canonical(url: &Url) -> (String, Vec<String>) {
+pub(crate) fn canonical(url: &Url) -> (String, Vec<String>) {
     let origin = url.origin().ascii_serialization();
 
     let mut path = String::new();

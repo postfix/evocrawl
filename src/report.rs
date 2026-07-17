@@ -14,6 +14,7 @@ use url::Url;
 use crate::crawl::{CrawlReport, StopReason};
 use crate::error::Result;
 use crate::surface::{DiscoveredEndpoint, Endpoint, PageForm, SurfaceInventory};
+use crate::revision::TargetRevision;
 use crate::detect::findings::Confidence;
 
 /// One discovered page in the report (OUT-01: per-URL status + auth state).
@@ -285,6 +286,10 @@ pub struct AttackSurface {
     /// [`crate::detect::ScanReport`] flattens the surface, the scan JSON carries this block too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evo_fidelity: Option<EvoRunFidelity>,
+    /// The black-box target revision pinned at the seed (REVISION-02). `#[serde(default)]` keeps
+    /// output back-compat: old surface JSON without this field still deserializes.
+    #[serde(default)]
+    pub target_revision: TargetRevision,
 }
 
 /// Machine-readable output encoding for the report file.
@@ -356,6 +361,8 @@ impl AttackSurface {
             // are untouched, so detect consumes the surface byte-for-byte unchanged.
             evo_fidelity: EvoRunFidelity::for_surface(&report.evo),
             evo: report.evo.clone(),
+            // The seed-pinned target revision (REVISION-02).
+            target_revision: report.target_revision.clone(),
         }
     }
 
@@ -515,6 +522,7 @@ mod tests {
     fn sample() -> AttackSurface {
         AttackSurface {
             seed: "http://ex.com/".to_string(),
+            target_revision: Default::default(),
             stopped_reason: StopReason::Completed,
             pages: vec![
                 PageEntry {

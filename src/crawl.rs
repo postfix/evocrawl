@@ -33,6 +33,7 @@ use crate::normalize::{Normalized, normalize};
 use crate::oauth::{self, OAuth2Grant, OAuth2Settings};
 use crate::ratelimit::HostRateLimiter;
 use crate::report::{EvoProvenance, ExecutionXssRecord, RevealEdge, TaintFlowRecord};
+use crate::revision::{self, TargetRevision};
 use crate::robots::RobotsCache;
 use crate::scope::{Scope, authority};
 use crate::session::{Outcome, ReAuth, ReloginGuard};
@@ -115,6 +116,10 @@ pub struct CrawlOptions {
     pub ladder: LadderConfig,
     /// Evo (ESM) integration config (EVO-07); `None` = evo OFF = byte-identical pre-P17 behavior.
     pub evo: Option<EvoRunConfig>,
+    /// Operator-supplied deployment id (REVISION-04): when set (CLI `--deployment-id` or
+    /// `EVOCRAWL_DEPLOYMENT_ID`), it is authoritative and makes `revision_id` deterministic
+    /// regardless of the auto signals. Threaded directly in `main` (not figment), like `--evo`.
+    pub deployment_id: Option<String>,
 }
 
 impl CrawlOptions {
@@ -158,6 +163,8 @@ impl CrawlOptions {
             // Evo is OFF by default; the `crawl --evo` direct flags populate this in `main` (P15
             // convention), NOT figment, so evo-off crawls stay byte-identical to pre-P17.
             evo: None,
+            // Revision deployment id is threaded directly in `main` (like `--evo`), not figment.
+            deployment_id: None,
         }
     }
 }
@@ -283,6 +290,9 @@ pub struct CrawlReport {
     /// Additive evo provenance (EVO-08a); empty when evo is off. Skipped from JSON when empty.
     #[serde(default, skip_serializing_if = "EvoProvenance::is_empty")]
     pub evo: EvoProvenance,
+    /// The black-box target revision pinned at the seed fetch (REVISION-02). Default (empty) when
+    /// the seed could not be observed; serialized as part of the report.
+    pub target_revision: TargetRevision,
 }
 
 impl CrawlReport {
@@ -302,6 +312,7 @@ impl CrawlReport {
             relogin_succeeded: 0,
             auth_gave_up: false,
             evo: EvoProvenance::default(),
+            target_revision: TargetRevision::default(),
         }
     }
 
@@ -658,6 +669,67 @@ fn apply_esm_batch(
     }
 }
 
+/// Seed-only target-revision probe (REVISION-01/02). Performs ONE authenticated GET of the seed and
+/// fingerprints the response: build/version headers, the seed page's OWN links + forms
+/// (`schema_fingerprint`, `[RT:BLOCKER-1]`), and its static-asset paths. The per-request hot path
+/// (`fetch_one`) is untouched — this is a separate, seed-only observation, not on the detect/evo
+/// send-monopoly plane. Fail-soft: any error / non-HTML / oversized body yields a degraded revision
+/// from whatever signals were captured (headers, if any) + the operator `deployment_id`.
+async fn build_seed_revision(
+    client: &reqwest::Client,
+    auth: &AuthContext,
+    seed: &Url,
+    deployment_id: Option<String>,
+) -> TargetRevision {
+    use std::collections::BTreeMap;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    let resp = match auth.send(client.get(seed.clone()), seed).await {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(error = %e, "seed revision probe failed; using a degraded target revision");
+            return TargetRevision::compute(&[], &[], Vec::new(), BTreeMap::new(), deployment_id, now);
+        }
+    };
+
+    // REVISION-02 seed-only header widening: read the seed response headers ONLY.
+    let build_headers = revision::extract_build_headers(resp.headers());
+
+    let content_type = resp
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let is_html = content_type.is_empty()
+        || content_type.contains("text/html")
+        || content_type.contains("application/xhtml");
+    // Degrade (headers-only) for a non-2xx / non-HTML / oversized seed — still a valid revision.
+    if !resp.status().is_success()
+        || !is_html
+        || resp.content_length().is_some_and(|l| l > MAX_BODY_BYTES as u64)
+    {
+        return TargetRevision::compute(&[], &[], Vec::new(), build_headers, deployment_id, now);
+    }
+    let bytes = match resp.bytes().await {
+        Ok(b) if b.len() <= MAX_BODY_BYTES => b,
+        _ => {
+            return TargetRevision::compute(&[], &[], Vec::new(), build_headers, deployment_id, now);
+        }
+    };
+    let body = String::from_utf8_lossy(&bytes).into_owned();
+
+    // The SEED page's OWN links + forms + static assets (before any crawl edge is followed).
+    let links = crate::extract::extract_links(&body, seed);
+    let forms = crate::extract::extract_forms(&body, seed);
+    let assets = revision::extract_asset_paths(&body, seed);
+
+    TargetRevision::compute(&links, &forms, assets, build_headers, deployment_id, now)
+}
+
 /// Crawl from `seed` under `opts`, returning a flushed report. Pure in-memory (default): with the
 /// `persist` feature OFF, or ON but without `--persist`/`--resume`, behavior is byte-identical to
 /// the pre-P23 crawl.
@@ -804,6 +876,17 @@ async fn crawl_core(
         frontier.enqueue(n, 0);
     }
 
+    // REVISION-01/02: pin the black-box target revision at the seed. A dedicated seed-only
+    // fingerprint probe (one GET of the seed via the same client + auth the crawl uses) captures
+    // the seed's headers + body BEFORE the crawl loop, so `revision_id` exists to stamp the report
+    // AND to fold into `persist::config_hash` (computed below, before the resume-restore). The
+    // per-request hot path (`fetch_one`) is byte-identical — this probe is a separate observation
+    // and does not touch the detect/evo send-monopoly plane. Fail-soft: an unreachable/errored seed
+    // yields a degraded (empty-signal) revision and the crawl proceeds.
+    let target_revision =
+        build_seed_revision(&client, &auth, &seed_url, opts.deployment_id.clone()).await;
+    report.target_revision = target_revision.clone();
+
     // Evo (ESM) integration (EVO-07): a SECOND async JoinSet, rate-gated, feeding the frontier +
     // enriched surface. `None` ⇒ evo off ⇒ everything below is byte-identical to pre-P17.
     let evo_ctx: Option<EvoCtx> = match &opts.evo {
@@ -858,7 +941,9 @@ async fn crawl_core(
     // from the last valid checkpoint (fail-open on corrupt/incompatible/mismatched — see persist).
     #[cfg(feature = "persist")]
     let mut checkpoint = persist.map(|p| {
-        let ch = crate::persist::config_hash(seed, &opts);
+        // REVISION-03: fold the seed revision into the resume-validation key. A drifted revision_id
+        // changes the hash ⇒ the existing fail-open mismatch path invalidates the checkpoint.
+        let ch = crate::persist::config_hash(seed, &opts, &target_revision.revision_id);
         crate::persist::CheckpointDriver::new(&p, ch)
     });
     #[cfg(feature = "persist")]
