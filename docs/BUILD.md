@@ -123,8 +123,8 @@ HTTP/1.1 fixture server; there are no external network calls. Tests run against 
 (fast); they do not require the musl toolchain.
 
 ```sh
-cargo test -p evocrawl                        # default feature set              (276 tests)
-cargo test -p evocrawl --features persist     # + redb resumable-frontier tests  (282 tests)
+cargo test -p evocrawl                        # default feature set              (341 tests)
+cargo test -p evocrawl --features persist     # + redb resumable-frontier tests  (352 tests)
 cargo test -p evocrawl --features jstier4_qjs # + Tier-4 QuickJS bound tests
 cargo test -p evocrawl --features jstier2_ts  # + tree-sitter CST fallback
 ```
@@ -289,3 +289,48 @@ default). `--persist <file>` checkpoints frontier + dedup + evo snapshot to redb
 proceeds; `--resume <file>` continues from the last checkpoint (already-crawled surface is not
 re-fetched) and **fails open** — a corrupt or config-mismatched db yields a fresh crawl + a warning,
 never a panic. redb is pure-Rust, so the default graph gains no dependency class.
+
+## v5 surface (state-aware relational authorization)
+
+v5 widens the authorization model (§13.3 relation rows) on top of the shipped v4 product. It adds
+**no new crate** — the state model + widened matrix are pure-Rust code on the existing crates — so the
+default single-static-musl graph is byte-identical (`cargo tree -p evocrawl -e no-dev` gains no crate;
+`--features persist` still adds only `redb`). The banned-dep-class gate + its firing negative control
+enforce this on any host.
+
+**Target-revision pinning (`crawl`).** `--deployment-id <id>` (or `EVOCRAWL_DEPLOYMENT_ID`) pins the
+target to a `TargetRevision`, stamped on the surface/report. When present it is the **dominant** digest
+input (deterministic regardless of auto signals). On `--resume`, a drifted revision re-investigates
+from the seed via the shipped fail-open path (the `persist` `SCHEMA_VERSION` is bumped **1 → 2** for
+the control-state index; a v1 checkpoint fails open, never mis-resumes).
+
+**Relation attributes + widened matrix (`scan`).** Identities carry optional relation attrs and the
+IDOR/BOLA detector widens to three §13.3 rows — **cross-tenant isolation**, **read-only lower-privilege
+BFLA**, and **operator-gated lifecycle/revoked** — under a generalized honesty contract (no High/Firm
+without a matched control + enforcement witness; absent a satisfied boundary the verdict is
+`suspicious_access_differential`, never a fabricated policy violation). New `scan` flags (see
+`evocrawl scan --help`):
+
+| Area | Flags |
+|---|---|
+| Owner relation frame | `--role`, `--tenant`, `--lifecycle` (`active`\|`revoked`) |
+| 2nd/3rd identity attrs | `--idor-role/-tenant/-lifecycle`, `--idor-userc-role/-tenant/-lifecycle` |
+| Cross-tenant (AUTHZ-01) | `--idor-trialb-*` (trial tenant-B), `--idor-ctrlb2-*` (tenant-noise control) |
+| Read-only BFLA (AUTHZ-02) | `--idor-triallow-*` (lower-role trial), `--idor-ctrllow2-*` (role-general control) |
+| Lifecycle/revoked (AUTHZ-03) | `--revoked-*` (lifecycle forced `Revoked`; off by default) |
+
+Each `*` family carries `-auth-bearer`/`-auth-basic`/`-api-key`/`-cookies`/`-cookies-json`/
+`-headers-file` plus `-role`/`-tenant`/`-lifecycle`. The reserved `EnumBudget` partition defaults to
+2× the injection budget when relations are configured; with no relation flags the scan is
+byte-identical to v4.
+
+**Honest coverage table (OUT-08).** Every `scan` that runs the IDOR detector emits the complete §13.3
+**8-row coverage table** in JSON (nested `coverage` array), NDJSON (`kind:"coverage"` per row), and
+SARIF (`runs[0].properties["evocrawl/coverage"]`): `Privileged`+`Delegated` = `v5_not_assessed`; a
+non-exercised applicable relation = `capability_unavailable` (reported, never omitted). Coverage is
+serde-default/skip-if-empty, so xss-only / no-relation output stays byte-identical.
+
+> **CI-only legs (v5, unchanged from v4).** The musl static-**link** + `ldd`-clean + reproducible-
+> artifact checks run in **CI** where the `x86_64-linux-musl` toolchain is present; on a host without
+> it, the `cargo tree` graph selection + banned-dep-class gate + negative control are the runnable
+> release-verification legs. Do NOT `ldd` a stale `target/` binary and claim a static-link pass.

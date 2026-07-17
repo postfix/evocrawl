@@ -225,6 +225,126 @@ invariants (single-static-musl default, send monopoly, black-box, deterministic 
   `--negative-control` proving the gate fires on redb grafted via `--features persist`. The musl
   static-link/`ldd`/reproducible-artifact leg is CI-only.
 
+## v5.0 — State-aware relational authorization
+
+v5 turns v4's owner/peer/anonymous BOLA differential into a **state-aware relational-authz model**:
+identities carry relation attributes, the target is pinned to a revision, control state is separated
+from per-actor overlays, and the authorization matrix widens to three new §13.3 relation rows — all
+under the **same locked invariants** (single-static-musl default, **no new crate**, send monopoly,
+black-box only, deterministic tests). The whole milestone is pure-Rust code on the existing crates.
+
+- **Relation model (`detect/relation.rs`)** — data-only `RelationAttrs { role: Option<RoleClass>,
+  tenant: Option<TenantId>, lifecycle: Lifecycle }` attach to a harness `Identity` (defaulted `None`
+  in all four constructors ⇒ **byte-identical v4** when absent). A pure, RNG-free
+  `RelationClass::derive(subject, owner)` yields the 8 §13.3 rows verbatim + in order — `Owner,
+  PeerSameTenant, CrossTenant, LowerRole, Anonymous, Privileged, Delegated, Revoked` — with
+  precedence `Revoked > CrossTenant > LowerRole > PeerSameTenant`. **Conservative by construction:**
+  no `CrossTenant` unless both tenants are known and differ; `LowerRole` only for the explicit
+  `role == "low"` trial tag (never a role hierarchy); `Privileged`/`Delegated` are never auto-derived
+  in v5. Serde on `RelationClass` is `#[cfg_attr(feature="persist", …)]`-gated so the default graph
+  gains no serde edge. `CoverageStatus` + `RelationCoverage` are the honest per-relation coverage
+  data model (below).
+- **Target revision (`src/revision.rs`)** — a black-box `TargetRevision { revision_id,
+  asset_fingerprints, schema_fingerprint, build_headers, deployment_id, first_seen, last_confirmed }`
+  is pinned by a dedicated **seed-only** authenticated GET (`crawl::build_seed_revision`) BEFORE the
+  crawl loop, and stamped on `AttackSurface`/`CrawlReport` (`#[serde(default)]`, output back-compat).
+  The `revision_id` digest uses the SAME `DefaultHasher` machinery as `persist::config_hash` (no
+  hashing crate); `--deployment-id`/`EVOCRAWL_DEPLOYMENT_ID` is **dominant** (digest over the id
+  alone ⇒ deterministic regardless of auto signals). The `schema_fingerprint` is computed from the
+  seed page's **own** links + form actions via the shipped route templating (NOT the post-crawl
+  surface), so it is invariant to crawl depth; asset "fingerprints" are the resolved
+  `[contenthash]` **path strings** (asset bodies are NEVER fetched/hashed). The per-request hot path
+  (`fetch_one`/`WorkerOutput`/`absorb`/5-gate chain) stays **byte-identical** — the probe is a
+  separate observation, not on the detect/evo send plane. **Drift on `--resume`:** `revision_id` is
+  folded into `persist::config_hash`, so a drifted target reuses the shipped fail-open mismatch path
+  (invalidate frontier/dedup/evo + re-crawl from seed, with the shipped warning) — no new persisted
+  field. A redeploy that changes NO black-box signal AND supplies no `--deployment-id` is not detected
+  as drift (correct under the black-box constraint; operators pass a fresh `--deployment-id` per
+  deploy).
+- **Control state vs actor overlay (`src/state.rs`)** — the milestone's **one** new semantic
+  primitive. An actor-**independent** `ControlState { state_id, target_revision, route_class,
+  structure_signature, client_class, workflow_phase, confidence }` is separated from a per-actor
+  `ActorStateOverlay { state_id, principal, relation, role, tenant, visible_actions, visible_fields,
+  observation_evidence }` that **layers over a shared `state_id`**. Collapse is **equality-only**:
+  `state_id = DefaultHasher(target_revision, route_class, structure_signature, client_class)` keyed
+  in a `HashMap` — never τ-fuzzy clustering (τ stays CONTENT-similarity only). `structure_signature`
+  (the collapse key) is `idor::normalize → surface::canonical → template|name1,name2` keys,
+  sorted/deduped/`\n`-joined. Two invariants are **impossible to violate by construction:**
+  (1) `ActorStateOverlay::observe` takes the ControlState's `state_id` directly, so no actor-visible
+  input can reach `state_id` ⇒ **over-splitting is structurally impossible**; (2) owner and peer
+  observing the same page **share one `state_id`**, which is exactly what keeps the v4 BOLA
+  differential sound (the only free variable is the actor). A coordinator-level `HashMap<u64,
+  ControlState>` index is assigned at the `apply_esm_batch` barrier **after** the existing
+  `sort_by(page_url)` (deterministic order) and round-trips through the persist `Checkpoint`
+  (**`SCHEMA_VERSION` 1→2**; a v1 checkpoint fails open both via the load-time schema check and the
+  `config_hash` fold). The new state types' serde is persist-gated ⇒ no default-graph serde edge.
+- **Widened relational-authz matrix (`detect/idor.rs`)** — v4's `cross_object_pass` gains
+  `classify_relations` (AFTER the peer loop), reusing the v4 differential machinery **verbatim**: the
+  same owner+anon window reads, the same `reader_absent`/`looks_absent`/`all_mutually_similar`/
+  `is_enforcement_signal`/τ guards, and the **same single reserved `EnumBudget` partition** (no new
+  send path, no gate-chain change). A `with_relations(RelationTrials{cross_tenant, lower_role,
+  revoked})` builder (v4's `with_cross_object` untouched) caps each class at ONE representative trial
+  + ONE control. Each trial/control window is enumerated once (`replay_as_metered`) and classified in
+  a **fixed** order:
+  - **Cross-tenant isolation** (AUTHZ-01, CWE-639, SHIP) — `SECURITY_BOUNDARY_VIOLATION_VALIDATED`
+    only on the full conjunction (a ctrlB2 tenant-noise-subtraction control + an enforcement witness
+    + ≥2 tenant namespaces via `TENANT_RE` + trialB-sees / ctrlB2-doesn't). ctrlB2 absent ⇒ capped
+    Medium/Tentative; globally-shared ⇒ suppressed; else `SUSPICIOUS_ACCESS_DIFFERENTIAL`.
+  - **Read-only lower-privilege BFLA** (AUTHZ-02, CWE-285, SHIP) — the role-restriction witness is a
+    SEPARATE bool fired **only** by trialLow's OWN in-window enforcement denials (never
+    admin-always/same-role-denied, the phpBB dominant FP); no witness ⇒ suppress (open-by-design).
+    High only with control + witness; else `SUSPICIOUS_ACCESS_DIFFERENTIAL`.
+  - **Lifecycle / revoked** (AUTHZ-03, CWE-613, operator-gated) — **off by default** (default
+    coverage `not-assessed`, never "clean"); requires a revoked identity + a revocation-took-effect
+    control (revoked denied where anon is also denied), else `INCONCLUSIVE`; stale access ⇒
+    `SUSPICIOUS_ACCESS_DIFFERENTIAL`.
+  Finding classes ride the existing pipeline via `Finding.kind`
+  (`security_boundary_violation_validated` | `suspicious_access_differential`); the relation axis,
+  CWE, tenant-namespace count, witness state, and coverage note ride in `evidence` (no new `Finding`
+  field).
+- **Generalized honesty contract (hard)** — no `High/Firm` relation finding without its **matched
+  control + enforcement witness**; absent a satisfied §13.7(3) generic boundary or a declared
+  operator policy, the sound verdict is `SUSPICIOUS_ACCESS_DIFFERENTIAL` (a legitimate finding class,
+  never a fabricated `POLICY_VIOLATION`); only that satisfied boundary or a declared policy may
+  produce `SECURITY_BOUNDARY_VIOLATION_VALIDATED`/`POLICY_VIOLATION_VALIDATED`.
+- **Honest 8-row coverage table (OUT-08)** — `IdorDetector::coverage_status()` returns the complete
+  §13.3 8-row set in fixed order, threaded onto `ScanReport` via a serde-default `coverage:
+  Vec<RelationCoverage>` field and a `Detector::coverage()` trait method (default empty; IdorDetector
+  overrides). Rendered in **JSON** (nested array), **NDJSON** (`kind:"coverage"` record per row), and
+  **SARIF 2.1.0** (`runs[0].properties["evocrawl/coverage"]`, pure `serde_json`). **Exactly 8 rows**
+  appear in every format; `Privileged`+`Delegated` = `v5_not_assessed`; a non-exercised **applicable**
+  relation is reported as `capability_unavailable`, **never silently omitted**. `RelationCoverage`
+  uses a MANUAL `Serialize`/`Deserialize` to stable snake_case labels, leaving `RelationClass`'s
+  persist-gated serde untouched. Default output (no v5 identities / xss-only) stays byte-identical
+  (skip-if-empty).
+- **New CLI surface** — `scan` gains per-identity relation attrs `--role`/`--tenant`/`--lifecycle`
+  (owner, the tenant reference frame), `--idor-role/-tenant/-lifecycle` + `--idor-userc-role/-tenant/
+  -lifecycle`, and the widened-matrix trial/control identities `--idor-trialb-*` / `--idor-ctrlb2-*`
+  (cross-tenant), `--idor-triallow-*` / `--idor-ctrllow2-*` (BFLA), and `--revoked-*` (lifecycle,
+  lifecycle forced `Revoked`) — each carrying the full auth-material family (`-auth-bearer`/
+  `-auth-basic`/`-api-key`/`-cookies`/`-cookies-json`/`-headers-file`) plus `-role`/`-tenant`/
+  `-lifecycle` where applicable. `crawl` gains `--deployment-id` (+ `EVOCRAWL_DEPLOYMENT_ID`). All
+  reuse `build_scan_identity`/`build_relation_attrs`; the reserved `EnumBudget` defaults to 2×
+  `budget_max` when relations are configured (byte-identical v4 otherwise).
+- **Send-monopoly still holds** — every new relation read funnels through `Harness::replay_as_metered`
+  and the unchanged `scope → method → destructive → budget → rate` gate chain; the fireable
+  `review03_send_monopoly_no_direct_reqwest_in_detect` source-scan (recursive + control-aware, FIRES
+  under `--features test-bypass`) covers the widened matrix. `tests/sec06_isolation.rs` proves each
+  new identity is origin-scoped (credentials attach only to the seed origin; the `OriginScopedJar`
+  never serves cookies cross-origin). The module-scoped SMTC `send-monopoly` spec runs but its Rust
+  sink resolver still yields 0 matches (the carried v4 limitation) — the **cargo source-scan is the
+  load-bearing gate**.
+
+**Honest fidelity + limits (v5).** The default no-browser path remains a **black-box approximation**:
+relation/state/revision signals are observed externally (never target instrumentation);
+operator-supplied tenant/role/revoked credentials + `--deployment-id` are **configuration, not
+instrumentation**. Opt-in sidecar fidelity (real execution / DOM taint) is unchanged from v4. The
+musl static-**link** + `ldd`-clean + reproducible-artifact release legs remain **CI-only** (the
+`x86_64-linux-musl` toolchain is absent on the dev host); the `cargo tree` triple-selection +
+banned-dep-class gate + its firing negative control run anywhere. Over-engineering (belief-state IR,
+dependency hypergraph, resource lineage, Pareto/QD archive, a `SessionGeneration` struct) stays
+**DEFERRED** with explicit earning triggers — one primitive at a time.
+
 ## Data / control flow (one crawl)
 
 ```mermaid

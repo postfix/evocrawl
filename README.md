@@ -10,6 +10,15 @@ runtime `.so`), so you can drop it onto a box and run it with zero dependencies.
 headless browser, EvoCrawl uses a **cost-graduated analysis ladder** (Tiers 1–4) that escalates from
 cheap HTML parsing up to a bounded QuickJS logic engine only when a page justifies it.
 
+> **v5.0 — state-aware relational authorization.** On the v4 durability + deep-detection base, v5
+> makes authorization **relation-aware**: identities carry `--role`/`--tenant`/`--lifecycle`
+> attributes, the target is pinned to a `TargetRevision` (`--deployment-id`, drift-aware on
+> `--resume`), control state is separated from per-actor overlays, and the IDOR/BOLA matrix widens to
+> **cross-tenant isolation**, **read-only lower-privilege BFLA**, and **operator-gated lifecycle**
+> checks — under a generalized **honesty contract** (no High/Firm finding without a matched control +
+> enforcement witness) with an honest **8-row coverage table** in every output format. It adds **no
+> new crate** and stays a single static musl binary. See [Scanning](#scanning).
+>
 > **v4.0 — deeper findings, honest labels, resumable runs.** On the v2 active-detection + v3
 > evolutionary foundation, v4 adds **cross-object IDOR/BOLA** enumeration (a second/third identity
 > reads another owner's private objects), **multipart file-upload** attack genes (behind
@@ -143,6 +152,7 @@ Selected `crawl` options (run `evocrawl crawl --help` for the full list):
 | Evolutionary (ESM) | `--evo`, `--evo-seed`, `--evo-generations`, `--evo-seq-len`, `--evo-submit-forms`, `--evo-max-requests` — see [Evolutionary crawling](#evolutionary-crawling---evo) |
 | Tier-5 sidecar | `--sidecar`, `--sidecar-bin` (opt-in real-Chrome browser worker; requires `--evo`) — see [Tier-5 browser sidecar](#tier-5-browser-sidecar---sidecar) |
 | Resumable frontier | `--persist <file>`, `--resume <file>` (redb checkpoint/resume; requires the `persist` build) — see [Resumable crawls](#resumable-crawls---persist--resume) |
+| Target revision (v5) | `--deployment-id <id>` (pin the target `TargetRevision`; also `EVOCRAWL_DEPLOYMENT_ID`; drift-aware on `--resume`) — see [State-aware authorization](#state-aware-relational-authorization-v5) |
 
 Config is layered **defaults → TOML (`--config`) → `EVOCRAWL_*` env → CLI flags** (later wins).
 Secrets should be supplied via env (`EVOCRAWL_AUTH_BASIC`, `EVOCRAWL_AUTH_BEARER`,
@@ -180,6 +190,10 @@ stays clean for `| jq`.
 | IDOR 2nd identity | `--idor-auth-bearer`, `--idor-auth-basic`, `--idor-api-key`, `--idor-cookies`, `--idor-cookies-json`, `--idor-headers-file` |
 | IDOR 3rd identity (`userC`) | `--idor-userc-auth-bearer`, `--idor-userc-auth-basic`, `--idor-userc-api-key`, `--idor-userc-cookies`, `--idor-userc-cookies-json`, `--idor-userc-headers-file` — the triad noise-subtraction control |
 | Cross-object BOLA | `--idor-enum-window <k>` (delta-window half-width `W(base)=base±k ∪ {1,2}`; default `5`), `--idor-enum-max <n>` (per-locus sibling-read cap; default `10`) |
+| Relation attrs (v5) | owner `--role`/`--tenant`/`--lifecycle`; `--idor-role/-tenant/-lifecycle`; `--idor-userc-role/-tenant/-lifecycle` |
+| Cross-tenant (v5, AUTHZ-01) | `--idor-trialb-*` (tenant-B trial), `--idor-ctrlb2-*` (tenant-noise control) |
+| Read-only BFLA (v5, AUTHZ-02) | `--idor-triallow-*` (lower-role trial), `--idor-ctrllow2-*` (role-general control) |
+| Lifecycle/revoked (v5, AUTHZ-03) | `--revoked-*` (lifecycle forced `Revoked`; operator-gated, off by default) |
 
 **Identities & IDOR.** The owner-identity flags authenticate the primary scan (SEC-02: credentials
 are scoped to the seed origin only). **IDOR/BOLA needs a second identity** — supply at least one
@@ -207,6 +221,44 @@ surface as a **distinct `xss: taint` rule** (CWE-79, `warning`, `fidelity: dom-t
 result per source→sink flow, tiered Firm/Tentative, and explicitly labelled *black-box
 marker/substring, NOT server-truth execution*. It ingests directly into GitHub code scanning and
 other SARIF consumers.
+
+### State-aware relational authorization (v5)
+
+v5 makes authorization **relation-aware**. Identities carry optional relation attributes (owner
+`--role`/`--tenant`/`--lifecycle` as the tenant reference frame, plus the `--idor-*`/`--idor-userc-*`
+variants), and the IDOR/BOLA detector widens beyond same-object / cross-object to three §13.3
+relation rows, reusing the v4 differential machinery (same guards, same reserved GET-only budget
+partition, no new send path):
+
+- **Cross-tenant isolation** (`--idor-trialb-*` + the `--idor-ctrlb2-*` tenant-noise control,
+  AUTHZ-01, CWE-639). A `SECURITY_BOUNDARY_VIOLATION_VALIDATED` requires the full conjunction (control
+  + enforcement witness + ≥2 tenant namespaces + trialB-sees/ctrlB2-doesn't); otherwise it caps to a
+  `SUSPICIOUS_ACCESS_DIFFERENTIAL`, and a globally-shared object is suppressed.
+- **Read-only lower-privilege BFLA** (`--idor-triallow-*` + `--idor-ctrllow2-*`, AUTHZ-02, CWE-285).
+  The role-restriction witness fires **only** on trialLow's OWN enforcement denials — never
+  admin-always / same-role-denied (the dominant false positive); no witness ⇒ suppressed.
+- **Lifecycle / revoked** (`--revoked-*`, AUTHZ-03, CWE-613) — **operator-gated, off by default**
+  (coverage reports `not-assessed`, never "clean"). Needs a revoked identity + a revocation-took-effect
+  control, else `INCONCLUSIVE`.
+
+**Honesty contract (hard).** No `High/Firm` relation finding is emitted without its matched control
+**and** an enforcement witness; absent a satisfied generic boundary or a declared operator policy the
+sound verdict is `suspicious_access_differential` (a legitimate class), **never** a fabricated policy
+violation. Findings carry `kind: "security_boundary_violation_validated"` |
+`"suspicious_access_differential"` with the relation axis, CWE, tenant-namespace count, and witness
+state in `evidence`.
+
+**8-row coverage table (OUT-08).** Every scan that runs the IDOR detector emits the complete §13.3
+**8-row coverage table** — in JSON (`coverage` array), NDJSON (`kind:"coverage"` per row), and SARIF
+(`runs[0].properties["evocrawl/coverage"]`). `Privileged`+`Delegated` = `v5_not_assessed`; a
+non-exercised **applicable** relation = `capability_unavailable` (reported, never silently omitted).
+Coverage is skip-if-empty, so xss-only / no-relation output stays byte-identical to v4.
+
+**Target-revision pinning.** `crawl --deployment-id <id>` (or `EVOCRAWL_DEPLOYMENT_ID`) pins the
+target to a `TargetRevision` stamped on the surface; on `--resume` a drifted revision re-investigates
+from the seed via the shipped fail-open path (persist `SCHEMA_VERSION` bumped 1→2). All signals are
+**black-box** — operator-supplied credentials + `--deployment-id` are configuration, never target
+instrumentation.
 
 ## The analysis ladder
 
