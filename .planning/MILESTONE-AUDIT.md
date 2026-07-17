@@ -2,10 +2,112 @@
 author: architect
 responsible: architect
 kind: milestone-audit
-milestone: v4.0 — Durability & Deep Detection
-verdict: PASS — v4.0 SHIPPED (6/6 phases; independent security review PASSED, no High/Critical, 2 Info closed with tests). BUILD-07/08 hardware legs VERIFIED LOCALLY (musl toolchain installed): default + persist musl release binaries are ldd-clean static (static-PIE), sidecar built, isolation gate PASS.
-date: 2026-07-16
-grounding: HIGH (code + tests + built artifacts) — architect re-ran the system from HEAD (default 276 + persist 283 tests, banned-dep-class gate PASS + firing negative control, send-monopoly source-scan + firing bypass, taint honesty tiering + full-marker-match) AND built + ldd-checked the static musl release binaries (default + persist) + the sidecar + the full isolation gate. SMTC LSP now WARM (references/type lsp_verified) after installing the rust-analyzer component; the .smtc send-monopoly spec's find_sinks remains 0 (a spec/smtc Rust-sink-detection limit, independent of LSP warmth — the cargo source-scan tests carry that enforcement). v3.0/v2.0/v1.0 audits retained below.
+milestone: v5.0 — State-aware model
+verdict: PASS — v5.0 SHIPPED (phases 27-32; 19/19 requirements met; independent security review PASSED, no High/Critical, 3 Info tracked; BUILD-09 no-new-crate driver-confirmed). Milestone-close gate cleared with the co-driver.
+date: 2026-07-17
+grounding: HIGH (code re-read + tests + dep-graph) — the architect re-read the shipped v5 modules from HEAD (src/detect/relation.rs, src/revision.rs, src/state.rs, the idor.rs oracle extensions, the OUT-08 rendering) and driver-confirmed the suites (341 default / 352 persist green; the 8 control-state invariant tests + the 14 authz FP-defeating fixtures exist by name and pass; the send-monopoly negative control FIRES only under --features test-bypass; banned-dep-gate PASS + firing negative control; Cargo.toml/Cargo.lock byte-unchanged across all of v5). One leg is CI-ONLY and NOT re-run locally (honestly marked, not faked): the musl static-LINK / ldd-clean / reproducible-artifact proof (x86_64-linux-musl-gcc toolchain absent) — the dependency-CLASS gate itself, which selects the triple from Cargo.lock and needs no toolchain, WAS run and passed. smtc Rust-sink detection remains 0 (a spec/smtc limit, not LSP coldness) so the cargo source-scan test carries send-monopoly enforcement. v4.0/v3.0/v2.0/v1.0 audits retained below.
+---
+
+# Milestone Audit — EvoCrawl (Rust) v5.0 "State-aware model"
+
+## Milestone intent (from PROJECT.md / REQUIREMENTS.md / ROADMAP.md)
+Introduce the north-star's **one new semantic primitive** on the shipped v1-v4 product —
+actor-independent **control-state** separated from per-actor **actor-overlay** (§3.2/§6.3) — plus
+**target-revision pinning** (§6.1), and **widen the relational-authz matrix** (§13.3: cross-tenant /
+role / lifecycle) on v4's BOLA engine. Under three locked constraints (single-static-musl default,
+one gated send chokepoint, black-box fitness) and the 8 adoption guardrails, with **no new crate**.
+Dependency-forced, risk-first ordering: PRINCIPAL + REVISION (foundations) → STATE (the primitive,
+prove the BOLA-fatal split rule early) → AUTHZ (the differentiator + dominant-FP matrix) → output +
+safety + determinism → reproducible release + docs + close.
+
+## Refinement check — does the concrete system satisfy the abstract intent?
+**Yes.** Verified by independent re-read of the shipped code from HEAD + driver-confirmed test runs
+(not by trusting the phase SUMMARYs):
+- **The one new primitive is real and sound (P29).** `src/state.rs` models `ControlState`
+  (actor-independent) vs `ActorStateOverlay` (per-actor) over a **shared** `state_id`. The
+  fatal-if-wrong rule is enforced BY CONSTRUCTION: collapse is `structure_signature` **equality**
+  (a `HashMap<state_id,…>`, no τ-fuzzy clustering), and `ActorStateOverlay::observe` takes the shared
+  `state_id` so an actor-visible difference cannot split the control state. The BOLA differential
+  invariant (owner + peer share one `state_id`) is proven by test. `workflow_phase` is always `None`
+  (v5). Golden fixture pins page → signature → `state_id`.
+- **Target-revision pinning is black-box + drift-safe (P28).** `src/revision.rs` computes a
+  seed-only `revision_id` (RT:BLOCKER-1 — the seed page's own forms/links, asset paths never fetched,
+  seed-only build headers), operator `--deployment-id` authoritative, folded into
+  `persist::config_hash` so a drifted resume takes the shipped fail-open path — never a silent
+  mis-resume.
+- **The relation model is conservative + honest (P27).** `src/detect/relation.rs` is pure data + a
+  pure derivation fn; the 8 §13.3 rows are encoded verbatim; classification never asserts a boundary
+  from an absence (no CrossTenant without the owner's tenant; LowerRole only on an explicit low-trial
+  tag; Privileged/Delegated never auto-derived). `relation: None` is byte-identical v4.
+- **The widened matrix reuses the v4 differential and defeats its dominant-FP mode (P30).**
+  `src/detect/idor.rs` extends `cross_object_pass` with cross-tenant, read-only BFLA, and an
+  operator-gated lifecycle oracle, reusing `replay_as_metered`/`normalize`/`similarity`/the guards/
+  the userC contract verbatim. The generalized honesty contract holds (no High/Firm without matched
+  control + witness; no fabricated POLICY_VIOLATION → SUSPICIOUS_ACCESS_DIFFERENTIAL; ctrlB2-absent
+  caps Medium; the BFLA role-restriction witness fires only on trialLow's own denials). 14
+  FP-defeating fixtures pass.
+- **Output is honest (P31).** All 8 §13.3 coverage rows render in JSON/NDJSON/SARIF 2.1.0 (a
+  non-exercised applicable relation is reported, never omitted); the new finding classes render with
+  correct kind/CWE/confidence.
+
+## Per-requirement verdict (19/19 met — code + test grounded)
+- **PRINCIPAL-01/02** ✅ — RelationAttrs{role,tenant,lifecycle} + 8-row RelationClass; byte-identical
+  default; `tests/relation_model.rs` + in-module.
+- **REVISION-01..04** ✅ — TargetRevision at seed, deployment-id dominance, drift fail-open;
+  `tests/revision.rs` + `tests/revision_drift.rs`.
+- **STATE-01..04** ✅ — ControlState/overlay, collapse-by-equality, owner+peer share state_id,
+  deterministic index + persist round-trip + SCHEMA_VERSION 1→2; `tests/state_model.rs` (8/8) +
+  `tests/persist.rs`.
+- **AUTHZ-01..05** ✅ — cross-tenant / read-only BFLA / operator-gated lifecycle + honesty contract +
+  budget accounting; `tests/authz_matrix.rs` (12/12, incl. RT:MAJOR-1/2/3 folds).
+- **OUT-08** ✅ — 8-row coverage + v5 classes in all three formats; `tests/output_coverage.rs` +
+  `tests/sarif_export.rs`.
+- **SEC-06** ✅ — all relation reads via `replay_as_metered`; new identities origin-scoped; source-scan
+  + negative control (fires under `test-bypass`); `tests/sec06_isolation.rs`.
+- **BUILD-09** ✅ (runnable legs) — no new crate (Cargo.lock byte-unchanged; `cargo tree` clean;
+  banned-dep-gate PASS + firing negative control); persist + sidecar build clean. musl static-LINK/
+  ldd/reproducibility = **CI-only**, not re-run locally (toolchain absent), honestly marked.
+- **BUILD-10** ✅ — determinism suite covers control-state assignment, revision fingerprint + drift,
+  and each oracle's leak/suppress/witness/cap decision.
+
+## Standing invariants held (every phase)
+- **No new crate / single-static-musl default:** Cargo.toml/Cargo.lock byte-unchanged across all of
+  v5; banned-dep-class gate PASS + firing negative control (redb rejected in the persist graph).
+- **Send-monopoly — one chokepoint:** every new relation read funnels through `replay_as_metered`;
+  the source-scan test covers the widened matrix and FIRES on a bypass under `test-bypass`.
+- **Black-box only:** operator tenant/role/revoked credentials + `--deployment-id` are configuration,
+  not instrumentation; no target instrumentation added.
+- **Honesty contract (hard):** no High/Firm without matched control + witness; every applicable
+  relation carries a coverage status; no fabricated POLICY_VIOLATION.
+- **One primitive at a time:** the over-engineering cluster (belief-state IR, dependency hypergraph,
+  resource lineage, Pareto/QD archive, SessionGeneration) stays DEFERRED with earning triggers.
+
+## Independent security review (milestone-close gate)
+**PASS** (`.planning/phases/32/SECURITY-REVIEW-v5.md`, commit 68d0728) — no High/Critical; 3 Info,
+all non-blocking and tracked: INFO-1 `ActorStateOverlay.observation_evidence` is a latent body-carrier
+(inert in v5 — None-only, not persisted, not emitted; good future hardening); INFO-2 an isolation
+test uses `authenticated` vs the binary's `authenticated_with_jar` (construction byte-identical);
+INFO-3 SARIF/repro URL emitted verbatim (header-only redaction; N/A to the v5 authz oracles — no
+creds in URL). All 6 audited security invariants (identity isolation, send-monopoly, honesty contract,
+credential redaction, persist-at-rest, no-new-attack-surface) PASS.
+
+## Honest caveats (graded assurance)
+- **CI-only (not re-run locally):** the musl static-LINK / ldd-clean / reproducible-artifact leg
+  (toolchain absent). The dependency-CLASS gate (no toolchain needed) WAS run and passed — this is
+  the load-bearing no-new-crate proof; the physical static-link proof runs in CI.
+- **smtc Rust-sink detection = 0** (a spec/smtc limit, not LSP coldness): the `.smtc` send-monopoly
+  spec is vacuously 0-finding; the cargo source-scan test (`review03`, fireable under `test-bypass`)
+  is the load-bearing send-monopoly gate — carried unchanged from v4.
+
+## Verdict
+**PASS — v5.0 SHIPPED.** The built system faithfully refines the v5 intent: the one new primitive
+(control-state vs actor-overlay) landed with its BOLA-fatal split rule proven, target-revision pinning
+is black-box + drift-safe, and the widened relational-authz matrix ships cross-tenant + read-only BFLA
+(operator-gated lifecycle default "not assessed") under a generalized honesty contract — all reusing
+v4 machinery with NO new crate and the single-static-musl default + one-gated-chokepoint + black-box
+discipline intact. 341 default / 352 persist tests green; security review PASSED. Autonomous run:
+phases 27-32, zero design-fork/blocker escalations, each phase driver-confirmed independently.
+
 ---
 
 # Milestone Audit — EvoCrawl (Rust) v4.0 "Durability & Deep Detection"
