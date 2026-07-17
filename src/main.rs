@@ -257,6 +257,48 @@ async fn main() -> Result<()> {
             idor_userc_role,
             idor_userc_tenant,
             idor_userc_lifecycle,
+            idor_trialb_auth_bearer,
+            idor_trialb_auth_basic,
+            idor_trialb_api_key,
+            idor_trialb_cookies,
+            idor_trialb_cookies_json,
+            idor_trialb_headers_file,
+            idor_trialb_role,
+            idor_trialb_tenant,
+            idor_trialb_lifecycle,
+            idor_ctrlb2_auth_bearer,
+            idor_ctrlb2_auth_basic,
+            idor_ctrlb2_api_key,
+            idor_ctrlb2_cookies,
+            idor_ctrlb2_cookies_json,
+            idor_ctrlb2_headers_file,
+            idor_ctrlb2_role,
+            idor_ctrlb2_tenant,
+            idor_ctrlb2_lifecycle,
+            idor_triallow_auth_bearer,
+            idor_triallow_auth_basic,
+            idor_triallow_api_key,
+            idor_triallow_cookies,
+            idor_triallow_cookies_json,
+            idor_triallow_headers_file,
+            idor_triallow_role,
+            idor_triallow_tenant,
+            idor_triallow_lifecycle,
+            idor_ctrllow2_auth_bearer,
+            idor_ctrllow2_auth_basic,
+            idor_ctrllow2_api_key,
+            idor_ctrllow2_cookies,
+            idor_ctrllow2_cookies_json,
+            idor_ctrllow2_headers_file,
+            idor_ctrllow2_role,
+            idor_ctrllow2_tenant,
+            idor_ctrllow2_lifecycle,
+            revoked_auth_bearer,
+            revoked_auth_basic,
+            revoked_api_key,
+            revoked_cookies,
+            revoked_cookies_json,
+            revoked_headers_file,
         } => {
             tracing::info!(?surface, "scanning attack surface");
 
@@ -361,6 +403,136 @@ async fn main() -> Result<()> {
                 None
             };
 
+            // 4c. Build the P30 widened-matrix trial identities (AUTHZ-01/02/03). Each is present
+            //     only when at least one of its flags is set; each reuses `build_scan_identity`.
+            let trialb: Option<Arc<Identity>> = if idor_trialb_auth_bearer.is_some()
+                || idor_trialb_auth_basic.is_some()
+                || idor_trialb_api_key.is_some()
+                || idor_trialb_cookies.is_some()
+                || idor_trialb_cookies_json.is_some()
+                || idor_trialb_headers_file.is_some()
+            {
+                Some(build_scan_identity(
+                    "trialB",
+                    &seed_url,
+                    idor_trialb_auth_basic.as_deref(),
+                    None,
+                    idor_trialb_auth_bearer.as_deref(),
+                    idor_trialb_api_key.as_deref(),
+                    idor_trialb_cookies.as_deref(),
+                    idor_trialb_cookies_json.as_deref(),
+                    idor_trialb_headers_file.as_deref(),
+                    build_relation_attrs(
+                        idor_trialb_role.as_deref(),
+                        idor_trialb_tenant.as_deref(),
+                        idor_trialb_lifecycle.as_deref(),
+                    )?,
+                )?)
+            } else {
+                None
+            };
+            let ctrlb2: Option<Arc<Identity>> = if idor_ctrlb2_auth_bearer.is_some()
+                || idor_ctrlb2_auth_basic.is_some()
+                || idor_ctrlb2_api_key.is_some()
+                || idor_ctrlb2_cookies.is_some()
+                || idor_ctrlb2_cookies_json.is_some()
+                || idor_ctrlb2_headers_file.is_some()
+            {
+                Some(build_scan_identity(
+                    "ctrlB2",
+                    &seed_url,
+                    idor_ctrlb2_auth_basic.as_deref(),
+                    None,
+                    idor_ctrlb2_auth_bearer.as_deref(),
+                    idor_ctrlb2_api_key.as_deref(),
+                    idor_ctrlb2_cookies.as_deref(),
+                    idor_ctrlb2_cookies_json.as_deref(),
+                    idor_ctrlb2_headers_file.as_deref(),
+                    build_relation_attrs(
+                        idor_ctrlb2_role.as_deref(),
+                        idor_ctrlb2_tenant.as_deref(),
+                        idor_ctrlb2_lifecycle.as_deref(),
+                    )?,
+                )?)
+            } else {
+                None
+            };
+            let triallow: Option<Arc<Identity>> = if idor_triallow_auth_bearer.is_some()
+                || idor_triallow_auth_basic.is_some()
+                || idor_triallow_api_key.is_some()
+                || idor_triallow_cookies.is_some()
+                || idor_triallow_cookies_json.is_some()
+                || idor_triallow_headers_file.is_some()
+            {
+                Some(build_scan_identity(
+                    "trialLow",
+                    &seed_url,
+                    idor_triallow_auth_basic.as_deref(),
+                    None,
+                    idor_triallow_auth_bearer.as_deref(),
+                    idor_triallow_api_key.as_deref(),
+                    idor_triallow_cookies.as_deref(),
+                    idor_triallow_cookies_json.as_deref(),
+                    idor_triallow_headers_file.as_deref(),
+                    build_relation_attrs(
+                        idor_triallow_role.as_deref(),
+                        idor_triallow_tenant.as_deref(),
+                        idor_triallow_lifecycle.as_deref(),
+                    )?,
+                )?)
+            } else {
+                None
+            };
+            let ctrllow2: Option<Arc<Identity>> = if idor_ctrllow2_auth_bearer.is_some()
+                || idor_ctrllow2_auth_basic.is_some()
+                || idor_ctrllow2_api_key.is_some()
+                || idor_ctrllow2_cookies.is_some()
+                || idor_ctrllow2_cookies_json.is_some()
+                || idor_ctrllow2_headers_file.is_some()
+            {
+                Some(build_scan_identity(
+                    "ctrlLow2",
+                    &seed_url,
+                    idor_ctrllow2_auth_basic.as_deref(),
+                    None,
+                    idor_ctrllow2_auth_bearer.as_deref(),
+                    idor_ctrllow2_api_key.as_deref(),
+                    idor_ctrllow2_cookies.as_deref(),
+                    idor_ctrllow2_cookies_json.as_deref(),
+                    idor_ctrllow2_headers_file.as_deref(),
+                    build_relation_attrs(
+                        idor_ctrllow2_role.as_deref(),
+                        idor_ctrllow2_tenant.as_deref(),
+                        idor_ctrllow2_lifecycle.as_deref(),
+                    )?,
+                )?)
+            } else {
+                None
+            };
+            // Revoked identity: lifecycle FORCED to `revoked` (AUTHZ-03, off by default).
+            let revoked: Option<Arc<Identity>> = if revoked_auth_bearer.is_some()
+                || revoked_auth_basic.is_some()
+                || revoked_api_key.is_some()
+                || revoked_cookies.is_some()
+                || revoked_cookies_json.is_some()
+                || revoked_headers_file.is_some()
+            {
+                Some(build_scan_identity(
+                    "revoked",
+                    &seed_url,
+                    revoked_auth_basic.as_deref(),
+                    None,
+                    revoked_auth_bearer.as_deref(),
+                    revoked_api_key.as_deref(),
+                    revoked_cookies.as_deref(),
+                    revoked_cookies_json.as_deref(),
+                    revoked_headers_file.as_deref(),
+                    build_relation_attrs(None, None, Some("revoked"))?,
+                )?)
+            } else {
+                None
+            };
+
             let idor_requested = scan
                 .as_deref()
                 .map(|s| s.split(',').any(|n| n.trim() == "idor"))
@@ -378,11 +550,44 @@ async fn main() -> Result<()> {
                      findings are capped at Medium/Tentative (RT:BLOCKER-2 honesty contract)."
                 );
             }
+            // P30 honesty-coverage warnings for capped / not-assessed relations.
+            if trialb.is_some() && ctrlb2.is_none() {
+                tracing::warn!(
+                    "cross-tenant trial has no ctrlB2 tenant-noise control (--idor-ctrlb2-*): \
+                     cross-tenant findings are capped at Medium/Tentative (RT:MAJOR-3)."
+                );
+            }
+            if triallow.is_some() && ctrllow2.is_none() {
+                tracing::warn!(
+                    "BFLA trial has no ctrlLow2 role-noise control (--idor-ctrllow2-*): \
+                     role-general access is not confirmed (capped Medium/Tentative)."
+                );
+            }
 
-            // 5. Build detector registry. XssDetector (Phase 11) + IdorDetector (Phase 12/21).
-            //    The cross-object BOLA pass draws from a RESERVED budget partition mirroring the
-            //    shared detect `injection_budget` as a SEPARATE atomic, so it never starves XSS /
-            //    same-object IDOR (RT:MAJOR-1).
+            // 5. Build detector registry. XssDetector (Phase 11) + IdorDetector (Phase 12/21/30).
+            //    The cross-object + widened-relation reads draw from a RESERVED budget partition
+            //    mirroring the shared detect `injection_budget` as a SEPARATE atomic, so they never
+            //    starve XSS / same-object IDOR (RT:MAJOR-1). With the widened matrix (~70 GETs/
+            //    candidate, ≈2× v4) the reserved partition defaults to 2× the shared budget so
+            //    enumeration is not starved before all candidates are classified (RT:MAJOR-4).
+            let relations_configured =
+                trialb.is_some() || triallow.is_some() || revoked.is_some();
+            let reserved_budget = if relations_configured {
+                budget_max.saturating_mul(2)
+            } else {
+                budget_max
+            };
+            let relations = crate::detect::idor::RelationTrials {
+                cross_tenant: trialb.map(|trial| crate::detect::idor::RelationTrial {
+                    trial,
+                    control: ctrlb2,
+                }),
+                lower_role: triallow.map(|trial| crate::detect::idor::RelationTrial {
+                    trial,
+                    control: ctrllow2,
+                }),
+                revoked,
+            };
             let mut registry = DetectorRegistry::new();
             registry.register(Box::new(crate::detect::xss::XssDetector::new()));
             let others = idor_second.into_iter().collect::<Vec<_>>();
@@ -392,8 +597,9 @@ async fn main() -> Result<()> {
                         idor_userc,
                         *idor_enum_window,
                         *idor_enum_max,
-                        budget_max,
-                    ),
+                        reserved_budget,
+                    )
+                    .with_relations(relations),
             ));
             if let Some(scan_list) = scan {
                 let names: Vec<&str> = scan_list.split(',').map(str::trim).collect();

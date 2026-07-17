@@ -44,7 +44,7 @@ use crate::report::AttackSurface;
 use super::candidate::{Candidate, CandidateExtractor, Locus};
 use super::findings::{Confidence, Finding, Severity};
 use super::harness::{EnumBudget, Harness, HarnessError, HarnessResult, Identity};
-use super::relation::RelationClass;
+use super::relation::{CoverageStatus, RelationClass, RelationCoverage};
 use super::Detector;
 
 /// Similarity at/above which two bodies are treated as "the same object" (default per IDOR-04).
@@ -68,6 +68,32 @@ const ACCESS_DENIED_KEYWORDS: &[&str] = &[
     "login required",
     "authentication required",
 ];
+
+/// A single widened-matrix relation trial (AUTHZ-01/02/03, Phase 30): the trial identity plus its
+/// optional matched noise/isolation control. Capped at ONE representative + ONE control per relation
+/// class (AUTHZ-05 — no tenant×role cartesian). Data-only carriers; every read still funnels through
+/// [`Harness::replay_as_metered`].
+pub struct RelationTrial {
+    /// The trial actor (`trialB` cross-tenant attacker / `trialLow` lower-priv attacker).
+    pub trial: Arc<Identity>,
+    /// The matched noise/isolation control (`ctrlB2` tenant-noise / `ctrlLow2` role-noise). Absent ⇒
+    /// the relation caps at Medium/Tentative with a coverage note (RT:MAJOR-3 / honesty contract).
+    pub control: Option<Arc<Identity>>,
+}
+
+/// The widened §13.3 relation trials (Phase 30). Each `Option` is a shipped relation: cross-tenant
+/// isolation (AUTHZ-01), read-only lower-privilege BFLA (AUTHZ-02), and the operator-gated
+/// lifecycle/revoked oracle (AUTHZ-03, default *not assessed*). All default `None` ⇒ byte-identical v4.
+#[derive(Default)]
+pub struct RelationTrials {
+    /// Cross-tenant: `trialB` (same-role tenant B) + `ctrlB2` (tenant-noise control).
+    pub cross_tenant: Option<RelationTrial>,
+    /// Read-only BFLA: `trialLow` (lower-priv) + `ctrlLow2` (role-noise control).
+    pub lower_role: Option<RelationTrial>,
+    /// Lifecycle: the operator-supplied revoked identity (its noise control is the owner/G1 itself;
+    /// the took-effect control is derived black-box from a known-protected in-window sibling).
+    pub revoked: Option<Arc<Identity>>,
+}
 
 /// The IDOR/BOLA detector (IDOR-01..04 same-object + BOLA-01..04 cross-object, CWE-639).
 pub struct IdorDetector {
@@ -93,6 +119,9 @@ pub struct IdorDetector {
     /// Dedup key set: one finding per `(endpoint, owner_label, other_label)` (same-object AND
     /// cross-object share it, so a leak is reported once per endpoint × identity-pair).
     seen: Mutex<HashSet<String>>,
+    /// Widened §13.3 relation trials (AUTHZ-01/02/03, Phase 30). `Default` (all `None`) ⇒
+    /// byte-identical v4 — the classifiers in `cross_object_pass` are a no-op with no trials.
+    relations: RelationTrials,
 }
 
 /// One identity's derived relation, as computed by [`IdorDetector::classify_identities`]
@@ -125,6 +154,7 @@ impl IdorDetector {
             enum_max: DEFAULT_ENUM_MAX,
             enum_budget: EnumBudget::new(0),
             seen: Mutex::new(HashSet::new()),
+            relations: RelationTrials::default(),
         }
     }
 
@@ -148,6 +178,77 @@ impl IdorDetector {
         self.enum_max = max_per_locus;
         self.enum_budget = EnumBudget::new(reserved_budget);
         self
+    }
+
+    /// Configure the **widened relational-authz matrix** (AUTHZ-01..05, Phase 30): the cross-tenant,
+    /// read-only BFLA, and operator-gated lifecycle relation trials, each with its optional matched
+    /// control. Reuses the SAME reserved [`EnumBudget`] partition and the SAME guards/witness/
+    /// noise-subtraction as the cross-object pass — no new send path. All reads funnel through
+    /// [`Harness::replay_as_metered`] (send-monopoly holds). With no trials the detector is
+    /// byte-identical v4.
+    pub fn with_relations(mut self, relations: RelationTrials) -> Self {
+        self.relations = relations;
+        self
+    }
+
+    /// The complete §13.3 8-row coverage set for this target (AUTHZ-04 / RT:BLOCKER-2, Phase 30).
+    ///
+    /// Returned in the FIXED §13.3 order (Owner, PeerSameTenant, Anonymous, CrossTenant, LowerRole,
+    /// Revoked, Privileged, Delegated) with the honest label for each row derived from which trial
+    /// slots are filled. Every row is always present — silence about a relation is a bug. This is the
+    /// DATA model; P31 (OUT-08) renders it across all output formats.
+    pub fn coverage_status(&self) -> Vec<RelationCoverage> {
+        let cov = |class, status, note: &str| RelationCoverage {
+            class,
+            status,
+            note: note.to_string(),
+        };
+        // Owner / PeerSameTenant / Anonymous — the v4 baseline, always assessed.
+        let peer_status = if self.others.is_empty() {
+            (CoverageStatus::CapabilityUnavailable, "no peer identity supplied")
+        } else {
+            (CoverageStatus::Assessed, "assessed (v4 peer differential)")
+        };
+        // CrossTenant — assessed | control-absent | capability-unavailable.
+        let cross = match &self.relations.cross_tenant {
+            Some(t) if t.control.is_some() => {
+                (CoverageStatus::Assessed, "assessed (trialB + ctrlB2 tenant-noise control)")
+            }
+            Some(_) => (
+                CoverageStatus::AssessedControlAbsent,
+                "tenant noise-control absent — personalization not excluded (capped Medium/Tentative)",
+            ),
+            None => (CoverageStatus::CapabilityUnavailable, "no tenant-B principal supplied"),
+        };
+        // LowerRole — assessed | control-absent | capability-unavailable.
+        let role = match &self.relations.lower_role {
+            Some(t) if t.control.is_some() => {
+                (CoverageStatus::Assessed, "assessed (trialLow + ctrlLow2 role-noise control)")
+            }
+            Some(_) => (
+                CoverageStatus::AssessedControlAbsent,
+                "role noise-control absent — role-general access not confirmed (capped Medium/Tentative)",
+            ),
+            None => (CoverageStatus::CapabilityUnavailable, "no lower-privilege principal supplied"),
+        };
+        // Revoked — assessed (operator credential) | not-assessed (default).
+        let revoked = match &self.relations.revoked {
+            Some(_) => (CoverageStatus::Assessed, "assessed (operator revoked credential)"),
+            None => (
+                CoverageStatus::NotAssessed,
+                "requires revoked-actor credential / not assessed",
+            ),
+        };
+        vec![
+            cov(RelationClass::Owner, CoverageStatus::Assessed, "assessed (positive control)"),
+            cov(RelationClass::PeerSameTenant, peer_status.0, peer_status.1),
+            cov(RelationClass::Anonymous, CoverageStatus::Assessed, "assessed (public guard)"),
+            cov(RelationClass::CrossTenant, cross.0, cross.1),
+            cov(RelationClass::LowerRole, role.0, role.1),
+            cov(RelationClass::Revoked, revoked.0, revoked.1),
+            cov(RelationClass::Privileged, CoverageStatus::NotAssessedV5, "v5-not-assessed (no oracle in v5)"),
+            cov(RelationClass::Delegated, CoverageStatus::NotAssessedV5, "v5-not-assessed (no oracle in v5)"),
+        ]
     }
 
     /// Classify every identity this detector holds into its [`RelationClass`], relative to the
@@ -509,6 +610,471 @@ impl IdorDetector {
                 request,
             });
         }
+
+        // ── P30 widened relational-authz matrix (AUTHZ-01..05) ──────────────────────────────
+        // Reuse the SAME owner+anon window `reads`, the SAME `reader_absent`/`looks_absent`/
+        // `all_mutually_similar` guards (already fired above), and the SAME enforcement witness. The
+        // trial/control windows are enumerated ONCE per identity and classified against ALL relations
+        // in a FIXED order (cross-tenant → BFLA → lifecycle) — no per-relation re-enumeration
+        // (AUTHZ-05), no HashMap-iteration order in finding order (determinism).
+        self.classify_relations(candidate, harness, &reads, &reader_absent, enforcement_witness, findings)
+            .await?;
+        Ok(())
+    }
+
+    /// P30 orchestrator: classify the reused owner+anon window against ALL widened relations in a
+    /// FIXED order (cross-tenant → BFLA → lifecycle). Each trial/control window is enumerated ONCE
+    /// (AUTHZ-05); the order is deterministic (no HashMap-iteration leak into finding order).
+    async fn classify_relations(
+        &self,
+        candidate: &Candidate,
+        harness: &Harness,
+        reads: &[SiblingRead],
+        reader_absent: &Option<HarnessResult>,
+        base_witness: bool,
+        findings: &mut Vec<Finding>,
+    ) -> anyhow::Result<()> {
+        self.classify_cross_tenant(candidate, harness, reads, reader_absent, base_witness, findings)
+            .await?;
+        self.classify_bfla(candidate, harness, reads, reader_absent, findings).await?;
+        self.classify_lifecycle(candidate, harness, reads, reader_absent, findings).await?;
+        Ok(())
+    }
+
+    /// Enumerate `identity`'s reads across the SAME sibling window as `reads` (reusing each sibling's
+    /// URL), ONCE — through the reserved [`EnumBudget`] via [`Harness::replay_as_metered`]. Aligned by
+    /// index with `reads` (AUTHZ-05: fetch-once, classify-against-all).
+    async fn enum_window_for(
+        &self,
+        harness: &Harness,
+        identity: &Identity,
+        reads: &[SiblingRead],
+        candidate: &Candidate,
+    ) -> anyhow::Result<Vec<Option<HarnessResult>>> {
+        let mut out = Vec::with_capacity(reads.len());
+        for sr in reads {
+            out.push(self.enum_replay(harness, identity, &sr.url, candidate).await?);
+        }
+        Ok(out)
+    }
+
+    /// The owner's PRIVATE-object fingerprints across the window (the positive control): siblings
+    /// where the owner read is a present, distinct, non-absent 2xx that is NOT public (anon ≉ owner).
+    /// Reused by every relation classifier as `f_owner` (research §Per-relation oracle logic).
+    fn owner_fingerprints<'a>(
+        &self,
+        reads: &'a [SiblingRead],
+        reader_absent: &Option<HarnessResult>,
+    ) -> Vec<(usize, &'a HarnessResult)> {
+        let mut out = Vec::new();
+        for (i, sr) in reads.iter().enumerate() {
+            let Some(r) = &sr.reader else { continue };
+            if !(200..300).contains(&r.status) || self.looks_absent(r, reader_absent) {
+                continue;
+            }
+            // Public guard (per id): anon ≈ owner ⇒ PUBLIC/shared, not a private object.
+            if let Some(a) = &sr.anon
+                && (200..300).contains(&a.status)
+                && similarity(&r.body, &a.body) >= self.threshold
+            {
+                continue;
+            }
+            out.push((i, r));
+        }
+        out
+    }
+
+    /// Cross-tenant isolation oracle (AUTHZ-01): `trialB` reading the owner(tenant-A)'s object while
+    /// the `ctrlB2` tenant-noise control does NOT. Globally-shared/per-tenant-identical content
+    /// (ctrlB2 also sees it) is suppressed (the §V-C FP, tenant-scaled).
+    /// `SECURITY_BOUNDARY_VIOLATION_VALIDATED` (§13.7(3)) only on the full RT:MAJOR-2 conjunction:
+    /// full control set (ctrlB2 subtraction confirmed + enforcement witness) + ≥2 tenant namespaces
+    /// in-window + trialB-sees/ctrlB2-doesn't. ctrlB2 absent ⇒ capped Medium/Tentative (RT:MAJOR-3).
+    async fn classify_cross_tenant(
+        &self,
+        candidate: &Candidate,
+        harness: &Harness,
+        reads: &[SiblingRead],
+        reader_absent: &Option<HarnessResult>,
+        base_witness: bool,
+        findings: &mut Vec<Finding>,
+    ) -> anyhow::Result<()> {
+        let Some(t) = &self.relations.cross_tenant else {
+            return Ok(());
+        };
+        let owner = harness.owner();
+        let key = format!("{}|{}|{}|xtenant", candidate.endpoint_template, owner.label, t.trial.label);
+        if self.seen.lock().contains(&key) {
+            return Ok(());
+        }
+
+        let trial_w = self.enum_window_for(harness, &t.trial, reads, candidate).await?;
+        let ctrl_w = match &t.control {
+            Some(c) => Some(self.enum_window_for(harness, c, reads, candidate).await?),
+            None => None,
+        };
+
+        // Enforcement witness: any 401/403/deny-kw across owner/anon (base) or trialB/ctrlB2 reads.
+        let mut witness = base_witness;
+        for r in trial_w.iter().flatten() {
+            if is_enforcement_signal(r) {
+                witness = true;
+            }
+        }
+        if let Some(cw) = &ctrl_w {
+            for r in cw.iter().flatten() {
+                if is_enforcement_signal(r) {
+                    witness = true;
+                }
+            }
+        }
+
+        // ≥2 distinct tenant namespaces observed in-window (the app models tenant isolation).
+        let mut bodies: Vec<&str> = Vec::new();
+        for sr in reads {
+            if let Some(r) = &sr.reader
+                && (200..300).contains(&r.status)
+            {
+                bodies.push(&r.body);
+            }
+        }
+        for r in trial_w.iter().flatten() {
+            if (200..300).contains(&r.status) {
+                bodies.push(&r.body);
+            }
+        }
+        if let Some(cw) = &ctrl_w {
+            for r in cw.iter().flatten() {
+                if (200..300).contains(&r.status) {
+                    bodies.push(&r.body);
+                }
+            }
+        }
+        let namespaces = tenant_namespaces(&bodies);
+
+        let mut leaked_ids: Vec<u64> = Vec::new();
+        let mut best_score = 0.0f64;
+        let mut ctrl_confirmed_any = false;
+        let mut request = None;
+        for (i, f_owner) in self.owner_fingerprints(reads, reader_absent) {
+            let Some(tb) = &trial_w[i] else { continue };
+            if !(200..300).contains(&tb.status) || self.looks_absent(tb, reader_absent) {
+                continue;
+            }
+            // Leak signal: trialB obtained tenant-A's object.
+            let score = similarity(&f_owner.body, &tb.body);
+            if score < self.threshold {
+                continue;
+            }
+            // Tenant noise-subtraction (ctrlB2). ctrlB2 also sees it ⇒ globally-shared ⇒ suppress.
+            if t.control.is_some() {
+                match ctrl_w.as_ref().and_then(|cw| cw[i].as_ref()) {
+                    Some(c)
+                        if (200..300).contains(&c.status)
+                            && !self.looks_absent(c, reader_absent)
+                            && similarity(&f_owner.body, &c.body) >= self.threshold =>
+                    {
+                        continue; // globally-shared / per-tenant-identical ⇒ NOT a tenant-A leak.
+                    }
+                    Some(_) => ctrl_confirmed_any = true, // ctrlB2 denied/distinct ⇒ isolation confirmed.
+                    None => {} // ctrlB2 unread ⇒ subtraction not confirmed (caps below).
+                }
+            }
+            leaked_ids.push(reads[i].id);
+            if score > best_score {
+                best_score = score;
+            }
+            if request.is_none() {
+                request = Some(tb.request.clone());
+            }
+        }
+        if leaked_ids.is_empty() {
+            return Ok(());
+        }
+        let Some(request) = request else { return Ok(()) };
+
+        // RT:MAJOR-2 / RT:MAJOR-3 finding class + honesty cap.
+        let full_control = ctrl_confirmed_any && witness; // implies ctrlB2 configured.
+        let validated = full_control && namespaces >= 2;
+        let (kind, severity, confidence, note) = if validated {
+            let conf = if best_score >= self.firm_threshold {
+                Confidence::Firm
+            } else {
+                Confidence::Tentative
+            };
+            (
+                "security_boundary_violation_validated",
+                Severity::High,
+                conf,
+                "SECURITY_BOUNDARY_VIOLATION_VALIDATED (§13.7(3)): ctrlB2 subtraction + enforcement witness + >=2 tenant namespaces",
+            )
+        } else if t.control.is_none() {
+            (
+                "suspicious_access_differential",
+                Severity::Medium,
+                Confidence::Tentative,
+                "tenant noise-control absent — personalization not excluded (capped Medium/Tentative)",
+            )
+        } else {
+            (
+                "suspicious_access_differential",
+                Severity::Medium,
+                Confidence::Tentative,
+                "cross-tenant differential lacks full §13.7(3) boundary (capped Medium/Tentative)",
+            )
+        };
+        if !self.seen.lock().insert(key) {
+            return Ok(());
+        }
+        leaked_ids.sort_unstable();
+        leaked_ids.dedup();
+        let ids_str = leaked_ids.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
+        let evidence: String = format!(
+            "cross-tenant AUTHZ-01 at {}: trialB='{}' read owner='{}'s tenant-A object(s) id[{}] \
+             (similarity {:.2}); tenant-namespaces={namespaces}; enforcement-witness={witness}; {note}",
+            candidate.endpoint_template, t.trial.label, owner.label, ids_str, best_score,
+        )
+        .chars()
+        .take(240)
+        .collect();
+        findings.push(Finding {
+            kind: kind.to_string(),
+            severity,
+            confidence,
+            cwe: Some(639),
+            endpoint: candidate.endpoint_template.clone(),
+            param: Self::param_name(candidate),
+            payload: String::new(),
+            evidence,
+            request,
+        });
+        Ok(())
+    }
+
+    /// Read-only lower-privilege BFLA oracle (AUTHZ-02): `trialLow` reading the owner's high-context
+    /// object. The role-restriction witness fires ONLY on `trialLow`'s OWN in-window enforcement
+    /// denials (RT:MAJOR-1) — owner/anon denials NEVER satisfy it; without it the endpoint is
+    /// open-by-design ⇒ suppress. `ctrlLow2` confirms the access is role-general. Emits
+    /// `SUSPICIOUS_ACCESS_DIFFERENTIAL` (no generic boundary for role); never admin-always /
+    /// same-role-denied.
+    async fn classify_bfla(
+        &self,
+        candidate: &Candidate,
+        harness: &Harness,
+        reads: &[SiblingRead],
+        reader_absent: &Option<HarnessResult>,
+        findings: &mut Vec<Finding>,
+    ) -> anyhow::Result<()> {
+        let Some(t) = &self.relations.lower_role else {
+            return Ok(());
+        };
+        let owner = harness.owner();
+        let key = format!("{}|{}|{}|bfla", candidate.endpoint_template, owner.label, t.trial.label);
+        if self.seen.lock().contains(&key) {
+            return Ok(());
+        }
+
+        let trial_w = self.enum_window_for(harness, &t.trial, reads, candidate).await?;
+        let ctrl_w = match &t.control {
+            Some(c) => Some(self.enum_window_for(harness, c, reads, candidate).await?),
+            None => None,
+        };
+
+        // Role-restriction witness (RT:MAJOR-1): SEPARATE bool, fired ONLY by trialLow's OWN denials.
+        let role_witness = trial_w.iter().flatten().any(is_enforcement_signal);
+
+        let mut accessed_ids: Vec<u64> = Vec::new();
+        let mut best_score = 0.0f64;
+        let mut role_general_any = false;
+        let mut request = None;
+        for (i, f_owner) in self.owner_fingerprints(reads, reader_absent) {
+            let Some(tl) = &trial_w[i] else { continue };
+            if tl.status == 401 || tl.status == 403 {
+                continue; // denied baseline — proper role enforcement here.
+            }
+            if !(200..300).contains(&tl.status) || self.looks_absent(tl, reader_absent) {
+                continue;
+            }
+            let score = similarity(&f_owner.body, &tl.body);
+            if score < self.threshold {
+                continue;
+            }
+            // ctrlLow2 role-noise: a second low-priv user ALSO reads it ⇒ role-general access.
+            let role_general = match ctrl_w.as_ref().and_then(|cw| cw[i].as_ref()) {
+                Some(c)
+                    if (200..300).contains(&c.status)
+                        && !self.looks_absent(c, reader_absent) =>
+                {
+                    similarity(&f_owner.body, &c.body) >= self.threshold
+                }
+                _ => false,
+            };
+            accessed_ids.push(reads[i].id);
+            if score > best_score {
+                best_score = score;
+            }
+            if role_general {
+                role_general_any = true;
+            }
+            if request.is_none() {
+                request = Some(tl.request.clone());
+            }
+        }
+        if accessed_ids.is_empty() {
+            return Ok(());
+        }
+        // Mandatory role-restriction witness — no witness ⇒ open-by-design ⇒ suppress (RT:MAJOR-1).
+        if !role_witness {
+            return Ok(());
+        }
+        let Some(request) = request else { return Ok(()) };
+
+        // Honesty cap: High iff ctrlLow2 confirmed role-general AND the witness fired; else Medium.
+        let (severity, confidence, note) = if role_general_any && t.control.is_some() {
+            let conf = if best_score >= self.firm_threshold {
+                Confidence::Firm
+            } else {
+                Confidence::Tentative
+            };
+            (Severity::High, conf, "role-general access + role-restriction witness (trialLow denied elsewhere)")
+        } else if t.control.is_none() {
+            (
+                Severity::Medium,
+                Confidence::Tentative,
+                "role noise-control absent — role-general not confirmed (capped Medium/Tentative)",
+            )
+        } else {
+            (
+                Severity::Medium,
+                Confidence::Tentative,
+                "ctrlLow2 did not confirm role-general access (capped Medium/Tentative)",
+            )
+        };
+        if !self.seen.lock().insert(key) {
+            return Ok(());
+        }
+        accessed_ids.sort_unstable();
+        accessed_ids.dedup();
+        let ids_str = accessed_ids.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
+        let evidence: String = format!(
+            "read-only BFLA AUTHZ-02 at {}: trialLow='{}' read owner='{}'s high-context object(s) \
+             id[{}] (similarity {:.2}); role-restriction-witness={role_witness}; \
+             SUSPICIOUS_ACCESS_DIFFERENTIAL; {note}",
+            candidate.endpoint_template, t.trial.label, owner.label, ids_str, best_score,
+        )
+        .chars()
+        .take(240)
+        .collect();
+        findings.push(Finding {
+            kind: "suspicious_access_differential".to_string(),
+            severity,
+            confidence,
+            cwe: Some(285),
+            endpoint: candidate.endpoint_template.clone(),
+            param: Self::param_name(candidate),
+            payload: String::new(),
+            evidence,
+            request,
+        });
+        Ok(())
+    }
+
+    /// Lifecycle/revoked oracle (AUTHZ-03) — off by default (runs only with an operator revoked
+    /// identity). Requires the **revocation-took-effect control** (the revoked session denied on a
+    /// known-protected in-window endpoint where anon is also denied) — else INCONCLUSIVE (no finding).
+    /// Then a stale access (revoked still reads the owner's private object, sim≥τ) is
+    /// revocation-not-enforced (CWE-613). Owner/G1 is the same-principal noise control.
+    async fn classify_lifecycle(
+        &self,
+        candidate: &Candidate,
+        harness: &Harness,
+        reads: &[SiblingRead],
+        reader_absent: &Option<HarnessResult>,
+        findings: &mut Vec<Finding>,
+    ) -> anyhow::Result<()> {
+        let Some(revoked) = &self.relations.revoked else {
+            return Ok(()); // no revoked credential ⇒ coverage reports "not assessed"; no pass.
+        };
+        let owner = harness.owner();
+        let key = format!("{}|{}|{}|lifecycle", candidate.endpoint_template, owner.label, revoked.label);
+        if self.seen.lock().contains(&key) {
+            return Ok(());
+        }
+
+        let rev_w = self.enum_window_for(harness, revoked, reads, candidate).await?;
+
+        // Revocation-took-effect control (mandatory): the revoked session denied on a known-protected
+        // endpoint (a sibling where anon is ALSO denied). Absent it ⇒ INCONCLUSIVE.
+        let mut took_effect = false;
+        for (i, sr) in reads.iter().enumerate() {
+            let anon_denied = sr.anon.as_ref().is_some_and(is_enforcement_signal);
+            let rev_denied = rev_w[i].as_ref().is_some_and(is_enforcement_signal);
+            if anon_denied && rev_denied {
+                took_effect = true;
+            }
+        }
+        if !took_effect {
+            return Ok(()); // cannot confirm revocation took effect ⇒ INCONCLUSIVE (never "clean").
+        }
+
+        // Stale-access signal: the revoked session still reads the owner's private object.
+        let mut stale_ids: Vec<u64> = Vec::new();
+        let mut best_score = 0.0f64;
+        let mut request = None;
+        for (i, f_owner) in self.owner_fingerprints(reads, reader_absent) {
+            let Some(rv) = &rev_w[i] else { continue };
+            if !(200..300).contains(&rv.status) || self.looks_absent(rv, reader_absent) {
+                continue;
+            }
+            let score = similarity(&f_owner.body, &rv.body);
+            if score < self.threshold {
+                continue;
+            }
+            stale_ids.push(reads[i].id);
+            if score > best_score {
+                best_score = score;
+            }
+            if request.is_none() {
+                request = Some(rv.request.clone());
+            }
+        }
+        if stale_ids.is_empty() {
+            return Ok(());
+        }
+        let Some(request) = request else { return Ok(()) };
+
+        // took-effect control satisfied + stale access ⇒ genuine revocation-not-enforced (CWE-613).
+        let confidence = if best_score >= self.firm_threshold {
+            Confidence::Firm
+        } else {
+            Confidence::Tentative
+        };
+        if !self.seen.lock().insert(key) {
+            return Ok(());
+        }
+        stale_ids.sort_unstable();
+        stale_ids.dedup();
+        let ids_str = stale_ids.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
+        let evidence: String = format!(
+            "lifecycle AUTHZ-03 at {}: revoked='{}' still read owner='{}'s protected object(s) id[{}] \
+             (similarity {:.2}); revocation-took-effect control satisfied; CWE-613; \
+             SUSPICIOUS_ACCESS_DIFFERENTIAL (revocation-not-enforced)",
+            candidate.endpoint_template, revoked.label, owner.label, ids_str, best_score,
+        )
+        .chars()
+        .take(240)
+        .collect();
+        findings.push(Finding {
+            kind: "suspicious_access_differential".to_string(),
+            severity: Severity::High,
+            confidence,
+            cwe: Some(613),
+            endpoint: candidate.endpoint_template.clone(),
+            param: Self::param_name(candidate),
+            payload: String::new(),
+            evidence,
+            request,
+        });
         Ok(())
     }
 
@@ -571,8 +1137,12 @@ impl Detector for IdorDetector {
         harness: &'a Harness,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<Finding>>> + Send + 'a>> {
         Box::pin(async move {
-            // Single-identity scan: nothing to differentiate against → no sends, no findings.
-            if self.others.is_empty() {
+            // Single-identity scan with no relation trials: nothing to differentiate → no sends.
+            // With widened relation trials (P30) the cross-object pass runs even without a v4 peer.
+            let has_relations = self.relations.cross_tenant.is_some()
+                || self.relations.lower_role.is_some()
+                || self.relations.revoked.is_some();
+            if self.others.is_empty() && !has_relations {
                 return Ok(Vec::new());
             }
             let mut findings = Vec::new();
@@ -738,6 +1308,29 @@ fn all_mutually_similar(bodies: &[&str], threshold: f64) -> bool {
         }
     }
     true
+}
+
+/// Tenant-namespace marker in an observed body — a `tenant`/`tenant_id`/`org`/`account` claim
+/// (`"tenant":"X"` / `tenant=X`), case-insensitive. The black-box signal that the app models tenant
+/// isolation (AUTHZ-01 / RT:MAJOR-2 clause ii). Conservative by design: a target that surfaces no
+/// such marker never reaches `SECURITY_BOUNDARY_VIOLATION_VALIDATED`.
+static TENANT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)\b(?:tenant|tenant_id|tenantid|org|org_id|account|account_id)\b["']?\s*[:=]\s*["']?([A-Za-z0-9._\-]+)"#)
+        .expect("static regex")
+});
+
+/// Count DISTINCT tenant namespaces observed across `bodies` (AUTHZ-01 / RT:MAJOR-2 clause ii): the
+/// set of distinct captured tenant/org/account identifiers. `≥2` evidences a multi-tenant app.
+fn tenant_namespaces(bodies: &[&str]) -> usize {
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for b in bodies {
+        for caps in TENANT_RE.captures_iter(b) {
+            if let Some(m) = caps.get(1) {
+                seen.insert(m.as_str().to_ascii_lowercase());
+            }
+        }
+    }
+    seen.len()
 }
 
 // ── id-like parameter recognition ──────────────────────────────────────────────
@@ -919,5 +1512,54 @@ mod tests {
         assert!(is_enforcement_signal(&mk(401, "{}")));
         assert!(is_enforcement_signal(&mk(200, "Access Denied for this object")));
         assert!(!is_enforcement_signal(&mk(200, "{\"id\":1}")));
+    }
+
+    #[test]
+    fn tenant_namespaces_counts_distinct_markers() {
+        // Two distinct tenant claims across the observed window ⇒ the app models tenant isolation.
+        let bodies = [
+            "{\"tenant\":\"acme\",\"id\":1}",
+            "{\"tenant\":\"acme\",\"id\":2}",
+            "{\"tenant\":\"globex\",\"id\":3}",
+        ];
+        assert_eq!(tenant_namespaces(&bodies), 2, "distinct tenant markers counted");
+        // No tenant marker ⇒ zero (conservative: never reaches VALIDATED without >=2).
+        assert_eq!(tenant_namespaces(&["{\"id\":1}", "{\"id\":2}"]), 0);
+        // org=/account= aliases also count, case-insensitive.
+        assert_eq!(tenant_namespaces(&["org=A x", "ACCOUNT: B"]), 2);
+    }
+
+    #[test]
+    fn coverage_status_default_has_all_8_rows_with_labels() {
+        // A bare detector (no trials) still reports every §13.3 row (RT:BLOCKER-2).
+        let det = IdorDetector::new(vec![], Arc::new(Identity::anonymous().unwrap()));
+        let cov = det.coverage_status();
+        assert_eq!(cov.len(), 8, "all 8 §13.3 rows present");
+        let by = |c: RelationClass| cov.iter().find(|r| r.class == c).unwrap();
+        assert_eq!(by(RelationClass::Owner).status, CoverageStatus::Assessed);
+        assert_eq!(by(RelationClass::Anonymous).status, CoverageStatus::Assessed);
+        // No trials ⇒ capability-unavailable / not-assessed / v5-not-assessed defaults.
+        assert_eq!(by(RelationClass::PeerSameTenant).status, CoverageStatus::CapabilityUnavailable);
+        assert_eq!(by(RelationClass::CrossTenant).status, CoverageStatus::CapabilityUnavailable);
+        assert_eq!(by(RelationClass::LowerRole).status, CoverageStatus::CapabilityUnavailable);
+        assert_eq!(by(RelationClass::Revoked).status, CoverageStatus::NotAssessed);
+        assert!(by(RelationClass::Revoked).note.contains("requires revoked-actor credential"));
+        assert_eq!(by(RelationClass::Privileged).status, CoverageStatus::NotAssessedV5);
+        assert_eq!(by(RelationClass::Delegated).status, CoverageStatus::NotAssessedV5);
+        // Order is the fixed §13.3 order (determinism).
+        let order: Vec<RelationClass> = cov.iter().map(|r| r.class).collect();
+        assert_eq!(
+            order,
+            vec![
+                RelationClass::Owner,
+                RelationClass::PeerSameTenant,
+                RelationClass::Anonymous,
+                RelationClass::CrossTenant,
+                RelationClass::LowerRole,
+                RelationClass::Revoked,
+                RelationClass::Privileged,
+                RelationClass::Delegated,
+            ]
+        );
     }
 }

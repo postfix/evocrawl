@@ -112,6 +112,40 @@ impl RelationClass {
     }
 }
 
+/// Per-relation coverage status (§22.2 / AUTHZ-04, Phase 30). Data-only — the honest label attached
+/// to every §13.3 row in a target report so silence about a relation is never mistaken for "clean".
+///
+/// P31 (OUT-08) renders these across JSON/NDJSON/SARIF; here they are the DATA model + the value the
+/// [`crate::detect::idor::IdorDetector::coverage_status`] computation produces (RT:BLOCKER-2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoverageStatus {
+    /// The relation was exercised with its full required control set.
+    Assessed,
+    /// The relation was exercised but a required noise/isolation control was absent, so the finding
+    /// (if any) is capped at Medium/Tentative.
+    AssessedControlAbsent,
+    /// The relation is applicable but no principal/credential was supplied to exercise it.
+    CapabilityUnavailable,
+    /// The relation is off by default and was not run (revoked lifecycle with no revoked credential).
+    NotAssessed,
+    /// No oracle ships for this relation in v5 (`Privileged` / `Delegated`).
+    NotAssessedV5,
+}
+
+/// One §13.3 row's coverage in a target report (AUTHZ-04 / RT:BLOCKER-2, Phase 30). Data-only.
+///
+/// The complete 8-row set (every [`RelationClass`]) MUST appear in every v5 target report — omitting
+/// a row is a bug. `note` carries the human-readable §22 coverage string.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelationCoverage {
+    /// The §13.3 row this coverage entry describes.
+    pub class: RelationClass,
+    /// The honest coverage status label.
+    pub status: CoverageStatus,
+    /// Human-readable §22 coverage note.
+    pub note: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -24,6 +24,10 @@ pub struct Cli {
 }
 
 /// Top-level subcommands.
+// `Scan`/`Crawl` carry many optional per-identity CLI flags (P30 widened the matrix with the
+// trialB/ctrlB2/trialLow/ctrlLow2/revoked identity flag sets); the enum is only ever constructed
+// once at parse time, so the size difference between variants is irrelevant to hot-path allocation.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Fetch a single URL over rustls HTTPS and print its status + final URL.
@@ -410,6 +414,143 @@ pub enum Command {
         /// IDOR third-identity (`userC`) credential lifecycle: `active` (default) or `revoked`.
         #[arg(long = "idor-userc-lifecycle")]
         idor_userc_lifecycle: Option<String>,
+
+        // ── P30 cross-tenant trial `trialB` (same-role, tenant B) + `ctrlB2` tenant-noise control ──
+        /// Cross-tenant trial (`trialB`) Bearer token — a same-role tenant-B actor (AUTHZ-01).
+        #[arg(long = "idor-trialb-auth-bearer")]
+        idor_trialb_auth_bearer: Option<String>,
+        /// Cross-tenant trial (`trialB`) HTTP Basic `user:pass`.
+        #[arg(long = "idor-trialb-auth-basic")]
+        idor_trialb_auth_basic: Option<String>,
+        /// Cross-tenant trial (`trialB`) API key header `Name: Value`.
+        #[arg(long = "idor-trialb-api-key")]
+        idor_trialb_api_key: Option<String>,
+        /// Cross-tenant trial (`trialB`) cookies from a Netscape cookies.txt.
+        #[arg(long = "idor-trialb-cookies")]
+        idor_trialb_cookies: Option<PathBuf>,
+        /// Cross-tenant trial (`trialB`) cookies from a JSON cookie export.
+        #[arg(long = "idor-trialb-cookies-json")]
+        idor_trialb_cookies_json: Option<PathBuf>,
+        /// Cross-tenant trial (`trialB`) extra headers file.
+        #[arg(long = "idor-trialb-headers-file")]
+        idor_trialb_headers_file: Option<PathBuf>,
+        /// Cross-tenant trial (`trialB`) role tag (relation attr).
+        #[arg(long = "idor-trialb-role")]
+        idor_trialb_role: Option<String>,
+        /// Cross-tenant trial (`trialB`) tenant id (relation attr; the tenant-B reference frame).
+        #[arg(long = "idor-trialb-tenant")]
+        idor_trialb_tenant: Option<String>,
+        /// Cross-tenant trial (`trialB`) credential lifecycle: `active` (default) or `revoked`.
+        #[arg(long = "idor-trialb-lifecycle")]
+        idor_trialb_lifecycle: Option<String>,
+
+        /// Cross-tenant control (`ctrlB2`) Bearer token — a second same-role tenant-B/C actor
+        /// (the tenant-noise control; without it cross-tenant caps at Medium/Tentative, RT:MAJOR-3).
+        #[arg(long = "idor-ctrlb2-auth-bearer")]
+        idor_ctrlb2_auth_bearer: Option<String>,
+        /// Cross-tenant control (`ctrlB2`) HTTP Basic `user:pass`.
+        #[arg(long = "idor-ctrlb2-auth-basic")]
+        idor_ctrlb2_auth_basic: Option<String>,
+        /// Cross-tenant control (`ctrlB2`) API key header `Name: Value`.
+        #[arg(long = "idor-ctrlb2-api-key")]
+        idor_ctrlb2_api_key: Option<String>,
+        /// Cross-tenant control (`ctrlB2`) cookies from a Netscape cookies.txt.
+        #[arg(long = "idor-ctrlb2-cookies")]
+        idor_ctrlb2_cookies: Option<PathBuf>,
+        /// Cross-tenant control (`ctrlB2`) cookies from a JSON cookie export.
+        #[arg(long = "idor-ctrlb2-cookies-json")]
+        idor_ctrlb2_cookies_json: Option<PathBuf>,
+        /// Cross-tenant control (`ctrlB2`) extra headers file.
+        #[arg(long = "idor-ctrlb2-headers-file")]
+        idor_ctrlb2_headers_file: Option<PathBuf>,
+        /// Cross-tenant control (`ctrlB2`) role tag (relation attr).
+        #[arg(long = "idor-ctrlb2-role")]
+        idor_ctrlb2_role: Option<String>,
+        /// Cross-tenant control (`ctrlB2`) tenant id (relation attr).
+        #[arg(long = "idor-ctrlb2-tenant")]
+        idor_ctrlb2_tenant: Option<String>,
+        /// Cross-tenant control (`ctrlB2`) credential lifecycle: `active` (default) or `revoked`.
+        #[arg(long = "idor-ctrlb2-lifecycle")]
+        idor_ctrlb2_lifecycle: Option<String>,
+
+        // ── P30 read-only BFLA trial `trialLow` (lower-priv) + `ctrlLow2` role-noise control ──
+        /// BFLA trial (`trialLow`) Bearer token — a lower-privilege actor (AUTHZ-02).
+        #[arg(long = "idor-triallow-auth-bearer")]
+        idor_triallow_auth_bearer: Option<String>,
+        /// BFLA trial (`trialLow`) HTTP Basic `user:pass`.
+        #[arg(long = "idor-triallow-auth-basic")]
+        idor_triallow_auth_basic: Option<String>,
+        /// BFLA trial (`trialLow`) API key header `Name: Value`.
+        #[arg(long = "idor-triallow-api-key")]
+        idor_triallow_api_key: Option<String>,
+        /// BFLA trial (`trialLow`) cookies from a Netscape cookies.txt.
+        #[arg(long = "idor-triallow-cookies")]
+        idor_triallow_cookies: Option<PathBuf>,
+        /// BFLA trial (`trialLow`) cookies from a JSON cookie export.
+        #[arg(long = "idor-triallow-cookies-json")]
+        idor_triallow_cookies_json: Option<PathBuf>,
+        /// BFLA trial (`trialLow`) extra headers file.
+        #[arg(long = "idor-triallow-headers-file")]
+        idor_triallow_headers_file: Option<PathBuf>,
+        /// BFLA trial (`trialLow`) role tag (relation attr; `low`, case-insensitive, maps to LowerRole).
+        #[arg(long = "idor-triallow-role")]
+        idor_triallow_role: Option<String>,
+        /// BFLA trial (`trialLow`) tenant id (relation attr).
+        #[arg(long = "idor-triallow-tenant")]
+        idor_triallow_tenant: Option<String>,
+        /// BFLA trial (`trialLow`) credential lifecycle: `active` (default) or `revoked`.
+        #[arg(long = "idor-triallow-lifecycle")]
+        idor_triallow_lifecycle: Option<String>,
+
+        /// BFLA control (`ctrlLow2`) Bearer token — a second lower-priv actor (the role-noise control;
+        /// without it BFLA caps at Medium/Tentative).
+        #[arg(long = "idor-ctrllow2-auth-bearer")]
+        idor_ctrllow2_auth_bearer: Option<String>,
+        /// BFLA control (`ctrlLow2`) HTTP Basic `user:pass`.
+        #[arg(long = "idor-ctrllow2-auth-basic")]
+        idor_ctrllow2_auth_basic: Option<String>,
+        /// BFLA control (`ctrlLow2`) API key header `Name: Value`.
+        #[arg(long = "idor-ctrllow2-api-key")]
+        idor_ctrllow2_api_key: Option<String>,
+        /// BFLA control (`ctrlLow2`) cookies from a Netscape cookies.txt.
+        #[arg(long = "idor-ctrllow2-cookies")]
+        idor_ctrllow2_cookies: Option<PathBuf>,
+        /// BFLA control (`ctrlLow2`) cookies from a JSON cookie export.
+        #[arg(long = "idor-ctrllow2-cookies-json")]
+        idor_ctrllow2_cookies_json: Option<PathBuf>,
+        /// BFLA control (`ctrlLow2`) extra headers file.
+        #[arg(long = "idor-ctrllow2-headers-file")]
+        idor_ctrllow2_headers_file: Option<PathBuf>,
+        /// BFLA control (`ctrlLow2`) role tag (relation attr).
+        #[arg(long = "idor-ctrllow2-role")]
+        idor_ctrllow2_role: Option<String>,
+        /// BFLA control (`ctrlLow2`) tenant id (relation attr).
+        #[arg(long = "idor-ctrllow2-tenant")]
+        idor_ctrllow2_tenant: Option<String>,
+        /// BFLA control (`ctrlLow2`) credential lifecycle: `active` (default) or `revoked`.
+        #[arg(long = "idor-ctrllow2-lifecycle")]
+        idor_ctrllow2_lifecycle: Option<String>,
+
+        // ── P30 lifecycle revoked identity (AUTHZ-03, off by default) ──
+        /// Revoked-actor Bearer token — an operator-supplied revoked credential (AUTHZ-03). Lifecycle
+        /// is forced to `revoked`; absent it the lifecycle relation reports "not assessed".
+        #[arg(long = "revoked-auth-bearer")]
+        revoked_auth_bearer: Option<String>,
+        /// Revoked-actor HTTP Basic `user:pass`.
+        #[arg(long = "revoked-auth-basic")]
+        revoked_auth_basic: Option<String>,
+        /// Revoked-actor API key header `Name: Value`.
+        #[arg(long = "revoked-api-key")]
+        revoked_api_key: Option<String>,
+        /// Revoked-actor cookies from a Netscape cookies.txt.
+        #[arg(long = "revoked-cookies")]
+        revoked_cookies: Option<PathBuf>,
+        /// Revoked-actor cookies from a JSON cookie export.
+        #[arg(long = "revoked-cookies-json")]
+        revoked_cookies_json: Option<PathBuf>,
+        /// Revoked-actor extra headers file.
+        #[arg(long = "revoked-headers-file")]
+        revoked_headers_file: Option<PathBuf>,
     },
 }
 
