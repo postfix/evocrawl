@@ -764,6 +764,16 @@ async fn main() -> Result<()> {
             {
                 registry.register(Box::new(crate::detect::blind_time::BlindTimeDetector::sqli()));
                 registry.register(Box::new(crate::detect::blind_time::BlindTimeDetector::cmdi()));
+                // OOB families (P49-51): each holds a clone of the shared pending registry + the
+                // configured collaborator so `run()` plants a token'd probe and the drain correlates.
+                registry.register(Box::new(crate::detect::blind_oob::OobDetector::sqli_oob(
+                    oast_pending.clone(),
+                    oast_collaborator.clone(),
+                )));
+                registry.register(Box::new(crate::detect::blind_oob::OobDetector::cmdi_oob(
+                    oast_pending.clone(),
+                    oast_collaborator.clone(),
+                )));
             }
             if let Some(scan_list) = scan {
                 let names: Vec<&str> = scan_list.split(',').map(str::trim).collect();

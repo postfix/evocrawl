@@ -62,6 +62,11 @@ pub mod header_injection;
 /// calibrated response-time dose-response over the P46 `Clock` seam (collaborator-free). `oast`-gated.
 #[cfg(feature = "oast")]
 pub mod blind_time;
+/// v8.0 out-of-band blind injection oracle (P49 SQLi/cmdi; P50 SSRF; P51 XXE/RFI): the generic
+/// collaborator-correlated `OobDetector` (mint→plant-through-harness→record→drain-correlate).
+/// `oast`-gated.
+#[cfg(feature = "oast")]
+pub mod blind_oob;
 
 use self::candidate::Candidate;
 use self::findings::Finding;
