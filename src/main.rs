@@ -833,6 +833,9 @@ async fn main() -> Result<()> {
                     jwt_baseline,
                     Arc::new(Identity::anonymous()?),
                 )));
+                registry.register(Box::new(
+                    crate::detect::authvuln::mass_assignment::MassAssignmentDetector::new(),
+                ));
                 for d in crate::detect::authvuln::reserved::reserved_detectors() {
                     registry.register(d);
                 }

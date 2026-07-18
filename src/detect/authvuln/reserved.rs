@@ -62,15 +62,16 @@ impl Detector for ReservedAuthvulnDetector {
     }
 }
 
-/// The CWE for each **not-yet-implemented** reserved family (SARIF `rule_for` auto-derives the rule
-/// from `kind`+`cwe`). As each family phase lands its real oracle it is removed from this list (P54
-/// filled `cors`+`csrf`); the per-family budget partitions in [`super::budget::AUTHVULN_FAMILIES`] stay
-/// all six. Order matches `AUTHVULN_FAMILIES` (minus the implemented families).
-pub const RESERVED_FAMILY_CWES: &[(&str, u32)] = &[("mass-assignment", 915)];
+/// The CWE for each **not-yet-implemented** reserved family. As each family phase landed its real
+/// oracle it was removed (P54 `cors`+`csrf`, P55 `session-fixation`, P56 `oauth`, P57 `jwt`, P58
+/// `mass-assignment`) — **all six families are now implemented, so this list is empty**. The
+/// [`ReservedAuthvulnDetector`] infrastructure stays as the honest-`NotObserved` pattern any FUTURE
+/// v9.x family reuses; the per-family budget partitions in [`super::budget::AUTHVULN_FAMILIES`] stay all
+/// six. Order matches `AUTHVULN_FAMILIES`.
+pub const RESERVED_FAMILY_CWES: &[(&str, u32)] = &[];
 
-/// Build the reserved family detectors for the families whose real oracle has NOT yet landed
-/// (default-on-`authvuln`; `--scan` narrows). `main.rs` registers the real `cors`/`csrf` detectors
-/// (P54) alongside these.
+/// Build the reserved family detectors for any family whose real oracle has NOT yet landed (empty now
+/// that all six ship real oracles; `main.rs` still calls this — it registers nothing extra).
 pub fn reserved_detectors() -> Vec<Box<dyn Detector>> {
     RESERVED_FAMILY_CWES
         .iter()
@@ -82,38 +83,27 @@ pub fn reserved_detectors() -> Vec<Box<dyn Detector>> {
 mod tests {
     use super::*;
 
-    /// The not-yet-implemented families are reserved, each honestly `NotObserved` with its CWE; the
-    /// implemented families (cors/csrf P54, session-fixation P55, oauth P56, jwt P57) are NOT reserved.
+    /// All six families ship a real oracle ⇒ the reserved list is empty.
     #[test]
-    fn reserved_families_not_observed() {
-        let dets = reserved_detectors();
-        let names: Vec<&str> = dets.iter().map(|d| d.name()).collect();
-        assert_eq!(names, vec!["mass-assignment"]);
-        for fam in ["cors", "csrf", "session-fixation", "oauth", "jwt"] {
-            assert!(!names.contains(&fam), "{fam} has a real oracle, not reserved");
-        }
-        for d in &dets {
-            let cov = d.family_coverage();
-            assert_eq!(cov.len(), 1, "one coverage row per reserved family");
-            assert_eq!(
-                cov[0].status,
-                CapabilityStatus::NotObserved,
-                "reserved family {} is honestly NotObserved (never clean)",
-                d.name()
-            );
-        }
+    fn all_families_implemented_no_reserved() {
+        assert!(reserved_detectors().is_empty(), "all v9 families have real oracles");
+        assert!(RESERVED_FAMILY_CWES.is_empty());
     }
 
-    /// Every reserved family is a known budget partition (reserved ⊆ AUTHVULN_FAMILIES); one budget
-    /// per family stays for all six regardless of which oracles have landed.
+    /// The `ReservedAuthvulnDetector` honesty pattern still works (regression guard for future
+    /// families): it reports its family `NotObserved` (never clean) and emits no candidates/findings.
     #[test]
-    fn reserved_families_are_known_budget_partitions() {
-        for &(name, _) in RESERVED_FAMILY_CWES {
-            assert!(
-                super::super::budget::AUTHVULN_FAMILIES.contains(&name),
-                "reserved family {name} must be a known budget partition"
-            );
-        }
+    fn reserved_detector_reports_not_observed() {
+        let d = ReservedAuthvulnDetector::new("future-family", 0);
+        assert_eq!(d.name(), "future-family");
+        let cov = d.family_coverage();
+        assert_eq!(cov.len(), 1);
+        assert_eq!(cov[0].status, CapabilityStatus::NotObserved);
+    }
+
+    /// The budget partitions cover all six families regardless of which oracles have landed.
+    #[test]
+    fn six_budget_partitions_remain() {
         assert_eq!(super::super::budget::AUTHVULN_FAMILIES.len(), 6, "six partitions total");
     }
 }

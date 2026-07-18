@@ -27,12 +27,15 @@ pub mod session_fixation;
 pub mod oauth;
 /// v9.0 JWT abuse oracle (JWT-01/02, P57).
 pub mod jwt;
+/// v9.0 mass-assignment oracle (MASSASGN-01, P58).
+pub mod mass_assignment;
 pub mod reserved;
 
 pub use coverage::FamilyCoverage;
 pub use cors::CorsDetector;
 pub use csrf::CsrfDetector;
 pub use jwt::JwtDetector;
+pub use mass_assignment::MassAssignmentDetector;
 pub use oauth::OAuthDetector;
 pub use reserved::{reserved_detectors, ReservedAuthvulnDetector};
 pub use session_fixation::SessionFixationDetector;
