@@ -2,103 +2,95 @@
 author: architect
 responsible: architect
 kind: milestone-audit
-milestone: v7.0 — Injection oracle suite
-verdict: PASS — v7.0 SHIPPED (phases 40-45; all 17 requirements met; independent security review PASSED, no High/Critical; the one Medium found (char-boundary panic on hostile bodies) was FIXED + regression-tested at close; default binary byte-unchanged, driver-verified). Milestone-close gate presented to the co-driver.
-date: 2026-07-17
-grounding: HIGH — system re-read from HEAD (all 7 oracle files + registration + send-monopoly grep), NOT the phase SUMMARYs. Driver-verified: default `cargo test` == 346/0 (unchanged by v7); `--features inject` == 424/0 (incl. 2 new panic-regression tests); `--features inject,proto` == 437/0. Send-monopoly: zero `reqwest`/`.send(`/`.execute(` tokens in any of the 7 `src/detect/*.rs` oracle files (the only matches are doc-comments declaring the discipline); `review03_send_monopoly` PASS under `--features inject`, FIRES under `--features inject,test-bypass`. Byte-unchanged default: `nm` cfg-coverage gate green (default rlib has no `inject`-only symbols) + default test count unchanged; absolute `cargo tree` md5 is toolchain/env-dependent (verified before==after in-env, zero new crates). Independent read-only security review (SecurityReviewV7) returned PASSED (0 High/0 Critical); its one Medium fixed at close (commit 9ea96ed).
+milestone: v8.0 — OAST & blind/out-of-band injection
+verdict: PASS — v8.0 SHIPPED (phases 46-52; all 16 requirements met; independent-pass security review PASSED, no High/Critical/Medium; the one honesty defect found at close (method-gated XXE mis-reported NotObserved) was FIXED + regression-tested; default binary byte-unchanged, driver-verified). Milestone-close gate presented to the co-driver.
+date: 2026-07-18
+grounding: HIGH — system re-read from HEAD (e1fe160): the collaborator (interactsh/listener/mock), the pending/drain/clock/timing spine, both OOB detector files, the Locus::XmlBody arm + its harness door, and all v8 registrations — NOT the phase SUMMARYs. Driver-verified at HEAD: default `cargo test` == 352/0 (byte-unchanged by v8); `--features oast` == 475/0; `--features oast-interactsh,oast-listener` == 483/0; `--features inject` (v7 regression) == 430/0. Byte-unchanged default: `oast_cfg_coverage` 2/2 (default rlib has no oast-only symbols) + default count unchanged + `Cargo.lock` unchanged (no new default-graph crate). Send-monopoly: `sec_regression` 8/8 + `oast_send_monopoly` 2/2 under `--features oast`, BOTH FIRE under `--features oast,test-bypass`. Banned-dep matrix clean across oast/oast-interactsh/oast-listener. SMTC Rust taint is Structural-only (cargo gates authoritative). CI-only caveat carried: musl static-link / ldd / binary-hash / reproducible-release legs.
 ---
 
-# Milestone Audit — EvoCrawl (Rust) v7.0 "Injection oracle suite"
+# Milestone Audit — EvoCrawl (Rust) v8.0 "OAST & blind/out-of-band injection"
 
 ## Milestone intent (from PROJECT.md / REQUIREMENTS.md / ROADMAP.md)
-Add server-side **injection detection breadth** on the shipped v1-v6 product: a per-class **black-box
-in-band injection oracle** for SEVEN families — SSTI, reflected command injection, open redirect, path
-traversal/LFI, SQLi (error + boolean-differential), NoSQLi, and header/host injection — run over the
-already-shipped attack surface (HTTP + v6-recovered OpenAPI/REST/GraphQL/WS), reusing the shipped v2
-detect engine + the one gated `Harness`. Under the three locked constraints (single-static-musl default
-byte-unchanged, ONE gated send chokepoint, black-box) + the 8 guardrails, with every oracle behind one
-off-by-default `inject` feature. Blind/out-of-band variants deferred to v8. Risk-first order: foundation +
-honesty spine (P40) → reflection oracles SSTI+cmdi (P41) → open-redirect + path-traversal (P42) →
-differential SQLi+NoSQLi (P43) → header/host DEGRADED (P44) → honest output + determinism + close (P45).
+Extend the shipped v7 in-band injection suite with the blind / out-of-band families it deferred by
+name — **time-based blind SQLi + cmdi** (collaborator-independent), **OOB-callback blind SQLi + cmdi**,
+**SSRF**, **OOB XXE**, and **RFI** — confirmed via an attacker-controlled **collaborator** the target
+reaches out to (an external interactsh/Burp-compatible client default + an opt-in feature-gated built-in
+DNS/HTTP listener; both off the default binary). Over the v6-recovered protocol surface, through the v2
+detect engine + the one gated `Harness`. Under the locked constraints (single-static-musl default
+byte-unchanged; ONE gated send chokepoint + ONE audited `src/oast/` carve-out; black-box; read-safe /
+non-destructive payloads; honest `CapabilityStatus` coverage; deterministic net-free tests). Risk-first
+order: OAST foundation (P46) → time-based blind, collaborator-free (P47) → collaborator clients (P48) →
+OOB blind SQLi/cmdi (P49) → SSRF (P50) → OOB XXE + RFI (P51) → honest output + safety + determinism +
+close (P52).
 
 ## Refinement check — does the concrete system satisfy the abstract intent?
-**Yes.** Verified by a re-read of the shipped code from HEAD + driver-run suites + an independent security
-review (not by trusting the phase SUMMARYs):
+**Yes.** Verified by a re-read of the shipped code from HEAD + driver-run suites + an adversarial
+source-grounded security pass (not by trusting the phase SUMMARYs):
 
-- **The foundation is real + byte-neutral (P40).** One off-by-default `inject` feature gates all seven
-  oracle modules + the shared `src/detect/inject/{budget,coverage,differential,synth,reserved,mod}.rs`. The
-  §9.3 `CapabilityStatus` honesty enum was relocated `src/protocol/capability.rs` → `src/capability.rs`
-  under `cfg(any(proto,inject))` (re-exported from `protocol`, golden-wire-label tested) so it compiles in an
-  inject-only build. One new `Locus::Header{name}` + a `build_request` header arm — which REUSES the
-  existing `send()` door (no new harness send method, confirmed at `harness.rs`). Per-family reserved
-  `EnumBudget` partitions prevent cross-family + XSS/IDOR starvation. The local `nm` cfg-coverage gate is the
-  load-bearing byte-unchanged proof (the CI-only binary-hash is honestly marked, not faked).
-- **All seven oracles are sound in-band, materialization/differential — not substring (P41-44).** Reflection
-  families (SSTI arithmetic `{{a*b}}`→product; reflected-cmdi command-output `uid=` shape; open-redirect
-  off-origin `Location`/meta compare) reuse the `xss.rs` canary discipline — a substring is never a finding,
-  each with a firing negative control. Differential families (SQLi boolean; NoSQLi operator) reuse
-  `idor::{normalize,similarity}` via the P40 stability-baselined three-way helper; SQLi error-fingerprints
-  are differential (absent from benign baseline) AND not-a-substring-of-payload [RT:M3]; NoSQLi synthesizes a
-  bracket-operator key with a round-trip-validated percent-encode [RT:M4]. Path-traversal uses line-anchored
-  known-file signatures + benign-baseline diff, widening path-segment candidates ONLY in its own
-  `inject`-gated `candidates()` (the shared `CandidateExtractor` is byte-frozen [RT:B2], verified). Time-based
-  and blind variants are excluded (→ v8).
-- **The one send chokepoint held (send-monopoly, load-bearing).** Every probe rides `Harness::inject` /
-  `inject_json`; NO oracle file contains a `reqwest`/`.send(`/`.execute(`/socket token (grep-confirmed — the
-  only matches are the doc-comments declaring the rule). `review03_send_monopoly` PASSES under `--features
-  inject` and FIRES under `--features inject,test-bypass`. The `Locus::Header` value injection stays inside
-  `harness.rs::build_request`.
-- **Honesty is enforced (§9.3, P40/P44/P45).** Every applicable family reports a `CapabilityStatus`;
-  reflected-cmdi and header/host ship `Degraded` (not `Supported`) — reflected/Set-Cookie/body-split
-  confirmable, blind/CRLF/reset-poisoning honestly not-assessed (→ v8). `NotObserved` is never `NotPresent`
-  (test-enforced); a never-fired-but-applicable family + (in a no-`proto` build) the JSON/REST/GraphQL/WS
-  planes render `Unavailable`, never omitted. The per-family coverage table renders across JSON/NDJSON/SARIF;
-  each finding's SARIF rule auto-derives from `kind`+`cwe`.
-- **Determinism + byte-unchanged default hold (P45).** Seeded ChaCha canaries, fixed probe sets, bounded
-  windows, net-free in-process fixtures; the default dep-graph + `cargo test` (346/0) are unchanged; the
-  banned-dep-class gate is green in BOTH `--features inject` and `--features inject,proto`.
+- **The OAST spine is real + byte-neutral (P46/P48).** `src/oast/` carries the `Collaborator` trait,
+  the run-scoped `MintedToken`, the `PendingRegistry` (register-always + plant + exact-key correlate),
+  the deferred `drain_and_correlate`, the injectable `Clock`, the pinned `timing` statistical contract,
+  the `InteractshClient` (external, outbound-poll), the `LocalCollaborator` (opt-in capture-only
+  listener), and the `MockCollaborator`. All `#[cfg(feature="oast")]`-gated (crypto only under
+  `oast-interactsh`); `oast_cfg_coverage` proves the default rlib carries no oast-only symbols and
+  `Cargo.lock` is unchanged — the single-static-musl default is byte-unchanged.
 
-## Per-requirement verdict (met — code + test + review grounded)
-- **INJ-01..05 (feature gate / `Locus::Header` / `CapabilityStatus` relocate / coverage hook / protocol reuse):** MET — P40; cfg-coverage gate, golden wire-label test, budget no-starvation test, `all(inject,proto)` synth helper.
-- **SSTI-01 / CMDI-01 (reflection oracles):** MET — P41; arithmetic-materialization + command-output canaries, negative controls; cmdi ships `Degraded` [RT:m1].
-- **REDIR-01 / TRAV-01 (open-redirect / path-traversal):** MET — P42; off-origin FIRM + JS-nav DiscoveryOnly; line-anchored signatures + baseline diff; shared extractor byte-frozen [RT:B2].
-- **SQLI-01 / NOSQLI-01 (differential oracles):** MET — P43; error-differential+not-substring [RT:M3] + boolean three-way; operator differential + bracket-key round-trip [RT:M4]; C2/H2 negative controls.
-- **HDR-01 (header/host, DEGRADED):** MET — P44; host-reflection + Set-Cookie/body-split; `retain_headers` kept bounded (recorded decision D44-1); ships `Degraded`.
-- **OUT-10 (honest output all formats):** MET — P45; family coverage table in JSON/NDJSON/SARIF; both host-injection/644 + header-injection/113 rules; no-`proto` planes `Unavailable`.
-- **SEC-08 (safe + scoped egress):** MET — P45; read-safe, origin-scoped, send-monopoly-gated + firing negative control; security review area (a)(b)(d) PASS.
-- **BUILD-13 / BUILD-14 (byte-unchanged + banned-dep matrix + net-free determinism):** MET (local half) — cfg-coverage gate + cargo-tree unchanged + no new crate + matrix green both feature sets; binary-hash/ldd/reproducible CI-only.
+- **All seven families ship, each with a real oracle + firing negative control + honest coverage:**
+  - `sqli-blind-time` (89) / `cmdi-blind-time` (78) — `blind_time.rs` dose-response differential over the
+    injectable `Clock`; SQLite (no primitive) honestly `Unavailable`; uniform-latency control does not
+    fire. **(SQLI-02, CMDI-02)**
+  - `sqli-blind-oob` (89) / `cmdi-blind-oob` (78) — `blind_oob.rs` generic `OobDetector` mint→plant→drain;
+    empty-inbox control ⇒ `NotObserved`; no-collaborator ⇒ `Unavailable`. **(SQLI-03, CMDI-03)**
+  - `ssrf` (918) — forgery-prone-param filter; confidence at correlation (HTTP⇒Firm/DNS⇒Tentative);
+    metadata/gopher/rebinding out of corpus; reflect-never-fetch control ⇒ NotObserved. **(SSRF-01)**
+  - `xxe-oob` (611) — read-safe external/parameter-entity `Locus::XmlBody` POST; method-gated behind
+    `--allow-destructive` (no read-classified bypass); honest `PolicyBlocked` otherwise. **(XXE-01)**
+  - `rfi` (98) — minted remote include into include/template params; distinct from v7 LFI;
+    non-include-param control never plants. **(RFI-01)**
 
-## Independent security review (SecurityReviewV7) — PASSED
-0 High / 0 Critical (close gate satisfied). All 7 security claims (send-monopoly, read-safe, origin-scoped
-credentials, honest coverage, bounded/deterministic, byte-unchanged default) CONFIRMED against HEAD.
-- **1 Medium — FIXED at close (commit 9ea96ed):** three sites byte-sliced attacker-controlled response
-  bodies after char-based scanning (`open_redirect.rs` meta/js, `header_injection.rs` scheme-word),
-  panicking on multibyte input; since `run_scan` catches `Err` but not panics, a hostile target aborted the
-  whole scan. Now char-boundary-safe (`len_utf8` / `is_char_boundary` floor / `char_indices`) with two firing
-  regression tests. Did not breach targets, leak credentials, or bypass send-monopoly.
-- **1 Info — inherited, not v7:** `read_capped_body` enforces the 10 MiB cap on declared Content-Length only;
-  a chunked/no-CL hostile body is bounded only by the 30 s timeout (shipped F13-01 behavior, shared by all
-  detectors; v7 adds no new read path). Routed as inherited hardening (future).
+- **One chokepoint + one carve-out (SEC-09).** Every probe rides `Harness::inject` (five-gate chain +
+  sole `send()`); the new `Locus::XmlBody` arm is inside `harness.rs`. The ONLY egress client outside
+  the harness is the origin-locked, redirect-off `InteractshClient`, confined to `interactsh.rs` and
+  guarded by a dedicated `src/oast/` carve-out source-scan that FIRES under `test-bypass`. The listener
+  is capture-only (zero outbound, bounded reads). The scanner is not an SSRF/exfil vector.
 
-## Guardrails (8) — held
-Single-static-musl default byte-unchanged (cfg-coverage gate); ONE gated send chokepoint (grep + firing
-control); black-box only; no un-earned abstraction (7 additive detectors, blind/OOB + other families
-deferred); honesty contract (§9.3, cmdi+header/host Degraded, no NotPresent); origin-scoping (SEC-08); no new
-banned dep class (ZERO new crates); determinism (seeded canaries, reserved budgets, bounded windows).
+- **Honest output across all formats (OUT-11).** Each family emits `kind`+severity+CWE (auto-derived
+  SARIF rule via `sarif::rule_for`); the per-family `CapabilityStatus` table renders in JSON / NDJSON /
+  SARIF; the canonical `[RT:M5]` drain mapping is unit-tested (Unavailable / NotObserved / Supported /
+  PolicyBlocked) — never omitted, never a false clean.
 
-## Honest limits (v7)
-Blind/out-of-band (time-based SQLi/cmdi, SSRF, OOB XXE, RFI) deferred to v8 (OAST). Header/host ships
-`Degraded` (CRLF bounded by `retain_headers`; reset/cache-poisoning → v8). Other injection families (LDAP,
-XPath, SSI, EL, XML, in-band XXE) explicitly out of scope (stated in REQUIREMENTS Out-of-Scope; in-band XXE
-noted as a cheap future candidate reusing the TRAV oracle). The musl static-LINK / ldd / reproducible-byte-
-hash legs are CI-ONLY (toolchain absent locally) — marked, not faked; the dependency-CLASS gate is the
-runnable local release leg and is green. **Process caveats (this run):** (1) v6.0's implementation was never
-git-committed before this milestone — v6 code + v7 phase-40 share the baseline commit `549ff02` (v6 per-phase
-granularity unrecoverable; disclosed, not hidden); (2) the `./anvil` ledger sidecar is absent in this env
-(`anvil` on PATH is Foundry) so typed records were authored to the RECORDS.md schema but not machine-
-validated — `anvil-cc` itself works and was used for the docs commits.
+- **Deterministic, net-free, dep-clean (BUILD-15/16).** Seeded mint, `MockCollaborator`, injectable
+  `Clock`, bounded drain, in-process fixtures, per-family firing negative control. Banned-dep-class
+  matrix clean across `oast`/`oast-interactsh`/`oast-listener`; all three feature sets build + test
+  green; zero new crates in the default graph.
 
-## Close decision
-v7.0 SHIPPED: all 17 requirements met, independent security review PASSED (0 High/Critical; the one Medium
-fixed + regression-tested at close), MILESTONE-AUDIT PASS (HIGH grounding, system re-read). Presented to the
-co-driver at the close gate.
+## Close-phase finding (found by the audit/close, fixed, not routed)
+Method-gated XXE (POST without `--allow-destructive`) previously reconciled to `NotObserved`
+"no injectable loci observed" — factually wrong (loci existed; the sends were policy-disabled). Fixed
+in `feat(52)` (96281d0): the detector marks the family policy-blocked on a gate denial and the drain's
+canonical mapping now reports `PolicyBlocked` (shipped WS-oracle precedent), with 2 new drain unit
+tests + a strengthened method-gate test. Independent security review PASSED (no High/Critical/Medium;
+1 Info carried — deferred live-server crypto interop).
+
+## Requirement coverage (16/16)
+OAST-01..05 (P46/P48) · SQLI-02, CMDI-02 (P47) · SQLI-03, CMDI-03 (P49) · SSRF-01 (P50) ·
+XXE-01, RFI-01 (P51) · OUT-11, SEC-09, BUILD-16 (P52) · BUILD-15 (P46 feature scaffolding). All met.
+
+## Carried caveats (honest)
+- **CI-only:** musl static-link / `ldd` / binary-hash / reproducible-release legs (no local musl
+  toolchain) — the local `cargo tree` + banned-dep-class + cfg-coverage halves are green.
+- **SMTC Rust sink-detection is Structural-only** — the fireable cargo source-scan gates are the
+  load-bearing send-monopoly evidence (as in v5-v7).
+- **Info (carried):** interactsh live-server crypto-interop leg deferred (pinned round-trip vector
+  proves the algorithm; a real handshake is untested).
+
+## Records
+```yaml
+gate_result:
+  gate: milestone-audit-v8
+  evaluator: architect
+  verdict: pass
+  detail: "v8.0 SHIPPED (phases 46-52; 16/16 reqs). System re-read at HEAD e1fe160: 7 families each with real oracle + firing negative control + honest coverage; one gated chokepoint + one fireable src/oast/ carve-out; default byte-unchanged (cfg-coverage + Cargo.lock unchanged); default 352/0, oast 475/0, combo 483/0, inject 430/0; security review PASSED no High/Critical/Medium (1 close-finding fixed, 1 Info carried)."
+  phase: 52
+  date: 2026-07-18
+```

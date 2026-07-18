@@ -207,3 +207,59 @@ grounding, system re-read).
 git-committed before this milestone (v6 + v7-P40 share baseline `549ff02`, disclosed); the `./anvil`
 ledger sidecar was absent (records authored to schema, not machine-validated). Evolutionary API/schema
 reconstruction scoped as a planned future milestone (co-driver audit).
+
+## ✅ v8.0 — OAST & blind/out-of-band injection (SHIPPED 2026-07-18)
+
+**Goal:** extend the v7 in-band injection suite with the blind / out-of-band families it deferred —
+time-based blind SQLi + cmdi (collaborator-independent), OOB-callback blind SQLi + cmdi, SSRF, OOB
+XXE, and RFI — confirmed via an opt-in attacker-controlled collaborator the target reaches out to
+(external interactsh/Burp-compatible client default + a feature-gated built-in DNS/HTTP listener; both
+off the default binary). Over the v6-recovered protocol surface, through the v2 detect engine + the one
+gated `Harness`. First out-of-band capability in the product.
+
+**Shipped (Phases 46–52):**
+- P46 OAST foundation & deferred-confirmation spine (`9ef0ec2`) — `Collaborator` trait, run-scoped
+  `MintedToken`, `PendingRegistry` (register-always + plant + exact-key correlate), `drain_and_correlate`,
+  injectable `Clock`, `MockCollaborator`; `run_scan` byte-identical; cfg-coverage carve-out gate.
+- P47 Time-based blind SQLi + cmdi (`5adef37`) — `blind_time.rs` dose-response differential over the
+  `Clock` + the pinned `oast::timing` statistical contract; collaborator-free; `sqli-blind-time` (89) /
+  `cmdi-blind-time` (78).
+- P48 Collaborator clients (`5919de2`) — `InteractshClient` (RSA-OAEP + AES-256-CTR, pinned round-trip
+  vector) + a hand-rolled capture-only `LocalCollaborator` listener; obligation `v8-design-fork-p48`
+  resolved (live-server leg honestly deferred).
+- P49 OOB blind SQLi + cmdi (`3b1fd33`) — generic `OobDetector` (mint→plant-through-harness→record→
+  drain-correlate); `sqli-blind-oob` (89) / `cmdi-blind-oob` (78).
+- P50 SSRF (`aeeb661`) — `OobDetector::ssrf` (918), forgery-prone-param filter, confidence at
+  correlation (HTTP⇒Firm/DNS⇒Tentative); metadata/gopher/rebinding out of corpus.
+- P51 OOB XXE + RFI (`6ffe5db`) — `xxe-oob` (611) via read-safe `#[cfg(oast)] Locus::XmlBody` POST
+  (method-gated behind `--allow-destructive`, no read-classified bypass) + `rfi` (98) via include-param
+  GET; `candidate_source` widening; both correlate ByProtocol.
+- P52 Honest output, safety, determinism & close (`96281d0` PolicyBlocked fix + `e1fe160` docs) — the
+  canonical `[RT:M5]` drain mapping made honest for method-gated probes (`PolicyBlocked`, not a
+  misleading `NotObserved`); OUT-11 serialization verified across JSON/NDJSON/SARIF; SEC-09 + BUILD-16
+  gates re-asserted; docs (README + ARCHITECTURE) refreshed with scope/consent/RoE.
+
+**Requirement roster (16):** OAST-01/02/03/04/05 · SQLI-02/03 · CMDI-02/03 · SSRF-01 · XXE-01 ·
+RFI-01 · OUT-11 · SEC-09 · BUILD-15/16.
+
+**Evidence:** 16/16 requirements met; **zero new crates in the default graph** (`Cargo.lock` unchanged;
+crypto only under `oast-interactsh`, gated off default); default `cargo test` **352/0** (byte-unchanged),
+`--features oast` **475/0**, `--features oast-interactsh,oast-listener` **483/0**, `--features inject`
+(v7 regression) **430/0**; `oast_cfg_coverage` 2/2 (default byte-unchanged). Send-monopoly: probe
+source-scan (`sec_regression` 8/8) + the dedicated `src/oast/` carve-out (`oast_send_monopoly` 2/2),
+BOTH FIRE under `test-bypass`; the sole egress client is origin-locked (redirects off, confined to
+`interactsh.rs`); the listener is capture-only. Banned-dep-class matrix clean across
+oast/oast-interactsh/oast-listener. Honest coverage (`Unavailable`/`NotObserved`/`Supported`/
+`PolicyBlocked`, never a false clean). Independent-pass **security review PASSED** (`SECURITY-REVIEW-v8.md`;
+0 High/Critical/Medium; 1 close-finding fixed, 1 Info carried); **MILESTONE-AUDIT = PASS** (HIGH
+grounding, system re-read at HEAD). musl static-link/ldd/reproducible-release legs CI-only.
+
+**Close decision (co-driver):** shipped via the autonomous run, resumed from a mid-P51 user-requested
+context-window pause (P46–P50 were already committed+verified pre-pause). The inherited P51 WIP did not
+compile (6 missing `Locus::XmlBody` match arms + unregistered families) — completed at resume. One
+honesty defect (method-gated XXE mis-reported `NotObserved`) was found by the close audit and fixed.
+
+**Deferred beyond v8 (honest):** mutating/destructive OOB (`INTO OUTFILE`, `xp_cmdshell`, webshell RFI,
+XXE file-exfil) behind `allow_destructive` + cleanup; advanced SSRF (cloud-metadata/gopher/rebinding);
+in-band XXE; collaborator protocols beyond interactsh/Burp-style; the interactsh live-server crypto
+interop leg (net-free pinned vector proves the algorithm).
