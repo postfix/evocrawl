@@ -43,6 +43,13 @@ pub mod ssti;
 pub mod open_redirect;
 #[cfg(feature = "inject")]
 pub mod path_traversal;
+/// v7.0 differential oracles (P43): SQLi (`sqli`) and NoSQLi (`nosqli`). Additive `inject`-gated
+/// `Detector` impls composing the P40 stability-baselined `three_way_differential`; they replace
+/// their reserved slots in `main.rs`. NoSQLi's JSON-body operator plane is additionally `proto`-gated.
+#[cfg(feature = "inject")]
+pub mod nosqli;
+#[cfg(feature = "inject")]
+pub mod sqli;
 
 use self::candidate::Candidate;
 use self::findings::Finding;
