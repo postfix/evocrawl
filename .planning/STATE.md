@@ -1,15 +1,15 @@
 ---
 gsd_state_version: 1.0
-status: Building v9.0. debt=0. Phase 57 COMPLETE (JWT abuse oracle shipped + verified PASS; HMAC fork=ring).
-stopped_at: v9.0 phase 57 COMPLETE (JWT abuse; design fork resolved to ring::hmac). NEXT: phase 58 mass-assignment.
-last_updated: "2026-07-18T18:15:00.000Z"
-last_activity: 2026-07-18 - v9.0 P57 shipped (JwtDetector + ring fork; authvuln 481/0; default 357/0 byte-unchanged).
+status: Building v9.0. debt=0. Phase 58 COMPLETE (mass-assignment; all 6 family oracles shipped).
+stopped_at: v9.0 phase 58 COMPLETE (mass-assignment). NEXT: phase 59 honest output/safety/determinism & close.
+last_updated: "2026-07-18T18:50:00.000Z"
+last_activity: 2026-07-18 - v9.0 P58 shipped (MassAssignmentDetector; all 6 families done; authvuln 487/0; default 357/0).
 progress:
   total_phases: 7
-  completed_phases: 5
-  total_plans: 5
-  completed_plans: 5
-  percent: 71
+  completed_phases: 6
+  total_plans: 6
+  completed_plans: 6
+  percent: 86
 ---
 
 # Project State
