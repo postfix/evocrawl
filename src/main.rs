@@ -233,6 +233,10 @@ async fn main() -> Result<()> {
             scan,
             allow_destructive,
             injection_budget,
+            #[cfg(feature = "oast")]
+            oast_poll_rounds,
+            #[cfg(feature = "oast")]
+            oast_poll_interval_ms,
             #[cfg(feature = "proto-openapi")]
             openapi_spec,
             #[cfg(feature = "proto-graphql")]
@@ -675,6 +679,15 @@ async fn main() -> Result<()> {
                     )
                     .with_relations(relations),
             ));
+            // v8.0 OAST deferred-confirmation seam (OAST-04): the shared pending registry the OOB
+            // family detectors (P47-51) clone into their `Arc<PendingRegistry>` field so no new state
+            // threads through `run_scan` (it stays byte-identical). The concrete collaborator client
+            // (`--oast-server`) lands in P48; P46 wires the seam + drain with no collaborator and no
+            // OOB family, so with an empty registry the drain is a clean no-op.
+            #[cfg(feature = "oast")]
+            let oast_pending = std::sync::Arc::new(evocrawl::oast::PendingRegistry::new());
+            #[cfg(feature = "oast")]
+            let oast_collaborator: Option<Box<dyn evocrawl::oast::Collaborator>> = None;
             // v7.0 injection oracle suite (INJ-01, [RT:m3]): register the seven reserved family
             // detectors so their `name()`s are `--scan`-selectable and each family appears in the
             // honest coverage table (`NotObserved`). Default-on-`inject` — compiling the OFF-by-default
@@ -713,6 +726,25 @@ async fn main() -> Result<()> {
             #[cfg(feature = "proto")]
             {
                 report.adapter_capabilities = evocrawl::protocol::adapter_capability_table();
+            }
+            // v8.0 (OAST-04): deferred confirmation drain — AFTER `run_scan` (P38 post-scan-attach
+            // precedent; `run_scan` stays byte-identical). Polls the collaborator over the bounded,
+            // operator-configurable window, exact-key-correlates out-of-band interactions into
+            // findings, and reconciles each OOB family's honest coverage. Gated ⇒ default build
+            // unaffected. P46: no collaborator + no OOB family registered ⇒ empty registry ⇒ no-op.
+            #[cfg(feature = "oast")]
+            {
+                let poll = evocrawl::oast::PollConfig {
+                    rounds: *oast_poll_rounds,
+                    interval: std::time::Duration::from_millis(*oast_poll_interval_ms),
+                };
+                evocrawl::oast::drain_and_correlate(
+                    &mut report,
+                    &oast_pending,
+                    oast_collaborator.as_deref(),
+                    &poll,
+                )
+                .await?;
             }
 
             // 7. Serialize and output.

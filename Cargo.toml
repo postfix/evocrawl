@@ -129,6 +129,16 @@ proto-ws      = ["proto", "dep:reqwest-websocket"]
 # default single-static-musl graph + binary are byte-unchanged. Every `inject`-gated edit to an
 # always-compiled file carries zero un-gated lines (cfg-coverage gate proves it locally).
 inject        = []
+# v8.0 OAST & blind/out-of-band injection suite (OAST-01, BUILD-15) — all OFF by default so the
+# default single-static-musl graph + binary are byte-unchanged (cfg-coverage gate proves it locally).
+# `oast` is a dep-free umbrella (= inject): the `Collaborator` trait + registry + pending/drain + the
+# Clock seam + all v8 family oracles (families land P47-51) + the `MockCollaborator` test double.
+# Crypto crates enter ONLY under `oast-interactsh` (P48 dep edges: rsa/aes/ctr); the hand-rolled
+# DNS/HTTP capture listener under `oast-listener` adds ZERO new crate. Both dep edges are declared
+# without deps in P46 (wired in P48) so the feature graph is stable but the default graph is untouched.
+oast            = ["inject"]
+oast-interactsh = ["oast"]   # P48 appends dep:rsa/dep:aes/dep:ctr (crypto never in the default graph)
+oast-listener   = ["oast"]   # P48 hand-rolls the DNS responder + HTTP capture (no new default-graph crate)
 # PERSIST-05: resumable, durable frontier behind an OFF-by-default feature. Pulls ONLY redb
 # (`dep:redb`) — the frontier URL is checkpointed as a String, so there is NO serde-of-`Url` and NO
 # `url/serde` edge introduced by persistence. The default graph gains NEITHER redb NOR any new dep

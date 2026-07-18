@@ -21,6 +21,21 @@ pub const INJECT_FAMILIES: &[&str] = &[
     "host-injection",
 ];
 
+/// The seven v8.0 OOB/blind injection family names (their detector `name()`s), in fixed order
+/// ([RT:M2], [RT:m5]). Added to the reserved budget partitions ONLY under `oast`, so the
+/// `inject`-only build's partition list stays byte-unchanged. `--scan`-selectable; oracles land in
+/// P47 (time-based) → P51 (OOB XXE/RFI).
+#[cfg(feature = "oast")]
+pub const OAST_FAMILIES: &[&str] = &[
+    "sqli-blind-time",
+    "cmdi-blind-time",
+    "sqli-blind-oob",
+    "cmdi-blind-oob",
+    "ssrf",
+    "xxe-oob",
+    "rfi",
+];
+
 /// Sized default probe cap PER FAMILY (INJ-01). Bounds each family's per-scan probe count to a
 /// deterministic ceiling; a family that exhausts its partition stops (honest `Unassessed`), never
 /// eating into another family or the shared XSS/IDOR budget. Chosen to comfortably cover a family's
@@ -38,12 +53,20 @@ pub struct FamilyBudgets {
 impl FamilyBudgets {
     /// Build one reserved partition per family, each with ceiling `per_family` (`0` ⇒ unlimited).
     pub fn new(per_family: usize) -> Self {
-        Self {
-            partitions: INJECT_FAMILIES
+        let mut partitions: Vec<(&'static str, EnumBudget)> = INJECT_FAMILIES
+            .iter()
+            .map(|&name| (name, EnumBudget::new(per_family)))
+            .collect();
+        // v8.0 [RT:M2]: extend with the OOB family partitions ONLY under `oast`; the `inject`-only
+        // build's partition list stays byte-unchanged (exactly the 7 v7 names), so no family can
+        // starve another or the shared XSS/IDOR budget.
+        #[cfg(feature = "oast")]
+        partitions.extend(
+            OAST_FAMILIES
                 .iter()
-                .map(|&name| (name, EnumBudget::new(per_family)))
-                .collect(),
-        }
+                .map(|&name| (name, EnumBudget::new(per_family))),
+        );
+        Self { partitions }
     }
 
     /// Build with the [`DEFAULT_PER_FAMILY_PROBES`] sized default.

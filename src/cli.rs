@@ -295,6 +295,21 @@ pub enum Command {
         #[arg(long, default_value = "500")]
         injection_budget: usize,
 
+        /// OAST deferred-confirmation poll rounds after the scan (v8.0, requires an `oast` build).
+        /// The bounded, operator-configurable window ([RT:m4]) the drain polls the collaborator for
+        /// out-of-band callbacks; a scan terminates when the window elapses even if no callback
+        /// arrives (honest `NotObserved`, never a silent hang). The concrete collaborator client +
+        /// `--oast-server` land in P48.
+        #[cfg(feature = "oast")]
+        #[arg(long = "oast-poll-rounds", default_value = "3")]
+        oast_poll_rounds: usize,
+
+        /// Delay in milliseconds between OAST poll rounds (v8.0, requires an `oast` build). `0` polls
+        /// back-to-back (tests / net-free); operators raise it to give a target time to call back.
+        #[cfg(feature = "oast")]
+        #[arg(long = "oast-poll-interval-ms", default_value = "2000")]
+        oast_poll_interval_ms: u64,
+
         /// Recover REST operations from an OpenAPI v3 spec file (JSON or YAML) and fold them into
         /// the surface before scanning (P35, requires the `proto-openapi` build). Read-only: mutating
         /// operations are reported POLICY_BLOCKED, never fired. A controlled discriminator probe

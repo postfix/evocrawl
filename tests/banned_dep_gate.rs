@@ -183,3 +183,47 @@ fn build13_inject_proto_graph_carries_no_banned_dependency_class() {
          (*-sys/native-tls/aws-lc-sys/openssl-sys must be absent)"
     );
 }
+
+// ── BUILD-15 (v8.0): the banned-dep-class gate extended to the OAST feature graphs ──────────────
+//
+// P46 lands the `oast` dep-free umbrella + the `oast-interactsh`/`oast-listener` features with their
+// dep edges DEFERRED to P48 — so in P46 all three graphs add ZERO crate over the default graph. The
+// SAME class detector must be clean on all three; P48 (crypto under `oast-interactsh`, listener under
+// `oast-listener`) re-verifies with the real dep edges. The redb-via-persist negative control above
+// already proves the detector is not vacuous.
+
+/// `--features oast` adds no crate (dep-free umbrella = inject) and no banned class.
+#[test]
+fn build15_oast_graph_carries_no_banned_dependency_class() {
+    let names = crate_names(&["--features", "oast"]);
+    assert!(names.iter().any(|n| n == "reqwest"), "oast graph resolved");
+    let hits = banned_hits(&names);
+    assert!(
+        hits.is_empty(),
+        "BUILD-15: banned dependency CLASS in the --features oast graph: {hits:?}"
+    );
+    let default = crate_names(&[]);
+    let new_crates: Vec<&String> = names.iter().filter(|n| !default.contains(n)).collect();
+    assert!(
+        new_crates.is_empty(),
+        "BUILD-15: --features oast must add NO crate to the graph, but added: {new_crates:?}"
+    );
+}
+
+/// `--features oast-interactsh` / `oast-listener` carry no banned class (P46: dep edges deferred, so
+/// no new crate either; P48 wires + re-verifies the crypto/listener graphs).
+#[test]
+fn build15_oast_subfeature_graphs_carry_no_banned_dependency_class() {
+    for feat in ["oast-interactsh", "oast-listener"] {
+        let names = crate_names(&["--features", feat]);
+        assert!(
+            names.iter().any(|n| n == "reqwest"),
+            "{feat} graph resolved"
+        );
+        let hits = banned_hits(&names);
+        assert!(
+            hits.is_empty(),
+            "BUILD-15: banned dependency CLASS in the --features {feat} graph: {hits:?}"
+        );
+    }
+}

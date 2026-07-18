@@ -55,6 +55,17 @@ pub mod protocol;
 #[cfg(any(feature = "proto", feature = "inject"))]
 pub mod capability;
 
+/// v8.0 OAST (out-of-band application security testing) foundation: the object-safe `Collaborator`
+/// trait + `MockCollaborator`, the deferred plant→harvest→correlate infra (`PendingRegistry` +
+/// `drain_and_correlate`), and the injectable `Clock`/RTT seam. Gated behind the OFF-by-default
+/// `oast` umbrella feature (= `inject`) — absent from the default single-static-musl build
+/// (byte-unchanged). Crypto (interactsh client) lands under `oast-interactsh`, the listener under
+/// `oast-listener` (both P48). The collaborator's OWN outbound is the ONE audited send-monopoly
+/// carve-out, confined to this module (`src/oast/interactsh.rs`, P48) and gated by a dedicated
+/// `src/oast/` source-scan.
+#[cfg(feature = "oast")]
+pub mod oast;
+
 #[cfg(feature = "jstier4_qjs")]
 pub mod qjs;
 
