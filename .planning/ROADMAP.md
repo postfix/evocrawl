@@ -286,8 +286,11 @@ Honestly-scoped sketch of how the shipped product grows into
 | **v8.0** | Out-of-band + opt-in collaborator | An OAST collaborator (opt-in, out-of-process) unlocking time-based/blind SQLi/cmdi, SSRF, OOB XXE, RFI | v7 oracles | OAST (always opt-in) |
 | **v9.0** | Auth & session depth | JWT (alg/none) + OAuth-flow abuse, session fixation, CSRF, CORS, mass-assignment, secret-in-JS | v1 auth + v5 actors | — |
 | **v10.0** | Business logic & workflow | Typed invariants + stateful scenarios, workflow/state-machine bypass, source-to-sink chains; races/smuggling explicit opt-in | v5 model + v6 protocol | dangerous families |
+| **Planned** (evolutionary protocol reconstruction) | Evolutionary API/schema reconstruction | GA-driven discovery + mutation of candidate operations/fields + schema shapes, cooperatively with the evo state engine (north-star §8 loop), feeding ↔ protocol recovery — beyond v6's deterministic evidence-fusion | v3 evo engine + v6 protocol recovery | evo-protocol (feature-gated) |
 
 _Candidate future injection families not in v7's 7-family scope (stated for honesty, `[RT:M6]`): LDAP,
 XPath, SSI, expression-language (OGNL/SpEL), XML injection, and **in-band XXE** — see REQUIREMENTS
 Out-of-Scope. In-band XXE reuses the TRAV signature oracle and is a cheap early candidate for a later
 milestone, deliberately deferred to keep v7 at the co-driver-confirmed 7 families._
+
+_**Planned — evolutionary protocol reconstruction** (co-driver decision 2026-07-17): v6 built spec-free / introspection-free API recovery via **deterministic evidence-fusion + bounded probing** (`openapi.rs::recover_from_surface`; `graphql.rs::recover_from_surface` + `probe_fallback`), NOT the evolutionary search algorithm — consistent with v6's OPENAPI-02/GRAPHQL-02 requirements and the north-star's evidence-fusion framing for API recovery (the evolutionary engine reconstructs application STATE/sequences, shipped in v3.0; §3.6/§8). Wiring the GA into API/schema **operation discovery** — the north-star §8 cooperative loop where evolved candidate operations/fields feed ↔ protocol recovery — is a genuine deferred capability, now scoped as the planned milestone above (not part of the v7 injection suite)._
