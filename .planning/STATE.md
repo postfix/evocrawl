@@ -1,15 +1,15 @@
 ---
 gsd_state_version: 1.0
-status: Building v9.0. debt=0. Phase 56 COMPLETE (OAuth2-flow oracle shipped + verified PASS).
-stopped_at: v9.0 phase 56 COMPLETE (OAuth2-flow abuse). NEXT: phase 57 JWT abuse (carries the HMAC design fork).
-last_updated: "2026-07-18T17:40:00.000Z"
-last_activity: 2026-07-18 - v9.0 P56 shipped (OAuthDetector redirect_uri+flow-integrity; authvuln 477/0; default 357/0).
+status: Building v9.0. debt=0. Phase 57 COMPLETE (JWT abuse oracle shipped + verified PASS; HMAC fork=ring).
+stopped_at: v9.0 phase 57 COMPLETE (JWT abuse; design fork resolved to ring::hmac). NEXT: phase 58 mass-assignment.
+last_updated: "2026-07-18T18:15:00.000Z"
+last_activity: 2026-07-18 - v9.0 P57 shipped (JwtDetector + ring fork; authvuln 481/0; default 357/0 byte-unchanged).
 progress:
   total_phases: 7
-  completed_phases: 4
-  total_plans: 4
-  completed_plans: 4
-  percent: 57
+  completed_phases: 5
+  total_plans: 5
+  completed_plans: 5
+  percent: 71
 ---
 
 # Project State
