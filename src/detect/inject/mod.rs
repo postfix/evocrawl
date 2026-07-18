@@ -21,3 +21,18 @@ pub mod synth;
 
 pub use coverage::FamilyCoverage;
 pub use reserved::{reserved_detectors, ReservedInjectDetector};
+
+/// Human-readable parameter name for a candidate locus (shared by the family oracles' finding
+/// output). Mirrors the private `XssDetector::param_name` mapping so the injection families label
+/// their findings identically to the shipped XSS detector.
+pub(crate) fn param_name(candidate: &crate::detect::candidate::Candidate) -> String {
+    use crate::detect::candidate::Locus;
+    match &candidate.locus {
+        Locus::QueryParam(name) => name.clone(),
+        Locus::PathSegment(idx) => format!("seg{idx}"),
+        Locus::FormField { field, .. } => field.clone(),
+        #[cfg(feature = "proto")]
+        Locus::JsonBody { path, .. } => path.join("."),
+        Locus::Header { name } => format!("header:{name}"),
+    }
+}

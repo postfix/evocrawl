@@ -681,8 +681,17 @@ async fn main() -> Result<()> {
             // `inject` feature IS the explicit opt-in; `--scan ssti,sqli,…` narrows the set. Family
             // phases P41–P44 replace each reserved detector with its real oracle.
             #[cfg(feature = "inject")]
-            for det in crate::detect::inject::reserved_detectors() {
-                registry.register(det);
+            {
+                // P41 replaces the reserved `ssti`/`cmdi` slots with their real oracles; the
+                // remaining 5 families stay reserved (`NotObserved`) until their phase. Order stays
+                // `budget::INJECT_FAMILIES` (ssti, cmdi, then the reserved remainder).
+                registry.register(Box::new(crate::detect::ssti::SstiDetector::new()));
+                registry.register(Box::new(crate::detect::cmdi::CmdiDetector::new()));
+                for det in crate::detect::inject::reserved_detectors() {
+                    if !matches!(det.name(), "ssti" | "cmdi") {
+                        registry.register(det);
+                    }
+                }
             }
             if let Some(scan_list) = scan {
                 let names: Vec<&str> = scan_list.split(',').map(str::trim).collect();

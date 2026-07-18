@@ -29,6 +29,13 @@ pub mod xss;
 /// default single-static-musl binary neither compiles nor links any of it.
 #[cfg(feature = "inject")]
 pub mod inject;
+/// v7.0 reflection-family oracles (P41): SSTI (`ssti`) and reflected command injection (`cmdi`).
+/// Both are additive `inject`-gated `Detector` impls reusing the `xss.rs` materialization/canary
+/// discipline; they replace their reserved slots in `main.rs`.
+#[cfg(feature = "inject")]
+pub mod cmdi;
+#[cfg(feature = "inject")]
+pub mod ssti;
 
 use self::candidate::Candidate;
 use self::findings::Finding;
