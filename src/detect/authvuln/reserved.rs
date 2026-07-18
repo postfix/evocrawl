@@ -66,10 +66,7 @@ impl Detector for ReservedAuthvulnDetector {
 /// from `kind`+`cwe`). As each family phase lands its real oracle it is removed from this list (P54
 /// filled `cors`+`csrf`); the per-family budget partitions in [`super::budget::AUTHVULN_FAMILIES`] stay
 /// all six. Order matches `AUTHVULN_FAMILIES` (minus the implemented families).
-pub const RESERVED_FAMILY_CWES: &[(&str, u32)] = &[
-    ("jwt", 347),
-    ("mass-assignment", 915),
-];
+pub const RESERVED_FAMILY_CWES: &[(&str, u32)] = &[("mass-assignment", 915)];
 
 /// Build the reserved family detectors for the families whose real oracle has NOT yet landed
 /// (default-on-`authvuln`; `--scan` narrows). `main.rs` registers the real `cors`/`csrf` detectors
@@ -86,13 +83,13 @@ mod tests {
     use super::*;
 
     /// The not-yet-implemented families are reserved, each honestly `NotObserved` with its CWE; the
-    /// implemented families (cors/csrf P54, session-fixation P55, oauth P56) are NOT reserved.
+    /// implemented families (cors/csrf P54, session-fixation P55, oauth P56, jwt P57) are NOT reserved.
     #[test]
     fn reserved_families_not_observed() {
         let dets = reserved_detectors();
         let names: Vec<&str> = dets.iter().map(|d| d.name()).collect();
-        assert_eq!(names, vec!["jwt", "mass-assignment"]);
-        for fam in ["cors", "csrf", "session-fixation", "oauth"] {
+        assert_eq!(names, vec!["mass-assignment"]);
+        for fam in ["cors", "csrf", "session-fixation", "oauth", "jwt"] {
             assert!(!names.contains(&fam), "{fam} has a real oracle, not reserved");
         }
         for d in &dets {

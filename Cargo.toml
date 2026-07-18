@@ -97,6 +97,12 @@ aes = { version = "0.8", optional = true }
 ctr = { version = "0.9", optional = true }
 sha2 = { version = "0.10", optional = true }
 base64 = { version = "0.22", optional = true }
+# v9.0 JWT abuse (authvuln, P57). `ring::hmac` for the weak-HMAC-secret offline crack + RS→HS
+# alg-confusion — the design-fork DEFAULT (zero new crate: ring 0.17.14 is ALREADY in the default graph
+# via rustls's `ring` provider, so `dep:ring` under authvuln grows NO graph and Cargo.lock is
+# byte-unchanged; the RustCrypto `hmac` alternative would add a crate under a sub-feature and was NOT
+# taken). Optional + OFF by default. Pinned to the rustls-resolved version.
+ring = { version = "0.17.14", optional = true }
 rand_core = { version = "0.6", features = ["getrandom"], optional = true }
 thiserror = "2.0.18"
 # `process` + `io-util`: the musl-clean `SidecarExecutor` spawns the sidecar child and exchanges
@@ -165,7 +171,7 @@ oast-listener   = ["oast"]   # P48 hand-rolls the DNS responder + HTTP capture (
 # oracle detectors under `src/detect/authvuln/`, inside the existing `detect::` send-monopoly scope
 # (recursive scan covers it by construction — [RT:sec-verified]). The JWT-HMAC design fork (P57) may add
 # an `authvuln-jwt` sub-feature; the default graph stays untouched either way.
-authvuln    = ["inject", "proto", "dep:base64", "dep:cookie", "dep:sha2"]
+authvuln    = ["inject", "proto", "dep:base64", "dep:cookie", "dep:sha2", "dep:ring"]
 # PERSIST-05: resumable, durable frontier behind an OFF-by-default feature. Pulls ONLY redb
 # (`dep:redb`) — the frontier URL is checkpointed as a String, so there is NO serde-of-`Url` and NO
 # `url/serde` edge introduced by persistence. The default graph gains NEITHER redb NOR any new dep

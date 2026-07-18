@@ -825,6 +825,14 @@ async fn main() -> Result<()> {
                     ),
                 ));
                 registry.register(Box::new(crate::detect::authvuln::oauth::OAuthDetector::new()));
+                // JWT abuse (P57): forge from the captured baseline bearer token, replayed via an
+                // auth-suppressed anonymous identity ([RT:jwt-inject]) so exactly one Authorization
+                // header leaves. `None` baseline ⇒ the family reports `Unavailable` (honest).
+                let jwt_baseline = identity.baseline_bearer_token();
+                registry.register(Box::new(crate::detect::authvuln::jwt::JwtDetector::new(
+                    jwt_baseline,
+                    Arc::new(Identity::anonymous()?),
+                )));
                 for d in crate::detect::authvuln::reserved::reserved_detectors() {
                     registry.register(d);
                 }

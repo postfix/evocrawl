@@ -25,11 +25,14 @@ pub mod csrf;
 pub mod session_fixation;
 /// v9.0 OAuth2-flow abuse oracle (OAUTH-01/02, P56).
 pub mod oauth;
+/// v9.0 JWT abuse oracle (JWT-01/02, P57).
+pub mod jwt;
 pub mod reserved;
 
 pub use coverage::FamilyCoverage;
 pub use cors::CorsDetector;
 pub use csrf::CsrfDetector;
+pub use jwt::JwtDetector;
 pub use oauth::OAuthDetector;
 pub use reserved::{reserved_detectors, ReservedAuthvulnDetector};
 pub use session_fixation::SessionFixationDetector;

@@ -800,6 +800,7 @@ dependencies = [
  "reqwest",
  "reqwest-websocket",
  "reqwest_cookie_store",
+ "ring",
  "rquickjs",
  "rsa",
  "rustls",
