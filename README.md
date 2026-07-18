@@ -56,6 +56,12 @@ cheap HTML parsing up to a bounded QuickJS logic engine only when a page justifi
   (CWE-22), **SQLi** (error + boolean-differential, CWE-89), **NoSQLi** (CWE-943), and **header/host
   injection** (CWE-644/113). OFF by default (the default musl binary is byte-unchanged); no blind /
   out-of-band variants (→ v8). See [Injection oracles](#injection-oracles-v7-inject).
+- **Auth & session-integrity families (v9, opt-in `authvuln` feature)** — six in-band, black-box
+  detectors over the frozen surface behind the same one gated send harness: **CORS** misconfiguration
+  (CWE-942), **CSRF** (CWE-352), **session fixation** (CWE-384), **OAuth2-flow abuse** (redirect_uri
+  CWE-601 / flow-integrity CWE-1275), **JWT abuse** (CWE-347), and **mass-assignment** (CWE-915). OFF by
+  default (the default musl binary is byte-unchanged; zero new crate in any graph); read-safe +
+  credential-clean (SEC-02). See [Auth & session-integrity families](#auth--session-integrity-families-v9-authvuln).
 - **Analysis ladder (Tiers 1–4)** — see [The analysis ladder](#the-analysis-ladder).
 - **Structured output** — a machine-readable JSON (or NDJSON) surface report plus a terminal
   summary; scan findings additionally export as **SARIF 2.1.0** for code-scanning tools.
@@ -358,6 +364,48 @@ without `--allow-destructive`) ⇒ `policy_blocked` — never a silent omission,
 > built-in listener is capture-only, so the scanner never becomes an SSRF/exfil relay — but the
 > callbacks it induces still leave the target, so authorization and a defined RoE are mandatory.
 
+## Auth & session-integrity families (v9, `authvuln`)
+
+The **v9 auth/session suite** adds six in-band, **black-box** detectors for the authentication /
+session-integrity families v8 deferred — behind ONE off-by-default cargo feature, `authvuln`. They run
+over the same frozen surface through the same one gated send `Harness` (scope → method → destructive →
+budget → rate), reuse the v2 detect engine, the shipped form-login flow, and the v5 relational
+identities, and add **zero new crates in any graph** (the optional crates they use — base64 / cookie /
+sha2 / ring — are already resolved via the shipped deps), so the default single-static-musl binary stays
+byte-unchanged. Build with `--features authvuln`.
+
+| `--scan` name | Finding `kind` | CWE | Oracle (what confirms it) |
+|---|---|---|---|
+| `cors` | `cors` | CWE-942 | reflected `Origin` (random / `null` / trusted-variant) **and** `ACAC:true` ⇒ Firm; reflected-without-creds / wildcard+creds ⇒ report-only Low. FP guard: a random unguessable Origin (a static header can't match) |
+| `csrf` | `csrf` | CWE-352 | a state-changing form lacking an anti-CSRF token **and** a non-SameSite session cookie ⇒ Firm; SameSite(Lax/Strict)-defended ⇒ Degraded; active replay is destructive ⇒ PolicyBlocked |
+| `session-fixation` | `session-fixation` | CWE-384 | the session id is NOT rotated across login (pre/post-auth cookie diff, reusing the shipped form login); no auth flow ⇒ Unavailable |
+| `oauth` | `oauth-redirect` / `oauth-flow` | CWE-601 / CWE-1275 | an off-origin `redirect_uri` is honored (redirects off, grant never completed) ⇒ Firm; implicit-flow / missing-`state` / absent-PKCE ⇒ Degraded (observational) |
+| `jwt` | `jwt` / `jwt-alg-confusion` | CWE-347 | `alg:none` or an unverified signature is accepted while a garbage-sig control is rejected (FP-guarded by a no-auth probe) ⇒ Firm; a weak HMAC secret (offline dictionary via `ring::hmac`) ⇒ Firm; an RS→HS confusion surface (RS baseline + reachable JWKS) ⇒ Degraded |
+| `mass-assignment` | `mass-assignment` | CWE-915 | an extra protected field (role / isAdmin / owner_id / …) that PERSISTS across a readback ⇒ Firm (**effective**, not merely accepted); reflection-only ⇒ Degraded; the write is destructive-gated (PolicyBlocked without `--allow-destructive`) |
+
+`--scan` narrows the set (e.g. `--scan cors,csrf`); with no `--scan`, compiling `authvuln` runs all six
+alongside XSS/IDOR (and any inject/oast families built in). Every finding rides the same JSON/NDJSON/SARIF
+output — the SARIF rule is auto-derived from `kind` + CWE. Each family always appears in the per-family
+`family_coverage` table with an honest status (`unavailable` / `degraded` / `policy_blocked` /
+`not_observed` / `supported`), never omitted, never "clean".
+
+**Session-fixation** needs a configured form login — the same `--form-login-url` / `--form-user-field` /
+`--form-pass-field` / `--form-username` / `--form-password` flags, now honored by `scan` under
+`authvuln`; without one the family reports `unavailable`. **JWT** forges from the identity's captured
+baseline bearer token (`--auth-bearer`) replayed via an **auth-suppressed** identity so exactly one
+`Authorization` header leaves.
+
+**Read-safe & credential-clean.** No probe completes a state change (CSRF / session-fixation / OAuth
+never execute the mutation or complete a grant; mass-assignment writes are destructive-gated); and **no
+baseline token, forged token, session cookie, or cracked secret ever appears in a finding, NDJSON,
+SARIF, or log** (SEC-02) — a finding cites the *behavior*, never the secret.
+
+> **Scope / consent / Rules of Engagement.** The auth/session probes replay forged tokens, extra body
+> fields, and a login flow against the target. Only scan systems you are explicitly authorized to test.
+> Probes are read-safe and stay within the seed origin (the one gated send chokepoint is extended, never
+> bypassed), but they still exercise authentication and state-adjacent surfaces, so authorization and a
+> defined RoE are mandatory.
+
 ## The analysis ladder
 
 Every fetched response flows through an ordered set of analysis **tiers**, cheapest first. A higher
@@ -488,6 +536,7 @@ inject       = []            # v7 injection oracle suite (7 in-band oracles) —
 oast         = ["inject"]    # v8 OAST suite (blind time + OOB SQLi/cmdi/SSRF/XXE/RFI) — OFF; dep-free umbrella
 oast-interactsh = […]        # + external interactsh/Burp collaborator client (rsa/aes/ctr — gated OFF the default graph)
 oast-listener   = []         # + self-hosted capture-only DNS/HTTP listener — OFF; ZERO new default-graph crate
+authvuln     = ["inject","proto","dep:base64","dep:cookie","dep:sha2","dep:ring"]  # v9 auth/session families — OFF; ZERO new crate in any graph
 ```
 
 `jstier4_qjs` and `perf-alloc` and `jstier2_ts` all keep the binary fully static (their C deps link
@@ -509,6 +558,14 @@ crates**, so the default musl binary stays byte-unchanged. The interactsh collab
 (`rsa`/`aes`/`ctr`) enters ONLY under `--features oast-interactsh` and never touches the default
 dependency graph; `oast-listener` adds no new crate. See
 [OAST & blind/out-of-band injection](#oast--blind-out-of-band-injection-v8-oast).
+
+`authvuln` (the v9 auth/session families) is also **off by default** and adds **zero new crate in any
+graph** — it activates already-resolved optional crates (`base64`/`cookie`/`sha2`/`ring`, all pulled by
+the shipped deps) plus the `inject`+`proto` substrate, so `--features authvuln` leaves the default musl
+binary byte-unchanged. It hosts the six auth/session oracles under `src/detect/authvuln/`, inside the
+existing `detect::` send-monopoly scope. The JWT weak-secret / alg-confusion path uses `ring::hmac` (the
+resolved design-fork default — `ring` is already in the graph via rustls, so no RustCrypto crate is
+added). See [Auth & session-integrity families](#auth--session-integrity-families-v9-authvuln).
 
 ## Resumable crawls (`--persist` / `--resume`)
 

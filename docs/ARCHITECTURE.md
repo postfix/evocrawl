@@ -479,6 +479,46 @@ default graph.
   probe ⇒ `PolicyBlocked`; never omitted, never a false clean. Same `family_coverage` rendering + `kind`
   +`cwe`-derived SARIF rule as v7.
 
+## v9.0 — Auth & session-integrity families
+
+Six in-band, black-box **auth/session oracles** on the v2 detect engine + v6 protocol surface + the
+shipped form-login flow + the v5 relational identities, behind ONE off-by-default feature `authvuln`
+(`= ["inject","proto","dep:base64","dep:cookie","dep:sha2","dep:ring"]`). Every v9 line is
+`#[cfg(feature="authvuln")]`-gated with zero un-gated lines, so the default single-static-musl binary
+compiles/links NONE of it — dep-graph + codegen + output byte-unchanged, proven **locally** by the
+cfg-coverage gate (`tests/authvuln_cfg_coverage.rs`) + `cargo tree` (the optional crates are ALL already
+resolved via the shipped deps ⇒ **zero new crate in any graph**; `Cargo.lock` gains only the direct-edge
+records for `cookie`/`ring`).
+
+- **Shared substrate (`detect/authvuln/`)** — `budget.rs` (six per-family reserved `EnumBudget`
+  partitions, SEPARATE from the inject/oast sets ⇒ no cross-suite starvation), `coverage.rs` (re-exports
+  `FamilyCoverage` + the canonical AUTHVULN-03 `honest_status` mapping), `reserved.rs` (the honest
+  `NotObserved` `ReservedAuthvulnDetector` pattern — now empty, all six families implemented), `mod.rs`
+  (the `_authvuln_bypass_direct_send` grandchild send-monopoly control). Because `authvuln` pulls
+  `proto`+`inject`, `Locus::JsonBody`/`inject_json` + `Locus::Header` are already active — no
+  exhaustive-match widening ([RT:locus]).
+- **Six family Detectors** (`detect/authvuln/{cors,csrf,session_fixation,oauth,jwt,mass_assignment}.rs`):
+  `cors` (CWE-942, reflected-Origin + ACAC-gated severity, random-label FP guard), `csrf` (CWE-352,
+  structural missing-token over `surface.forms[]` + observed-cookie SameSite/Secure via the `cookie`
+  crate; active replay PolicyBlocked), `session-fixation` (CWE-384, pre/post-auth session-cookie
+  rotation diff via the `login::session_fixation_probe` seam), `oauth` (CWE-601/1275, off-origin
+  `redirect_uri` under `redirect::Policy::none()` + observational flow-integrity), `jwt` (CWE-347,
+  zero-crypto alg:none/unverified-sig differential via an auth-suppressed identity + `ring::hmac`
+  offline weak-secret crack; the design-fork default is `ring`, no new crate), `mass-assignment`
+  (CWE-915, method-gated extra-field write + persistence-readback effect witness).
+- **One plumbing change (`detect/harness.rs::retain_headers`, [RT:hdr])** — a WHOLE-const cfg swap adds
+  the CORS response headers (`ACAO`/`ACAC`/`Vary`) to the retained set ONLY under `authvuln`; the default
+  retained set is byte-unchanged (behavior-tested both ways). Plus a cfg-gated `baseline_bearer_token()`
+  accessor on `AuthContext`/`Identity` handing the JWT oracle the raw baseline token IN-PROCESS ONLY
+  ([RT:jwt-token], SEC-02 — never emitted).
+- **Send-monopoly** — all six live under `src/detect/authvuln/`, inside the existing `detect::` scope, so
+  the recursive `review03` source-scan covers them **by construction** (zero scan edits, [RT:sec-verified]);
+  the `_authvuln_bypass_direct_send` control proves grandchild coverage (fires under `test-bypass`).
+- **Honest coverage + output ([RT:M5])** — each family reports a `FamilyCoverage` row (Unavailable /
+  Degraded / PolicyBlocked / NotObserved / Supported) rendered in every format; the SARIF rule is
+  auto-derived from `kind`+`cwe` (`sarif::rule_for`, no edits). **SEC-02 hard**: no baseline/forged token,
+  session cookie, or cracked secret ever reaches a finding/log.
+
 ## Data / control flow (one crawl)
 
 ```mermaid
@@ -511,6 +551,7 @@ flowchart TD
 | `oast` (v8) | off | OAST suite: time-based blind + OOB SQLi/cmdi/SSRF/XXE/RFI, the `Collaborator`/pending/drain spine, the `oast::clock` seam, `#[cfg(oast)] Locus::XmlBody`, `MockCollaborator`. **Dep-free** umbrella (= `inject`) — adds no crate. | yes |
 | `oast-interactsh` (v8) | off | External interactsh/Burp-compatible collaborator client (`--oast-server`/`--oast-token`), origin-locked outbound polling. Adds `rsa`/`aes`/`ctr`/`sha2`/`base64` — gated OFF the default graph. | yes |
 | `oast-listener` (v8) | off | Self-hosted capture-only DNS/HTTP listener (`--oast-listen`). Hand-rolled — adds ZERO new default-graph crate. | yes |
+| `authvuln` (v9) | off | Six auth/session oracles (CORS/CSRF/session-fixation/OAuth/JWT/mass-assignment) + shared substrate + the `retain_headers` CORS additive + the JWT baseline-token accessor. Activates already-resolved optional crates (`base64`/`cookie`/`sha2`/`ring`) + `inject`+`proto` — **zero new crate in any graph**. | yes |
 
 The **Tier-5 browser sidecar** ships as a **separate workspace member** (`evocrawl-sidecar`, a
 GNU-target binary carrying `chromiumoxide`), NOT a feature of the core — so the default `evocrawl`

@@ -263,3 +263,54 @@ honesty defect (method-gated XXE mis-reported `NotObserved`) was found by the cl
 XXE file-exfil) behind `allow_destructive` + cleanup; advanced SSRF (cloud-metadata/gopher/rebinding);
 in-band XXE; collaborator protocols beyond interactsh/Burp-style; the interactsh live-server crypto
 interop leg (net-free pinned vector proves the algorithm).
+
+
+## ✅ v9.0 — Auth & session-integrity vulnerability families (SHIPPED 2026-07-18)
+
+**Goal:** add the authentication / session-integrity family v8 deferred by name — JWT abuse, OAuth2-flow
+abuse, session fixation, CSRF, CORS misconfiguration, and mass-assignment — as black-box `Detector`s
+over the shipped HTTP + v6 protocol surface, reusing the v2 detect engine, the one gated `Harness`, the
+v5 relational identities, and the shipped login flows. Single-static-musl default byte-unchanged;
+read-safe; honest coverage; credential-clean.
+
+**Shipped (Phases 53–59):**
+- P53 Foundation & honesty spine (`9eeb9d7`) — the `authvuln` feature (inject+proto+base64/cookie/sha2,
+  zero new crate) + `src/detect/authvuln/` (six reserved detectors + budget/coverage substrate) + the
+  `retain_headers` CORS additive + the cfg-gated JWT baseline-token accessor + three local gates.
+- P54 CORS + CSRF oracles (`9d273cc`) — reflected-Origin ACAC-gated CORS (CWE-942) + structural
+  missing-token / cookie-SameSite CSRF (CWE-352); both FP negative controls hold.
+- P55 Session fixation (`ba83f5c`) — pre/post-auth cookie rotation diff via the `login`
+  `session_fixation_probe` seam (no new replay door); CWE-384; SEC-02 no value leaked.
+- P56 OAuth2-flow abuse (`6cebbfd`) — off-origin `redirect_uri` (CWE-601, redirects off, grant never
+  completed) + observational flow-integrity Degraded (CWE-1275).
+- P57 JWT abuse (`b9362e6`) — zero-crypto alg:none/unverified-sig differential (FP-guarded) + `ring::hmac`
+  offline weak-secret crack + alg-confusion Degraded (CWE-347); the HMAC design fork resolved to `ring`.
+- P58 Mass-assignment (`9cfa65d`) — method-gated extra-field write + persistence-readback effect witness
+  (CWE-915); reflection-only Degraded (FP-killer); all six families now implemented.
+- P59 Honest output, safety, determinism & close — OUT-12 (8 kinds + coverage in JSON/NDJSON/SARIF) +
+  SEC-10 (credential-hygiene tests + grandchild send-monopoly control) + BUILD-17/18 re-verified; docs
+  (README + ARCHITECTURE) refreshed with the six families + scope/consent/RoE; security review + audit.
+
+**Requirement roster (15):** AUTHVULN-01/02/03 · CORS-01 · CSRF-01 · SESSFIX-01 · OAUTH-01/02 ·
+JWT-01/02 · MASSASGN-01 · OUT-12 · SEC-10 · BUILD-17/18.
+
+**Evidence:** 15/15 requirements met; **zero new crate in any graph** (default `-e no-dev` == 267
+unchanged; `Cargo.lock` gains only cookie/ring direct-edge lines — no new package); default `cargo test`
+**357/0** (byte-unchanged; +5 new default-running gates over v8's 352), `--features authvuln` **490/0**;
+`authvuln_cfg_coverage` 2/2 (default rlib has no authvuln-only symbols). Send-monopoly: `review03` green
++ FIRES under `test-bypass` incl. the `authvuln/` grandchild control (`_authvuln_bypass_direct_send`).
+Banned-dep matrix 8/8 (incl. BUILD-17 authvuln graph adds no crate). Honest coverage
+(Unavailable/Degraded/PolicyBlocked/NotObserved/Supported, never a false clean); each family ships a
+firing negative control. Credential-clean (SEC-02): no token/cookie/secret in any finding/output
+(dedicated hygiene tests). Independent-pass **security review PASSED** (`SECURITY-REVIEW-v9.md`; 0
+High/Critical/Medium; 2 Info accepted); **MILESTONE-AUDIT = PASS** (HIGH grounding, system re-read at
+HEAD). musl static-link/ldd/reproducible-release legs CI-only (carried v4–v8 caveat).
+
+**Close decision (co-driver):** shipped via the autonomous run (7 phases, 0 escalations; the JWT-HMAC
+design fork was pre-resolved in the ROADMAP to `ring` — the byte-unchanged default answer — so it
+required no pause). The design fork is recorded as a typed gate_result.
+
+**Deferred beyond v9 (honest):** the userC-triad multi-identity privilege-effect witness for
+mass-assignment/session-fixation (single-identity persistence/rotation shipped); a confirmed RS→HS JWT
+alg-confusion forge (surface ships Degraded); `jku`/`jwk`/`x5u` OOB JWT (needs `oast`); `kid`-traversal;
+the session-fixation privilege-elevation / attacker-set-id variants (need a login-replay door).
