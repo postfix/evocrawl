@@ -1,15 +1,15 @@
 ---
 gsd_state_version: 1.0
-status: Building v9.0. debt=0. Phase 58 COMPLETE (mass-assignment; all 6 family oracles shipped).
-stopped_at: v9.0 phase 58 COMPLETE (mass-assignment). NEXT: phase 59 honest output/safety/determinism & close.
-last_updated: "2026-07-18T18:50:00.000Z"
-last_activity: 2026-07-18 - v9.0 P58 shipped (MassAssignmentDetector; all 6 families done; authvuln 487/0; default 357/0).
+status: Ready to build. debt=0. v9.0 closed (security review PASSED; MILESTONE-AUDIT PASS).
+stopped_at: v9.0 SHIPPED+CLOSED (phases 53-59; 15/15 reqs; security review PASS; MILESTONE-AUDIT PASS). No next milestone defined.
+last_updated: "2026-07-18T19:20:00.000Z"
+last_activity: 2026-07-18 - v9.0 shipped+closed (6 auth/session families; autonomous run, 0 escalations).
 progress:
   total_phases: 7
-  completed_phases: 6
-  total_plans: 6
-  completed_plans: 6
-  percent: 86
+  completed_phases: 7
+  total_plans: 7
+  completed_plans: 7
+  percent: 100
 ---
 
 # Project State
@@ -23,15 +23,15 @@ See: .planning/PROJECT.md (updated 2026-07-18)
 
 ## Current Position
 
-Phase: **v9.0 phase 53 COMPLETE** (2026-07-18). authvuln foundation & honesty spine shipped + verified PASS.
-Plan: v9.0 roadmap = phases 53-59 (7 phases, 15 reqs). NEXT: phase 54 (CORS-01, CSRF-01).
-Status: Building v9.0. debt=0. Default 357/0 green; authvuln suite green; default -e no-dev graph byte-unchanged (267).
-Last activity: 2026-07-18 - P53 shipped (authvuln feature+module, retain_headers additive, JWT baseline-token accessor, 3 local gates with firing controls).
+Phase: **v9.0 SHIPPED + CLOSED** (2026-07-18). All 6 auth/session families (CORS/CSRF/session-fixation/OAuth/JWT/mass-assignment) shipped + verified; security review PASS; MILESTONE-AUDIT PASS.
+Plan: v9.0 roadmap = phases 53-59 (7 phases, 15 reqs) — ALL COMPLETE. No next milestone defined (run `/anvil-new-milestone` for v10).
+Status: Ready to build. debt=0. Default 357/0 green; --features authvuln 490/0; default -e no-dev graph byte-unchanged (267); banned-dep 8/8; nm cfg-coverage 2/2.
+Last activity: 2026-07-18 - v9.0 shipped+closed via autonomous run (0 escalations; JWT-HMAC fork resolved to ring).
 
 Total Phases: v1.0 = 8 (1-8), v2.0 = 5 (9-13), v3.0 = 7 (14-20), v4.0 = 6 (21-26), v5.0 = 6 (27-32), v6.0 = 7 (33-39), v7.0 = 6 (40-45), v8.0 = 7 (46-52), v9.0 = 7 (53-59).
-Completed Phases (all milestones): 1-53. NEXT: v9.0 phase 54.
+Completed Phases (all milestones): 1-59. NEXT: define v10.0 (or maintenance).
 
-Progress (v9.0): [=         ] 14% (1/7 phases; P53 shipped)
+Progress (v9.0): [==========] 100% (7/7 phases; SHIPPED+CLOSED)
 
 ## Performance Metrics
 
