@@ -166,7 +166,7 @@ review + milestone audit).
 
 | # | Phase | Goal | Requirements | Success criteria |
 |---|---|---|---|---|
-| 53 | Foundation & honesty spine | The `authvuln` dep-free umbrella + `src/detect/authvuln/` + the `retain_headers` CORS additive (default byte-unchanged) + `Locus::Header`/`inject_json` cfg widening + per-family budget partitions + canonical honest-coverage mapping + negative-control/determinism scaffolding + local byte-unchanged & send-monopoly gates — families 54–58 become additive | AUTHVULN-01, AUTHVULN-02, AUTHVULN-03, BUILD-17 | 5 |
+| 53 | Foundation & honesty spine | The `authvuln` feature (`["inject","proto","dep:base64","dep:cookie","dep:sha2"]` — no NEW crate; `[RT:dep-graph]`/`[RT:locus]`) + `src/detect/authvuln/` + the `retain_headers` CORS additive (default byte-unchanged, `[RT:hdr]`) + a cfg-gated JWT baseline-token accessor (`[RT:jwt-token]`) + per-family budget partitions + canonical honest-coverage mapping + negative-control/determinism scaffolding + local byte-unchanged & send-monopoly gates — families 54–58 become additive | AUTHVULN-01, AUTHVULN-02, AUTHVULN-03, BUILD-17 | 5 |
 | 54 | CORS + CSRF (header/cookie oracles) | The two lowest-FP, non-destructive oracles: CORS reflection (ACAC-gated severity) + CSRF passive missing-token/SameSite (active confirm PolicyBlocked) — validating the honesty + negative-control contract first | CORS-01, CSRF-01 | 5 |
 | 55 | Session fixation | Pre/post-auth session-cookie rotation differential reusing the shipped login; `Unavailable` w/o auth; privilege-elevation/attacker-set-id `Degraded` | SESSFIX-01 | 4 |
 | 56 | OAuth2-flow abuse | `redirect_uri` off-origin (redirects off) FIRM + implicit-token/state/PKCE observational `Degraded`; never completes a grant | OAUTH-01, OAUTH-02 | 4 |
