@@ -350,11 +350,19 @@ pub async fn run_scan(
     // an applicable-but-never-fired family is present in the table, never omitted. Shipped XSS/IDOR
     // return empty (default trait impl), so a non-inject build is unaffected.
     #[cfg(feature = "inject")]
-    let family_coverage: Vec<FamilyCoverage> = registry
-        .detectors
-        .iter()
-        .flat_map(|d| d.family_coverage())
-        .collect();
+    let family_coverage: Vec<FamilyCoverage> = {
+        let mut fc: Vec<FamilyCoverage> = registry
+            .detectors
+            .iter()
+            .flat_map(|d| d.family_coverage())
+            .collect();
+        // INJ-05 / OUT-10 / [RT:M5]: the protocol injection planes (JSON-body / REST / GraphQL / WS)
+        // render their honest reachability alongside the per-family rows — `NotObserved`/
+        // `PolicyBlocked` under `proto`, `Unavailable` (feature absent) without it. Present in the
+        // table, never `NotObserved`-when-absent, never omitted.
+        fc.extend(self::inject::synth::protocol_plane_coverage());
+        fc
+    };
 
     Ok(ScanReport {
         surface,

@@ -214,6 +214,13 @@ pub fn to_sarif(report: &ScanReport) -> Value {
             json!(report.adapter_capabilities),
         );
     }
+    #[cfg(feature = "inject")]
+    if !report.family_coverage.is_empty() {
+        props.insert(
+            "evocrawl/family_coverage".to_string(),
+            json!(report.family_coverage),
+        );
+    }
     if !props.is_empty() {
         run["properties"] = Value::Object(props);
     }

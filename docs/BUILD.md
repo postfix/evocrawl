@@ -100,6 +100,7 @@ this host (release, `x86_64-unknown-linux-musl`, stripped):
 | `perf-alloc` | `--features perf-alloc` | ~5.57 MB | ✅ |
 | all-on | `--features jstier4_qjs,perf-alloc,jstier2_ts` | ~6.85 MB | ✅ |
 | `persist` (v4) | `--features persist` | ~+0.3 MB | ✅ (redb is pure-Rust) |
+| `inject` (v7) | `--features inject` | ~+0.1 MB | ✅ (dep-free; zero new crates) |
 
 Every combination reports `statically linked, stripped` / `not a dynamic executable`. The size deltas
 are the statically-linked C from each feature (QuickJS ≈ +0.8 MB, tree-sitter ≈ +0.5 MB, mimalloc
@@ -373,3 +374,53 @@ serde-default/skip-if-empty + `#[cfg(feature="proto")]`-gated).
 > **CI-only legs (v6, unchanged from v5).** musl static-**link** + `ldd`-clean + reproducible-artifact
 > byte-hash run in CI; locally the `cargo tree` graph selection + banned-dep-class gate + negative
 > control are the runnable release-verification legs.
+
+## v7 surface (injection oracle suite)
+
+All v7 code is behind ONE opt-in, OFF-by-default feature, `inject` (dep-free — reuses in-tree
+`regex`/`serde_json`/`url`/`scraper`/`reqwest`-via-`Harness`), so the default single-static-musl graph
+and binary are **byte-unchanged** (`cargo tree -e no-dev` gains no crate; every `inject`-gated edit to
+an always-compiled file carries zero un-gated lines).
+
+Seven in-band, black-box injection oracles register `--scan`-selectable detectors, each emitting a
+finding `kind` + CWE (the SARIF rule is auto-derived from `kind` + CWE):
+
+| `--scan` name | `kind` | CWE | Notes |
+|---|---|---|---|
+| `ssti` | `ssti` | CWE-1336 | arithmetic materialization; logicless engine → `unavailable` |
+| `cmdi` | `cmdi` | CWE-78 | reflected command output; ships `degraded` (blind → v8) |
+| `open-redirect` | `open-redirect` | CWE-601 | off-origin `Location`/meta-refresh; JS-nav → `discovery_only` |
+| `path-traversal` | `path-traversal` | CWE-22 | line-anchored known-file signature |
+| `sqli` | `sqli` | CWE-89 | differential error-fingerprint or boolean differential; time-based → v8 |
+| `nosqli` | `nosqli` | CWE-943 | operator-injection differential (JSON body under `proto`; bracket-key query string) |
+| `host-injection` | `host-injection` / `header-injection` | CWE-644 / CWE-113 | host reflection / CRLF split; ships `degraded` |
+
+**Honest per-family coverage (OUT-10).** Each applicable family renders a §9.3 `CapabilityStatus` row
+in a per-family table across JSON (`family_coverage`), NDJSON (`kind:"family_coverage"`), and SARIF
+(`runs[0].properties["evocrawl/family_coverage"]`); a never-fired-but-applicable family is
+`not_observed` (never omitted). Without `proto`, the JSON-body/REST/GraphQL/WS injection planes render
+`unavailable` (feature absent), never `not_observed`, never dropped ([RT:M5]).
+
+Build + test the v7 feature graphs (both build+test green; feature unification differs):
+
+```sh
+cargo test --features inject                                    # 7 oracles over HTTP query/form/path loci
+cargo test --features inject,proto                              # + the v6-recovered protocol planes reachable
+cargo test -p evocrawl --test banned_dep_gate build13          # *-sys/native-tls/aws-lc-sys absent in BOTH inject graphs
+cargo test --features inject,test-bypass --test sec_regression review03_send_monopoly  # → FAILS (SEC-08 control fires)
+```
+
+New v7 test files: `inject_scaffold` (foundation + gated `Locus::Header` send door), `inject_cfg_coverage`
+(the LOCAL byte-unchanged cfg-coverage gate — default rlib has no `inject`-only symbols, runs on the
+default build), `inject_reflection` (SSTI/cmdi), `inject_traversal_redirect`, `inject_differential`
+(SQLi/NoSQLi), `inject_header_host`, and `inject_output` (OUT-10 — the per-family coverage table +
+finding kinds/CWEs across JSON/NDJSON/SARIF, incl. the no-`proto` `unavailable` planes). The
+`banned_dep_gate` gate is extended to assert both `--features inject` and `--features inject,proto`
+graphs carry no banned dependency class (BUILD-13/BUILD-14).
+
+**Byte-unchanged default (local, [RT:B1]).** `cargo tree -e no-dev -p evocrawl` is identical
+before/after v7 (in-env before == after) and `--features inject` adds **0** crates; the cfg-coverage
+gate proves the default rlib links no `inject`-only symbol; default `cargo test` == 346/0, output
+byte-identical (every v7 field is serde-default/skip-if-empty + `#[cfg(feature="inject")]`-gated). The
+musl static-**link** + `ldd` + reproducible-artifact byte-hash legs remain **CI-only** (carried
+v4/v6 caveat).

@@ -403,6 +403,49 @@ binary is byte-unchanged. Message-mutation campaigns, subscription fuzzing, and 
 frames are anti-features (deferred → v7). The musl static-link/ldd/reproducible-byte-hash legs remain
 CI-only; the `cargo tree` + banned-dep-class gate runs anywhere.
 
+## v7.0 — Injection oracle suite
+
+Seven in-band, black-box **injection oracles** on the v2 detect engine + v6 protocol surface, behind
+ONE off-by-default, **dep-free** feature `inject`. Every v7 line is `#[cfg(feature="inject")]`- (or
+`cfg(any(proto,inject))`-) gated with zero un-gated lines, so the default single-static-musl binary
+compiles and links NONE of it — default dep-graph + codegen + output byte-unchanged, proven **locally**
+by the cfg-coverage gate (default rlib has no `inject`-only symbols) + `cargo tree` (zero new crates).
+
+- **Shared substrate (`detect/inject/`)** — `budget.rs` (per-family reserved `EnumBudget` partitions,
+  no cross-family/XSS/IDOR starvation), `coverage.rs` (`FamilyCoverage` — the per-family §9.3 honesty
+  row, manual snake_case serde, NEVER the authz `CoverageStatus`), `differential.rs` (the
+  stability-baseline + three-way differential wrapping `idor::{normalize,similarity}`), `synth.rs`
+  (the `all(inject,proto)` protocol-candidate synthesis + honest per-plane coverage — `Unavailable`
+  without `proto`), `reserved.rs` (the reserved family names). The §9.3 `CapabilityStatus` lattice was
+  **relocated** `protocol/capability.rs` → `capability.rs` under `cfg(any(proto,inject))` so it
+  compiles in an `inject`-only build; `protocol` re-exports it unchanged (wire-byte-identical, golden-
+  tested).
+- **Seven family Detectors** (`detect/{ssti,cmdi,open_redirect,path_traversal,sqli,nosqli,header_injection}.rs`),
+  each a pure additive `Detector` reusing the shipped canary (`xss.rs`) / differential (`idor.rs`)
+  disciplines: `ssti` (CWE-1336, arithmetic materialization), `cmdi` (CWE-78, reflected output — ships
+  `Degraded`, blind → v8), `open-redirect` (CWE-601, off-origin `Location`/meta-refresh; JS-nav
+  `DiscoveryOnly`), `path-traversal` (CWE-22, line-anchored known-file signature; **detector-local**
+  candidate widening — `CandidateExtractor` byte-frozen, [RT:B2]), `sqli` (CWE-89, differential
+  error-fingerprint + boolean; time-based → v8), `nosqli` (CWE-943, operator-injection differential),
+  `host-injection`/`header-injection` (CWE-644/113, host reflection + CRLF split; ships `Degraded`).
+- **One new locus, existing doors** — `Locus::Header{name}` + a `build_request` header arm reuse the
+  EXISTING `send()` door (no new harness method, zero new send tokens); every probe still funnels
+  through the one `scope → method → destructive → budget → rate` chokepoint (send-monopoly holds —
+  `review03` recursive scan + SMTC spec, fireable under `test-bypass`). Read-safe only: no destructive/
+  mutating payloads, no blind/OOB (SSRF/OOB-XXE/RFI/time-based → v8's opt-in OAST).
+- **Honest per-family output (OUT-10, `detect/mod.rs` + `sarif.rs`)** — `run_scan` threads each
+  family's honest `FamilyCoverage` row onto the `ScanReport` (default trait impl empty ⇒ XSS/IDOR
+  untouched) plus the four protocol injection planes (`Unavailable` without `proto`). Rendered in every
+  format: JSON (`family_coverage`), NDJSON (`kind:"family_coverage"`), SARIF
+  (`runs[0].properties["evocrawl/family_coverage"]`). A never-fired-but-applicable family is
+  `not_observed` (never omitted, never "clean"); the SARIF rule is auto-derived from `kind`+`cwe`
+  (`sarif::rule_for`). `--scan ssti,sqli,…` narrows the set; compiling `inject` runs all seven.
+
+**Feature interaction ([RT:M5]).** `inject`-on / `proto`-off reaches only HTTP query/form/path loci;
+the JSON-body/REST/GraphQL/WS planes render `Unavailable` (feature absent) — honest, never omitted.
+`--features inject,proto` reaches the v6-recovered protocol surface. `--features inject` adds ZERO
+crates; banned-dep-class gate clean on both `--features inject` and `--features inject,proto`.
+
 ## Data / control flow (one crawl)
 
 ```mermaid
@@ -431,6 +474,7 @@ flowchart TD
 | `perf-alloc` | off | mimalloc allocator (static C via cc) | yes |
 | `test-bypass` | off | Compiles the `harness.rs` direct-send **negative control** (`_bypass_direct_send`) — proves the SMTC `send-monopoly` spec catches a bypass. Never for production. | yes |
 | `persist` | off | redb resumable/durable crawl frontier (`--persist`/`--resume`); adds exactly one crate, `redb` | yes |
+| `inject` (v7) | off | Seven in-band injection oracles + shared substrate (`Locus::Header`, per-family coverage, budget model, protocol-synth + differential helpers). **Dep-free** (reuses in-tree crates) — adds no crate. | yes |
 
 The **Tier-5 browser sidecar** ships as a **separate workspace member** (`evocrawl-sidecar`, a
 GNU-target binary carrying `chromiumoxide`), NOT a feature of the core — so the default `evocrawl`

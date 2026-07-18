@@ -195,10 +195,25 @@ fn honesty_string_discipline_across_all_formats() {
             "{fmt} rendered a misleading `clean` status"
         );
     }
-    // Any proto build compiles ≥1 adapter, each carrying ≥1 SUPPORTED row → the honest label is present.
+    // The capability table carries honest §9.3 snake_case status labels. A build with a specific
+    // adapter (`proto-openapi`/`-graphql`/`-ws`) renders `supported`; the bare `proto` umbrella
+    // compiles no adapter, so every row is `unavailable` (present in the table, never omitted) —
+    // still an honest label. Assert an honest status label renders regardless of which adapters
+    // are compiled (the discipline is honest labels present, forbidden labels absent).
+    const HONEST_LABELS: [&str; 7] = [
+        "supported",
+        "discovery_only",
+        "degraded",
+        "policy_blocked",
+        "unavailable",
+        "not_observed",
+        "unassessed",
+    ];
     assert!(
-        json.contains("supported"),
-        "capability rows carry honest snake_case status labels"
+        HONEST_LABELS
+            .iter()
+            .any(|l| json.contains(&format!("\"{l}\""))),
+        "capability rows must carry honest snake_case status labels: {json}"
     );
 }
 

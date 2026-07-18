@@ -50,6 +50,12 @@ cheap HTML parsing up to a bounded QuickJS logic engine only when a page justifi
 - **Active detection (v2)** — pluggable detectors run against the *frozen* surface behind a safety
   harness (scope → method → destructive → budget → rate gates): reflected/stored **XSS** (CWE-79)
   and cross-identity **IDOR/BOLA** (CWE-639). See [Scanning](#scanning).
+- **Injection oracle suite (v7, opt-in `inject` feature)** — seven in-band, black-box injection
+  detectors run over the frozen surface behind the same safety harness: **SSTI** (CWE-1336),
+  reflected **command injection** (CWE-78), **open redirect** (CWE-601), **path traversal/LFI**
+  (CWE-22), **SQLi** (error + boolean-differential, CWE-89), **NoSQLi** (CWE-943), and **header/host
+  injection** (CWE-644/113). OFF by default (the default musl binary is byte-unchanged); no blind /
+  out-of-band variants (→ v8). See [Injection oracles](#injection-oracles-v7-inject).
 - **Analysis ladder (Tiers 1–4)** — see [The analysis ladder](#the-analysis-ladder).
 - **Structured output** — a machine-readable JSON (or NDJSON) surface report plus a terminal
   summary; scan findings additionally export as **SARIF 2.1.0** for code-scanning tools.
@@ -260,6 +266,40 @@ from the seed via the shipped fail-open path (persist `SCHEMA_VERSION` bumped 1�
 **black-box** — operator-supplied credentials + `--deployment-id` are configuration, never target
 instrumentation.
 
+## Injection oracles (v7, `inject`)
+
+The **v7 injection oracle suite** adds seven in-band, **black-box** injection detectors behind ONE
+off-by-default cargo feature, `inject`. They run over the same frozen surface through the same safety
+harness (scope → method → destructive → budget → rate) as XSS/IDOR, reusing the existing send doors —
+no new egress path, no new crates, and the default musl binary stays byte-unchanged (build with
+`--features inject`, plus `,proto` to also reach the v6-recovered JSON-body/REST/GraphQL/WS planes).
+
+Each oracle registers a `--scan`-selectable detector `name()` and emits a finding `kind` + CWE:
+
+| `--scan` name | Finding `kind` | CWE | Oracle (what confirms it) |
+|---|---|---|---|
+| `ssti` | `ssti` | CWE-1336 | arithmetic materialization (seeded `{{a*b}}` renders to the product, never the literal); logicless engine → `unavailable` |
+| `cmdi` | `cmdi` | CWE-78 | reflected command **output** shape (seeded `uid=…` canary), never the echoed payload; ships **`degraded`** (blind → v8) |
+| `open-redirect` | `open-redirect` | CWE-601 | off-origin `Location`/meta-refresh target (server-side); JS-nav → `discovery_only`; same-origin never fires |
+| `path-traversal` | `path-traversal` | CWE-22 | line-anchored known-file signature (`^root:.*:0:0:`, `win.ini`, `/proc/self/environ`) absent from baseline |
+| `sqli` | `sqli` | CWE-89 | differential DBMS error-fingerprint (not a payload substring) **or** boolean differential; time-based → v8 |
+| `nosqli` | `nosqli` | CWE-943 | operator-injection differential (JSON body under `proto`; query-string via a synthesized bracketed key) |
+| `host-injection` | `host-injection` / `header-injection` | CWE-644 / CWE-113 | host-header reflection in an absolute link, or a `Set-Cookie`/body CRLF split; ships **`degraded`** |
+
+`--scan` narrows the set (e.g. `--scan ssti,sqli`); with no `--scan`, compiling `inject` runs all
+seven alongside XSS/IDOR. Every finding rides the same JSON/NDJSON/SARIF output as XSS/IDOR — the
+SARIF rule is auto-derived from `kind` + CWE (`helpUri` → the CWE definition).
+
+**Honest per-family coverage (OUT-10).** Every applicable family reports a §9.3 `CapabilityStatus`
+row in a per-family coverage table rendered in **every** format (JSON `family_coverage`, NDJSON
+`kind:"family_coverage"`, SARIF `runs[0].properties["evocrawl/family_coverage"]`). A never-fired-but-
+applicable family is present as `not_observed` (never silently omitted, never "clean"); an
+off-by-degradation family reports `degraded`. Without `proto`, the JSON-body/REST/GraphQL/WS injection
+planes render `unavailable` (feature absent) — present in the table, never `not_observed`, never
+dropped. **Read-safe & in-band only:** no destructive/mutating payloads (writes stay
+destructive-gated), no blind/out-of-band variants — SSRF, OOB XXE, RFI, and time-based inference are
+deferred to v8's opt-in OAST collaborator.
+
 ## The analysis ladder
 
 Every fetched response flows through an ordered set of analysis **tiers**, cheapest first. A higher
@@ -386,6 +426,7 @@ jstier2_ts   = …             # + error-tolerant tree-sitter CST fallback for b
 jstier4_qjs  = …             # Tier-4 bounded QuickJS (rquickjs; static C via cc — still one binary)
 perf-alloc   = …             # mimalloc throughput allocator (static C via cc)
 persist      = ["dep:redb"]  # v4 resumable frontier (redb) — OFF by default; pulls ONLY redb
+inject       = []            # v7 injection oracle suite (7 in-band oracles) — OFF by default; ZERO new crates
 ```
 
 `jstier4_qjs` and `perf-alloc` and `jstier2_ts` all keep the binary fully static (their C deps link
@@ -393,6 +434,13 @@ statically via cc; no runtime `.so`). `persist` (on-disk resumable frontier / re
 default** so the shipped static-musl graph gains **no** new dependency class; build it explicitly with
 `--features persist` when you need `--persist`/`--resume`. Full-render Tier 5 lives in the separate
 `evocrawl-sidecar` artifact, never as a core feature flag.
+
+`inject` (the v7 injection oracle suite) is likewise **off by default** and **dep-free** — it reuses
+the in-tree `regex`/`serde_json`/`url`/`scraper`/`reqwest`-via-`Harness` stack, so `--features inject`
+adds **zero crates** and the default musl binary stays byte-unchanged. Build it explicitly with
+`--features inject` (optionally `--features inject,proto` to also reach the v6-recovered
+JSON-body/REST/GraphQL/WS planes) to run the seven injection oracles. See
+[Injection oracles](#injection-oracles-v7-inject).
 
 ## Resumable crawls (`--persist` / `--resume`)
 
