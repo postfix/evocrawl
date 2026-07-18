@@ -220,9 +220,9 @@ async fn xxe_method_gated_without_allow_destructive() {
         .await
         .unwrap();
     assert_eq!(report.findings.len(), 0, "no XXE finding without allow_destructive");
-    assert_ne!(
+    assert_eq!(
         status(&report, "xxe-oob"),
-        CapabilityStatus::Supported,
-        "method-gated XXE is never reported Supported/clean"
+        CapabilityStatus::PolicyBlocked,
+        "method-gated XXE reports the honest PolicyBlocked ([RT:M5]), never Supported/clean nor a misleading NotObserved"
     );
 }

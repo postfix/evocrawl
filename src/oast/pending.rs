@@ -83,6 +83,10 @@ pub struct PendingRegistry {
     /// family → planted-any-probe? (register-always: registered even before any candidate is seen, so
     /// the family always appears in the coverage table).
     families: DashMap<String, bool>,
+    /// family → was every probe send policy-disabled (method/destructive gate) so nothing planted?
+    /// Set when a probe is denied by a policy gate (`[RT:M5]`: a policy-disabled probe ⇒ `PolicyBlocked`,
+    /// distinct from "no injectable loci" ⇒ `NotObserved`). Cleared implicitly once anything plants.
+    policy_blocked: DashMap<String, bool>,
 }
 
 impl PendingRegistry {
@@ -91,12 +95,21 @@ impl PendingRegistry {
         Self {
             pending: DashMap::new(),
             families: DashMap::new(),
+            policy_blocked: DashMap::new(),
         }
     }
 
     /// Register an OOB family (register-always). Idempotent; does not clear a prior `planted` flag.
     pub fn register_family(&self, family: &str) {
         self.families.entry(family.to_string()).or_insert(false);
+        self.policy_blocked.entry(family.to_string()).or_insert(false);
+    }
+
+    /// Mark a family's probe as policy-disabled (denied by the method/destructive gate). Honest
+    /// `[RT:M5]` signal so a family whose ONLY loci were gate-blocked reports `PolicyBlocked`, not a
+    /// misleading `NotObserved` "no injectable loci". Idempotent; overridden by an actual plant.
+    pub fn mark_policy_blocked(&self, family: &str) {
+        self.policy_blocked.insert(family.to_string(), true);
     }
 
     /// Record a planted probe (marks its family planted). The token is the correlation key.
@@ -111,12 +124,21 @@ impl PendingRegistry {
         self.pending.remove(token).map(|(_, p)| p)
     }
 
-    /// The registered OOB family names + whether each planted ≥1 probe, sorted by name (deterministic).
-    pub fn registered_families(&self) -> Vec<(String, bool)> {
-        let mut out: Vec<(String, bool)> = self
+    /// The registered OOB family names + `(planted ≥1 probe, policy-blocked)`, sorted by name
+    /// (deterministic). `policy_blocked` is honest only when nothing planted (`[RT:M5]`).
+    pub fn registered_families(&self) -> Vec<(String, bool, bool)> {
+        let mut out: Vec<(String, bool, bool)> = self
             .families
             .iter()
-            .map(|e| (e.key().clone(), *e.value()))
+            .map(|e| {
+                let planted = *e.value();
+                let blocked = self
+                    .policy_blocked
+                    .get(e.key())
+                    .map(|b| *b)
+                    .unwrap_or(false);
+                (e.key().clone(), planted, blocked)
+            })
             .collect();
         out.sort_by(|a, b| a.0.cmp(&b.0));
         out

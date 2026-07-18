@@ -258,12 +258,16 @@ impl Detector for OobDetector {
                 let payload = build(&minted.host);
                 let result = match harness.inject(candidate, &payload).await {
                     Ok(r) => r,
-                    Err(
-                        HarnessError::OutOfScope(_)
-                        | HarnessError::MethodDenied { .. }
-                        | HarnessError::DestructiveUrl(_)
-                        | HarnessError::BudgetExhausted,
-                    ) => return Ok(Vec::new()),
+                    // A policy gate (method / destructive-URL) denial ⇒ honest `PolicyBlocked` for a
+                    // family whose only loci are gate-blocked (e.g. XXE POST without allow_destructive),
+                    // never a misleading `NotObserved` "no injectable loci" (`[RT:M5]`).
+                    Err(HarnessError::MethodDenied { .. } | HarnessError::DestructiveUrl(_)) => {
+                        self.pending.mark_policy_blocked(self.name);
+                        return Ok(Vec::new());
+                    }
+                    Err(HarnessError::OutOfScope(_) | HarnessError::BudgetExhausted) => {
+                        return Ok(Vec::new())
+                    }
                     Err(HarnessError::Request(e)) => return Err(e),
                 };
                 // Record the pending probe; correlation happens out of band in the drain.
