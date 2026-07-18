@@ -48,6 +48,8 @@ pub struct OobDetector {
     primitives: Vec<fn(&str) -> String>,
     /// Optional parameter-name filter (SSRF/RFI target specific params); `None` ⇒ all params.
     param_filter: Option<fn(&str) -> bool>,
+    /// How this family enumerates candidates (standard extract+synth, or synthesized XML bodies for XXE).
+    candidate_source: fn(&AttackSurface) -> Vec<Candidate>,
     pending: Arc<PendingRegistry>,
     collaborator: Option<Arc<dyn Collaborator>>,
     budgets: FamilyBudgets,
@@ -71,6 +73,7 @@ impl OobDetector {
             "sqli: read-safe out-of-band interaction primitive carrying a minted token",
             sqli_oob_primitives(),
             None,
+            standard_candidates,
             pending,
             collaborator,
         )
@@ -90,6 +93,7 @@ impl OobDetector {
             "cmdi: read-safe out-of-band callback primitive (nslookup/curl) via shell metacharacters",
             cmdi_oob_primitives(),
             None,
+            standard_candidates,
             pending,
             collaborator,
         )
@@ -114,6 +118,56 @@ impl OobDetector {
             "ssrf: minted collaborator URL injected into a forgery-prone parameter",
             ssrf_primitives(),
             Some(is_ssrf_param),
+            standard_candidates,
+            pending,
+            collaborator,
+        )
+    }
+
+    /// Out-of-band XXE (`xxe-oob`, CWE-611, P51): a read-safe external/parameter-entity payload
+    /// referencing the callback host, sent as a raw XML body (`Locus::XmlBody`) to XML-accepting
+    /// endpoints. File-exfil / error-based / in-band XXE are out of scope. Confidence at correlation
+    /// (HTTP ⇒ Firm, DNS-only ⇒ Tentative).
+    pub fn xxe(
+        pending: Arc<PendingRegistry>,
+        collaborator: Option<Arc<dyn Collaborator>>,
+    ) -> Self {
+        Self::new(
+            "xxe-oob",
+            611,
+            Severity::High,
+            ConfidenceRule::ByProtocol {
+                http: Confidence::Firm,
+                dns: Confidence::Tentative,
+            },
+            "xxe: read-safe external-entity payload referencing the collaborator host",
+            xxe_primitives(),
+            None,
+            xml_body_candidates,
+            pending,
+            collaborator,
+        )
+    }
+
+    /// Remote file inclusion (`rfi`, CWE-98, P51): inject a minted remote include URL into
+    /// include/template/path parameters and correlate the collaborator fetch — distinct from v7 LFI
+    /// (in-band signature). Read-safe include only (no webshell/RCE escalation).
+    pub fn rfi(
+        pending: Arc<PendingRegistry>,
+        collaborator: Option<Arc<dyn Collaborator>>,
+    ) -> Self {
+        Self::new(
+            "rfi",
+            98,
+            Severity::High,
+            ConfidenceRule::ByProtocol {
+                http: Confidence::Firm,
+                dns: Confidence::Tentative,
+            },
+            "rfi: minted remote include URL injected into an include/template parameter",
+            rfi_primitives(),
+            Some(is_rfi_param),
+            standard_candidates,
             pending,
             collaborator,
         )
@@ -129,6 +183,7 @@ impl OobDetector {
         note: &'static str,
         primitives: Vec<fn(&str) -> String>,
         param_filter: Option<fn(&str) -> bool>,
+        candidate_source: fn(&AttackSurface) -> Vec<Candidate>,
         pending: Arc<PendingRegistry>,
         collaborator: Option<Arc<dyn Collaborator>>,
     ) -> Self {
@@ -142,6 +197,7 @@ impl OobDetector {
             note,
             primitives,
             param_filter,
+            candidate_source,
             pending,
             collaborator,
             budgets: FamilyBudgets::with_defaults(),
@@ -164,14 +220,7 @@ impl Detector for OobDetector {
     }
 
     fn candidates(&self, surface: &AttackSurface) -> Vec<Candidate> {
-        let cands = CandidateExtractor::extract(surface);
-        #[cfg(feature = "proto")]
-        let cands = {
-            let mut cands = cands;
-            cands.extend(super::inject::synth::synthesize_protocol_candidates(surface));
-            cands
-        };
-        cands
+        (self.candidate_source)(surface)
     }
 
     fn run<'a>(
@@ -298,6 +347,73 @@ fn is_ssrf_param(name: &str) -> bool {
         "url", "uri", "dest", "callback", "webhook", "image", "img", "src", "link", "fetch",
         "proxy", "redirect", "return", "next", "feed", "site", "domain", "host", "remote",
         "load", "path", "file", "target", "resource", "open", "page", "render",
+    ];
+    let lower = name.to_ascii_lowercase();
+    TOKENS.iter().any(|t| lower.contains(t))
+}
+
+/// Standard candidate source: the shared extractor + (under `proto`) the protocol-plane synthesis.
+/// Used by every URL-/param-injecting OOB family (SQLi/cmdi/SSRF/RFI).
+fn standard_candidates(surface: &AttackSurface) -> Vec<Candidate> {
+    let cands = CandidateExtractor::extract(surface);
+    #[cfg(feature = "proto")]
+    let cands = {
+        let mut cands = cands;
+        cands.extend(super::inject::synth::synthesize_protocol_candidates(surface));
+        cands
+    };
+    cands
+}
+
+/// XML-body candidate source (XXE): one `Locus::XmlBody` POST candidate per page (and form action) —
+/// the black-box set of endpoints that MIGHT parse an XML body. The injected payload IS the XML doc.
+fn xml_body_candidates(surface: &AttackSurface) -> Vec<Candidate> {
+    use super::candidate::Locus;
+    let mut out: Vec<Candidate> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for url in surface
+        .pages
+        .iter()
+        .map(|p| p.url.clone())
+        .chain(surface.forms.iter().map(|f| f.form.action.clone()))
+    {
+        if seen.insert(url.clone()) {
+            out.push(Candidate {
+                method: "POST".to_string(),
+                url: url.clone(),
+                locus: Locus::XmlBody {
+                    base: "<?xml version=\"1.0\"?><r/>".to_string(),
+                },
+                endpoint_template: url,
+            });
+        }
+    }
+    out
+}
+
+/// Read-safe OOB XXE payloads (external + parameter entity) referencing the callback host. File-exfil
+/// / error-based / in-band variants omitted (out of scope).
+fn xxe_primitives() -> Vec<fn(&str) -> String> {
+    vec![
+        |h| format!("<?xml version=\"1.0\"?><!DOCTYPE r [<!ENTITY x SYSTEM \"http://{h}/e\">]><r>&x;</r>"),
+        |h| format!("<?xml version=\"1.0\"?><!DOCTYPE r [<!ENTITY % p SYSTEM \"http://{h}/p\">%p;]><r/>"),
+    ]
+}
+
+/// Read-safe RFI remote-include URL forms embedding the callback host (no webshell/RCE payloads).
+fn rfi_primitives() -> Vec<fn(&str) -> String> {
+    vec![
+        |h| format!("http://{h}/i"),
+        |h| format!("https://{h}/i"),
+        |h| format!("//{h}/i"),
+    ]
+}
+
+/// Include-/template-prone parameter names (RFI-01): case-insensitive substring match.
+fn is_rfi_param(name: &str) -> bool {
+    const TOKENS: &[&str] = &[
+        "include", "require", "template", "tpl", "tmpl", "page", "file", "path", "view", "module",
+        "mod", "load", "doc", "lang", "theme", "layout", "content", "src",
     ];
     let lower = name.to_ascii_lowercase();
     TOKENS.iter().any(|t| lower.contains(t))

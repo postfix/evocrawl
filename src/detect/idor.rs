@@ -326,6 +326,8 @@ impl IdorDetector {
             Locus::JsonBody { path, .. } => path.join("."),
             #[cfg(feature = "inject")]
             Locus::Header { name } => format!("header:{name}"),
+            #[cfg(feature = "oast")]
+            Locus::XmlBody { .. } => "xml_body".to_string(),
         }
     }
 
@@ -1372,6 +1374,8 @@ fn locus_value(url: &url::Url, locus: &Locus) -> Option<String> {
         Locus::JsonBody { .. } => None,
         #[cfg(feature = "inject")]
         Locus::Header { .. } => None,
+        #[cfg(feature = "oast")]
+        Locus::XmlBody { .. } => None,
     }
 }
 
@@ -1414,6 +1418,8 @@ fn rebuild_sibling_url(base: &url::Url, locus: &Locus, new_value: &str) -> Optio
         Locus::JsonBody { .. } => None,
         #[cfg(feature = "inject")]
         Locus::Header { .. } => None,
+        #[cfg(feature = "oast")]
+        Locus::XmlBody { .. } => None,
     }
 }
 

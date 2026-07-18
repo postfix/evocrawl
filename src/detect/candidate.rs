@@ -37,6 +37,13 @@ pub enum Locus {
     /// new harness send method. `name` is owned `String` (RT:B1).
     #[cfg(feature = "inject")]
     Header { name: String },
+    /// A raw XML request body (XXE external-entity, OAST-01/XXE-01, v8.0). The injected payload IS the
+    /// XML document; `base` keeps the endpoint's template body for re-issuability (mirrors `FormField`/
+    /// `JsonBody`). Gated on `oast`: only the XXE family produces these, so the default build neither
+    /// compiles this variant nor changes codegen. Sent via `build_request`'s POST-XML arm through the
+    /// EXISTING `send()` door — no new harness send method. `base` is owned `String` (RT:B1).
+    #[cfg(feature = "oast")]
+    XmlBody { base: String },
 }
 
 impl Locus {
@@ -50,6 +57,8 @@ impl Locus {
             Locus::JsonBody { path, .. } => format!("j:{}", path.join(".")),
             #[cfg(feature = "inject")]
             Locus::Header { name } => format!("h:{name}"),
+            #[cfg(feature = "oast")]
+            Locus::XmlBody { .. } => "x:xml".to_string(),
         }
     }
 }

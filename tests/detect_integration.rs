@@ -72,6 +72,8 @@ impl Detector for EchoDetector {
                 Locus::JsonBody { path, .. } => path.join("."),
                 #[cfg(feature = "inject")]
                 Locus::Header { name } => name.clone(),
+                #[cfg(feature = "oast")]
+                Locus::XmlBody { .. } => "xml_body".to_string(),
             };
 
             Ok(vec![Finding {

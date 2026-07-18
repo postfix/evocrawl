@@ -1111,6 +1111,21 @@ impl Harness {
                 let rb = identity.client.get(url.as_str()).header(name, payload);
                 Ok((url, rb, None))
             }
+
+            #[cfg(feature = "oast")]
+            Locus::XmlBody { .. } => {
+                // Send the injected payload as a raw XML request body (XXE external-entity, P51).
+                // POST with an XML content-type through the EXISTING send() door — no new send method
+                // or token; the SAME gate chain + `identity.auth_ctx.send()` apply. `base` is kept on
+                // the candidate for re-issuability; the injected `payload` IS the XML document body.
+                let url = base_url.clone();
+                let rb = identity
+                    .client
+                    .post(url.as_str())
+                    .header("content-type", "application/xml")
+                    .body(payload.to_string());
+                Ok((url, rb, Some(payload.to_string())))
+            }
         }
     }
 }

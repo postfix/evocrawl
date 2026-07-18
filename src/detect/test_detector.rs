@@ -73,6 +73,8 @@ impl Detector for EchoDetector {
                 Locus::JsonBody { path, .. } => path.join("."),
                 #[cfg(feature = "inject")]
                 Locus::Header { name } => format!("header:{name}"),
+                #[cfg(feature = "oast")]
+                Locus::XmlBody { .. } => "xml_body".to_string(),
             };
 
             // Snippet: up to 200 chars of body context around the reflection

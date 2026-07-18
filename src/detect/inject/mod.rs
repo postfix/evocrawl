@@ -34,5 +34,7 @@ pub(crate) fn param_name(candidate: &crate::detect::candidate::Candidate) -> Str
         #[cfg(feature = "proto")]
         Locus::JsonBody { path, .. } => path.join("."),
         Locus::Header { name } => format!("header:{name}"),
+        #[cfg(feature = "oast")]
+        Locus::XmlBody { .. } => "xml_body".to_string(),
     }
 }
