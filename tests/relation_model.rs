@@ -12,8 +12,8 @@
 
 mod common;
 
-use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 
 use parking_lot::Mutex;
 use url::Url;
@@ -42,7 +42,11 @@ fn recording_handler(id: u32, rec: Arc<Mutex<Vec<ReqSnapshot>>>) -> Handler {
             req.query.clone(),
             req.headers.clone(),
         ));
-        (200, JSON.to_string(), format!("{{\"id\":{id},\"data\":\"secret-{id}\"}}"))
+        (
+            200,
+            JSON.to_string(),
+            format!("{{\"id\":{id},\"data\":\"secret-{id}\"}}"),
+        )
     })
 }
 
@@ -96,7 +100,10 @@ async fn relation_attrs_do_not_change_the_emitted_request() {
 
     // Identity A: attribute-free (relation: None) — the v4 baseline.
     let plain = bearer_identity("trial", "trial-tok", &seed);
-    assert!(plain.relation().is_none(), "baseline identity must be attribute-free");
+    assert!(
+        plain.relation().is_none(),
+        "baseline identity must be attribute-free"
+    );
 
     // Identity B: SAME credentials, but WITH role/tenant/lifecycle attrs attached.
     let with_attrs = bearer_identity("trial", "trial-tok", &seed).with_relation(RelationAttrs {
@@ -104,10 +111,19 @@ async fn relation_attrs_do_not_change_the_emitted_request() {
         tenant: Some(TenantId("tenant-B".into())),
         lifecycle: Lifecycle::Active,
     });
-    assert!(with_attrs.relation().is_some(), "attrs identity must carry attrs");
+    assert!(
+        with_attrs.relation().is_some(),
+        "attrs identity must carry attrs"
+    );
 
-    let res_plain = harness.replay_as(&plain, &candidate).await.expect("plain replay");
-    let res_attrs = harness.replay_as(&with_attrs, &candidate).await.expect("attrs replay");
+    let res_plain = harness
+        .replay_as(&plain, &candidate)
+        .await
+        .expect("plain replay");
+    let res_attrs = harness
+        .replay_as(&with_attrs, &candidate)
+        .await
+        .expect("attrs replay");
 
     // (1) The server received two byte-identical requests (method/path/query/headers, in order).
     let captured = rec.lock();
@@ -145,23 +161,23 @@ fn idor_detector_classifies_its_four_identities() {
     });
 
     // `other` is in tenant B → CrossTenant (both tenants known and differ).
-    let other = Arc::new(
-        bearer_identity("other", "other-tok", &seed).with_relation(RelationAttrs {
+    let other = Arc::new(bearer_identity("other", "other-tok", &seed).with_relation(
+        RelationAttrs {
             tenant: Some(TenantId("B".into())),
             ..Default::default()
-        }),
-    );
+        },
+    ));
     // `userC` has a revoked credential → Revoked (precedence top).
-    let user_c = Arc::new(
-        bearer_identity("userC", "userc-tok", &seed).with_relation(RelationAttrs {
+    let user_c = Arc::new(bearer_identity("userC", "userc-tok", &seed).with_relation(
+        RelationAttrs {
             lifecycle: Lifecycle::Revoked,
             ..Default::default()
-        }),
-    );
+        },
+    ));
     let anonymous = Arc::new(Identity::anonymous().unwrap());
 
-    let detector = IdorDetector::new(vec![other], anonymous)
-        .with_cross_object(Some(user_c), 5, 10, 0);
+    let detector =
+        IdorDetector::new(vec![other], anonymous).with_cross_object(Some(user_c), 5, 10, 0);
 
     let classes = detector.classify_identities(&owner);
     // Stable order: owner, others…, userC, anonymous.
@@ -189,15 +205,19 @@ fn classification_peer_lowerrole_and_no_fabricated_cross_tenant() {
         tenant: Some(TenantId("A".into())),
         ..Default::default()
     });
-    let peer = Arc::new(bearer_identity("peer", "p", &seed).with_relation(RelationAttrs {
-        tenant: Some(TenantId("A".into())),
-        ..Default::default()
-    }));
-    let low = Arc::new(bearer_identity("low", "l", &seed).with_relation(RelationAttrs {
-        role: Some(RoleClass("LOW".into())),
-        tenant: Some(TenantId("A".into())),
-        ..Default::default()
-    }));
+    let peer = Arc::new(
+        bearer_identity("peer", "p", &seed).with_relation(RelationAttrs {
+            tenant: Some(TenantId("A".into())),
+            ..Default::default()
+        }),
+    );
+    let low = Arc::new(
+        bearer_identity("low", "l", &seed).with_relation(RelationAttrs {
+            role: Some(RoleClass("LOW".into())),
+            tenant: Some(TenantId("A".into())),
+            ..Default::default()
+        }),
+    );
     let det_a = IdorDetector::new(vec![peer, low], Arc::new(Identity::anonymous().unwrap()));
     let a: Vec<(String, RelationClass)> = det_a
         .classify_identities(&owner_a)
@@ -209,10 +229,12 @@ fn classification_peer_lowerrole_and_no_fabricated_cross_tenant() {
 
     // Case B — owner has NO tenant; a tenant-B trial must NOT fabricate CrossTenant (D-07) → Peer.
     let owner_none = bearer_identity("owner", "o", &seed); // relation: None
-    let trial_b = Arc::new(bearer_identity("trial", "t", &seed).with_relation(RelationAttrs {
-        tenant: Some(TenantId("B".into())),
-        ..Default::default()
-    }));
+    let trial_b = Arc::new(
+        bearer_identity("trial", "t", &seed).with_relation(RelationAttrs {
+            tenant: Some(TenantId("B".into())),
+            ..Default::default()
+        }),
+    );
     let det_b = IdorDetector::new(vec![trial_b], Arc::new(Identity::anonymous().unwrap()));
     let b = det_b.classify_identities(&owner_none);
     assert_eq!(

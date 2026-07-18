@@ -241,7 +241,11 @@ mod tests {
 
         // Empty taint_flows is skip-omitted so pre-taint / default-path output is byte-identical.
         let plain = SidecarResponse::default();
-        assert!(!serde_json::to_string(&plain).unwrap().contains("taint_flows"));
+        assert!(
+            !serde_json::to_string(&plain)
+                .unwrap()
+                .contains("taint_flows")
+        );
         // Request without a taint channel deserializes to empty markers (back-compatible).
         let old_req: SidecarRequest =
             serde_json::from_str(r#"{"url":"http://x/","genes":[]}"#).unwrap();

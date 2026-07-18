@@ -1,0 +1,225 @@
+//! Uniform protocol-adapter contract (§9.2, ADAPTER-01) + the §9.3 honest capability registry.
+//!
+//! **Feature-gated in full**: the entire `protocol` module tree is declared in `lib.rs` behind
+//! `#[cfg(any(feature = "proto-graphql", feature = "proto-openapi", feature = "proto-ws"))]`, so the
+//! default single-static-musl binary neither compiles nor links any of it (RT:B2 — byte-unchanged
+//! default). Per-adapter submodules are additionally gated on their own feature.
+//!
+//! ## Send monopoly (§9.2 "no adapter may bypass the universal execution service")
+//!
+//! No file under `src/protocol/**` may reach an HTTP/WS client directly. Recovery, parsing, and
+//! synthesis are pure (no I/O); the ONE place an adapter's [`ProtocolAdapter::execute`] may cause a
+//! byte to leave the process is by calling the sanctioned sender in
+//! [`crate::detect::harness::Harness`] (the JSON door lands in P34, the WS door in P37). This is
+//! enforced at build time by the `src/protocol/**` source-scan in `tests/sec_regression.rs`, whose
+//! `test-bypass` negative control fires on a direct `reqwest` use placed in an adapter module.
+//!
+//! ## §9.2 method vocabulary
+//!
+//! [`ProtocolAdapter`] declares `capability_id` + the 8 §9.2 methods. The recovery/transform methods
+//! (`discover`/`import`/`normalize`/`synthesize`/`mutate`/`correlate`) are synchronous and pure; only
+//! `execute` performs I/O (through the harness). Every method except `capability_id` and
+//! `report_capability` has a **default implementation returning empty** (the established
+//! [`crate::detect::Detector::coverage`] convention), so a stub adapter implements only its identity
+//! and its honest capability report. Real adapters (P35/36/37) override what they implement.
+
+use std::pin::Pin;
+
+use crate::detect::harness::Harness;
+use crate::report::AttackSurface;
+
+// §9.3 capability registry relocated to `crate::capability` (v7.0, INJ-03/[RT:M2]). Re-export the
+// module so `protocol::capability` and the adapters' `super::capability::…` paths keep resolving.
+pub use crate::capability;
+
+#[cfg(feature = "proto-graphql")]
+pub mod graphql;
+#[cfg(feature = "proto-openapi")]
+pub mod openapi;
+#[cfg(feature = "proto-ws")]
+pub mod ws;
+
+pub use capability::{AdapterCapability, CapabilityStatus};
+
+/// The complete §9.3 capability table for the three known protocol adapters (ADAPTER-02, OUT-09).
+///
+/// Honest + feature-complete: a compiled adapter contributes its real [`ProtocolAdapter::report_capability`];
+/// a feature-disabled adapter (this `proto` build with that adapter's own feature OFF) contributes a
+/// single [`CapabilityStatus::Unavailable`] row — present in the table, never silently omitted (§9.3:
+/// absence is a status, not a gap). Deterministic order: openapi, graphql, websocket.
+pub fn adapter_capability_table() -> Vec<AdapterCapability> {
+    #[allow(unused_mut)]
+    let mut caps: Vec<AdapterCapability> = Vec::new();
+
+    #[cfg(feature = "proto-openapi")]
+    caps.extend(openapi::OpenApiAdapter::new().report_capability());
+    #[cfg(not(feature = "proto-openapi"))]
+    caps.push(AdapterCapability::new(
+        "openapi",
+        "adapter",
+        CapabilityStatus::Unavailable,
+        "proto-openapi feature not enabled in this build",
+    ));
+
+    #[cfg(feature = "proto-graphql")]
+    caps.extend(graphql::GraphQlAdapter::new().report_capability());
+    #[cfg(not(feature = "proto-graphql"))]
+    caps.push(AdapterCapability::new(
+        "graphql",
+        "adapter",
+        CapabilityStatus::Unavailable,
+        "proto-graphql feature not enabled in this build",
+    ));
+
+    #[cfg(feature = "proto-ws")]
+    caps.extend(ws::WsAdapter::new().report_capability());
+    #[cfg(not(feature = "proto-ws"))]
+    caps.push(AdapterCapability::new(
+        "websocket",
+        "adapter",
+        CapabilityStatus::Unavailable,
+        "proto-ws feature not enabled in this build",
+    ));
+
+    caps
+}
+
+/// Policy governing a discovery/recovery pass (§9.2 `discover(input, policy)`).
+///
+/// Minimal + owned-data by design (guardrail 4 — grow only when a finding earns it). `allow_active_probe`
+/// gates any controlled discriminator probe (§9.1); `enum_budget` bounds bounded enumeration so a
+/// recovery pass can never decrement the shared detect budget (mirrors `EnumBudget`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DiscoveryPolicy {
+    /// Whether a controlled active discriminator probe is permitted (else recovery is passive-only).
+    pub allow_active_probe: bool,
+    /// Reserved enumeration budget (0 = none/unbounded-forbidden); never draws from the detect budget.
+    pub enum_budget: usize,
+}
+
+/// A recovered protocol operation fact (`discover`/`import`/`normalize` output).
+///
+/// Owned `String` only (RT:B1) so any `AttackSurface` field carrying these keeps `derive(Eq)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveredOperation {
+    /// Producing adapter's `capability_id`.
+    pub adapter: String,
+    /// Stable operation id (e.g. `"GET /users/{id}"`, `"query users"`, `"ws:/live"`).
+    pub id: String,
+    /// HTTP method, GraphQL operation type, or WS direction.
+    pub method: String,
+    /// Endpoint: absolute URL / GraphQL endpoint / WS URL.
+    pub endpoint: String,
+    /// Evidence-fusion provenance tags (§9.1): e.g. `"openapi-spec"`, `"observed"`, `"js-callsite"`.
+    pub evidence: Vec<String>,
+    /// Confirmed-reachable only after a controlled discriminator probe (§9.1) — never from a spec
+    /// alone. `false` = recovered-but-unconfirmed (competing/stale evidence retained).
+    pub reachable: bool,
+}
+
+/// A synthesized, executable protocol message (`synthesize`/`mutate` output; `execute` input).
+///
+/// The concrete send is performed by the harness; this is the adapter-level intent it hands over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecutableMessage {
+    /// Producing adapter's `capability_id`.
+    pub adapter: String,
+    /// Target endpoint (absolute URL / WS URL).
+    pub endpoint: String,
+    /// HTTP method or WS direction.
+    pub method: String,
+    /// Canonical request body (JSON string / GraphQL document / WS frame), owned (RT:B1).
+    pub body: Option<String>,
+}
+
+/// One execution observation (`execute` output).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProtocolObservation {
+    /// Endpoint the observation came from.
+    pub endpoint: String,
+    /// HTTP/WS status (0 when not applicable / send was gate-denied).
+    pub status: u16,
+    /// Observed response/message body (capped upstream by the harness).
+    pub body: String,
+}
+
+/// A correlated producer-consumer / invocation-effect link (`correlate` output, §9.4 DEPS-01).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectLink {
+    /// Operation id that produces an identifier/effect.
+    pub producer: String,
+    /// Operation id that consumes it.
+    pub consumer: String,
+    /// The correlated identifier name/token.
+    pub identifier: String,
+}
+
+/// The uniform §9.2 protocol-adapter contract (ADAPTER-01).
+///
+/// Every adapter (GraphQL/REST-OpenAPI/WebSocket) implements this one seam. All sends caused by
+/// [`ProtocolAdapter::execute`] MUST flow through [`Harness`] — no adapter reaches a client directly.
+pub trait ProtocolAdapter: Send + Sync {
+    /// Stable adapter identity used in the capability table + operation provenance.
+    fn capability_id(&self) -> &str;
+
+    /// §9.3 honest capability report — the adapter's status across the 7-status lattice.
+    ///
+    /// A feature-disabled/dependency-missing adapter reports [`CapabilityStatus::Unavailable`];
+    /// a capability with no evidence reports [`CapabilityStatus::NotObserved`] — never omitted, never
+    /// `NOT_PRESENT`.
+    fn report_capability(&self) -> Vec<AdapterCapability>;
+
+    /// §9.2 `discover(input, policy) -> candidates`: recover operations from the observed surface.
+    fn discover(
+        &self,
+        _surface: &AttackSurface,
+        _policy: &DiscoveryPolicy,
+    ) -> Vec<RecoveredOperation> {
+        Vec::new()
+    }
+
+    /// §9.2 `import(description) -> candidates`: recover operations from a description document
+    /// (OpenAPI spec / GraphQL introspection document), passed as an owned string.
+    fn import(&self, _description: &str) -> Vec<RecoveredOperation> {
+        Vec::new()
+    }
+
+    /// §9.2 `normalize(observation) -> operation/message facts`: fold an observed message/response
+    /// into operation facts.
+    fn normalize(&self, _observation: &ProtocolObservation) -> Vec<RecoveredOperation> {
+        Vec::new()
+    }
+
+    /// §9.2 `synthesize(operation, bindings) -> executable message`: build a concrete message from a
+    /// recovered operation and id/field bindings.
+    fn synthesize(
+        &self,
+        _operation: &RecoveredOperation,
+        _bindings: &[(String, String)],
+    ) -> Option<ExecutableMessage> {
+        None
+    }
+
+    /// §9.2 `execute(message, envelope) -> observations`: the ONLY I/O method. Real adapters send by
+    /// calling the sanctioned [`Harness`] doors (`inject_json` P34 / WS send P37) — never a direct
+    /// client. Default returns no observations (stub).
+    fn execute<'a>(
+        &'a self,
+        _message: &'a ExecutableMessage,
+        _harness: &'a Harness,
+    ) -> Pin<Box<dyn Future<Output = Vec<ProtocolObservation>> + Send + 'a>> {
+        Box::pin(async { Vec::new() })
+    }
+
+    /// §9.2 `mutate(seed, campaign) -> candidate messages`: derive candidate messages from a seed
+    /// (read-only variants by default; mutating variants stay behind the destructive gate).
+    fn mutate(&self, _seed: &ExecutableMessage) -> Vec<ExecutableMessage> {
+        Vec::new()
+    }
+
+    /// §9.2 `correlate(observations) -> invocation/effect links`: derive producer-consumer edges
+    /// (DEPS-01) from a batch of observations.
+    fn correlate(&self, _observations: &[ProtocolObservation]) -> Vec<EffectLink> {
+        Vec::new()
+    }
+}

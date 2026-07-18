@@ -149,7 +149,11 @@ impl ValueGen {
         let hint = format!(
             "{} {}",
             input.name.to_ascii_lowercase(),
-            input.placeholder.as_deref().unwrap_or("").to_ascii_lowercase()
+            input
+                .placeholder
+                .as_deref()
+                .unwrap_or("")
+                .to_ascii_lowercase()
         );
         // A placeholder that looks like an email address (`@`) is an email-typed guess.
         if hint.contains("email") || hint.contains("e-mail") || hint.contains('@') {
@@ -275,8 +279,13 @@ impl UploadGen {
 /// The canonical client-side taint **sources** the sidecar seeds + tracks (TAINT-01), in a FIXED
 /// order so marker minting is deterministic. The sidecar's `INIT_SCRIPT` switches on these exact
 /// names when seeding each source; the core mints one high-entropy marker per name here.
-pub const TAINT_SOURCES: &[&str] =
-    &["location", "referrer", "postMessage", "storage", "windowName"];
+pub const TAINT_SOURCES: &[&str] = &[
+    "location",
+    "referrer",
+    "postMessage",
+    "storage",
+    "windowName",
+];
 
 /// A deterministic 64-bit mix (SplitMix64) — the same fixed constants Rust's own `SmallRng` uses.
 /// Pure + portable (no platform hash), so a fixed seed yields identical marker bytes everywhere.
@@ -314,7 +323,12 @@ impl TaintGen {
     pub fn next_marker(&mut self, source: &str) -> String {
         let n = self.counter;
         self.counter += 1;
-        let a = splitmix64(self.seed ^ (n as u64).wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let a = splitmix64(
+            self.seed
+                ^ (n as u64)
+                    .wrapping_add(1)
+                    .wrapping_mul(0x9E37_79B9_7F4A_7C15),
+        );
         let b = splitmix64(a ^ 0xD1B5_4A32_D192_ED03);
         format!("esmtaint{source}{n}{a:016x}{b:016x}")
     }
@@ -602,8 +616,7 @@ impl Executor for DefaultExecutor {
                     .submit_form_multi(self.harness.owner(), &target.url, &target.method, &fields)
                     .await
             };
-            match result
-            {
+            match result {
                 Ok(res) => {
                     // Base for surface resolution: the final URL, falling back to the submit target.
                     let base = Url::parse(&res.final_url)
@@ -616,7 +629,10 @@ impl Executor for DefaultExecutor {
                     sent.extend(files.iter().map(|f| f.filename.as_str()));
                     let canary_echo = canary_echo(&sent, &res.body);
                     let redirect_3xx = (300..400).contains(&res.status)
-                        || res.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("location"));
+                        || res
+                            .headers
+                            .iter()
+                            .any(|(k, _)| k.eq_ignore_ascii_case("location"));
                     let success_2xx =
                         (200..300).contains(&res.status) && !has_validation_error(&res.body);
 
@@ -709,9 +725,11 @@ fn canary_tokens(s: &str) -> impl Iterator<Item = &str> {
 fn is_canary_marker(token: &str) -> bool {
     let bytes = token.as_bytes();
     // UploadGen filename canary: `esm_upload` + digit (checked first — it also contains "esm").
-    let upload = token
-        .match_indices("esm_upload")
-        .any(|(i, _)| bytes.get(i + "esm_upload".len()).is_some_and(u8::is_ascii_digit));
+    let upload = token.match_indices("esm_upload").any(|(i, _)| {
+        bytes
+            .get(i + "esm_upload".len())
+            .is_some_and(u8::is_ascii_digit)
+    });
     // ValueGen text canary: `esm` immediately followed by a digit.
     let text = token
         .match_indices("esm")
@@ -723,16 +741,21 @@ fn is_canary_marker(token: &str) -> bool {
 /// full token in the response `body`. Full-token match only — never a substring.
 fn canary_echo(sent: &[&str], body: &str) -> bool {
     let body_tokens: HashSet<&str> = canary_tokens(body).collect();
-    sent.iter().any(|v| {
-        canary_tokens(v).any(|t| is_canary_marker(t) && body_tokens.contains(t))
-    })
+    sent.iter()
+        .any(|v| canary_tokens(v).any(|t| is_canary_marker(t) && body_tokens.contains(t)))
 }
 
 /// Case-insensitive validation-error markers that suppress the `success_2xx` inference: a 2xx body
 /// carrying one of these is treated as a *rejected* submit, not a success. A small, documented list
 /// (over-broad markers deliberately avoided — `success_2xx` is already the noisiest signal).
-const VALIDATION_ERROR_MARKERS: &[&str] =
-    &["invalid", "required", "error", "failed", "not allowed", "denied"];
+const VALIDATION_ERROR_MARKERS: &[&str] = &[
+    "invalid",
+    "required",
+    "error",
+    "failed",
+    "not allowed",
+    "denied",
+];
 
 /// Whether `body` contains any validation-error marker (case-insensitive).
 fn has_validation_error(body: &str) -> bool {
@@ -780,7 +803,10 @@ mod tests {
         let mut vg = ValueGen::new();
         // email by kind, url by name hint, number by kind, generic fallback — each a unique tag.
         assert_eq!(vg.value_for(&input("e", "email")), "esm0@example.com");
-        assert_eq!(vg.value_for(&input("website", "text")), "http://example.com/esm1");
+        assert_eq!(
+            vg.value_for(&input("website", "text")),
+            "http://example.com/esm1"
+        );
         assert_eq!(vg.value_for(&input("qty", "number")), "2");
         assert_eq!(vg.value_for(&input("comment", "text")), "esm3");
     }
@@ -940,11 +966,24 @@ mod tests {
         let mut ug = UploadGen::new();
         for _ in 0..2000 {
             let up = ug.next_upload();
-            assert!(up.content.len() <= SynthUpload::MAX_BYTES, "over request cap: {}", up.filename);
-            assert!(!up.filename.contains(".."), "traversal token in {}", up.filename);
+            assert!(
+                up.content.len() <= SynthUpload::MAX_BYTES,
+                "over request cap: {}",
+                up.filename
+            );
+            assert!(
+                !up.filename.contains(".."),
+                "traversal token in {}",
+                up.filename
+            );
             assert!(!up.filename.contains('/') && !up.filename.contains('\\'));
             assert!(!up.filename.contains('\0'));
-            assert_eq!(up.filename.matches('.').count(), 1, "double extension in {}", up.filename);
+            assert_eq!(
+                up.filename.matches('.').count(),
+                1,
+                "double extension in {}",
+                up.filename
+            );
             // Non-executable: a plain `.txt`.
             assert!(up.filename.ends_with(".txt"));
         }
@@ -955,7 +994,10 @@ mod tests {
         // The synthesized filename is matched as a FULL token (never a substring), like ValueGen.
         assert!(is_canary_marker("esm_upload0.txt"));
         assert!(is_canary_marker("esm_upload42"));
-        assert!(canary_echo(&["esm_upload0.txt"], "stored as esm_upload0.txt ok"));
+        assert!(canary_echo(
+            &["esm_upload0.txt"],
+            "stored as esm_upload0.txt ok"
+        ));
         // Embedded / partial reflection does NOT match.
         assert!(!canary_echo(&["esm_upload0.txt"], "esm_upload0.txtEXTRA"));
         // The bare `esm_upload` prefix without a digit is not a marker (low entropy).
@@ -974,7 +1016,10 @@ mod tests {
         let seed = url::Url::parse("http://ex.com/").unwrap();
         let scope = Scope::new(&seed, &[], &[], &[]);
         let cfg = EvoEgressConfig::default().to_scan_config(scope, vec![], HostRateLimiter::new(0));
-        let harness = Arc::new(Harness { config: Arc::new(cfg), identity });
+        let harness = Arc::new(Harness {
+            config: Arc::new(cfg),
+            identity,
+        });
         let mut exec = DefaultExecutor::new(harness, vec![form]);
         let genes = exec.gene_pool(&[]);
         // note→TypeText, avatar→Upload (NOT TypeText), submit#0→Submit.
@@ -991,7 +1036,10 @@ mod tests {
         // Deterministic: two independent mints at the same seed are byte-identical.
         let a = TaintGen::mint_markers(4242);
         let b = TaintGen::mint_markers(4242);
-        assert_eq!(a, b, "marker minting must be a pure function of the run seed");
+        assert_eq!(
+            a, b,
+            "marker minting must be a pure function of the run seed"
+        );
         // One marker per canonical source, in the fixed source order.
         let sources: Vec<&str> = a.iter().map(|(s, _)| s.as_str()).collect();
         assert_eq!(sources, TAINT_SOURCES.to_vec());
@@ -1002,7 +1050,10 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for (src, marker) in &a {
             assert!(marker.starts_with(&format!("esmtaint{src}")), "{marker}");
-            assert!(marker.len() > TaintGen::MIN_ENTROPY_HEX, "too short: {marker}");
+            assert!(
+                marker.len() > TaintGen::MIN_ENTROPY_HEX,
+                "too short: {marker}"
+            );
             assert!(seen.insert(marker.clone()), "duplicate marker: {marker}");
         }
     }

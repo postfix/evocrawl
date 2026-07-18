@@ -334,3 +334,42 @@ serde-default/skip-if-empty, so xss-only / no-relation output stays byte-identic
 > artifact checks run in **CI** where the `x86_64-linux-musl` toolchain is present; on a host without
 > it, the `cargo tree` graph selection + banned-dep-class gate + negative control are the runnable
 > release-verification legs. Do NOT `ldd` a stale `target/` binary and claim a static-link pass.
+
+
+## v6 surface (protocol reconstruction)
+
+All v6 code is behind opt-in, OFF-by-default features; the default build is byte-unchanged.
+
+| Feature | Pulls | Enables |
+|---------|-------|---------|
+| `proto` | internal umbrella (nothing directly) | the `protocol` module tree + gated JSON/WS harness doors + surface fields |
+| `proto-graphql` | no new crate | GraphQL introspection + §9.5 fallback ladder |
+| `proto-openapi` | `oas3` (pure-Rust, `yaml-spec`) | OpenAPI 3.x spec import + REST recovery |
+| `proto-ws` | `reqwest-websocket` (upgrades the existing reqwest client; ring TLS, no 2nd provider) | WebSocket discovery + the gated one-shot `ws_send` door |
+
+`tokio-tungstenite` is a **dev-dependency** only (the in-process fixture WS echo server) — never in
+the release graph. Each `proto-*` graph is banned-dep-class-clean; `scripts/banned-dep-gate.sh`
+checks default + all three, and its `--negative-control` grafts redb/aws-lc-sys/`*-sys` and MUST fire.
+
+Run the v6 tests:
+
+```sh
+cargo test --features proto-graphql,proto-openapi,proto-ws
+```
+
+New v6 test files: `protocol_capability` (§9.3 lattice + per-adapter honest report), `openapi_adapter`
+/ `openapi_integration`, `graphql_adapter` / `graphql_integration`, `ws_integration` (fixture WS echo
+server — discovery + gated send round-trip + SEC-07 origin-scoping firing control), and
+`protocol_output` (capability table + recovered surface across JSON/NDJSON/SARIF, honesty string
+discipline, determinism). The `sec_regression` send-monopoly scan is extended to `src/protocol/**` +
+the WS-client tokens; run it fireable with `--features proto-ws,test-bypass` (it MUST fail on the
+adapter `_bypass_direct_send` controls).
+
+**Byte-unchanged default (RT:B2).** `cargo tree -e no-dev | sha256sum` on the default build equals the
+v5 baseline (`a7753795b130fcedf4d01ed4c55d0acccba70f739664c5faa04910406e0c6f34`); default
+`cargo test` == 342/0; default JSON/NDJSON/SARIF output byte-identical (every v6 field is
+serde-default/skip-if-empty + `#[cfg(feature="proto")]`-gated).
+
+> **CI-only legs (v6, unchanged from v5).** musl static-**link** + `ldd`-clean + reproducible-artifact
+> byte-hash run in CI; locally the `cargo tree` graph selection + banned-dep-class gate + negative
+> control are the runnable release-verification legs.

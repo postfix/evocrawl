@@ -1,0 +1,255 @@
+//! Phase 38 (OUT-09, ADAPTER-02, §9.3) — honest v6 output rendering across JSON / NDJSON / SARIF.
+//!
+//! Gated on `proto` (the capability table + recovered-surface fields only exist then); a default
+//! `cargo test` sees zero tests here, so the default build/output is untouched.
+//!   cargo test --features proto-graphql,proto-openapi,proto-ws --test protocol_output
+#![cfg(feature = "proto")]
+
+use evocrawl::crawl::StopReason;
+use evocrawl::detect::ScanReport;
+use evocrawl::detect::sarif::to_sarif;
+use evocrawl::protocol::adapter_capability_table;
+use evocrawl::protocol::capability::CapabilityStatus;
+use evocrawl::report::AttackSurface;
+use evocrawl::surface::{GraphQlOperation, RestOperation, WsEndpoint};
+
+fn surface_with_v6() -> AttackSurface {
+    AttackSurface {
+        seed: "http://ex.com/".into(),
+        stopped_reason: StopReason::Completed,
+        pages: vec![],
+        forms: vec![],
+        endpoints: vec![],
+        discovered_endpoints: vec![],
+        evo: Default::default(),
+        evo_fidelity: None,
+        target_revision: Default::default(),
+        rest_operations: vec![RestOperation {
+            method: "GET".into(),
+            path: "/users/{id}".into(),
+            server: "http://ex.com".into(),
+            params: vec![],
+            has_request_body: false,
+            request_body_media_types: vec![],
+            security: vec![],
+            provenance: vec!["openapi-spec".into()],
+            reachable: false,
+            mutating: false,
+        }],
+        graphql_operations: vec![GraphQlOperation {
+            name: "user".into(),
+            op_type: "query".into(),
+            endpoint: "http://ex.com/graphql".into(),
+            args: vec![],
+            return_type: "User".into(),
+            recovery: "introspection".into(),
+            schema_existence: true,
+            operation_reachable: false,
+            mutating: false,
+        }],
+        ws_endpoints: vec![WsEndpoint {
+            url: "ws://ex.com/live".into(),
+            discovery: "jstier2:new-websocket".into(),
+            subprotocol: String::new(),
+            messages: vec![],
+        }],
+    }
+}
+
+fn report_with_caps() -> ScanReport {
+    ScanReport {
+        surface: surface_with_v6(),
+        findings: vec![],
+        finding_fidelity: vec![],
+        coverage: vec![],
+        adapter_capabilities: adapter_capability_table(),
+        #[cfg(feature = "inject")]
+        family_coverage: vec![],
+    }
+}
+
+/// SC1/§9.3: the capability table lists EVERY known adapter (never silently omitted); a compiled
+/// adapter reports its real status, a feature-disabled one reports `Unavailable` (present).
+#[test]
+fn capability_table_lists_every_known_adapter_honestly() {
+    let t = adapter_capability_table();
+    for a in ["openapi", "graphql", "websocket"] {
+        assert!(
+            t.iter().any(|c| c.adapter == a),
+            "adapter {a} MUST have a row (never omitted)"
+        );
+    }
+
+    #[cfg(feature = "proto-openapi")]
+    assert!(
+        t.iter()
+            .filter(|c| c.adapter == "openapi")
+            .all(|c| c.status != CapabilityStatus::Unavailable)
+    );
+    #[cfg(not(feature = "proto-openapi"))]
+    assert!(
+        t.iter()
+            .any(|c| c.adapter == "openapi" && c.status == CapabilityStatus::Unavailable)
+    );
+
+    #[cfg(feature = "proto-graphql")]
+    assert!(
+        t.iter()
+            .filter(|c| c.adapter == "graphql")
+            .all(|c| c.status != CapabilityStatus::Unavailable)
+    );
+    #[cfg(not(feature = "proto-graphql"))]
+    assert!(
+        t.iter()
+            .any(|c| c.adapter == "graphql" && c.status == CapabilityStatus::Unavailable)
+    );
+
+    #[cfg(feature = "proto-ws")]
+    assert!(
+        t.iter()
+            .any(|c| c.adapter == "websocket" && c.status == CapabilityStatus::Supported)
+    );
+    #[cfg(not(feature = "proto-ws"))]
+    assert!(
+        t.iter()
+            .any(|c| c.adapter == "websocket" && c.status == CapabilityStatus::Unavailable)
+    );
+}
+
+/// SC1/SC2: recovered REST/GraphQL operations + WS endpoints appear in JSON + NDJSON; the capability
+/// table renders in JSON, NDJSON (`kind:"adapter_capability"`), and the SARIF run-level PropertyBag.
+#[test]
+fn capability_table_and_operations_render_in_json_ndjson_sarif() {
+    let report = report_with_caps();
+
+    // JSON (serde flatten) — recovered surface + capability array.
+    let json = serde_json::to_string(&report).unwrap();
+    for key in [
+        "rest_operations",
+        "graphql_operations",
+        "ws_endpoints",
+        "adapter_capabilities",
+    ] {
+        assert!(
+            json.contains(&format!("\"{key}\"")),
+            "JSON missing {key}: {json}"
+        );
+    }
+    assert!(json.contains("websocket"));
+
+    // NDJSON — one `kind`-tagged record per operation + capability row.
+    let mut buf = Vec::new();
+    report.write_ndjson(&mut buf).unwrap();
+    let ndjson = String::from_utf8(buf).unwrap();
+    let kinds: Vec<String> = ndjson
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter_map(|v| v.get("kind").and_then(|k| k.as_str()).map(String::from))
+        .collect();
+    for k in [
+        "rest_operation",
+        "graphql_operation",
+        "ws_endpoint",
+        "adapter_capability",
+    ] {
+        assert!(
+            kinds.iter().any(|x| x == k),
+            "NDJSON MUST carry a {k} record; got {kinds:?}"
+        );
+    }
+
+    // SARIF 2.1.0 — the capability table rides runs[0].properties (mirror the coverage PropertyBag).
+    let sarif = to_sarif(&report);
+    assert_eq!(sarif["version"], "2.1.0");
+    let caps = &sarif["runs"][0]["properties"]["evocrawl/adapter_capabilities"];
+    assert!(
+        caps.is_array(),
+        "SARIF MUST carry evocrawl/adapter_capabilities: {sarif}"
+    );
+    assert!(
+        caps.as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["adapter"] == "websocket")
+    );
+}
+
+/// SC3 (§9.3 honesty string discipline): the honest statuses render as their snake_case labels; NO
+/// format ever emits `not_present`, nor a misleading `clean` status — in JSON, NDJSON, or SARIF.
+#[test]
+fn honesty_string_discipline_across_all_formats() {
+    let report = report_with_caps();
+    let json = serde_json::to_string(&report).unwrap();
+    let mut ndjson = Vec::new();
+    report.write_ndjson(&mut ndjson).unwrap();
+    let ndjson = String::from_utf8(ndjson).unwrap();
+    let sarif = serde_json::to_string(&to_sarif(&report)).unwrap();
+
+    for (fmt, blob) in [("json", &json), ("ndjson", &ndjson), ("sarif", &sarif)] {
+        assert!(
+            !blob.contains("not_present"),
+            "{fmt} leaked `not_present` (§9.3 forbids it)"
+        );
+        assert!(
+            !blob.contains("\"clean\""),
+            "{fmt} rendered a misleading `clean` status"
+        );
+    }
+    // Any proto build compiles ≥1 adapter, each carrying ≥1 SUPPORTED row → the honest label is present.
+    assert!(
+        json.contains("supported"),
+        "capability rows carry honest snake_case status labels"
+    );
+}
+
+/// SC1 (BUILD-12): the pure recovery + capability paths are DETERMINISTIC — byte-identical output
+/// across repeated runs (no `HashMap`-iteration or RNG nondeterminism; outputs sorted/deduped). The
+/// stochastic-but-bounded paths (GraphQL fallback probing, WS read window) are exercised
+/// deterministically by `graphql_integration` / `ws_integration` against fixed-seed in-process
+/// fixtures; this pins the recovery/table serialization.
+#[test]
+fn recovery_and_capability_table_are_deterministic() {
+    // The capability table is byte-stable across calls.
+    assert_eq!(adapter_capability_table(), adapter_capability_table());
+
+    #[cfg(feature = "proto-ws")]
+    {
+        use evocrawl::protocol::ws::WsAdapter;
+        let s = surface_with_v6();
+        assert_eq!(
+            WsAdapter::discover_from_surface(&s),
+            WsAdapter::discover_from_surface(&s),
+            "WS discovery is deterministic"
+        );
+    }
+
+    #[cfg(feature = "proto-graphql")]
+    {
+        use evocrawl::protocol::graphql::GraphQlAdapter;
+        const DOC: &str = r#"{"data":{"__schema":{"queryType":{"name":"Query"},"mutationType":null,"subscriptionType":null,"types":[{"kind":"OBJECT","name":"Query","fields":[{"name":"zeta","args":[],"type":{"kind":"SCALAR","name":"String"}},{"name":"alpha","args":[{"name":"id","type":{"kind":"SCALAR","name":"ID"}}],"type":{"kind":"OBJECT","name":"User"}}]}]}}}"#;
+        let a = GraphQlAdapter::import_introspection("http://x/graphql", DOC).unwrap();
+        let b = GraphQlAdapter::import_introspection("http://x/graphql", DOC).unwrap();
+        assert_eq!(
+            serde_json::to_string(&a).unwrap(),
+            serde_json::to_string(&b).unwrap(),
+            "introspection import is byte-identical across runs"
+        );
+        let names: Vec<&str> = a.iter().map(|o| o.name.as_str()).collect();
+        let mut sorted = names.clone();
+        sorted.sort_unstable();
+        assert_eq!(names, sorted, "recovered ops are in deterministic (name-sorted) order");
+    }
+
+    #[cfg(feature = "proto-openapi")]
+    {
+        use evocrawl::protocol::openapi::OpenApiAdapter;
+        const SPEC: &str = r#"{"openapi":"3.0.0","info":{"title":"t","version":"1"},"paths":{"/zebra":{"get":{}},"/apple":{"get":{}}}}"#;
+        let a = OpenApiAdapter::import_spec(SPEC).unwrap();
+        let b = OpenApiAdapter::import_spec(SPEC).unwrap();
+        assert_eq!(a, b, "OpenAPI spec import is deterministic");
+        let paths: Vec<&str> = a.iter().map(|o| o.path.as_str()).collect();
+        let mut sorted = paths.clone();
+        sorted.sort_unstable();
+        assert_eq!(paths, sorted, "recovered REST ops are in deterministic (path-sorted) order");
+    }
+}

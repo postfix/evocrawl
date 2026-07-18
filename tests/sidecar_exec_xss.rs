@@ -104,7 +104,11 @@ async fn mutation_observer_dependency_tracking_via_sidecar() {
 
     // Clicking `reveal` inserts a NEW named input `secret` — the MutationObserver records it as a
     // dependency edge (reveal → secret), driving dependency-ordered mutation faithfully.
-    let seq = Sequence::new(vec![Gene::new(ElementRef::new("reveal"), Action::Click, None)]);
+    let seq = Sequence::new(vec![Gene::new(
+        ElementRef::new("reveal"),
+        Action::Click,
+        None,
+    )]);
     let outcome = exec.evaluate(&seq).await;
     eprintln!("[reveal] outcome = {outcome:?}");
     let reveal = exec.observed_reveal().expect("expected a reveal map");
@@ -156,6 +160,9 @@ async fn dom_taint_location_hash_to_innerhtml_via_sidecar() {
         .find(|f| f.source == "location" && f.sink == "innerHTML")
         .expect("expected a location → innerHTML taint flow");
     // A plain marker string reaching innerHTML does NOT execute JS → flow-alone → Tentative.
-    assert_eq!(flow.confidence, evocrawl::detect::findings::Confidence::Tentative);
+    assert_eq!(
+        flow.confidence,
+        evocrawl::detect::findings::Confidence::Tentative
+    );
     exec.shutdown().await;
 }

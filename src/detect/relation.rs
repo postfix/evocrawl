@@ -263,7 +263,11 @@ mod tests {
             RelationClass::Delegated,
             RelationClass::Revoked,
         ];
-        assert_eq!(all.len(), 8, "RelationClass must encode exactly the 8 §13.3 rows");
+        assert_eq!(
+            all.len(),
+            8,
+            "RelationClass must encode exactly the 8 §13.3 rows"
+        );
         // Debug names, in §13.3 order — a rename or reorder breaks this golden.
         let names: Vec<String> = all.iter().map(|c| format!("{c:?}")).collect();
         assert_eq!(
@@ -390,7 +394,11 @@ mod tests {
 
         for c in cases {
             let got = RelationClass::derive(&c.subject, &c.owner);
-            assert_eq!(got, c.want, "case '{}': got {got:?}, want {:?}", c.name, c.want);
+            assert_eq!(
+                got, c.want,
+                "case '{}': got {got:?}, want {:?}",
+                c.name, c.want
+            );
         }
     }
 

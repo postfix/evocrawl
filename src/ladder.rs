@@ -20,6 +20,8 @@ use url::Url;
 
 use crate::extract::extract_page;
 use crate::normalize::Normalized;
+#[cfg(feature = "proto")]
+use crate::surface::WsEndpoint;
 use crate::surface::{DiscoveredEndpoint, Form};
 
 /// A single response handed to the ladder for analysis.
@@ -135,6 +137,12 @@ pub struct Discovered {
     pub endpoints: Vec<DiscoveredEndpoint>,
     /// Inline scripts queued by Tier 1 for Tier 2 (scratch).
     pub scripts: Vec<JsChunk>,
+    /// Recovered WebSocket endpoints (P37, WS-01). A dedicated `proto`-gated channel: `ws://`/`wss://`
+    /// endpoints are NOT valid `record_discovered` links (the http-only `normalize` drops them), so
+    /// they ride here instead of polluting `endpoints`/the frontier. Folded into
+    /// `AttackSurface.ws_endpoints` by the crawl. Never serialized here.
+    #[cfg(feature = "proto")]
+    pub ws: Vec<WsEndpoint>,
 }
 
 impl Discovered {
@@ -159,6 +167,14 @@ impl Discovered {
     /// Queue an inline script for Tier 2.
     pub fn push_script(&mut self, source: String, origin: String) {
         self.scripts.push(JsChunk { source, origin });
+    }
+
+    /// Append a recovered WebSocket endpoint, deduped by URL (first-seen provenance wins).
+    #[cfg(feature = "proto")]
+    pub fn push_ws(&mut self, e: WsEndpoint) {
+        if !self.ws.iter().any(|x| x.url == e.url) {
+            self.ws.push(e);
+        }
     }
 }
 

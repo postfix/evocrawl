@@ -10,12 +10,12 @@ use std::sync::atomic::AtomicUsize;
 
 use url::Url;
 
+use evocrawl::auth::{Auth, AuthScope};
 use evocrawl::crawl::StopReason;
 use evocrawl::detect::harness::{Identity, ScanConfig};
 use evocrawl::detect::idor::{IdorDetector, RelationTrial, RelationTrials};
 use evocrawl::detect::sarif::to_sarif;
 use evocrawl::detect::{DetectorRegistry, ScanReport, run_scan};
-use evocrawl::auth::{Auth, AuthScope};
 use evocrawl::ratelimit::HostRateLimiter;
 use evocrawl::report::AttackSurface;
 use evocrawl::scope::Scope;
@@ -26,6 +26,12 @@ fn empty_surface() -> AttackSurface {
     AttackSurface {
         seed: SEED.to_string(),
         target_revision: Default::default(),
+        #[cfg(feature = "proto")]
+        rest_operations: Vec::new(),
+        #[cfg(feature = "proto")]
+        graphql_operations: Vec::new(),
+        #[cfg(feature = "proto")]
+        ws_endpoints: Vec::new(),
         stopped_reason: StopReason::Completed,
         pages: vec![],
         forms: vec![],
@@ -51,8 +57,14 @@ fn config() -> Arc<ScanConfig> {
 fn authed(label: &str) -> Arc<Identity> {
     let seed = Url::parse(SEED).unwrap();
     Arc::new(
-        Identity::authenticated(label, Auth::Bearer(format!("{label}-t")), AuthScope::new(&seed), Default::default(), None)
-            .unwrap(),
+        Identity::authenticated(
+            label,
+            Auth::Bearer(format!("{label}-t")),
+            AuthScope::new(&seed),
+            Default::default(),
+            None,
+        )
+        .unwrap(),
     )
 }
 
@@ -84,7 +96,12 @@ fn status_of<'a>(cov: &'a serde_json::Value, relation: &str) -> &'a str {
 
 #[tokio::test]
 async fn json_carries_exactly_8_rows_with_default_labels() {
-    let report = scan_with(RelationTrials { cross_tenant: None, lower_role: None, revoked: None }).await;
+    let report = scan_with(RelationTrials {
+        cross_tenant: None,
+        lower_role: None,
+        revoked: None,
+    })
+    .await;
     let v = serde_json::to_value(&report).unwrap();
     let cov = &v["coverage"];
     let rows = cov.as_array().expect("coverage array present in JSON");
@@ -105,15 +122,24 @@ async fn json_carries_exactly_8_rows_with_default_labels() {
 
     // Every row carries a human-readable note.
     for r in rows {
-        assert!(r["note"].as_str().is_some_and(|s| !s.is_empty()), "row missing note: {r}");
+        assert!(
+            r["note"].as_str().is_some_and(|s| !s.is_empty()),
+            "row missing note: {r}"
+        );
     }
 }
 
 #[tokio::test]
 async fn json_reflects_assessed_labels_when_trials_configured() {
     let relations = RelationTrials {
-        cross_tenant: Some(RelationTrial { trial: authed("trialB"), control: Some(authed("ctrlB2")) }),
-        lower_role: Some(RelationTrial { trial: authed("trialLow"), control: Some(authed("ctrlLow2")) }),
+        cross_tenant: Some(RelationTrial {
+            trial: authed("trialB"),
+            control: Some(authed("ctrlB2")),
+        }),
+        lower_role: Some(RelationTrial {
+            trial: authed("trialLow"),
+            control: Some(authed("ctrlLow2")),
+        }),
         revoked: Some(authed("revoked")),
     };
     let report = scan_with(relations).await;
@@ -132,16 +158,26 @@ async fn json_reflects_assessed_labels_when_trials_configured() {
 async fn default_report_without_idor_detector_omits_coverage() {
     // An empty registry (no IDOR detector) ⇒ empty coverage ⇒ omitted from JSON (back-compat).
     let registry = DetectorRegistry::new();
-    let report = run_scan(empty_surface(), registry, config(), authed("owner")).await.unwrap();
+    let report = run_scan(empty_surface(), registry, config(), authed("owner"))
+        .await
+        .unwrap();
     let v = serde_json::to_value(&report).unwrap();
-    assert!(v.get("coverage").is_none(), "coverage must be omitted when empty (skip_serializing_if)");
+    assert!(
+        v.get("coverage").is_none(),
+        "coverage must be omitted when empty (skip_serializing_if)"
+    );
 }
 
 // ── NDJSON ──────────────────────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn ndjson_emits_8_coverage_records() {
-    let report = scan_with(RelationTrials { cross_tenant: None, lower_role: None, revoked: None }).await;
+    let report = scan_with(RelationTrials {
+        cross_tenant: None,
+        lower_role: None,
+        revoked: None,
+    })
+    .await;
     let mut buf = Vec::new();
     report.write_ndjson(&mut buf).unwrap();
     let text = String::from_utf8(buf).unwrap();
@@ -151,14 +187,30 @@ async fn ndjson_emits_8_coverage_records() {
         .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
         .filter(|v| v["kind"] == "coverage")
         .collect();
-    assert_eq!(cov_rows.len(), 8, "exactly 8 coverage NDJSON records (RT:BLOCKER-2)");
+    assert_eq!(
+        cov_rows.len(),
+        8,
+        "exactly 8 coverage NDJSON records (RT:BLOCKER-2)"
+    );
 
-    let relations: Vec<&str> = cov_rows.iter().map(|r| r["relation"].as_str().unwrap()).collect();
+    let relations: Vec<&str> = cov_rows
+        .iter()
+        .map(|r| r["relation"].as_str().unwrap())
+        .collect();
     for expected in [
-        "owner", "peer_same_tenant", "anonymous", "cross_tenant", "lower_role", "revoked",
-        "privileged", "delegated",
+        "owner",
+        "peer_same_tenant",
+        "anonymous",
+        "cross_tenant",
+        "lower_role",
+        "revoked",
+        "privileged",
+        "delegated",
     ] {
-        assert!(relations.contains(&expected), "NDJSON missing coverage row {expected}");
+        assert!(
+            relations.contains(&expected),
+            "NDJSON missing coverage row {expected}"
+        );
     }
     // Every coverage record carries relation/status/note + the kind tag.
     for r in &cov_rows {
@@ -171,7 +223,12 @@ async fn ndjson_emits_8_coverage_records() {
 
 #[tokio::test]
 async fn sarif_carries_coverage_property_bag() {
-    let report = scan_with(RelationTrials { cross_tenant: None, lower_role: None, revoked: None }).await;
+    let report = scan_with(RelationTrials {
+        cross_tenant: None,
+        lower_role: None,
+        revoked: None,
+    })
+    .await;
     let sarif = to_sarif(&report);
 
     // 2.1.0 envelope intact.
@@ -189,8 +246,18 @@ async fn sarif_carries_coverage_property_bag() {
 
 #[tokio::test]
 async fn coverage_rendering_is_deterministic() {
-    let a = scan_with(RelationTrials { cross_tenant: None, lower_role: None, revoked: None }).await;
-    let b = scan_with(RelationTrials { cross_tenant: None, lower_role: None, revoked: None }).await;
+    let a = scan_with(RelationTrials {
+        cross_tenant: None,
+        lower_role: None,
+        revoked: None,
+    })
+    .await;
+    let b = scan_with(RelationTrials {
+        cross_tenant: None,
+        lower_role: None,
+        revoked: None,
+    })
+    .await;
 
     // Fixed §13.3 order across runs.
     let order = |r: &ScanReport| -> Vec<String> {
@@ -204,8 +271,14 @@ async fn coverage_rendering_is_deterministic() {
     assert_eq!(
         order(&a),
         vec![
-            "owner", "peer_same_tenant", "anonymous", "cross_tenant", "lower_role", "revoked",
-            "privileged", "delegated",
+            "owner",
+            "peer_same_tenant",
+            "anonymous",
+            "cross_tenant",
+            "lower_role",
+            "revoked",
+            "privileged",
+            "delegated",
         ]
     );
     assert_eq!(order(&a), order(&b), "coverage order must be deterministic");

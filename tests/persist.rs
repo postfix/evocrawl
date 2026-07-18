@@ -138,8 +138,16 @@ async fn kill_mid_run_resume_completes_remaining_work() {
     // Run 1's loop fetched exactly 2 pages (the seed `/` + one leaf `/a`) under the page budget; the
     // seed is ALSO observed once by the revision pin-probe (P28), so leaf `/a` is the clean budget
     // signal and `/b` was never reached.
-    assert_eq!(counts.get("/a").map(|v| *v).unwrap_or(0), 1, "run 1 reached the first leaf");
-    assert_eq!(counts.get("/b").map(|v| *v).unwrap_or(0), 0, "run 1 stopped at the page budget");
+    assert_eq!(
+        counts.get("/a").map(|v| *v).unwrap_or(0),
+        1,
+        "run 1 reached the first leaf"
+    );
+    assert_eq!(
+        counts.get("/b").map(|v| *v).unwrap_or(0),
+        0,
+        "run 1 stopped at the page budget"
+    );
 
     // Run 2: resume — already-crawled surface must NOT be re-fetched; remaining work completes.
     let report2 = crawl_resumable(
@@ -203,8 +211,18 @@ async fn evo_resume_byte_identical_decision_log() {
         ..Default::default()
     };
     let seqs = b.seed_population(&pool);
-    let mid =
-        b.evolve_generations(&pool, &mut exec_b, &fitness, &NoReveal, 0, K, seqs, &mut log_b).await;
+    let mid = b
+        .evolve_generations(
+            &pool,
+            &mut exec_b,
+            &fitness,
+            &NoReveal,
+            0,
+            K,
+            seqs,
+            &mut log_b,
+        )
+        .await;
     let snap = EvoSnapshot {
         config: b.config(),
         generation: K,
@@ -271,7 +289,11 @@ async fn evo_resume_byte_identical_decision_log() {
 fn corrupt_db_fails_open() {
     let path = tmp_path("corrupt");
     // Write bytes that are not a valid redb database.
-    std::fs::write(&path, b"this is not a redb database \x00\x01\x02 corrupt garbage").unwrap();
+    std::fs::write(
+        &path,
+        b"this is not a redb database \x00\x01\x02 corrupt garbage",
+    )
+    .unwrap();
 
     // Resuming a corrupt db must fail open (no resume state, NO panic).
     let mut driver = CheckpointDriver::new(
@@ -462,7 +484,9 @@ fn control_state_index_survives_checkpoint_roundtrip() {
         },
         hash,
     );
-    let resumed = driver.take_resume().expect("matching hash + schema resumes");
+    let resumed = driver
+        .take_resume()
+        .expect("matching hash + schema resumes");
     let mut restored = resumed.control_states;
     restored.sort_by_key(|c| c.state_id);
     assert_eq!(

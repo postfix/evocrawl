@@ -264,7 +264,10 @@ mod tests {
         let a = TargetRevision::compute(&links, &forms, assets.clone(), headers.clone(), None, 100);
         // A DIFFERENT `now` must not change the digest (metadata only).
         let b = TargetRevision::compute(&links, &forms, assets, headers, None, 999);
-        assert_eq!(a.revision_id, b.revision_id, "revision_id must be time-independent");
+        assert_eq!(
+            a.revision_id, b.revision_id,
+            "revision_id must be time-independent"
+        );
         assert!(!a.revision_id.is_empty());
         assert_ne!(a.first_seen, b.first_seen, "first_seen IS the timestamp");
     }
@@ -433,7 +436,10 @@ mod tests {
         assert_eq!(bh.get("server").map(String::as_str), Some("nginx/1.25"));
         assert_eq!(bh.get("x-powered-by").map(String::as_str), Some("Express"));
         assert_eq!(bh.get("x-app-version").map(String::as_str), Some("3.2.1"));
-        assert!(!bh.contains_key("content-type"), "non-build header excluded");
+        assert!(
+            !bh.contains_key("content-type"),
+            "non-build header excluded"
+        );
         assert!(!bh.contains_key("set-cookie"), "sensitive header excluded");
     }
 

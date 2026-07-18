@@ -24,10 +24,10 @@ use scraper::{Html, Selector};
 
 use crate::report::AttackSurface;
 
+use super::Detector;
 use super::candidate::{Candidate, CandidateExtractor, Locus};
 use super::findings::{Confidence, Finding, Severity};
 use super::harness::{Harness, HarnessError};
-use super::Detector;
 
 /// Probe counter — makes every canary/marker grep-unique across concurrent runs.
 static PROBE_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -92,6 +92,10 @@ impl XssDetector {
             Locus::QueryParam(name) => name.clone(),
             Locus::PathSegment(idx) => format!("seg{idx}"),
             Locus::FormField { field, .. } => field.clone(),
+            #[cfg(feature = "proto")]
+            Locus::JsonBody { path, .. } => path.join("."),
+            #[cfg(feature = "inject")]
+            Locus::Header { name } => format!("header:{name}"),
         }
     }
 
@@ -339,10 +343,7 @@ fn classify_context(body: &str, idx: usize) -> XssContext {
     };
     if let (true, Some(open)) = (in_script, last_script_open) {
         // Script content begins after the '>' that closes the opening <script ...> tag.
-        let script_start = pre[open..]
-            .find('>')
-            .map(|p| open + p + 1)
-            .unwrap_or(open);
+        let script_start = pre[open..].find('>').map(|p| open + p + 1).unwrap_or(open);
         let quote = pending_quote(&pre[script_start..]);
         return XssContext::ScriptString { quote };
     }

@@ -48,16 +48,18 @@ fn crate_names(extra: &[&str]) -> Vec<String> {
 
 /// Banned dependency CLASSES present in `names`, sorted + deduped.
 fn banned_hits(names: &[String]) -> Vec<String> {
-    const BROWSER: &[&str] = &["chromiumoxide", "thirtyfour", "fantoccini", "headless_chrome"];
+    const BROWSER: &[&str] = &[
+        "chromiumoxide",
+        "thirtyfour",
+        "fantoccini",
+        "headless_chrome",
+    ];
     const TLS_C: &[&str] = &["openssl-sys", "native-tls", "hyper-tls", "aws-lc-sys"];
     let mut hits: Vec<String> = names
         .iter()
         .filter(|n| {
             let n = n.as_str();
-            n == "redb"
-                || BROWSER.contains(&n)
-                || TLS_C.contains(&n)
-                || n.ends_with("-sys") // any C-FFI *-sys crate (openssl-probe is NOT -sys → allowed)
+            n == "redb" || BROWSER.contains(&n) || TLS_C.contains(&n) || n.ends_with("-sys") // any C-FFI *-sys crate (openssl-probe is NOT -sys → allowed)
         })
         .cloned()
         .collect();
@@ -110,7 +112,8 @@ fn build07_negative_control_gate_fires_on_redb_via_persist() {
 
 #[test]
 fn build07_gate_script_runs_and_negative_control_fires() {
-    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/banned-dep-gate.sh");
+    let script =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/banned-dep-gate.sh");
     assert!(script.exists(), "gate script exists: {}", script.display());
 
     // Default mode PASSES on the clean default graph.
@@ -136,5 +139,47 @@ fn build07_gate_script_runs_and_negative_control_fires() {
         String::from_utf8_lossy(&nc.stdout)
     );
     let nc_out = String::from_utf8_lossy(&nc.stdout);
-    assert!(nc_out.contains("redb"), "negative control names redb: {nc_out}");
+    assert!(
+        nc_out.contains("redb"),
+        "negative control names redb: {nc_out}"
+    );
+}
+
+// ── BUILD-13 (v7.0): the banned-dep-class gate extended to the injection feature graphs ──────────
+//
+// The `inject` oracle suite adds ZERO new crates (reuses in-tree regex/serde_json/url/scraper/
+// reqwest). The SAME class detector must therefore be clean on `--features inject` AND
+// `--features inject,proto` — no `*-sys`/native-tls/openssl-sys/aws-lc-sys/redb/browser class. The
+// redb-via-persist negative control above already proves the detector is not vacuous.
+
+#[test]
+fn build13_inject_graph_carries_no_banned_dependency_class() {
+    let names = crate_names(&["--features", "inject"]);
+    // Sanity: the inject graph resolved.
+    assert!(names.iter().any(|n| n == "reqwest"), "inject graph resolved");
+    let hits = banned_hits(&names);
+    assert!(
+        hits.is_empty(),
+        "BUILD-13: banned dependency CLASS in the --features inject graph: {hits:?} \
+         (*-sys/native-tls/aws-lc-sys/openssl-sys/redb/browser must be absent)"
+    );
+    // `inject` adds NO new crate class vs the default graph — it is a dep-free umbrella feature.
+    let default = crate_names(&[]);
+    let new_crates: Vec<&String> = names.iter().filter(|n| !default.contains(n)).collect();
+    assert!(
+        new_crates.is_empty(),
+        "BUILD-13: --features inject must add NO crate to the graph, but added: {new_crates:?}"
+    );
+}
+
+#[test]
+fn build13_inject_proto_graph_carries_no_banned_dependency_class() {
+    let names = crate_names(&["--features", "inject,proto"]);
+    assert!(names.iter().any(|n| n == "reqwest"), "inject,proto graph resolved");
+    let hits = banned_hits(&names);
+    assert!(
+        hits.is_empty(),
+        "BUILD-13: banned dependency CLASS in the --features inject,proto graph: {hits:?} \
+         (*-sys/native-tls/aws-lc-sys/openssl-sys must be absent)"
+    );
 }

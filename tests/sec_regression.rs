@@ -68,11 +68,8 @@ async fn spawn_server(response_bytes: Vec<u8>) -> u16 {
             tokio::spawn(async move {
                 // Drain the incoming request (enough to avoid ECONNRESET).
                 let mut buf = [0u8; 4096];
-                let _ = tokio::time::timeout(
-                    Duration::from_millis(200),
-                    stream.read(&mut buf),
-                )
-                .await;
+                let _ =
+                    tokio::time::timeout(Duration::from_millis(200), stream.read(&mut buf)).await;
                 let _ = stream.write_all(&resp).await;
                 let _ = stream.shutdown().await;
             });
@@ -186,7 +183,10 @@ async fn f09_01_normal_body_still_parsed() {
     );
     // The seed itself must be in the fetched list.
     assert!(
-        report.fetched.iter().any(|p| p.url == seed || p.url.starts_with(&format!("http://127.0.0.1:{port}"))),
+        report
+            .fetched
+            .iter()
+            .any(|p| p.url == seed || p.url.starts_with(&format!("http://127.0.0.1:{port}"))),
         "seed page should appear in fetched list; fetched: {:?}",
         report.fetched.iter().map(|p| &p.url).collect::<Vec<_>>()
     );
@@ -235,8 +235,7 @@ fn scan_detect_file(path: &std::path::Path, is_harness: bool) -> (Vec<String>, V
             depth = 0;
             opened = false;
         }
-        let has_token =
-            t.contains("reqwest") || t.contains(".send(") || t.contains(".execute(");
+        let has_token = t.contains("reqwest") || t.contains(".send(") || t.contains(".execute(");
         if in_control {
             if has_token {
                 control.push(format!("{}:{}: `{t}`", path.display(), lineno + 1));
@@ -361,8 +360,7 @@ fn scan_evo_file(path: &std::path::Path) -> (Vec<String>, Vec<String>) {
             depth = 0;
             opened = false;
         }
-        let has_token =
-            t.contains("reqwest") || t.contains(".send(") || t.contains(".execute(");
+        let has_token = t.contains("reqwest") || t.contains(".send(") || t.contains(".execute(");
         if in_control {
             if has_token {
                 control.push(format!("{}:{}: `{t}`", path.display(), lineno + 1));
@@ -448,6 +446,142 @@ fn evo_send_monopoly_no_direct_reqwest_in_evo() {
 }
 
 // ---------------------------------------------------------------------------
+// SEND-04 / §9.2: protocol-adapter send-monopoly enforcement (fireable static check, Phase 33)
+//
+// RT:M-A — the LOAD-BEARING guardrail extension: no file under `src/protocol/**` (the v6
+// `ProtocolAdapter` seam + adapters) may reach an HTTP client directly. Every send an adapter's
+// §9.2 `execute` causes MUST flow through the sanctioned `src/detect/harness.rs` doors
+// (`inject_json` P34 / WS send P37). This lands BEFORE any real adapter (esp. the P37 WS egress).
+//
+// Token set is intentionally `reqwest`-tuned ONLY (not `.send(`/`.execute(`): those two collide with
+// the §9.2 adapter-method vocabulary (`execute`) and CANNOT cause egress without a `reqwest` (or, at
+// P37, a WS-client) crate — which the `reqwest` token already catches. P37 adds the WS-client
+// connect token once the client design-fork is resolved (ROADMAP P37 SC4).
+//
+// Fireable: each adapter carries a `#[cfg(feature = "test-bypass")]` `_bypass_direct_send` control;
+// `--features test-bypass` makes this FAIL, proving the scan catches a direct-reqwest bypass in an
+// adapter module.
+// ---------------------------------------------------------------------------
+
+/// Scan one `src/protocol/**` source file, returning `(real_violations, control_violations)`.
+///
+/// Bans the `reqwest` token only (see the block comment): the `#[cfg(feature = "test-bypass")]`
+/// `_bypass_direct_send` control is extracted separately so the scan can FIRE under
+/// `--features test-bypass`.
+fn scan_protocol_file(path: &std::path::Path) -> (Vec<String>, Vec<String>) {
+    let source = std::fs::read_to_string(path).expect("read protocol file");
+    let mut real = Vec::new();
+    let mut control = Vec::new();
+    let mut pending = false; // saw the test-bypass cfg attr; the next fn is the control
+    let mut in_control = false;
+    let mut depth: i32 = 0;
+    let mut opened = false;
+
+    for (lineno, line) in source.lines().enumerate() {
+        let t = line.trim();
+        if t.starts_with("//") || t.starts_with("*") || t.starts_with("/*") {
+            continue; // skip comments (doc comments mention reqwest in prose)
+        }
+        if t == "#[cfg(feature = \"test-bypass\")]" {
+            pending = true;
+            continue;
+        }
+        if pending && t.contains("fn ") {
+            in_control = true;
+            pending = false;
+            depth = 0;
+            opened = false;
+        }
+        // `reqwest` (incl. `reqwest_websocket`) catches direct HTTP/WS clients; the WS-client-specific
+        // tokens (P37, RT:M-C) catch a direct WebSocket connect/upgrade inside an adapter — every WS
+        // egress MUST go through `Harness::ws_send`, never a socket opened in `src/protocol/**`.
+        let has_token = t.contains("reqwest")
+            || t.contains(".upgrade(")
+            || t.contains("into_websocket")
+            || t.contains("connect_async")
+            || t.contains("tokio_tungstenite")
+            || t.contains("tungstenite");
+        if in_control {
+            if has_token {
+                control.push(format!("{}:{}: `{t}`", path.display(), lineno + 1));
+            }
+            let opens = t.matches('{').count() as i32;
+            let closes = t.matches('}').count() as i32;
+            depth += opens - closes;
+            if opens > 0 {
+                opened = true;
+            }
+            if opened && depth <= 0 {
+                in_control = false;
+            }
+        } else if has_token {
+            real.push(format!("{}:{}: `{t}`", path.display(), lineno + 1));
+        }
+    }
+    (real, control)
+}
+
+/// SEND-04 / §9.2 (RT:M-A): no file anywhere under `src/protocol/**` reaches an HTTP client
+/// directly — every adapter send funnels through the harness. Fireable: `--features test-bypass`
+/// makes this FAIL. Covers the seam BEFORE any real adapter lands.
+#[test]
+fn protocol_send_monopoly_no_direct_reqwest_in_protocol() {
+    let protocol_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/protocol");
+
+    // The protocol tree is created at P33; if it were ever removed, fail loudly rather than pass
+    // vacuously (the seam + its guardrail are load-bearing for the whole milestone).
+    assert!(
+        protocol_dir.exists(),
+        "src/protocol/ must exist from P33 onward (the ProtocolAdapter seam)"
+    );
+
+    let mut files: Vec<std::path::PathBuf> = Vec::new();
+    collect_rs_files(&protocol_dir, &mut files);
+
+    // Coverage assertion: the scan MUST include the seam + every stub adapter. If any is renamed or
+    // moved out of src/protocol/, this fails loudly rather than silently un-covering it.
+    let scanned: std::collections::BTreeSet<String> = files
+        .iter()
+        .filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(String::from))
+        .collect();
+    // `capability.rs` was RELOCATED to `src/capability.rs` (v7.0, INJ-03) so it compiles under
+    // any(proto,inject); it is pure data + serde (no I/O, no send) and no longer lives under
+    // src/protocol/. The seam + the three adapters remain the send-monopoly coverage set here.
+    for required in ["mod.rs", "graphql.rs", "openapi.rs", "ws.rs"] {
+        assert!(
+            scanned.contains(required),
+            "protocol send-monopoly scan must cover src/protocol/**/{required} (found: {scanned:?})"
+        );
+    }
+
+    let mut real: Vec<String> = Vec::new();
+    let mut control: Vec<String> = Vec::new();
+    for path in &files {
+        let (r, c) = scan_protocol_file(path);
+        real.extend(r);
+        control.extend(c);
+    }
+
+    // Sanity: the negative-control function must exist in the source (so this test can fire).
+    assert!(
+        !control.is_empty(),
+        "expected a `_bypass_direct_send` control under src/protocol/** (graphql/openapi/ws)"
+    );
+
+    // The monopoly check: real violations always fail; the control counts ONLY when compiled in
+    // (`--features test-bypass`), making the check genuinely fireable on a deliberate bypass.
+    let mut violations = real;
+    if cfg!(feature = "test-bypass") {
+        violations.extend(control);
+    }
+    assert!(
+        violations.is_empty(),
+        "send-monopoly violated — protocol:: adapter code reaches reqwest directly:\n{}",
+        violations.join("\n")
+    );
+}
+
+// ---------------------------------------------------------------------------
 // BUILD-06: browser-isolation source guard (fireable static check, Phase 19)
 //
 // The deterministic companion to scripts/isolation-gate.sh (which does the full transitive
@@ -501,11 +635,7 @@ fn build06_default_manifest_has_no_browser_dependency() {
             continue;
         }
         // The dependency key is the token before the first '=' or '.'.
-        let key = t
-            .split(['=', '.', ' '])
-            .next()
-            .unwrap_or("")
-            .trim();
+        let key = t.split(['=', '.', ' ']).next().unwrap_or("").trim();
         // `evocrawl-sidecar-proto` is the ALLOWED pure-serde wire crate; exclude it from the
         // `evocrawl-sidecar` match so only a dep on the browser crate itself is forbidden.
         if key == "evocrawl-sidecar-proto" {

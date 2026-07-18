@@ -79,7 +79,11 @@ impl Fitness for WeightedFitness {
     /// negative, so its term subtracts.
     fn score(&self, o: &SequenceOutcome) -> f64 {
         let w = &self.weights;
-        let r_submit = if o.submit_signals.any() { w.w_submit } else { 0.0 };
+        let r_submit = if o.submit_signals.any() {
+            w.w_submit
+        } else {
+            0.0
+        };
         let r_state = if o.state_novel { w.w_state } else { 0.0 };
         r_submit
             + ((o.filled + o.uploaded) as f64) * w.w_fill
@@ -125,7 +129,10 @@ mod tests {
         });
         let out = outcome(
             3,
-            SubmitSignals { canary_echo: true, ..Default::default() }, // R_submit inferred
+            SubmitSignals {
+                canary_echo: true,
+                ..Default::default()
+            }, // R_submit inferred
             2,
             true,
             1,
@@ -159,7 +166,10 @@ mod tests {
         // Only the PRIMARY signal set → R_submit fires → exactly w_submit.
         let out = outcome(
             0,
-            SubmitSignals { canary_echo: true, ..Default::default() },
+            SubmitSignals {
+                canary_echo: true,
+                ..Default::default()
+            },
             0,
             false,
             0,
@@ -186,11 +196,18 @@ mod tests {
             w_state: 0.0,
             p_invalid: 0.0,
         });
-        let both = SequenceOutcome { filled: 2, uploaded: 3, ..Default::default() };
+        let both = SequenceOutcome {
+            filled: 2,
+            uploaded: 3,
+            ..Default::default()
+        };
         // (filled + uploaded) * w_fill = (2 + 3) * 5 = 25.
         assert_eq!(f.score(&both), 25.0);
         // Uploaded alone is still rewarded — w3 is genuinely restored, not a no-op.
-        let up_only = SequenceOutcome { uploaded: 4, ..Default::default() };
+        let up_only = SequenceOutcome {
+            uploaded: 4,
+            ..Default::default()
+        };
         assert_eq!(f.score(&up_only), 20.0);
     }
 }

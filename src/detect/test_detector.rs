@@ -13,10 +13,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::report::AttackSurface;
 
+use super::Detector;
 use super::candidate::{Candidate, CandidateExtractor, Locus};
 use super::findings::{Confidence, Finding, Severity};
 use super::harness::{Harness, HarnessError};
-use super::Detector;
 
 /// Probe counter — ensures each probe string is unique across concurrent test runs.
 static PROBE_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -69,6 +69,10 @@ impl Detector for EchoDetector {
                 Locus::QueryParam(name) => name.clone(),
                 Locus::PathSegment(idx) => format!("seg{idx}"),
                 Locus::FormField { field, .. } => field.clone(),
+                #[cfg(feature = "proto")]
+                Locus::JsonBody { path, .. } => path.join("."),
+                #[cfg(feature = "inject")]
+                Locus::Header { name } => format!("header:{name}"),
             };
 
             // Snippet: up to 200 chars of body context around the reflection

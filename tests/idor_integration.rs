@@ -11,8 +11,8 @@
 
 mod common;
 
-use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 
 use parking_lot::Mutex;
 use url::Url;
@@ -23,7 +23,7 @@ use evocrawl::detect::candidate::{Candidate, Locus};
 use evocrawl::detect::findings::{Confidence, Finding, Severity};
 use evocrawl::detect::harness::{Harness, Identity, ScanConfig};
 use evocrawl::detect::idor::IdorDetector;
-use evocrawl::detect::{run_scan, Detector, DetectorRegistry};
+use evocrawl::detect::{Detector, DetectorRegistry, run_scan};
 use evocrawl::ratelimit::HostRateLimiter;
 use evocrawl::report::{AttackSurface, PageEntry};
 use evocrawl::scope::Scope;
@@ -39,6 +39,12 @@ fn surface_from_urls(seed: &str, pages: &[&str]) -> AttackSurface {
     AttackSurface {
         seed: seed.to_string(),
         target_revision: Default::default(),
+        #[cfg(feature = "proto")]
+        rest_operations: Vec::new(),
+        #[cfg(feature = "proto")]
+        graphql_operations: Vec::new(),
+        #[cfg(feature = "proto")]
+        ws_endpoints: Vec::new(),
         stopped_reason: StopReason::MaxPages,
         pages: pages
             .iter()
@@ -101,11 +107,15 @@ fn bearer_of(req: &FixtureRequest) -> Option<String> {
 }
 
 fn has_auth(headers: &[(String, String)]) -> bool {
-    headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+    headers
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("authorization"))
 }
 
 fn has_cookie(headers: &[(String, String)]) -> bool {
-    headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("cookie"))
+    headers
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("cookie"))
 }
 
 /// VULNERABLE object endpoint: any authenticated bearer gets the object for `id`; no bearer → 401.
@@ -113,9 +123,17 @@ fn has_cookie(headers: &[(String, String)]) -> bool {
 fn object_handler(id: u32) -> Handler {
     Arc::new(move |req: &FixtureRequest| {
         if bearer_of(req).is_some() {
-            (200, JSON.to_string(), format!("{{\"id\":{id},\"data\":\"secret-{id}\"}}"))
+            (
+                200,
+                JSON.to_string(),
+                format!("{{\"id\":{id},\"data\":\"secret-{id}\"}}"),
+            )
         } else {
-            (401, JSON.to_string(), "{\"error\":\"unauthorized\"}".to_string())
+            (
+                401,
+                JSON.to_string(),
+                "{\"error\":\"unauthorized\"}".to_string(),
+            )
         }
     })
 }
@@ -126,9 +144,17 @@ fn recording_object_handler(id: u32, rec: Arc<Mutex<Vec<Vec<(String, String)>>>>
     Arc::new(move |req: &FixtureRequest| {
         rec.lock().push(req.headers.clone());
         if bearer_of(req).is_some() {
-            (200, JSON.to_string(), format!("{{\"id\":{id},\"data\":\"secret-{id}\"}}"))
+            (
+                200,
+                JSON.to_string(),
+                format!("{{\"id\":{id},\"data\":\"secret-{id}\"}}"),
+            )
         } else {
-            (401, JSON.to_string(), "{\"error\":\"unauthorized\"}".to_string())
+            (
+                401,
+                JSON.to_string(),
+                "{\"error\":\"unauthorized\"}".to_string(),
+            )
         }
     })
 }
@@ -136,11 +162,21 @@ fn recording_object_handler(id: u32, rec: Arc<Mutex<Vec<Vec<(String, String)>>>>
 /// PROPER authz: object 1 belongs to `owner_token`; anyone else authenticated → 403; no bearer → 401.
 fn private_handler(owner_token: &'static str) -> Handler {
     Arc::new(move |req: &FixtureRequest| match bearer_of(req) {
-        None => (401, JSON.to_string(), "{\"error\":\"unauthorized\"}".to_string()),
-        Some(t) if t == owner_token => {
-            (200, JSON.to_string(), "{\"id\":1,\"data\":\"secret-1\"}".to_string())
-        }
-        Some(_) => (403, JSON.to_string(), "{\"error\":\"forbidden\"}".to_string()),
+        None => (
+            401,
+            JSON.to_string(),
+            "{\"error\":\"unauthorized\"}".to_string(),
+        ),
+        Some(t) if t == owner_token => (
+            200,
+            JSON.to_string(),
+            "{\"id\":1,\"data\":\"secret-1\"}".to_string(),
+        ),
+        Some(_) => (
+            403,
+            JSON.to_string(),
+            "{\"error\":\"forbidden\"}".to_string(),
+        ),
     })
 }
 
@@ -246,7 +282,10 @@ async fn idor_both_directions() {
 #[tokio::test]
 async fn idor_public_resource_no_finding() {
     let server = FixtureServer::new().await;
-    server.register("/idor/public/1", public_handler("{\"id\":1,\"data\":\"public-info\"}"));
+    server.register(
+        "/idor/public/1",
+        public_handler("{\"id\":1,\"data\":\"public-info\"}"),
+    );
     let seed = Url::parse(&server.base_url()).unwrap();
 
     let owner = authed("owner-a", "owner-a", &seed);
@@ -254,7 +293,10 @@ async fn idor_public_resource_no_finding() {
     let url = format!("{}/idor/public/1", server.base_url());
 
     let findings = scan_idor(&server, owner, vec![other], anon(), &url, false).await;
-    assert!(findings.is_empty(), "public resource must not be an IDOR: {findings:?}");
+    assert!(
+        findings.is_empty(),
+        "public resource must not be an IDOR: {findings:?}"
+    );
 }
 
 // ── Test 4: proper authz / denied baseline → NO finding ────────────────────────────
@@ -270,7 +312,10 @@ async fn idor_proper_authz_no_finding() {
     let url = format!("{}/idor/private/1", server.base_url());
 
     let findings = scan_idor(&server, owner, vec![other], anon(), &url, false).await;
-    assert!(findings.is_empty(), "denied (403) other identity must not fire: {findings:?}");
+    assert!(
+        findings.is_empty(),
+        "denied (403) other identity must not fire: {findings:?}"
+    );
 }
 
 // ── Test 5: anonymous leg sends no Cookie header ───────────────────────────────────
@@ -292,11 +337,16 @@ async fn idor_anon_leg_no_cookies() {
     assert!(!captured.is_empty(), "expected recorded requests");
 
     // The anonymous leg = the request(s) with no Authorization header.
-    let anon_reqs: Vec<&Vec<(String, String)>> =
-        captured.iter().filter(|h| !has_auth(h)).collect();
-    assert!(!anon_reqs.is_empty(), "anonymous leg must have sent a request");
+    let anon_reqs: Vec<&Vec<(String, String)>> = captured.iter().filter(|h| !has_auth(h)).collect();
+    assert!(
+        !anon_reqs.is_empty(),
+        "anonymous leg must have sent a request"
+    );
     for h in &anon_reqs {
-        assert!(!has_cookie(h), "anonymous identity must send no Cookie header: {h:?}");
+        assert!(
+            !has_cookie(h),
+            "anonymous identity must send no Cookie header: {h:?}"
+        );
     }
     // Sanity: authenticated legs DO carry a Bearer token (identity separation is real).
     assert!(
@@ -327,11 +377,17 @@ async fn idor_read_only_default() {
     };
     let scope = Scope::new(&seed, &[], &[], &[]);
     let config = scan_config(scope, 1000, false);
-    let harness = Harness { config, identity: owner };
+    let harness = Harness {
+        config,
+        identity: owner,
+    };
     let detector = IdorDetector::new(vec![other], anon());
 
     let findings = detector.run(&candidate, &harness).await.unwrap();
-    assert!(findings.is_empty(), "POST candidate must be skipped (read-only default)");
+    assert!(
+        findings.is_empty(),
+        "POST candidate must be skipped (read-only default)"
+    );
     assert!(
         rec.lock().is_empty(),
         "no request may be sent for a method-denied POST candidate"
@@ -344,7 +400,10 @@ async fn idor_read_only_default() {
 async fn idor_distinctness_precondition() {
     let server = FixtureServer::new().await;
     // Identical body for authenticated AND anonymous callers → public → precondition suppresses.
-    server.register("/idor/shared/5", public_handler("{\"id\":5,\"data\":\"shared-constant\"}"));
+    server.register(
+        "/idor/shared/5",
+        public_handler("{\"id\":5,\"data\":\"shared-constant\"}"),
+    );
     let seed = Url::parse(&server.base_url()).unwrap();
 
     let owner = authed("owner-a", "owner-a", &seed);
@@ -371,15 +430,17 @@ fn send_monopoly_still_holds() {
             continue;
         }
         assert!(
-            !(s.contains("reqwest") || s.contains(".send().await") || s.contains(".execute().await")),
+            !(s.contains("reqwest")
+                || s.contains(".send().await")
+                || s.contains(".execute().await")),
             "send-monopoly violated in idor.rs:{}: {s}",
             n + 1
         );
     }
 
     // (b) SMTC send-monopoly spec must report 0 findings. Skip gracefully if smtc is absent.
-    let spec = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join(".smtc/analyzers/send-monopoly.yaml");
+    let spec =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".smtc/analyzers/send-monopoly.yaml");
     match std::process::Command::new("smtc")
         .args(["spec", "run", "--spec-file"])
         .arg(&spec)

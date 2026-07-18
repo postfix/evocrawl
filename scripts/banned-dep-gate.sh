@@ -27,12 +27,43 @@ BANNED='\b(redb|chromiumoxide|thirtyfour|fantoccini|headless_chrome|openssl-sys|
 # Explicit ALLOWLIST: the ONLY pure-Rust default additions v4 permits (reqwest multipart, P22).
 ALLOWLIST='mime mime_guess base64'
 
+# The v6 protocol-adapter features. Each MUST resolve to a graph free of every banned class
+# (esp. `aws-lc-sys` — rustls 0.23's default provider, pitfall C1 — and any `*-sys`). At P33 these
+# graphs are vacuously clean (no adapter deps yet); the substantive per-graph hits land as
+# `oas3` (P35) / `reqwest-websocket` (P37) are added — each MUST arrive banned-class-clean.
+PROTO_FEATURES='proto-graphql proto-openapi proto-ws'
+
 # Banned-class hits in the graph selected by the extra `cargo tree` args (none = the default graph).
 # The graph is resolved from Cargo.lock — the musl TARGET only selects the triple, it does NOT need
 # the musl toolchain installed, so this is runnable anywhere cargo is.
 banned_hits() {
   cargo tree -p "$PKG" --target "$TARGET" -e no-dev "$@" 2>/dev/null \
     | grep -ioE "$BANNED" | sort -u || true
+}
+
+# SYNTHETIC firing control (RT:M-A / pitfall C1): prove the banned-class detector catches a bad
+# TLS/`*-sys` wiring an adapter graph might introduce, WITHOUT polluting Cargo.toml. Feeds a
+# fabricated `cargo tree` line through the exact detector regex and asserts it fires — and that a
+# benign pure-Rust adapter crate name (oas3 / reqwest-websocket) does NOT trip it.
+synthetic_control() {
+  echo "== SYNTHETIC CONTROL: banned-class detector vs a fabricated aws-lc-sys/*-sys adapter graph =="
+  BAD='|-- aws-lc-sys v0.34.0
+|-- some_native-tls v1.0
+|-- foo-sys v2.1'
+  GOOD='|-- oas3 v0.22.0
+|-- reqwest-websocket v0.6.0
+|-- openssl-probe v0.1.6'
+  BAD_HITS="$(printf '%s\n' "$BAD" | grep -ioE "$BANNED" | sort -u)"
+  if ! printf '%s\n' "$BAD_HITS" | grep -qi '^aws-lc-sys$'; then
+    echo "FAIL: synthetic control did NOT fire — aws-lc-sys not detected. Detector is broken."
+    exit 1
+  fi
+  if printf '%s\n' "$GOOD" | grep -qiE "$BANNED"; then
+    echo "FAIL: synthetic control false-positived on a benign pure-Rust adapter crate."
+    exit 1
+  fi
+  echo "  OK: detector FIRES on aws-lc-sys/native-tls/*-sys and is clean on oas3/reqwest-websocket:"
+  printf '    (fired) %s\n' $BAD_HITS
 }
 
 if [ "${1:-}" = "--negative-control" ]; then
@@ -47,8 +78,12 @@ if [ "${1:-}" = "--negative-control" ]; then
   echo "FAIL: negative control did NOT fire — redb was not detected in the persist graph."
   echo "  The gate would not catch a redb graft; the control is broken."
   exit 1
+elif [ "${1:-}" = "--synthetic-control" ]; then
+  synthetic_control
+  echo "SYNTHETIC CONTROL PASSED: the banned-class detector catches a bad TLS/*-sys adapter wiring."
+  exit 0
 elif [ -n "${1:-}" ]; then
-  echo "usage: $0 [--negative-control]" >&2
+  echo "usage: $0 [--negative-control | --synthetic-control]" >&2
   exit 2
 fi
 
@@ -70,6 +105,44 @@ for c in $ALLOWLIST; do
     echo "  (allowlisted) ${c}"
   fi
 done
+
+# v6 (SEND-04/DEPS): every proto-* adapter graph MUST also be banned-class-clean. Vacuously clean at
+# P33 (empty features); substantive once oas3 (P35) / reqwest-websocket (P37) land.
+echo "== v6 protocol-adapter graphs (${TARGET}, no-dev) =="
+for f in $PROTO_FEATURES; do
+  PHITS="$(banned_hits --features "$f")"
+  if [ -n "$PHITS" ]; then
+    echo "FAIL: banned dependency CLASS in the --features ${f} graph:"
+    printf '  %s\n' $PHITS
+    echo "A protocol adapter must never pull aws-lc-sys/native-tls/OpenSSL/*-sys (pitfall C1)."
+    exit 1
+  fi
+  echo "  OK: --features ${f} graph carries no banned class."
+done
+# Also assert the all-three-together graph (feature unification can differ from per-feature graphs).
+ALL_HITS="$(banned_hits --features proto-graphql,proto-openapi,proto-ws)"
+if [ -n "$ALL_HITS" ]; then
+  echo "FAIL: banned class in the combined proto-graphql,proto-openapi,proto-ws graph:"
+  printf '  %s\n' $ALL_HITS
+  exit 1
+fi
+echo "  OK: combined proto-* graph carries no banned class."
+
+# RT:M-F supply-chain rule: the proto-openapi graph must carry NEITHER `serde_yml`
+# (RUSTSEC-2025-0068, unsound+unmaintained) NOR the deprecated `serde_yaml` — pure-Rust so invisible
+# to the `*-sys` class gate. oas3's `yaml-spec` uses the maintained `yaml_serde` backend instead.
+YAML_HITS="$(cargo tree -p "$PKG" --target "$TARGET" -e no-dev --features proto-openapi 2>/dev/null \
+  | grep -ioE '\b(serde_yml|serde_yaml)\b' | sort -u || true)"
+if [ -n "$YAML_HITS" ]; then
+  echo "FAIL: banned YAML crate in the proto-openapi graph (RT:M-F / RUSTSEC-2025-0068):"
+  printf '  %s\n' $YAML_HITS
+  exit 1
+fi
+echo "  OK: proto-openapi graph carries neither serde_yml nor serde_yaml (uses yaml_serde)."
+
+# Always run the synthetic firing control inline so a routine gate run PROVES the detector still
+# fires on a bad TLS/*-sys adapter wiring (RT:M-A) — not only under the explicit control flag.
+synthetic_control
 
 # The musl static-LINK + ldd + reproducible-binary leg is CI-ONLY.
 echo "== musl static-link + ldd + reproducibility: CI-ONLY =="

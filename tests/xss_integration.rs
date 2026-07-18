@@ -6,8 +6,8 @@
 
 mod common;
 
-use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 
 use parking_lot::Mutex;
 use url::Url;
@@ -15,7 +15,7 @@ use url::Url;
 use evocrawl::crawl::StopReason;
 use evocrawl::detect::harness::{Harness, Identity, ScanConfig};
 use evocrawl::detect::xss::XssDetector;
-use evocrawl::detect::{run_scan, DetectorRegistry};
+use evocrawl::detect::{DetectorRegistry, run_scan};
 use evocrawl::ratelimit::HostRateLimiter;
 use evocrawl::report::{AttackSurface, PageEntry};
 use evocrawl::scope::Scope;
@@ -46,6 +46,12 @@ fn surface_from_urls(seed: &str, pages: &[&str]) -> AttackSurface {
     AttackSurface {
         seed: seed.to_string(),
         target_revision: Default::default(),
+        #[cfg(feature = "proto")]
+        rest_operations: Vec::new(),
+        #[cfg(feature = "proto")]
+        graphql_operations: Vec::new(),
+        #[cfg(feature = "proto")]
+        ws_endpoints: Vec::new(),
         stopped_reason: StopReason::MaxPages,
         pages: pages
             .iter()
@@ -82,7 +88,11 @@ fn register_reflect_fixtures(server: &FixtureServer) {
         "/xss-reflect",
         Arc::new(|req: &FixtureRequest| {
             let q = decoded_q(&req.query);
-            (200, "text/html".to_string(), format!("<html><body><p>{q}</p></body></html>"))
+            (
+                200,
+                "text/html".to_string(),
+                format!("<html><body><p>{q}</p></body></html>"),
+            )
         }),
     );
     // Quoted-attribute sink.
@@ -90,7 +100,11 @@ fn register_reflect_fixtures(server: &FixtureServer) {
         "/xss-attr",
         Arc::new(|req: &FixtureRequest| {
             let q = decoded_q(&req.query);
-            (200, "text/html".to_string(), format!("<html><body><input value=\"{q}\"></body></html>"))
+            (
+                200,
+                "text/html".to_string(),
+                format!("<html><body><input value=\"{q}\"></body></html>"),
+            )
         }),
     );
     // Script-string sink.
@@ -98,7 +112,11 @@ fn register_reflect_fixtures(server: &FixtureServer) {
         "/xss-script",
         Arc::new(|req: &FixtureRequest| {
             let q = decoded_q(&req.query);
-            (200, "text/html".to_string(), format!("<html><body><script>var x='{q}';</script></body></html>"))
+            (
+                200,
+                "text/html".to_string(),
+                format!("<html><body><script>var x='{q}';</script></body></html>"),
+            )
         }),
     );
     // Encoded negative controls (one per context).
@@ -106,27 +124,42 @@ fn register_reflect_fixtures(server: &FixtureServer) {
         "/xss-encoded",
         Arc::new(|req: &FixtureRequest| {
             let q = html_encode(&decoded_q(&req.query));
-            (200, "text/html".to_string(), format!("<html><body><p>{q}</p></body></html>"))
+            (
+                200,
+                "text/html".to_string(),
+                format!("<html><body><p>{q}</p></body></html>"),
+            )
         }),
     );
     server.register(
         "/xss-attr-encoded",
         Arc::new(|req: &FixtureRequest| {
             let q = html_encode(&decoded_q(&req.query));
-            (200, "text/html".to_string(), format!("<html><body><input value=\"{q}\"></body></html>"))
+            (
+                200,
+                "text/html".to_string(),
+                format!("<html><body><input value=\"{q}\"></body></html>"),
+            )
         }),
     );
     server.register(
         "/xss-script-encoded",
         Arc::new(|req: &FixtureRequest| {
             let q = html_encode(&decoded_q(&req.query));
-            (200, "text/html".to_string(), format!("<html><body><script>var x='{q}';</script></body></html>"))
+            (
+                200,
+                "text/html".to_string(),
+                format!("<html><body><script>var x='{q}';</script></body></html>"),
+            )
         }),
     );
 }
 
 /// Run the XSS detector (reflected pass) against a single page URL; return findings.
-async fn scan_reflected(server: &FixtureServer, page_url: &str) -> Vec<evocrawl::detect::findings::Finding> {
+async fn scan_reflected(
+    server: &FixtureServer,
+    page_url: &str,
+) -> Vec<evocrawl::detect::findings::Finding> {
     let seed = Url::parse(&server.base_url()).unwrap();
     let scope = Scope::new(&seed, &[], &[], &[]);
     let surface = surface_from_urls(&server.base_url(), &[page_url]);
@@ -157,7 +190,11 @@ async fn reflected_xss_html_text_context_fires() {
     assert_eq!(f.cwe, Some(79));
     assert_eq!(f.confidence, evocrawl::detect::findings::Confidence::Firm);
     assert_eq!(f.severity, evocrawl::detect::findings::Severity::High);
-    assert!(f.evidence.contains("html-text"), "context label: {}", f.evidence);
+    assert!(
+        f.evidence.contains("html-text"),
+        "context label: {}",
+        f.evidence
+    );
 }
 
 // ── Test 2: quoted-attribute context fires ──────────────────────────────────────
@@ -173,7 +210,11 @@ async fn reflected_xss_quoted_attr_context_fires() {
     let f = &findings[0];
     assert_eq!(f.kind, "xss");
     assert_eq!(f.confidence, evocrawl::detect::findings::Confidence::Firm);
-    assert!(f.evidence.contains("attr-double"), "context label: {}", f.evidence);
+    assert!(
+        f.evidence.contains("attr-double"),
+        "context label: {}",
+        f.evidence
+    );
 }
 
 // ── Test 3: script-string context fires ─────────────────────────────────────────
@@ -189,7 +230,11 @@ async fn reflected_xss_script_string_context_fires() {
     let f = &findings[0];
     assert_eq!(f.kind, "xss");
     assert_eq!(f.confidence, evocrawl::detect::findings::Confidence::Firm);
-    assert!(f.evidence.contains("script-string"), "context label: {}", f.evidence);
+    assert!(
+        f.evidence.contains("script-string"),
+        "context label: {}",
+        f.evidence
+    );
 }
 
 // ── Test 4: encoded HTML-text control → NO finding (XSS-02 FP control) ───────────
@@ -246,7 +291,11 @@ async fn stored_xss_end_to_end() {
         "/xss-stored-read",
         Arc::new(move |_req: &FixtureRequest| {
             let stored = read_store.lock().clone();
-            (200, "text/html".to_string(), format!("<html><body><p>{stored}</p></body></html>"))
+            (
+                200,
+                "text/html".to_string(),
+                format!("<html><body><p>{stored}</p></body></html>"),
+            )
         }),
     );
 
@@ -263,7 +312,11 @@ async fn stored_xss_end_to_end() {
     let detector = XssDetector::new();
     let findings = detector.stored_pass(&surface, &harness).await.unwrap();
 
-    assert_eq!(findings.len(), 1, "expected one stored-XSS finding, got {findings:?}");
+    assert_eq!(
+        findings.len(),
+        1,
+        "expected one stored-XSS finding, got {findings:?}"
+    );
     let f = &findings[0];
     assert_eq!(f.kind, "xss");
     assert_eq!(f.cwe, Some(79));
@@ -324,15 +377,17 @@ fn send_monopoly_still_holds() {
             continue;
         }
         assert!(
-            !(s.contains("reqwest") || s.contains(".send().await") || s.contains(".execute().await")),
+            !(s.contains("reqwest")
+                || s.contains(".send().await")
+                || s.contains(".execute().await")),
             "send-monopoly violated in xss.rs:{}: {s}",
             n + 1
         );
     }
 
     // (b) SMTC send-monopoly spec must report 0 findings. Skip gracefully if smtc is absent.
-    let spec = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join(".smtc/analyzers/send-monopoly.yaml");
+    let spec =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".smtc/analyzers/send-monopoly.yaml");
     match std::process::Command::new("smtc")
         .args(["spec", "run", "--spec-file"])
         .arg(&spec)

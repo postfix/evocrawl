@@ -13,7 +13,7 @@ use reqwest::cookie::CookieStore;
 use reqwest::header::HeaderValue;
 use url::Url;
 
-use evocrawl::auth::{build_jar, Auth, AuthScope, OriginScopedJar};
+use evocrawl::auth::{Auth, AuthScope, OriginScopedJar, build_jar};
 use evocrawl::detect::harness::Identity;
 use evocrawl::detect::relation::{Lifecycle, RelationAttrs, RoleClass, TenantId};
 
@@ -32,23 +32,43 @@ fn relation_specs() -> Vec<(&'static str, RelationAttrs)> {
     vec![
         (
             "trialB",
-            RelationAttrs { role: None, tenant: Some(TenantId("B".into())), lifecycle: Lifecycle::Active },
+            RelationAttrs {
+                role: None,
+                tenant: Some(TenantId("B".into())),
+                lifecycle: Lifecycle::Active,
+            },
         ),
         (
             "ctrlB2",
-            RelationAttrs { role: None, tenant: Some(TenantId("C".into())), lifecycle: Lifecycle::Active },
+            RelationAttrs {
+                role: None,
+                tenant: Some(TenantId("C".into())),
+                lifecycle: Lifecycle::Active,
+            },
         ),
         (
             "trialLow",
-            RelationAttrs { role: Some(RoleClass("low".into())), tenant: None, lifecycle: Lifecycle::Active },
+            RelationAttrs {
+                role: Some(RoleClass("low".into())),
+                tenant: None,
+                lifecycle: Lifecycle::Active,
+            },
         ),
         (
             "ctrlLow2",
-            RelationAttrs { role: Some(RoleClass("low".into())), tenant: None, lifecycle: Lifecycle::Active },
+            RelationAttrs {
+                role: Some(RoleClass("low".into())),
+                tenant: None,
+                lifecycle: Lifecycle::Active,
+            },
         ),
         (
             "revoked",
-            RelationAttrs { role: None, tenant: None, lifecycle: Lifecycle::Revoked },
+            RelationAttrs {
+                role: None,
+                tenant: None,
+                lifecycle: Lifecycle::Revoked,
+            },
         ),
     ]
 }
@@ -135,7 +155,11 @@ fn origin_scoped_jar_never_serves_cookies_cross_origin() {
 #[test]
 fn anonymous_identity_authenticates_nothing() {
     let anon: Arc<Identity> = Arc::new(Identity::anonymous().unwrap());
-    for url in [seed(), foreign(), Url::parse("http://target.test:8080/x").unwrap()] {
+    for url in [
+        seed(),
+        foreign(),
+        Url::parse("http://target.test:8080/x").unwrap(),
+    ] {
         assert_eq!(anon.auth_ctx.state_for(&url), "unauthenticated");
     }
 }

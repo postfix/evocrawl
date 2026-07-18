@@ -138,8 +138,10 @@ impl Executor for EchoExecutor {
                             filled += 1;
                             // Canned reveal: a filled field deterministically "reveals" a
                             // derived element — a stand-in surface signal for the GA.
-                            revealed
-                                .push(ElementRef::new(format!("{}#echo", gene.element_ref.as_str())));
+                            revealed.push(ElementRef::new(format!(
+                                "{}#echo",
+                                gene.element_ref.as_str()
+                            )));
                         } else {
                             invalid += 1;
                         }
@@ -206,8 +208,8 @@ mod tests {
     #[tokio::test]
     async fn echo_counts_filled_submitted_invalid_and_revealed() {
         let seq = Sequence::new(vec![
-            typed("user", Some("esm0")),   // filled + revealed
-            typed("empty", None),          // invalid
+            typed("user", Some("esm0")), // filled + revealed
+            typed("empty", None),        // invalid
             Gene::new(ElementRef::new("go"), Action::Submit, None), // submitted
         ]);
         let mut ex = EchoExecutor::new();

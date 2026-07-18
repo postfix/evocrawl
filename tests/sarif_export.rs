@@ -2,15 +2,21 @@
 //! stable fingerprints, and an end-to-end CLI smoke through the real binary.
 
 use evocrawl::crawl::StopReason;
+use evocrawl::detect::ScanReport;
 use evocrawl::detect::findings::{Confidence, Finding, ReproducibleRequest, Severity};
 use evocrawl::detect::sarif::to_sarif;
-use evocrawl::detect::ScanReport;
 use evocrawl::report::{AttackSurface, EvoProvenance, TaintFlowRecord};
 
 fn empty_surface(seed: &str) -> AttackSurface {
     AttackSurface {
         seed: seed.to_string(),
         target_revision: Default::default(),
+        #[cfg(feature = "proto")]
+        rest_operations: Vec::new(),
+        #[cfg(feature = "proto")]
+        graphql_operations: Vec::new(),
+        #[cfg(feature = "proto")]
+        ws_endpoints: Vec::new(),
         stopped_reason: StopReason::Completed,
         pages: vec![],
         forms: vec![],
@@ -21,7 +27,13 @@ fn empty_surface(seed: &str) -> AttackSurface {
     }
 }
 
-fn finding(kind: &str, severity: Severity, cwe: Option<u32>, endpoint: &str, param: &str) -> Finding {
+fn finding(
+    kind: &str,
+    severity: Severity,
+    cwe: Option<u32>,
+    endpoint: &str,
+    param: &str,
+) -> Finding {
     Finding {
         kind: kind.to_string(),
         severity,
@@ -47,6 +59,10 @@ fn report_with(findings: Vec<Finding>) -> ScanReport {
         findings,
         finding_fidelity: Vec::new(),
         coverage: Vec::new(),
+        #[cfg(feature = "proto")]
+        adapter_capabilities: Vec::new(),
+        #[cfg(feature = "inject")]
+        family_coverage: Vec::new(),
     }
 }
 
@@ -60,12 +76,18 @@ fn sarif_valid_structure() {
     ]);
     let v = to_sarif(&report);
 
-    assert_eq!(v["$schema"], "https://json.schemastore.org/sarif-2.1.0.json");
+    assert_eq!(
+        v["$schema"],
+        "https://json.schemastore.org/sarif-2.1.0.json"
+    );
     assert_eq!(v["version"], "2.1.0");
 
     let driver = &v["runs"][0]["tool"]["driver"];
     assert_eq!(driver["name"], "evocrawl");
-    assert_eq!(driver["informationUri"], "https://github.com/postfix/evocrawl");
+    assert_eq!(
+        driver["informationUri"],
+        "https://github.com/postfix/evocrawl"
+    );
     assert_eq!(driver["version"], env!("CARGO_PKG_VERSION"));
 
     // results: one per finding.
@@ -158,7 +180,10 @@ fn sarif_fingerprint_stable() {
         "/other",
         "q",
     )]));
-    assert_ne!(fp1, &other["runs"][0]["results"][0]["partialFingerprints"]["evocrawl/v1"]);
+    assert_ne!(
+        fp1,
+        &other["runs"][0]["results"][0]["partialFingerprints"]["evocrawl/v1"]
+    );
 }
 
 #[test]
@@ -169,6 +194,12 @@ fn sarif_cli_smoke() {
     let surface = AttackSurface {
         seed: "https://example.test/".to_string(),
         target_revision: Default::default(),
+        #[cfg(feature = "proto")]
+        rest_operations: Vec::new(),
+        #[cfg(feature = "proto")]
+        graphql_operations: Vec::new(),
+        #[cfg(feature = "proto")]
+        ws_endpoints: Vec::new(),
         stopped_reason: StopReason::Completed,
         pages: vec![],
         forms: vec![],
@@ -199,7 +230,10 @@ fn sarif_cli_smoke() {
     let v: serde_json::Value =
         serde_json::from_slice(&out.stdout).expect("stdout parses as JSON (SARIF)");
     assert_eq!(v["version"], "2.1.0");
-    assert_eq!(v["$schema"], "https://json.schemastore.org/sarif-2.1.0.json");
+    assert_eq!(
+        v["$schema"],
+        "https://json.schemastore.org/sarif-2.1.0.json"
+    );
     assert_eq!(v["runs"][0]["tool"]["driver"]["name"], "evocrawl");
     assert!(v["runs"][0]["results"].is_array());
 }
@@ -229,6 +263,10 @@ fn report_with_taint(findings: Vec<Finding>, taint: Vec<TaintFlowRecord>) -> Sca
         findings,
         finding_fidelity: Vec::new(),
         coverage: Vec::new(),
+        #[cfg(feature = "proto")]
+        adapter_capabilities: Vec::new(),
+        #[cfg(feature = "inject")]
+        family_coverage: Vec::new(),
     }
 }
 
@@ -240,14 +278,20 @@ fn sarif_bola_cross_object_renders_as_idor_cwe639_with_triad() {
     // Rule: idor, CWE-639 helpUri.
     let rules = v["runs"][0]["tool"]["driver"]["rules"].as_array().unwrap();
     let idor_rule = rules.iter().find(|r| r["id"] == "idor").expect("idor rule");
-    assert_eq!(idor_rule["helpUri"], "https://cwe.mitre.org/data/definitions/639.html");
+    assert_eq!(
+        idor_rule["helpUri"],
+        "https://cwe.mitre.org/data/definitions/639.html"
+    );
 
     // Result: ruleId idor, CWE-639, and the reader/owner-evidence/leaked-id triple in the message.
     let r0 = &v["runs"][0]["results"][0];
     assert_eq!(r0["ruleId"], "idor");
     assert_eq!(r0["properties"]["cwe"], "CWE-639");
     let msg = r0["message"]["text"].as_str().unwrap();
-    assert!(msg.contains("cross-object BOLA"), "triad evidence in message: {msg}");
+    assert!(
+        msg.contains("cross-object BOLA"),
+        "triad evidence in message: {msg}"
+    );
     assert!(msg.contains("reader='userA'"), "reader named: {msg}");
     assert!(msg.contains("other='userB'"), "owner-evidence named: {msg}");
     assert!(msg.contains("id[1041,1043]"), "leaked ids named: {msg}");
@@ -277,21 +321,32 @@ fn sarif_dom_taint_renders_as_distinct_xss_taint_rule_and_result() {
     let v = to_sarif(&report);
 
     // Schema envelope.
-    assert_eq!(v["$schema"], "https://json.schemastore.org/sarif-2.1.0.json");
+    assert_eq!(
+        v["$schema"],
+        "https://json.schemastore.org/sarif-2.1.0.json"
+    );
     assert_eq!(v["version"], "2.1.0");
 
     // A distinct `xss: taint` rule exists alongside `xss`, with the CWE-79 helpUri.
     let rules = v["runs"][0]["tool"]["driver"]["rules"].as_array().unwrap();
     let ids: Vec<&str> = rules.iter().map(|r| r["id"].as_str().unwrap()).collect();
     assert!(ids.contains(&"xss"), "structural xss rule present: {ids:?}");
-    assert!(ids.contains(&"xss: taint"), "distinct taint rule present: {ids:?}");
+    assert!(
+        ids.contains(&"xss: taint"),
+        "distinct taint rule present: {ids:?}"
+    );
     let taint_rule = rules.iter().find(|r| r["id"] == "xss: taint").unwrap();
-    assert_eq!(taint_rule["helpUri"], "https://cwe.mitre.org/data/definitions/79.html");
+    assert_eq!(
+        taint_rule["helpUri"],
+        "https://cwe.mitre.org/data/definitions/79.html"
+    );
 
     // Two taint results (Tentative + Firm), each honestly labelled, warning level, CWE-79.
     let results = v["runs"][0]["results"].as_array().unwrap();
-    let taint_results: Vec<&serde_json::Value> =
-        results.iter().filter(|r| r["ruleId"] == "xss: taint").collect();
+    let taint_results: Vec<&serde_json::Value> = results
+        .iter()
+        .filter(|r| r["ruleId"] == "xss: taint")
+        .collect();
     assert_eq!(taint_results.len(), 2, "one result per flow");
     for r in &taint_results {
         assert_eq!(r["level"], "warning");
@@ -311,7 +366,10 @@ fn sarif_dom_taint_renders_as_distinct_xss_taint_rule_and_result() {
         .iter()
         .map(|r| r["properties"]["confidence"].as_str().unwrap())
         .collect();
-    assert!(confs.contains(&"tentative") && confs.contains(&"firm"), "both tiers: {confs:?}");
+    assert!(
+        confs.contains(&"tentative") && confs.contains(&"firm"),
+        "both tiers: {confs:?}"
+    );
 }
 
 #[test]
@@ -320,9 +378,15 @@ fn sarif_no_taint_flows_adds_no_taint_rule() {
     let report = report_with(vec![finding("xss", Severity::High, Some(79), "/a", "p")]);
     let v = to_sarif(&report);
     let rules = v["runs"][0]["tool"]["driver"]["rules"].as_array().unwrap();
-    assert!(rules.iter().all(|r| r["id"] != "xss: taint"), "no taint rule when no flows");
+    assert!(
+        rules.iter().all(|r| r["id"] != "xss: taint"),
+        "no taint rule when no flows"
+    );
     let results = v["runs"][0]["results"].as_array().unwrap();
-    assert!(results.iter().all(|r| r["ruleId"] != "xss: taint"), "no taint results when no flows");
+    assert!(
+        results.iter().all(|r| r["ruleId"] != "xss: taint"),
+        "no taint results when no flows"
+    );
 }
 
 // ── OUT-08: v5 relation finding kinds + coverage property bag render honestly ────────────────────
@@ -356,7 +420,13 @@ fn sarif_v5_boundary_violation_renders_high_cwe639() {
 /// correct rule id, SARIF level `warning`, confidence, and CWE.
 #[test]
 fn sarif_v5_suspicious_access_differential_renders_cwe285() {
-    let mut f = finding("suspicious_access_differential", Severity::Medium, Some(285), "/admin/{id}", "id");
+    let mut f = finding(
+        "suspicious_access_differential",
+        Severity::Medium,
+        Some(285),
+        "/admin/{id}",
+        "id",
+    );
     f.confidence = Confidence::Tentative;
     let v = to_sarif(&report_with(vec![f]));
     let res = &v["runs"][0]["results"][0];
@@ -369,7 +439,13 @@ fn sarif_v5_suspicious_access_differential_renders_cwe285() {
 /// A report WITHOUT coverage (empty) adds NO `properties` bag to the run (SARIF back-compat).
 #[test]
 fn sarif_no_coverage_adds_no_properties() {
-    let v = to_sarif(&report_with(vec![finding("idor", Severity::High, Some(639), "/a", "id")]));
+    let v = to_sarif(&report_with(vec![finding(
+        "idor",
+        Severity::High,
+        Some(639),
+        "/a",
+        "id",
+    )]));
     assert!(
         v["runs"][0].get("properties").is_none(),
         "empty coverage ⇒ no run properties (byte-identical SARIF)"

@@ -203,8 +203,11 @@ async fn main() -> Result<()> {
             match Driver::launch().await {
                 Ok(d) => driver = Some(d),
                 Err(e) => {
-                    write_line(&mut stdout, &err_resp(format!("browser launch failed: {e}")))
-                        .await?;
+                    write_line(
+                        &mut stdout,
+                        &err_resp(format!("browser launch failed: {e}")),
+                    )
+                    .await?;
                     continue;
                 }
             }
@@ -405,9 +408,7 @@ async fn spawn_interceptor(
             let id = ev.request_id.clone();
             let allow = request_allowed(&ev, &policy);
             if allow {
-                let _ = page
-                    .execute(ContinueRequestParams::new(id))
-                    .await;
+                let _ = page.execute(ContinueRequestParams::new(id)).await;
             } else {
                 let _ = page
                     .execute(FailRequestParams::new(id, ErrorReason::Aborted))
@@ -483,13 +484,19 @@ async fn do_action(page: &Page, gene: &proto::WireGene) -> String {
         value_js
     );
     match page.evaluate_expression(expr).await {
-        Ok(r) => r.into_value::<String>().unwrap_or_else(|_| "noop".to_string()),
+        Ok(r) => r
+            .into_value::<String>()
+            .unwrap_or_else(|_| "noop".to_string()),
         Err(_) => "invalid".to_string(),
     }
 }
 
 async fn read_reveals(page: &Page) -> Vec<String> {
-    eval_str_array(page, "(window.__evocrawl && window.__evocrawl.revealed) || []").await
+    eval_str_array(
+        page,
+        "(window.__evocrawl && window.__evocrawl.revealed) || []",
+    )
+    .await
 }
 
 async fn read_xss(page: &Page) -> Vec<String> {
@@ -601,7 +608,10 @@ fn err_resp(msg: String) -> proto::SidecarResponse {
     }
 }
 
-async fn write_line<W: AsyncWriteExt + Unpin>(w: &mut W, resp: &proto::SidecarResponse) -> Result<()> {
+async fn write_line<W: AsyncWriteExt + Unpin>(
+    w: &mut W,
+    resp: &proto::SidecarResponse,
+) -> Result<()> {
     let mut line = serde_json::to_string(resp)?;
     line.push('\n');
     w.write_all(line.as_bytes()).await?;
@@ -651,8 +661,16 @@ mod tests {
 
     #[test]
     fn file_scheme_is_always_denied() {
-        assert!(!url_allowed("file:///etc/passwd", "GET", &policy(&[], false)));
-        assert!(!url_allowed("FILE:///etc/passwd", "GET", &policy(&["ex.com"], false)));
+        assert!(!url_allowed(
+            "file:///etc/passwd",
+            "GET",
+            &policy(&[], false)
+        ));
+        assert!(!url_allowed(
+            "FILE:///etc/passwd",
+            "GET",
+            &policy(&["ex.com"], false)
+        ));
     }
 
     #[test]
@@ -671,7 +689,15 @@ mod tests {
 
     #[test]
     fn destructive_method_requires_allow() {
-        assert!(!url_allowed("http://ex.com/a", "POST", &policy(&["ex.com"], false)));
-        assert!(url_allowed("http://ex.com/a", "POST", &policy(&["ex.com"], true)));
+        assert!(!url_allowed(
+            "http://ex.com/a",
+            "POST",
+            &policy(&["ex.com"], false)
+        ));
+        assert!(url_allowed(
+            "http://ex.com/a",
+            "POST",
+            &policy(&["ex.com"], true)
+        ));
     }
 }

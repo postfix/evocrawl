@@ -495,7 +495,10 @@ mod guard_tests {
 
     fn tmp(name: &str) -> std::path::PathBuf {
         let mut p = std::env::temp_dir();
-        p.push(format!("evocrawl_persist_guard_{}_{name}", std::process::id()));
+        p.push(format!(
+            "evocrawl_persist_guard_{}_{name}",
+            std::process::id()
+        ));
         p
     }
 

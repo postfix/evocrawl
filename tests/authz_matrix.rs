@@ -37,6 +37,12 @@ fn surface_from_urls(seed: &str, pages: &[&str]) -> AttackSurface {
     AttackSurface {
         seed: seed.to_string(),
         target_revision: Default::default(),
+        #[cfg(feature = "proto")]
+        rest_operations: Vec::new(),
+        #[cfg(feature = "proto")]
+        graphql_operations: Vec::new(),
+        #[cfg(feature = "proto")]
+        ws_endpoints: Vec::new(),
         stopped_reason: StopReason::MaxPages,
         pages: pages
             .iter()
@@ -97,21 +103,35 @@ fn bearer_of(req: &FixtureRequest) -> Option<String> {
 /// A tenant-namespaced private object body, distinct per id (a genuine leak = the trial sees these
 /// exact bytes). Carries a `"tenant"` marker so the ≥2-namespace RT:MAJOR-2 clause can observe it.
 fn tenant_obj(tenant: &str, id: u64) -> String {
-    let blob: String = (0..30).map(|i| format!("s{id}t{i}")).collect::<Vec<_>>().join(" ");
+    let blob: String = (0..30)
+        .map(|i| format!("s{id}t{i}"))
+        .collect::<Vec<_>>()
+        .join(" ");
     format!("{{\"tenant\":\"{tenant}\",\"doc\":{id},\"blob\":\"{blob}\"}}")
 }
 
 /// A generic private object (no tenant marker), distinct per id — for the BFLA / lifecycle fixtures.
 fn obj(tag: &str, id: u64) -> String {
-    let blob: String = (0..30).map(|i| format!("s{id}t{i}")).collect::<Vec<_>>().join(" ");
+    let blob: String = (0..30)
+        .map(|i| format!("s{id}t{i}"))
+        .collect::<Vec<_>>()
+        .join(" ");
     format!("{{\"tag\":\"{tag}\",\"obj\":{id},\"blob\":\"{blob}\"}}")
 }
 
 fn forbidden() -> (u16, String, String) {
-    (403, JSON.to_string(), "{\"error\":\"forbidden\"}".to_string())
+    (
+        403,
+        JSON.to_string(),
+        "{\"error\":\"forbidden\"}".to_string(),
+    )
 }
 fn unauthorized() -> (u16, String, String) {
-    (401, JSON.to_string(), "{\"error\":\"unauthorized\"}".to_string())
+    (
+        401,
+        JSON.to_string(),
+        "{\"error\":\"unauthorized\"}".to_string(),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -134,7 +154,10 @@ async fn scan_relations(
             .with_relations(relations),
     ));
 
-    run_scan(surface, registry, config, owner).await.unwrap().findings
+    run_scan(surface, registry, config, owner)
+        .await
+        .unwrap()
+        .findings
 }
 
 /// Cross-tenant leak fixture at `prefix` (`{prefix}/2001` base): `2002` is owner(tenant A)'s private
@@ -151,14 +174,16 @@ fn register_xtenant_leak(server: &FixtureServer, prefix: &str, ctrlb2_sees: bool
     );
     server.register(
         &format!("{prefix}/2002"),
-        Arc::new(move |req: &FixtureRequest| match bearer_of(req).as_deref() {
-            // A owns it; B leaks it (reads A's exact bytes).
-            Some("A") | Some("B") => (200, JSON.to_string(), tenant_obj("A", 2002)),
-            // ctrlB2 (C): sees it only in the globally-shared variant; else isolated (403).
-            Some("C") if ctrlb2_sees => (200, JSON.to_string(), tenant_obj("A", 2002)),
-            Some(_) => forbidden(),
-            None => unauthorized(),
-        }),
+        Arc::new(
+            move |req: &FixtureRequest| match bearer_of(req).as_deref() {
+                // A owns it; B leaks it (reads A's exact bytes).
+                Some("A") | Some("B") => (200, JSON.to_string(), tenant_obj("A", 2002)),
+                // ctrlB2 (C): sees it only in the globally-shared variant; else isolated (403).
+                Some("C") if ctrlb2_sees => (200, JSON.to_string(), tenant_obj("A", 2002)),
+                Some(_) => forbidden(),
+                None => unauthorized(),
+            },
+        ),
     );
     server.register(
         &format!("{prefix}/2004"),
@@ -198,11 +223,27 @@ async fn xtenant_leak_validated_high_firm() {
         .iter()
         .find(|f| f.kind == "security_boundary_violation_validated")
         .unwrap_or_else(|| panic!("expected a validated cross-tenant finding: {findings:?}"));
-    assert_eq!(f.severity, Severity::High, "full RT:MAJOR-2 conjunction ⇒ High");
-    assert_eq!(f.confidence, Confidence::Firm, "similarity 1.0 ≥ FIRM_THRESHOLD ⇒ Firm");
+    assert_eq!(
+        f.severity,
+        Severity::High,
+        "full RT:MAJOR-2 conjunction ⇒ High"
+    );
+    assert_eq!(
+        f.confidence,
+        Confidence::Firm,
+        "similarity 1.0 ≥ FIRM_THRESHOLD ⇒ Firm"
+    );
     assert_eq!(f.cwe, Some(639));
-    assert!(f.evidence.contains("2002"), "leaked id listed: {}", f.evidence);
-    assert!(f.evidence.contains("tenant-namespaces=2"), "≥2 namespaces: {}", f.evidence);
+    assert!(
+        f.evidence.contains("2002"),
+        "leaked id listed: {}",
+        f.evidence
+    );
+    assert!(
+        f.evidence.contains("tenant-namespaces=2"),
+        "≥2 namespaces: {}",
+        f.evidence
+    );
 }
 
 // ── AUTHZ-01: globally-shared resource (ctrlB2 also sees) → suppressed (no High/Firm) ───────
@@ -221,7 +262,8 @@ async fn xtenant_globally_shared_suppressed() {
     assert!(
         findings
             .iter()
-            .all(|f| f.kind != "security_boundary_violation_validated" && f.severity != Severity::High),
+            .all(|f| f.kind != "security_boundary_violation_validated"
+                && f.severity != Severity::High),
         "globally-shared / per-tenant-identical content must be suppressed (no High/Firm): {findings:?}"
     );
 }
@@ -244,7 +286,11 @@ async fn xtenant_ctrlb2_absent_capped_medium() {
         .iter()
         .find(|f| f.kind == "suspicious_access_differential" && f.cwe == Some(639))
         .unwrap_or_else(|| panic!("expected a capped cross-tenant differential: {findings:?}"));
-    assert_eq!(f.severity, Severity::Medium, "RT:MAJOR-3: no High without ctrlB2");
+    assert_eq!(
+        f.severity,
+        Severity::Medium,
+        "RT:MAJOR-3: no High without ctrlB2"
+    );
     assert_eq!(f.confidence, Confidence::Tentative);
     assert!(
         f.evidence.contains("tenant noise-control absent"),
@@ -378,7 +424,10 @@ async fn lifecycle_no_revoked_credential_not_assessed() {
     // Coverage: Revoked is reported "not assessed", never "clean".
     let det = IdorDetector::new(vec![], anon());
     let cov = det.coverage_status();
-    let rev = cov.iter().find(|r| r.class == RelationClass::Revoked).unwrap();
+    let rev = cov
+        .iter()
+        .find(|r| r.class == RelationClass::Revoked)
+        .unwrap();
     assert_eq!(rev.status, CoverageStatus::NotAssessed);
     assert!(rev.note.contains("requires revoked-actor credential"));
 }
@@ -419,8 +468,16 @@ async fn lifecycle_took_effect_and_stale_access_fires() {
         .find(|f| f.cwe == Some(613))
         .unwrap_or_else(|| panic!("expected a lifecycle finding: {findings:?}"));
     assert_eq!(f.kind, "suspicious_access_differential");
-    assert!(f.evidence.contains("revocation-took-effect"), "took-effect noted: {}", f.evidence);
-    assert!(f.evidence.contains("4002"), "stale id listed: {}", f.evidence);
+    assert!(
+        f.evidence.contains("revocation-took-effect"),
+        "took-effect noted: {}",
+        f.evidence
+    );
+    assert!(
+        f.evidence.contains("4002"),
+        "stale id listed: {}",
+        f.evidence
+    );
 }
 
 /// Revoked credential but NO took-effect control (revoked never denied on a protected endpoint)
@@ -467,28 +524,46 @@ async fn lifecycle_missing_took_effect_is_inconclusive() {
 #[tokio::test]
 async fn coverage_status_all_8_rows_with_trials() {
     let seed = Url::parse("http://127.0.0.1:1").unwrap();
-    let det = IdorDetector::new(vec![authed("other", "B", &seed)], anon()).with_relations(RelationTrials {
-        cross_tenant: Some(RelationTrial {
-            trial: authed("trialB", "B", &seed),
-            control: Some(authed("ctrlB2", "C", &seed)),
-        }),
-        lower_role: Some(RelationTrial {
-            trial: authed("trialLow", "L", &seed),
-            control: None, // control absent ⇒ AssessedControlAbsent.
-        }),
-        revoked: Some(authed("revoked", "R", &seed)),
-    });
+    let det = IdorDetector::new(vec![authed("other", "B", &seed)], anon()).with_relations(
+        RelationTrials {
+            cross_tenant: Some(RelationTrial {
+                trial: authed("trialB", "B", &seed),
+                control: Some(authed("ctrlB2", "C", &seed)),
+            }),
+            lower_role: Some(RelationTrial {
+                trial: authed("trialLow", "L", &seed),
+                control: None, // control absent ⇒ AssessedControlAbsent.
+            }),
+            revoked: Some(authed("revoked", "R", &seed)),
+        },
+    );
     let cov = det.coverage_status();
-    assert_eq!(cov.len(), 8, "all 8 §13.3 rows present (RT:BLOCKER-2): {cov:?}");
+    assert_eq!(
+        cov.len(),
+        8,
+        "all 8 §13.3 rows present (RT:BLOCKER-2): {cov:?}"
+    );
     let status = |c: RelationClass| cov.iter().find(|r| r.class == c).unwrap().status;
     assert_eq!(status(RelationClass::Owner), CoverageStatus::Assessed);
-    assert_eq!(status(RelationClass::PeerSameTenant), CoverageStatus::Assessed);
+    assert_eq!(
+        status(RelationClass::PeerSameTenant),
+        CoverageStatus::Assessed
+    );
     assert_eq!(status(RelationClass::Anonymous), CoverageStatus::Assessed);
     assert_eq!(status(RelationClass::CrossTenant), CoverageStatus::Assessed); // trialB + ctrlB2
-    assert_eq!(status(RelationClass::LowerRole), CoverageStatus::AssessedControlAbsent); // no ctrlLow2
+    assert_eq!(
+        status(RelationClass::LowerRole),
+        CoverageStatus::AssessedControlAbsent
+    ); // no ctrlLow2
     assert_eq!(status(RelationClass::Revoked), CoverageStatus::Assessed); // operator credential
-    assert_eq!(status(RelationClass::Privileged), CoverageStatus::NotAssessedV5);
-    assert_eq!(status(RelationClass::Delegated), CoverageStatus::NotAssessedV5);
+    assert_eq!(
+        status(RelationClass::Privileged),
+        CoverageStatus::NotAssessedV5
+    );
+    assert_eq!(
+        status(RelationClass::Delegated),
+        CoverageStatus::NotAssessedV5
+    );
 }
 
 // ── AUTHZ-05: budget — single partition not starved + shared detect pool untouched ─────────
@@ -527,7 +602,8 @@ async fn budget_partition_not_starved_over_ten_candidates() {
         .filter(|f| f.kind == "security_boundary_violation_validated")
         .count();
     assert_eq!(
-        validated, 10,
+        validated,
+        10,
         "all 10 candidates classified — reserved partition not exhausted early: {}",
         findings.len()
     );
@@ -546,7 +622,10 @@ async fn shared_detect_pool_never_decremented_by_enumeration() {
     let scope = Scope::new(&seed, &[], &[], &[]);
     let config = scan_config(scope, 10_000);
     let shared = config.budget.clone();
-    let harness = Harness { config: config.clone(), identity: owner };
+    let harness = Harness {
+        config: config.clone(),
+        identity: owner,
+    };
 
     let candidate = Candidate {
         method: "GET".to_string(),
@@ -560,7 +639,8 @@ async fn shared_detect_pool_never_decremented_by_enumeration() {
 
     let out = detector.run(&candidate, &harness).await.unwrap();
     assert!(
-        out.iter().any(|f| f.kind == "security_boundary_violation_validated"),
+        out.iter()
+            .any(|f| f.kind == "security_boundary_violation_validated"),
         "the leak fired (enumeration ran): {out:?}"
     );
     // Same-object base legs (owner replay_as + anon) touch the shared pool a handful of times; the
@@ -587,7 +667,14 @@ async fn findings_and_ordering_are_deterministic() {
         let seed = Url::parse(&server.base_url()).unwrap();
         let owner = authed("A", "A", &seed);
         let page_refs: Vec<&str> = pages.iter().map(String::as_str).collect();
-        let findings = scan_relations(&server, owner, &page_refs, xtenant_relations(&seed, true), 0).await;
+        let findings = scan_relations(
+            &server,
+            owner,
+            &page_refs,
+            xtenant_relations(&seed, true),
+            0,
+        )
+        .await;
         // The finding IDENTITY tuple (endpoint host/port varies per run; strip it via endpoint template).
         findings
             .into_iter()
@@ -607,5 +694,8 @@ async fn findings_and_ordering_are_deterministic() {
     let a = run().await;
     let b = run().await;
     assert!(!a.is_empty(), "fixture must produce findings");
-    assert_eq!(a, b, "identical fixtures ⇒ identical findings + ordering (EVO-03 determinism)");
+    assert_eq!(
+        a, b,
+        "identical fixtures ⇒ identical findings + ordering (EVO-03 determinism)"
+    );
 }

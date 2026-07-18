@@ -39,13 +39,19 @@ fn collapse_by_equality_content_differs() {
                <p>Welcome back, Bob! Balance: $9,999.00 — order #550e8400</p>"#;
     let sig_a = signature_for_page(a, &base());
     let sig_b = signature_for_page(b, &base());
-    assert_eq!(sig_a, sig_b, "content-only difference must produce an EQUAL signature");
+    assert_eq!(
+        sig_a, sig_b,
+        "content-only difference must produce an EQUAL signature"
+    );
 
     let rev = "rev-deadbeef";
     let rc = route_class(&base());
     let s_a = ControlState::new(rev, rc.clone(), sig_a, 0);
     let s_b = ControlState::new(rev, rc, sig_b, 0);
-    assert_eq!(s_a.state_id, s_b.state_id, "equal signature ⇒ equal state_id (COLLAPSE)");
+    assert_eq!(
+        s_a.state_id, s_b.state_id,
+        "equal signature ⇒ equal state_id (COLLAPSE)"
+    );
 }
 
 /// actor-view COLLAPSES, never splits (STATE-02/03 — the fatal rule). Two observations of ONE
@@ -54,7 +60,12 @@ fn collapse_by_equality_content_differs() {
 fn actor_view_collapses_never_splits() {
     let html = r#"<a href="/orders">orders</a>
                   <form method="post" action="/order"><input name="qty"></form>"#;
-    let state = ControlState::new("rev1", route_class(&base()), signature_for_page(html, &base()), 0);
+    let state = ControlState::new(
+        "rev1",
+        route_class(&base()),
+        signature_for_page(html, &base()),
+        0,
+    );
 
     // Owner sees an admin action + note field; peer sees only the base surface. Different views…
     let owner = ActorStateOverlay::observe(
@@ -77,7 +88,10 @@ fn actor_view_collapses_never_splits() {
         vec!["qty".into()],
         Some("peer-evidence".into()),
     );
-    assert_ne!(owner.visible_actions, peer.visible_actions, "actor views genuinely differ");
+    assert_ne!(
+        owner.visible_actions, peer.visible_actions,
+        "actor views genuinely differ"
+    );
     // …but the SAME control state (COLLAPSE, never split).
     assert_eq!(
         owner.state_id, peer.state_id,
@@ -99,7 +113,10 @@ fn split_only_on_fixed_actor_structural_transition() {
         s_before.structure_signature, s_after.structure_signature,
         "a demonstrated structural transition changes the signature"
     );
-    assert_ne!(s_before.state_id, s_after.state_id, "divergent structure ⇒ different state_id (SPLIT)");
+    assert_ne!(
+        s_before.state_id, s_after.state_id,
+        "divergent structure ⇒ different state_id (SPLIT)"
+    );
 }
 
 /// owner + peer overlays share ONE state_id (STATE-03 — the v4 BOLA differential invariant: the
@@ -109,10 +126,24 @@ fn owner_and_peer_share_one_state_id() {
     let html = r#"<a href="/doc/1">doc</a>"#;
     let state = ControlState::new("rev1", "/", signature_for_page(html, &base()), 0);
     let owner = ActorStateOverlay::observe(
-        &state, "owner", RelationClass::Owner, None, None, vec![], vec![], None,
+        &state,
+        "owner",
+        RelationClass::Owner,
+        None,
+        None,
+        vec![],
+        vec![],
+        None,
     );
     let peer = ActorStateOverlay::observe(
-        &state, "peer", RelationClass::PeerSameTenant, None, None, vec![], vec![], None,
+        &state,
+        "peer",
+        RelationClass::PeerSameTenant,
+        None,
+        None,
+        vec![],
+        vec![],
+        None,
     );
     assert_eq!(owner.state_id, peer.state_id);
     assert_eq!(owner.state_id, state.state_id);
@@ -137,7 +168,10 @@ fn structure_signature_golden_fixture() {
     let expected = "https://shop.example.com/dashboard|\n\
                     https://shop.example.com/item/{id}|\n\
                     https://shop.example.com/login|pass,user";
-    assert_eq!(sig, expected, "canonical structure_signature encoding drifted");
+    assert_eq!(
+        sig, expected,
+        "canonical structure_signature encoding drifted"
+    );
 
     // Empty interaction set encodes as "".
     assert_eq!(structure_signature(&[], &[]), "");
@@ -157,7 +191,12 @@ fn workflow_phase_is_always_none() {
         assert_eq!(cs.workflow_phase, None);
     }
     let html = r#"<form action="/f"><input name="n"></form>"#;
-    let cs = ControlState::new("rev", "/p", signature_for_page(html, &base()), client_class(&Default::default()));
+    let cs = ControlState::new(
+        "rev",
+        "/p",
+        signature_for_page(html, &base()),
+        client_class(&Default::default()),
+    );
     assert_eq!(cs.workflow_phase, None);
 }
 
@@ -169,10 +208,26 @@ fn assignment_is_deterministic() {
     let id1 = compute_state_id("rev", "/", &sig, 5);
     let id2 = compute_state_id("rev", "/", &sig, 5);
     assert_eq!(id1, id2, "identical inputs ⇒ identical state_id");
-    assert_ne!(id1, compute_state_id("rev2", "/", &sig, 5), "target_revision is keyed");
-    assert_ne!(id1, compute_state_id("rev", "/y", &sig, 5), "route_class is keyed");
-    assert_ne!(id1, compute_state_id("rev", "/", "different|", 5), "structure_signature is keyed");
-    assert_ne!(id1, compute_state_id("rev", "/", &sig, 6), "client_class is keyed");
+    assert_ne!(
+        id1,
+        compute_state_id("rev2", "/", &sig, 5),
+        "target_revision is keyed"
+    );
+    assert_ne!(
+        id1,
+        compute_state_id("rev", "/y", &sig, 5),
+        "route_class is keyed"
+    );
+    assert_ne!(
+        id1,
+        compute_state_id("rev", "/", "different|", 5),
+        "structure_signature is keyed"
+    );
+    assert_ne!(
+        id1,
+        compute_state_id("rev", "/", &sig, 6),
+        "client_class is keyed"
+    );
 
     // …and full ControlState assignment is stable across re-derivation.
     let a = ControlState::new("rev", route_class(&base()), sig.clone(), 5);
@@ -193,7 +248,14 @@ fn default_graph_has_no_serde_edge_for_new_types() {
     // NO serde call, matching the QueueItemWire / RT:MAJOR-4 default-graph discipline.
     let cs = ControlState::new("rev", "/", "sig|", 3);
     let overlay = ActorStateOverlay::observe(
-        &cs, "p", RelationClass::CrossTenant, None, None, vec![], vec![], None,
+        &cs,
+        "p",
+        RelationClass::CrossTenant,
+        None,
+        None,
+        vec![],
+        vec![],
+        None,
     );
     assert_eq!(overlay.state_id, cs.state_id);
     // Clone + PartialEq work without serde.

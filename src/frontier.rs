@@ -78,7 +78,13 @@ impl Frontier {
     }
 
     /// Shared enqueue: dedup on the canonical key, then push a stamped [`QueueItem`].
-    fn push_inner(&mut self, n: Normalized, depth: usize, redirect_hops: usize, score: f64) -> bool {
+    fn push_inner(
+        &mut self,
+        n: Normalized,
+        depth: usize,
+        redirect_hops: usize,
+        score: f64,
+    ) -> bool {
         if !self.visited.insert(n.key) {
             return false; // already seen
         }
@@ -149,7 +155,12 @@ impl Frontier {
     /// already-crawled URLs are NOT re-enqueued, and the queue + `next_seq` + `scored` resume the
     /// remaining ordered work exactly.
     #[cfg(feature = "persist")]
-    pub fn restore(queue: Vec<QueueItem>, next_seq: u64, scored: bool, visited: Vec<String>) -> Self {
+    pub fn restore(
+        queue: Vec<QueueItem>,
+        next_seq: u64,
+        scored: bool,
+        visited: Vec<String>,
+    ) -> Self {
         let v = DashSet::new();
         for k in visited {
             v.insert(k);

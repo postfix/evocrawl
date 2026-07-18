@@ -1,22 +1,22 @@
 //! EvoCrawl binary entrypoint.
 
 use std::io::Write;
-use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 
 use anyhow::Result;
 use clap::Parser;
 use tracing_subscriber::EnvFilter;
 use url::Url;
 
+use evocrawl::auth::{Auth, AuthScope, build_jar, parse_headers_file};
 use evocrawl::cli::{Cli, Command};
 use evocrawl::config::Config;
 use evocrawl::crawl::{self, CrawlOptions};
 use evocrawl::destructive::default_blocklist;
-use evocrawl::detect::{self, DetectorRegistry};
-use evocrawl::auth::{build_jar, parse_headers_file, Auth, AuthScope};
 use evocrawl::detect::harness::{Identity, ScanConfig};
 use evocrawl::detect::relation::{Lifecycle, RelationAttrs, RoleClass, TenantId};
+use evocrawl::detect::{self, DetectorRegistry};
 use evocrawl::fetch;
 use evocrawl::ratelimit::HostRateLimiter;
 use evocrawl::report::{AttackSurface, ReportFormat};
@@ -92,7 +92,11 @@ fn build_relation_attrs(
     if role.is_none() && tenant.is_none() && lc == Lifecycle::Active {
         return Ok(None);
     }
-    Ok(Some(RelationAttrs { role, tenant, lifecycle: lc }))
+    Ok(Some(RelationAttrs {
+        role,
+        tenant,
+        lifecycle: lc,
+    }))
 }
 
 #[tokio::main]
@@ -192,7 +196,10 @@ async fn main() -> Result<()> {
                     crawl::crawl_resumable(
                         url,
                         opts,
-                        evocrawl::persist::PersistOptions { path: rp.clone(), resume: true },
+                        evocrawl::persist::PersistOptions {
+                            path: rp.clone(),
+                            resume: true,
+                        },
                     )
                     .await?
                 }
@@ -200,7 +207,10 @@ async fn main() -> Result<()> {
                     crawl::crawl_resumable(
                         url,
                         opts,
-                        evocrawl::persist::PersistOptions { path: pp.clone(), resume: false },
+                        evocrawl::persist::PersistOptions {
+                            path: pp.clone(),
+                            resume: false,
+                        },
                     )
                     .await?
                 }
@@ -223,6 +233,10 @@ async fn main() -> Result<()> {
             scan,
             allow_destructive,
             injection_budget,
+            #[cfg(feature = "proto-openapi")]
+            openapi_spec,
+            #[cfg(feature = "proto-graphql")]
+            graphql_endpoint,
             evo_submit_forms,
             evo_max_requests,
             format,
@@ -302,15 +316,21 @@ async fn main() -> Result<()> {
         } => {
             tracing::info!(?surface, "scanning attack surface");
 
-            // 1. Read surface JSON from file.
+            // 1. Read surface JSON from file. `mut` because OpenAPI recovery (proto-openapi) enriches
+            //    it pre-scan; under the default build it is never mutated (allow(unused_mut) then).
             let data = std::fs::read_to_string(surface)?;
-            let attack_surface: AttackSurface = serde_json::from_str(&data)?;
+            #[cfg_attr(not(feature = "proto-openapi"), allow(unused_mut))]
+            let mut attack_surface: AttackSurface = serde_json::from_str(&data)?;
 
             // 2. Build ScanConfig — scope seeded from surface.seed, default blocklist.
             let seed_url = Url::parse(&attack_surface.seed)?;
             let scope = Scope::new(&seed_url, &[], &[], &[]);
             let budget_max = *injection_budget;
-            let initial_budget = if budget_max == 0 { usize::MAX } else { budget_max };
+            let initial_budget = if budget_max == 0 {
+                usize::MAX
+            } else {
+                budget_max
+            };
             let config = Arc::new(ScanConfig {
                 scope,
                 allow_destructive: *allow_destructive,
@@ -344,6 +364,61 @@ async fn main() -> Result<()> {
                 headers_file.as_deref(),
                 build_relation_attrs(role.as_deref(), tenant.as_deref(), lifecycle.as_deref())?,
             )?;
+
+            // 3b. OpenAPI recovery enrichment (P35, proto-openapi): import the operator spec + recover
+            //     description-free from the observed surface, fuse (§9.1), confirm reachability via
+            //     read-only discriminator probes through the harness, and fold concrete reachable
+            //     GETs into the surface so the EXISTING detectors exercise them. Gated — absent from
+            //     the default binary (byte-unchanged). Read-only: mutating ops are never fired.
+            #[cfg(feature = "proto-openapi")]
+            if let Some(spec_path) = openapi_spec.as_deref() {
+                let spec_src = std::fs::read_to_string(spec_path)?;
+                let probe_harness = evocrawl::detect::harness::Harness {
+                    config: config.clone(),
+                    identity: identity.clone(),
+                };
+                evocrawl::protocol::openapi::OpenApiAdapter::enrich_surface(
+                    &mut attack_surface,
+                    Some(spec_src.as_str()),
+                    &probe_harness,
+                    true,
+                )
+                .await;
+            }
+
+            // 3c. GraphQL recovery enrichment (P36, proto-graphql): discover a GraphQL endpoint
+            //     (flag or auto), attempt introspection, and — when introspection is disabled —
+            //     recover via the §9.5 fallback ladder under a bounded reserved probe budget. Sets
+            //     `surface.graphql_operations`. Gated; read-only (mutations POLICY_BLOCKED).
+            #[cfg(feature = "proto-graphql")]
+            {
+                use evocrawl::protocol::graphql::{GraphQlAdapter, IntrospectionOutcome};
+                let endpoints: Vec<String> = match graphql_endpoint.as_deref() {
+                    Some(e) => vec![e.to_string()],
+                    None => GraphQlAdapter::discover_endpoints(&attack_surface),
+                };
+                for ep in endpoints {
+                    let gql_harness = evocrawl::detect::harness::Harness {
+                        config: config.clone(),
+                        identity: identity.clone(),
+                    };
+                    let mut ops = match GraphQlAdapter::introspect(&ep, &gql_harness).await {
+                        IntrospectionOutcome::Open(ops) => ops,
+                        IntrospectionOutcome::Disabled => {
+                            // DEGRADED (§9.5): passive recovery + a bounded reserved-budget probe.
+                            let mut recovered =
+                                GraphQlAdapter::recover_from_surface(&ep, &attack_surface);
+                            let probe_budget = evocrawl::detect::harness::EnumBudget::new(16);
+                            recovered.extend(
+                                GraphQlAdapter::probe_fallback(&ep, &gql_harness, &probe_budget)
+                                    .await,
+                            );
+                            recovered
+                        }
+                    };
+                    attack_surface.graphql_operations.append(&mut ops);
+                }
+            }
 
             // 4. Build the optional IDOR second identity from the `--idor-*` flags. Only present
             //    when at least one is set; otherwise IDOR has nothing to differentiate (no-op).
@@ -570,8 +645,7 @@ async fn main() -> Result<()> {
             //    starve XSS / same-object IDOR (RT:MAJOR-1). With the widened matrix (~70 GETs/
             //    candidate, ≈2× v4) the reserved partition defaults to 2× the shared budget so
             //    enumeration is not starved before all candidates are classified (RT:MAJOR-4).
-            let relations_configured =
-                trialb.is_some() || triallow.is_some() || revoked.is_some();
+            let relations_configured = trialb.is_some() || triallow.is_some() || revoked.is_some();
             let reserved_budget = if relations_configured {
                 budget_max.saturating_mul(2)
             } else {
@@ -601,13 +675,29 @@ async fn main() -> Result<()> {
                     )
                     .with_relations(relations),
             ));
+            // v7.0 injection oracle suite (INJ-01, [RT:m3]): register the seven reserved family
+            // detectors so their `name()`s are `--scan`-selectable and each family appears in the
+            // honest coverage table (`NotObserved`). Default-on-`inject` — compiling the OFF-by-default
+            // `inject` feature IS the explicit opt-in; `--scan ssti,sqli,…` narrows the set. Family
+            // phases P41–P44 replace each reserved detector with its real oracle.
+            #[cfg(feature = "inject")]
+            for det in crate::detect::inject::reserved_detectors() {
+                registry.register(det);
+            }
             if let Some(scan_list) = scan {
                 let names: Vec<&str> = scan_list.split(',').map(str::trim).collect();
                 registry = registry.filter_by_names(&names);
             }
 
             // 6. Run scan.
-            let report = detect::run_scan(attack_surface, registry, config, identity).await?;
+            #[allow(unused_mut)]
+            let mut report = detect::run_scan(attack_surface, registry, config, identity).await?;
+            // P38 (OUT-09): attach the complete §9.3 capability table (every known adapter present;
+            // feature-disabled ones report `unavailable`). Gated ⇒ default output byte-identical.
+            #[cfg(feature = "proto")]
+            {
+                report.adapter_capabilities = evocrawl::protocol::adapter_capability_table();
+            }
 
             // 7. Serialize and output.
             let fmt_str = format.as_deref().unwrap_or("json");

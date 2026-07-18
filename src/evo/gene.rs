@@ -174,7 +174,11 @@ mod tests {
     use super::*;
 
     fn g(name: &str, action: Action) -> Gene {
-        Gene::new(ElementRef::new(name), action, action.is_submit().then(String::new))
+        Gene::new(
+            ElementRef::new(name),
+            action,
+            action.is_submit().then(String::new),
+        )
     }
 
     #[test]

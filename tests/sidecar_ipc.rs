@@ -63,7 +63,10 @@ fn proto_round_trip_request_is_single_line() {
         taint_markers: vec![],
     };
     let line = serde_json::to_string(&req).unwrap();
-    assert!(!line.contains('\n'), "wire request must be single-line JSON");
+    assert!(
+        !line.contains('\n'),
+        "wire request must be single-line JSON"
+    );
     let back: SidecarRequest = serde_json::from_str(&line).unwrap();
     assert_eq!(req, back);
 }
@@ -141,14 +144,20 @@ async fn sidecar_ipc_client_maps_canned_response() {
     // Execution-confirmed XSS + frontier feed accumulated.
     assert_eq!(exec.execution_xss().len(), 1);
     assert_eq!(exec.execution_xss()[0].detail, vec!["pwned".to_string()]);
-    assert_eq!(exec.discovered_urls(), &["http://127.0.0.1:9/deep".to_string()]);
+    assert_eq!(
+        exec.discovered_urls(),
+        &["http://127.0.0.1:9/deep".to_string()]
+    );
     assert!(!exec.failed());
 
     // TAINT (P24): the canned taint_flows maps to a distinct `xss: taint` finding; because the same
     // response also confirmed execution, the honesty tier is Firm (flow+execution).
     assert_eq!(exec.taint_findings().len(), 1);
     let tf = &exec.taint_findings()[0];
-    assert_eq!((tf.source.as_str(), tf.sink.as_str()), ("location", "innerHTML"));
+    assert_eq!(
+        (tf.source.as_str(), tf.sink.as_str()),
+        ("location", "innerHTML")
+    );
     assert_eq!(tf.confidence, evocrawl::detect::findings::Confidence::Firm);
 
     // A second evaluation proves the line-delimited loop keeps working.
@@ -177,7 +186,10 @@ async fn sidecar_ipc_client_degrades_gracefully_on_crash() {
         evocrawl::evo::SequenceOutcome::default(),
         "a crashed sidecar yields a fully neutral outcome"
     );
-    assert!(exec.failed(), "the executor marks itself failed after a crash");
+    assert!(
+        exec.failed(),
+        "the executor marks itself failed after a crash"
+    );
 
     // A subsequent evaluation stays neutral (no panic, no hang).
     let again = exec.evaluate(&sample_sequence()).await;
@@ -193,5 +205,8 @@ fn sidecar_spawn_missing_binary_is_err() {
         WirePolicy::default(),
         0,
     );
-    assert!(err.is_err(), "missing binary spawn is a graceful Err (coordinator falls back)");
+    assert!(
+        err.is_err(),
+        "missing binary spawn is a graceful Err (coordinator falls back)"
+    );
 }

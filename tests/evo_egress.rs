@@ -15,8 +15,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use parking_lot::Mutex;
 use url::Url;
 
-use evocrawl::detect::harness::{Harness, Identity};
 use evocrawl::destructive::default_blocklist;
+use evocrawl::detect::harness::{Harness, Identity};
 use evocrawl::evo::{DefaultExecutor, EvoEgressConfig, Executor, Sequence};
 use evocrawl::ratelimit::HostRateLimiter;
 use evocrawl::scope::Scope;
@@ -95,8 +95,14 @@ async fn allowed_multi_field_submit_sends_all_fields() {
     let outcome = exec.evaluate(&seq).await;
 
     // The submit "took": 3 fields filled, nothing invalid, submission inferred.
-    assert!(outcome.submitted, "allowed POST submit must report submitted");
-    assert!(outcome.submit_signals.any(), "200-without-error infers R_submit");
+    assert!(
+        outcome.submitted,
+        "allowed POST submit must report submitted"
+    );
+    assert!(
+        outcome.submit_signals.any(),
+        "200-without-error infers R_submit"
+    );
     assert_eq!(outcome.filled, 3, "3 fields filled");
     assert_eq!(outcome.invalid, 0);
 
@@ -106,11 +112,16 @@ async fn allowed_multi_field_submit_sends_all_fields() {
     assert_eq!(seen.len(), 1);
     let body = &seen[0].1;
     assert!(body.contains("user="), "body must carry user field: {body}");
-    assert!(body.contains("email="), "body must carry email field: {body}");
+    assert!(
+        body.contains("email="),
+        "body must carry email field: {body}"
+    );
     assert!(body.contains("role="), "body must carry role field: {body}");
 
     // Response signals are retained internally for Phase 16.
-    let retained = exec.last_response().expect("retained response after submit");
+    let retained = exec
+        .last_response()
+        .expect("retained response after submit");
     assert_eq!(retained.status, 200);
     assert!(retained.final_url.contains("/submit"));
 }
@@ -210,7 +221,10 @@ async fn submit_one(
         inputs: vec![input("comment", "text")],
         enctype: None,
     };
-    let egress = EvoEgressConfig { submit_forms: true, max_requests: 0 };
+    let egress = EvoEgressConfig {
+        submit_forms: true,
+        max_requests: 0,
+    };
     let mut exec = build_executor(&seed, egress, form);
     let genes = exec.gene_pool(&[]);
     let seq = Sequence::new(genes);
@@ -234,7 +248,10 @@ async fn reflected_canary_infers_submission() {
     );
     let (_exec, out) = submit_one(&server, "/reflect").await;
     assert!(out.submitted);
-    assert!(out.submit_signals.canary_echo, "reflected canary must set canary_echo (PRIMARY)");
+    assert!(
+        out.submit_signals.canary_echo,
+        "reflected canary must set canary_echo (PRIMARY)"
+    );
     assert!(out.submit_signals.any(), "R_submit inferred");
 }
 
@@ -244,7 +261,11 @@ async fn redirect_after_post_infers_submission() {
     server.register(
         "/prg",
         Arc::new(|_req: &FixtureRequest| {
-            (302, "text/html".to_string(), "<html>see other</html>".to_string())
+            (
+                302,
+                "text/html".to_string(),
+                "<html>see other</html>".to_string(),
+            )
         }),
     );
     let (_exec, out) = submit_one(&server, "/prg").await;
@@ -279,14 +300,20 @@ async fn nonce_only_body_is_not_novel_after_first() {
         inputs: vec![input("comment", "text")],
         enctype: None,
     };
-    let egress = EvoEgressConfig { submit_forms: true, max_requests: 0 };
+    let egress = EvoEgressConfig {
+        submit_forms: true,
+        max_requests: 0,
+    };
     let mut exec = build_executor(&seed, egress, form);
     let genes = exec.gene_pool(&[]);
     let seq = Sequence::new(genes);
     let first = exec.evaluate(&seq).await;
     let second = exec.evaluate(&seq).await;
     assert!(first.state_novel, "first response body is novel (R_state)");
-    assert!(!second.state_novel, "nonce-only-differing body is NOT novel after first");
+    assert!(
+        !second.state_novel,
+        "nonce-only-differing body is NOT novel after first"
+    );
 }
 
 #[tokio::test]
@@ -304,14 +331,23 @@ async fn new_form_in_response_is_new_surface_and_reveals() {
         }),
     );
     let (exec, out) = submit_one(&server, "/create").await;
-    assert!(out.new_surface > 0, "a new form in the response is new surface (R_surface)");
-    assert!(out.submit_signals.created_surface, "new surface implies created_surface");
+    assert!(
+        out.new_surface > 0,
+        "a new form in the response is new surface (R_surface)"
+    );
+    assert!(
+        out.submit_signals.created_surface,
+        "new surface implies created_surface"
+    );
     assert!(
         out.revealed.iter().any(|e| e.as_str() == "msg"),
         "the new form's field is revealed"
     );
     // The reveal-map recorded the trigger→revealed edge (EVO-06).
-    assert!(!exec.reveal_map().is_empty(), "reveal-map accumulated the observed edge");
+    assert!(
+        !exec.reveal_map().is_empty(),
+        "reveal-map accumulated the observed edge"
+    );
 }
 
 // ── High-throughput send-monopoly gate test (SEC-05, P20) ────────────────────────
@@ -357,7 +393,9 @@ async fn high_throughput_egress_all_gates_hold_under_load() {
         let url = target.clone();
         let f = fields.clone();
         tasks.push(tokio::spawn(async move {
-            h.submit_form_multi(h.owner(), &url, "GET", &f).await.is_ok()
+            h.submit_form_multi(h.owner(), &url, "GET", &f)
+                .await
+                .is_ok()
         }));
     }
     let mut ok = 0usize;
@@ -369,8 +407,14 @@ async fn high_throughput_egress_all_gates_hold_under_load() {
     let sent = hits.load(Ordering::SeqCst);
     // EXACTLY the budget succeeds — the atomic budget gate never overruns under concurrent load,
     // and the server (ground truth) received exactly that many requests: no gate was bypassed.
-    assert_eq!(ok, BUDGET, "exactly the budget of concurrent submits may succeed");
-    assert_eq!(sent, BUDGET, "server hit-count must equal the budget — no budget overrun/bypass");
+    assert_eq!(
+        ok, BUDGET,
+        "exactly the budget of concurrent submits may succeed"
+    );
+    assert_eq!(
+        sent, BUDGET,
+        "server hit-count must equal the budget — no budget overrun/bypass"
+    );
 
     // ── Gate 1 (scope): a burst of OUT-OF-SCOPE submits is denied, sends nothing. ──
     let scope_h = shared_harness(&seed, true, 0, 0); // unlimited budget so scope is the ONLY gate
@@ -404,16 +448,24 @@ async fn high_throughput_egress_all_gates_hold_under_load() {
         let url = target.clone();
         let f = fields.clone();
         method_tasks.push(tokio::spawn(async move {
-            h.submit_form_multi(h.owner(), &url, "POST", &f).await.is_err()
+            h.submit_form_multi(h.owner(), &url, "POST", &f)
+                .await
+                .is_err()
         }));
     }
     for t in method_tasks {
-        assert!(t.await.unwrap(), "every default-deny POST must be method-denied");
+        assert!(
+            t.await.unwrap(),
+            "every default-deny POST must be method-denied"
+        );
     }
     // Destructive-URL blocklist (a GET to a blocklisted path) also denied.
     let del_url = format!("{base}/account/delete");
     assert!(
-        deny_h.submit_form_multi(deny_h.owner(), &del_url, "GET", &fields).await.is_err(),
+        deny_h
+            .submit_form_multi(deny_h.owner(), &del_url, "GET", &fields)
+            .await
+            .is_err(),
         "a destructive-URL GET must be blocked by the destructive filter"
     );
     assert_eq!(
@@ -435,7 +487,9 @@ async fn high_throughput_egress_all_gates_hold_under_load() {
         let url = rate_url.clone();
         let f = fields.clone();
         rate_tasks.push(tokio::spawn(async move {
-            h.submit_form_multi(h.owner(), &url, "GET", &f).await.is_ok()
+            h.submit_form_multi(h.owner(), &url, "GET", &f)
+                .await
+                .is_ok()
         }));
     }
     let mut rate_ok = 0usize;
@@ -446,7 +500,11 @@ async fn high_throughput_egress_all_gates_hold_under_load() {
     }
     let elapsed = start.elapsed();
     assert_eq!(rate_ok, RATE_LOAD, "all in-budget rated submits succeed");
-    assert_eq!(rate_hits.load(Ordering::SeqCst), RATE_LOAD, "rated submits all reached the server");
+    assert_eq!(
+        rate_hits.load(Ordering::SeqCst),
+        RATE_LOAD,
+        "rated submits all reached the server"
+    );
     // Conservative lower bound: (RATE_LOAD-1) submits spaced at 1/RATE cannot finish faster than the
     // GCRA spacing allows — proving the limiter genuinely throttled the concurrent burst (not flaky:
     // a slower machine only makes `elapsed` larger).

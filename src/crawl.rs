@@ -34,10 +34,12 @@ use crate::oauth::{self, OAuth2Grant, OAuth2Settings};
 use crate::ratelimit::HostRateLimiter;
 use crate::report::{EvoProvenance, ExecutionXssRecord, RevealEdge, TaintFlowRecord};
 use crate::revision::{self, TargetRevision};
-use crate::state::{ControlState, route_class, structure_signature};
 use crate::robots::RobotsCache;
 use crate::scope::{Scope, authority};
 use crate::session::{Outcome, ReAuth, ReloginGuard};
+use crate::state::{ControlState, route_class, structure_signature};
+#[cfg(feature = "proto")]
+use crate::surface::WsEndpoint;
 use crate::surface::{DiscoveredEndpoint, Form, PageForm};
 
 use crate::detect::harness::{Harness, Identity};
@@ -294,6 +296,10 @@ pub struct CrawlReport {
     /// The black-box target revision pinned at the seed fetch (REVISION-02). Default (empty) when
     /// the seed could not be observed; serialized as part of the report.
     pub target_revision: TargetRevision,
+    /// Recovered WebSocket endpoints (P37, WS-01); empty unless a `proto-ws` adapter feature is on.
+    #[cfg(feature = "proto")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ws_endpoints: Vec<WsEndpoint>,
 }
 
 impl CrawlReport {
@@ -314,6 +320,8 @@ impl CrawlReport {
             auth_gave_up: false,
             evo: EvoProvenance::default(),
             target_revision: TargetRevision::default(),
+            #[cfg(feature = "proto")]
+            ws_endpoints: Vec::new(),
         }
     }
 
@@ -371,6 +379,8 @@ enum WorkerOutput {
         forms: Vec<Form>,
         endpoints: Vec<DiscoveredEndpoint>,
         auth_state: &'static str,
+        #[cfg(feature = "proto")]
+        ws: Vec<WsEndpoint>,
     },
     SkippedRobots {
         url: Url,
@@ -468,7 +478,12 @@ async fn run_esm(evo: EvoCtx, forms: Vec<Form>, page_url: String, depth: usize) 
     // core stays browser-free — it exchanges JSON over the child's stdio. On spawn failure we fall
     // back to the default no-browser executor (graceful — never a panic).
     if let Some(spec) = &evo.sidecar {
-        match SidecarExecutor::spawn(&spec.bin, page_url.clone(), spec.policy.clone(), evo.engine.seed) {
+        match SidecarExecutor::spawn(
+            &spec.bin,
+            page_url.clone(),
+            spec.policy.clone(),
+            evo.engine.seed,
+        ) {
             Ok(mut exec) => {
                 let pool = exec.gene_pool(&forms);
                 if pool.is_empty() {
@@ -569,7 +584,11 @@ async fn run_esm(evo: EvoCtx, forms: Vec<Form>, page_url: String, depth: usize) 
     }
 
     // Gene elimination (paper §III-B-3): navigating genes' discovered URLs (redirect targets).
-    let final_seqs: Vec<Sequence> = log.final_population.iter().map(|s| s.item.clone()).collect();
+    let final_seqs: Vec<Sequence> = log
+        .final_population
+        .iter()
+        .map(|s| s.item.clone())
+        .collect();
     let elim = eliminate_navigating_genes(&pool, &final_seqs, exec.nav_observations());
 
     // Frontier feed = response-body links (the deep-state reveal) ∪ redirect-nav targets, deduped.
@@ -657,7 +676,16 @@ fn apply_esm_batch(
                         source: "evo:reveal".to_string(),
                     });
                 }
-                enqueue_candidate(n, child_depth, 0, EVO_SEED_SCORE, frontier, report, opts, scope);
+                enqueue_candidate(
+                    n,
+                    child_depth,
+                    0,
+                    EVO_SEED_SCORE,
+                    frontier,
+                    report,
+                    opts,
+                    scope,
+                );
             }
         }
         for form in esm.discovered_forms {
@@ -709,7 +737,14 @@ async fn build_seed_revision(
         Ok(r) => r,
         Err(e) => {
             tracing::warn!(error = %e, "seed revision probe failed; using a degraded target revision");
-            return TargetRevision::compute(&[], &[], Vec::new(), BTreeMap::new(), deployment_id, now);
+            return TargetRevision::compute(
+                &[],
+                &[],
+                Vec::new(),
+                BTreeMap::new(),
+                deployment_id,
+                now,
+            );
         }
     };
 
@@ -728,14 +763,23 @@ async fn build_seed_revision(
     // Degrade (headers-only) for a non-2xx / non-HTML / oversized seed — still a valid revision.
     if !resp.status().is_success()
         || !is_html
-        || resp.content_length().is_some_and(|l| l > MAX_BODY_BYTES as u64)
+        || resp
+            .content_length()
+            .is_some_and(|l| l > MAX_BODY_BYTES as u64)
     {
         return TargetRevision::compute(&[], &[], Vec::new(), build_headers, deployment_id, now);
     }
     let bytes = match resp.bytes().await {
         Ok(b) if b.len() <= MAX_BODY_BYTES => b,
         _ => {
-            return TargetRevision::compute(&[], &[], Vec::new(), build_headers, deployment_id, now);
+            return TargetRevision::compute(
+                &[],
+                &[],
+                Vec::new(),
+                build_headers,
+                deployment_id,
+                now,
+            );
         }
     };
     let body = String::from_utf8_lossy(&bytes).into_owned();
@@ -760,7 +804,6 @@ pub async fn crawl(seed: &str, opts: CrawlOptions) -> Result<CrawlReport> {
     )
     .await
 }
-
 
 /// Crawl with redb checkpoint/resume (PERSIST-01..04). `persist.resume` selects continue-from-last
 /// vs fresh-checkpoint; either way the crawl checkpoints to `persist.path`.
@@ -925,7 +968,12 @@ async fn crawl_core(
             let (evo_auth, evo_scope, evo_headers, evo_jar, evo_oauth) =
                 evo_session.expect("evo_session is Some whenever opts.evo is Some");
             let identity = Identity::from_crawl_session(
-                "evo", evo_auth, evo_scope, evo_headers, evo_jar, evo_oauth,
+                "evo",
+                evo_auth,
+                evo_scope,
+                evo_headers,
+                evo_jar,
+                evo_oauth,
             )?;
             let harness = Arc::new(Harness {
                 config: Arc::new(scan_cfg),
@@ -1061,7 +1109,15 @@ async fn crawl_core(
                         }
                     }
                 }
-                apply_esm_batch(batch, &mut frontier, &mut report, &opts, &scope, &mut evo_seen, &mut control_states);
+                apply_esm_batch(
+                    batch,
+                    &mut frontier,
+                    &mut report,
+                    &opts,
+                    &scope,
+                    &mut evo_seen,
+                    &mut control_states,
+                );
             }
             break;
         }
@@ -1208,6 +1264,8 @@ fn absorb(
             forms,
             endpoints,
             auth_state,
+            #[cfg(feature = "proto")]
+            ws,
         } => {
             report.fetched.push(FetchedPage {
                 url: url.to_string(),
@@ -1232,6 +1290,14 @@ fn absorb(
                     .any(|x| x.method == ep.method && x.url == ep.url)
                 {
                     report.discovered_endpoints.push(ep);
+                }
+            }
+            // Fold recovered WS endpoints into the report (deduped by URL) — the typed WS channel
+            // kept distinct from http(s) `discovered_endpoints` (P37, WS-01).
+            #[cfg(feature = "proto")]
+            for we in ws {
+                if !report.ws_endpoints.iter().any(|x| x.url == we.url) {
+                    report.ws_endpoints.push(we);
                 }
             }
             let child_depth = depth + 1;
@@ -1398,6 +1464,8 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
                     links: Vec::new(),
                     forms: Vec::new(),
                     endpoints: Vec::new(),
+                    #[cfg(feature = "proto")]
+                    ws: Vec::new(),
                     auth_state,
                 };
             };
@@ -1446,7 +1514,10 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
         // (images, JSON data, …) carry no navigable surface and are recorded as terminal fetches.
         if status.is_success() && (is_html || is_js) {
             // SEC-EXHAUSTION: reject oversized bodies before they allocate.
-            if resp.content_length().is_some_and(|l| l > MAX_BODY_BYTES as u64) {
+            if resp
+                .content_length()
+                .is_some_and(|l| l > MAX_BODY_BYTES as u64)
+            {
                 return WorkerOutput::Fetched {
                     url,
                     status: status.as_u16(),
@@ -1454,6 +1525,8 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
                     links: vec![],
                     forms: vec![],
                     endpoints: vec![],
+                    #[cfg(feature = "proto")]
+                    ws: Vec::new(),
                     auth_state,
                 };
             }
@@ -1474,6 +1547,8 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
                     links: vec![],
                     forms: vec![],
                     endpoints: vec![],
+                    #[cfg(feature = "proto")]
+                    ws: Vec::new(),
                     auth_state,
                 };
             }
@@ -1498,6 +1573,19 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
                 content_type,
                 body,
             };
+            #[cfg(feature = "proto")]
+            let (links, forms, endpoints, ws) = tokio::task::spawn_blocking(move || {
+                let out = ladder.run(&rctx);
+                (
+                    out.discovered.links,
+                    out.discovered.forms,
+                    out.discovered.endpoints,
+                    out.discovered.ws,
+                )
+            })
+            .await
+            .unwrap_or_default();
+            #[cfg(not(feature = "proto"))]
             let (links, forms, endpoints) = tokio::task::spawn_blocking(move || {
                 let out = ladder.run(&rctx);
                 (
@@ -1515,6 +1603,8 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
                 links,
                 forms,
                 endpoints,
+                #[cfg(feature = "proto")]
+                ws,
                 auth_state,
             };
         }
@@ -1526,6 +1616,8 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
             links: Vec::new(),
             forms: Vec::new(),
             endpoints: Vec::new(),
+            #[cfg(feature = "proto")]
+            ws: Vec::new(),
             auth_state,
         };
     }

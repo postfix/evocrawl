@@ -7,8 +7,8 @@ mod common;
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 
 use url::Url;
 
@@ -53,7 +53,7 @@ impl Detector for EchoDetector {
             let result = match harness.inject(candidate, &probe).await {
                 Ok(r) => r,
                 Err(HarnessError::OutOfScope(_) | HarnessError::MethodDenied { .. }) => {
-                    return Ok(Vec::new())
+                    return Ok(Vec::new());
                 }
                 Err(HarnessError::BudgetExhausted) => return Ok(Vec::new()),
                 Err(HarnessError::DestructiveUrl(_)) => return Ok(Vec::new()),
@@ -68,6 +68,10 @@ impl Detector for EchoDetector {
                 Locus::QueryParam(name) => name.clone(),
                 Locus::PathSegment(idx) => format!("seg{idx}"),
                 Locus::FormField { field, .. } => field.clone(),
+                #[cfg(feature = "proto")]
+                Locus::JsonBody { path, .. } => path.join("."),
+                #[cfg(feature = "inject")]
+                Locus::Header { name } => name.clone(),
             };
 
             Ok(vec![Finding {
@@ -94,6 +98,12 @@ fn surface_from_urls(seed: &str, pages: &[&str]) -> AttackSurface {
     AttackSurface {
         seed: seed.to_string(),
         target_revision: Default::default(),
+        #[cfg(feature = "proto")]
+        rest_operations: Vec::new(),
+        #[cfg(feature = "proto")]
+        graphql_operations: Vec::new(),
+        #[cfg(feature = "proto")]
+        ws_endpoints: Vec::new(),
         stopped_reason: StopReason::MaxPages,
         pages: pages
             .iter()
@@ -338,7 +348,6 @@ async fn harness_sec02_credential_gate() {
 /// cookies even if a Set-Cookie was somehow issued for that host.
 #[tokio::test]
 async fn anonymous_identity_no_cookies() {
-
     let server = FixtureServer::new().await;
 
     // Register a route that sets a cookie AND echoes received Cookie header back.
@@ -351,9 +360,8 @@ async fn anonymous_identity_no_cookies() {
                 .find(|(k, _)| k.to_ascii_lowercase() == "cookie")
                 .map(|(_, v)| v.clone())
                 .unwrap_or_default();
-            let body = format!(
-                "<html><body><pre id=\"recv-cookie\">{cookie_line}</pre></body></html>"
-            );
+            let body =
+                format!("<html><body><pre id=\"recv-cookie\">{cookie_line}</pre></body></html>");
             // Would issue Set-Cookie but our client has no-op scope so it won't matter.
             (200, "text/html".to_string(), body)
         }),
@@ -388,7 +396,10 @@ async fn anonymous_identity_no_cookies() {
         .headers
         .iter()
         .any(|(k, _)| k.to_ascii_lowercase() == "cookie");
-    assert!(!has_cookie, "ReproducibleRequest must not include Cookie header");
+    assert!(
+        !has_cookie,
+        "ReproducibleRequest must not include Cookie header"
+    );
 
     drop(harness);
 }
@@ -399,10 +410,7 @@ async fn anonymous_identity_no_cookies() {
 /// (the actual id value 42 is preserved, not collapsed to {id}).
 #[test]
 fn candidate_concrete_id_url() {
-    let surface = surface_from_urls(
-        "http://example.com/",
-        &["http://example.com/items/42"],
-    );
+    let surface = surface_from_urls("http://example.com/", &["http://example.com/items/42"]);
     let candidates = CandidateExtractor::extract(&surface);
 
     let path_cands: Vec<&Candidate> = candidates
@@ -488,7 +496,10 @@ fn findings_curl_redacts_auth() {
         "GET",
         "http://example.com/api/data",
         vec![
-            ("Authorization".to_string(), "Bearer secret-token-12345".to_string()),
+            (
+                "Authorization".to_string(),
+                "Bearer secret-token-12345".to_string(),
+            ),
             ("Accept".to_string(), "application/json".to_string()),
         ],
         None,
@@ -513,7 +524,10 @@ fn findings_curl_redacts_auth() {
         .find(|(k, _)| k == "Authorization")
         .map(|(_, v)| v.as_str())
         .unwrap_or("");
-    assert_eq!(auth_val, "REDACTED", "Authorization header value must be REDACTED");
+    assert_eq!(
+        auth_val, "REDACTED",
+        "Authorization header value must be REDACTED"
+    );
 
     // Non-sensitive headers pass through unchanged.
     let accept_val = request
@@ -641,7 +655,9 @@ async fn harness_retains_headers_and_final_url_on_redirect() {
     assert_eq!(res.status, 302);
     // Retained subset, lowercased names.
     assert!(
-        res.headers.iter().any(|(k, v)| k == "location" && v == "/next"),
+        res.headers
+            .iter()
+            .any(|(k, v)| k == "location" && v == "/next"),
         "location must be retained: {:?}",
         res.headers
     );
@@ -681,7 +697,10 @@ async fn submit_form_multi_scope_refusal_budget_untouched() {
         .unwrap_err();
     assert!(matches!(err, HarnessError::OutOfScope(_)));
     assert_eq!(
-        harness.config.budget.load(std::sync::atomic::Ordering::SeqCst),
+        harness
+            .config
+            .budget
+            .load(std::sync::atomic::Ordering::SeqCst),
         before,
         "budget must be untouched on a scope denial"
     );
@@ -710,7 +729,10 @@ async fn submit_form_multi_default_post_denied_budget_untouched() {
         .unwrap_err();
     assert!(matches!(err, HarnessError::MethodDenied { .. }));
     assert_eq!(
-        harness.config.budget.load(std::sync::atomic::Ordering::SeqCst),
+        harness
+            .config
+            .budget
+            .load(std::sync::atomic::Ordering::SeqCst),
         before,
         "budget must be untouched on a method denial"
     );

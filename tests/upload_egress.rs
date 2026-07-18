@@ -70,7 +70,11 @@ fn record_route(server: &FixtureServer, path: &str) -> Rec {
 }
 
 fn scan_cfg(seed: &Url, allow_destructive: bool, budget_max: usize) -> ScanConfig {
-    let initial = if budget_max == 0 { usize::MAX } else { budget_max };
+    let initial = if budget_max == 0 {
+        usize::MAX
+    } else {
+        budget_max
+    };
     ScanConfig {
         scope: Scope::new(seed, &[], &[], &[]),
         allow_destructive,
@@ -106,7 +110,9 @@ async fn multipart_upload_denied_without_destructive_is_neutral() {
     let server = FixtureServer::new().await;
     let (hits, _seen) = record_route(&server, "/upload");
     let seed = Url::parse(&server.base_url()).unwrap();
-    let cfg = scan_cfg(&seed, /*allow_destructive=*/ false, /*budget_max=*/ 5);
+    let cfg = scan_cfg(
+        &seed, /*allow_destructive=*/ false, /*budget_max=*/ 5,
+    );
     let harness = anon_harness(cfg);
     let url = format!("{}/upload", server.base_url());
 
@@ -115,10 +121,21 @@ async fn multipart_upload_denied_without_destructive_is_neutral() {
         .await
         .unwrap_err();
 
-    assert!(matches!(err, HarnessError::MethodDenied { .. }), "must be method-denied: {err:?}");
-    assert_eq!(hits.load(Ordering::SeqCst), 0, "no request may leave when default-denied");
+    assert!(
+        matches!(err, HarnessError::MethodDenied { .. }),
+        "must be method-denied: {err:?}"
+    );
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "no request may leave when default-denied"
+    );
     // Neutral: the budget decrement (gate 4) runs AFTER the deny gates, so it is untouched.
-    assert_eq!(harness.config.budget.load(Ordering::Acquire), 5, "budget must be untouched");
+    assert_eq!(
+        harness.config.budget.load(Ordering::Acquire),
+        5,
+        "budget must be untouched"
+    );
 }
 
 #[tokio::test]
@@ -127,7 +144,9 @@ async fn multipart_upload_destructive_url_blocked_is_neutral() {
     // Path carries a blocklisted destructive token ("delete") → the destructive-URL gate denies it.
     let (hits, _seen) = record_route(&server, "/delete");
     let seed = Url::parse(&server.base_url()).unwrap();
-    let cfg = scan_cfg(&seed, /*allow_destructive=*/ true, /*budget_max=*/ 5);
+    let cfg = scan_cfg(
+        &seed, /*allow_destructive=*/ true, /*budget_max=*/ 5,
+    );
     let harness = anon_harness(cfg);
     let url = format!("{}/delete", server.base_url());
 
@@ -136,9 +155,16 @@ async fn multipart_upload_destructive_url_blocked_is_neutral() {
         .await
         .unwrap_err();
 
-    assert!(matches!(err, HarnessError::DestructiveUrl(_)), "must be destructive-URL denied: {err:?}");
+    assert!(
+        matches!(err, HarnessError::DestructiveUrl(_)),
+        "must be destructive-URL denied: {err:?}"
+    );
     assert_eq!(hits.load(Ordering::SeqCst), 0);
-    assert_eq!(harness.config.budget.load(Ordering::Acquire), 5, "budget untouched on destructive deny");
+    assert_eq!(
+        harness.config.budget.load(Ordering::Acquire),
+        5,
+        "budget untouched on destructive deny"
+    );
 }
 
 #[tokio::test]
@@ -150,11 +176,19 @@ async fn multipart_upload_out_of_scope_is_neutral() {
     let harness = anon_harness(cfg);
 
     let err = harness
-        .submit_form_multipart(harness.owner(), "http://other.example/upload", &[], &[synth_file("avatar")])
+        .submit_form_multipart(
+            harness.owner(),
+            "http://other.example/upload",
+            &[],
+            &[synth_file("avatar")],
+        )
         .await
         .unwrap_err();
 
-    assert!(matches!(err, HarnessError::OutOfScope(_)), "off-scope must be denied: {err:?}");
+    assert!(
+        matches!(err, HarnessError::OutOfScope(_)),
+        "off-scope must be denied: {err:?}"
+    );
     assert_eq!(hits.load(Ordering::SeqCst), 0);
     assert_eq!(harness.config.budget.load(Ordering::Acquire), 5);
 }
@@ -180,11 +214,24 @@ async fn multipart_upload_allowed_sends_file_part() {
         .expect("allowed multipart upload must send");
 
     assert_eq!(res.status, 200);
-    assert_eq!(hits.load(Ordering::SeqCst), 1, "exactly one request reached the fixture");
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        1,
+        "exactly one request reached the fixture"
+    );
     let (ct, body) = seen.lock()[0].clone();
-    assert!(ct.contains("multipart/form-data"), "Content-Type must be multipart: {ct}");
-    assert!(body.contains("name=\"avatar\""), "file part field missing: {body}");
-    assert!(body.contains("esm_upload0.txt"), "synthesized filename missing: {body}");
+    assert!(
+        ct.contains("multipart/form-data"),
+        "Content-Type must be multipart: {ct}"
+    );
+    assert!(
+        body.contains("name=\"avatar\""),
+        "file part field missing: {body}"
+    );
+    assert!(
+        body.contains("esm_upload0.txt"),
+        "synthesized filename missing: {body}"
+    );
     assert!(body.contains("note"), "text part missing: {body}");
     // The budget was spent exactly once (gate 4 ran because the deny gates passed).
     assert_eq!(harness.config.budget.load(Ordering::Acquire), 4);
@@ -224,19 +271,36 @@ async fn multipart_semantic_repr_is_byte_identical_and_boundary_free() {
     // Semantic content, no wire boundary.
     assert_eq!(a.method, "POST");
     assert!(
-        a.headers.iter().any(|(k, v)| k == "Content-Type" && v == "multipart/form-data"),
+        a.headers
+            .iter()
+            .any(|(k, v)| k == "Content-Type" && v == "multipart/form-data"),
         "Content-Type must be the boundary-free semantic form: {:?}",
         a.headers
     );
     let body = a.body.clone().unwrap_or_default();
-    assert!(body.contains("note=hi"), "text field missing from repr: {body}");
-    assert!(body.contains("file:esm_upload0.txt ("), "file summary missing from repr: {body}");
-    assert!(body.contains("text/plain)"), "mime missing from repr: {body}");
+    assert!(
+        body.contains("note=hi"),
+        "text field missing from repr: {body}"
+    );
+    assert!(
+        body.contains("file:esm_upload0.txt ("),
+        "file summary missing from repr: {body}"
+    );
+    assert!(
+        body.contains("text/plain)"),
+        "mime missing from repr: {body}"
+    );
 
     // NO reqwest boundary token anywhere in the reproducible request (RT:MAJOR-3).
     let haystack = format!("{} {} {:?} {}", a.method, a.url, a.headers, a.curl) + &body;
-    assert!(!haystack.to_lowercase().contains("boundary"), "boundary token leaked: {haystack}");
-    assert!(!haystack.contains("----"), "reqwest boundary prefix leaked: {haystack}");
+    assert!(
+        !haystack.to_lowercase().contains("boundary"),
+        "boundary token leaked: {haystack}"
+    );
+    assert!(
+        !haystack.contains("----"),
+        "reqwest boundary prefix leaked: {haystack}"
+    );
 }
 
 // ── UPLOAD-05: Digest × multipart unsupported (explicit); Bearer works ────────────
@@ -250,7 +314,10 @@ async fn digest_multipart_is_unsupported_and_sends_nothing() {
     let identity = Arc::new(
         Identity::authenticated(
             "digest-user",
-            Auth::Digest { user: "u".into(), pass: "p".into() },
+            Auth::Digest {
+                user: "u".into(),
+                pass: "p".into(),
+            },
             scope,
             Default::default(),
             None,
@@ -271,11 +338,18 @@ async fn digest_multipart_is_unsupported_and_sends_nothing() {
     // Refused explicitly (a Request error naming the incompatibility), never silently corrupt.
     match err {
         HarnessError::Request(e) => {
-            assert!(e.to_string().to_lowercase().contains("digest"), "must name Digest: {e}");
+            assert!(
+                e.to_string().to_lowercase().contains("digest"),
+                "must name Digest: {e}"
+            );
         }
         other => panic!("expected an explicit Request error, got {other:?}"),
     }
-    assert_eq!(hits.load(Ordering::SeqCst), 0, "no corrupt multipart body may be sent under Digest");
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "no corrupt multipart body may be sent under Digest"
+    );
 }
 
 #[tokio::test]
@@ -285,8 +359,14 @@ async fn bearer_multipart_works_and_redacts_authorization() {
     let seed = Url::parse(&server.base_url()).unwrap();
     let scope = AuthScope::new(&seed);
     let identity = Arc::new(
-        Identity::authenticated("bearer-user", Auth::Bearer("secret-token".into()), scope, Default::default(), None)
-            .unwrap(),
+        Identity::authenticated(
+            "bearer-user",
+            Auth::Bearer("secret-token".into()),
+            scope,
+            Default::default(),
+            None,
+        )
+        .unwrap(),
     );
     let harness = Arc::new(Harness {
         config: Arc::new(scan_cfg(&seed, true, 5)),
@@ -303,17 +383,26 @@ async fn bearer_multipart_works_and_redacts_authorization() {
     assert_eq!(hits.load(Ordering::SeqCst), 1);
     // The reproducible request reflects auth as REDACTED (never the token).
     assert!(
-        res.request.headers.iter().any(|(k, v)| k == "Authorization" && v == "REDACTED"),
+        res.request
+            .headers
+            .iter()
+            .any(|(k, v)| k == "Authorization" && v == "REDACTED"),
         "auth must be redacted: {:?}",
         res.request.headers
     );
-    assert!(!res.request.curl.contains("secret-token"), "token must never appear in the repr");
+    assert!(
+        !res.request.curl.contains("secret-token"),
+        "token must never appear in the repr"
+    );
 }
 
 // ── UPLOAD-02: the urlencoded path is unchanged for text-only forms ───────────────
 
 fn build_executor(seed: &Url, submit_forms: bool, form: Form) -> DefaultExecutor {
-    let egress = EvoEgressConfig { submit_forms, max_requests: 0 };
+    let egress = EvoEgressConfig {
+        submit_forms,
+        max_requests: 0,
+    };
     let scope = Scope::new(seed, &[], &[], &[]);
     let cfg = egress.to_scan_config(scope, default_blocklist(), HostRateLimiter::new(0));
     let harness = Arc::new(Harness {
@@ -342,9 +431,18 @@ async fn urlencoded_path_unchanged_for_text_only_form() {
 
     assert_eq!(hits.load(Ordering::SeqCst), 1);
     let (ct, body) = seen.lock()[0].clone();
-    assert!(ct.contains("x-www-form-urlencoded"), "text-only form must stay urlencoded: {ct}");
-    assert!(!ct.contains("multipart"), "text-only form must NOT be multipart: {ct}");
-    assert!(body.contains("comment="), "urlencoded field missing: {body}");
+    assert!(
+        ct.contains("x-www-form-urlencoded"),
+        "text-only form must stay urlencoded: {ct}"
+    );
+    assert!(
+        !ct.contains("multipart"),
+        "text-only form must NOT be multipart: {ct}"
+    );
+    assert!(
+        body.contains("comment="),
+        "urlencoded field missing: {body}"
+    );
     assert_eq!(out.filled, 1, "one text field filled");
     assert_eq!(out.uploaded, 0, "no files for a text-only form");
 }
@@ -370,15 +468,27 @@ async fn file_form_uploads_via_multipart_and_reports_uploaded() {
 
     assert_eq!(hits.load(Ordering::SeqCst), 1);
     let (ct, body) = seen.lock()[0].clone();
-    assert!(ct.contains("multipart/form-data"), "file form must upload as multipart: {ct}");
-    assert!(body.contains("esm_upload0.txt"), "synthesized file missing from wire: {body}");
+    assert!(
+        ct.contains("multipart/form-data"),
+        "file form must upload as multipart: {ct}"
+    );
+    assert!(
+        body.contains("esm_upload0.txt"),
+        "synthesized file missing from wire: {body}"
+    );
 
     // w3 restored: the attached file is counted (client-side action), the text field filled.
     assert_eq!(out.uploaded, 1, "one file attached");
-    assert_eq!(out.filled, 1, "one text field filled (the file input is NOT a urlencoded text field)");
+    assert_eq!(
+        out.filled, 1,
+        "one text field filled (the file input is NOT a urlencoded text field)"
+    );
 
     // The echoed body reflects the filename canary → canary-echo infers the submission.
-    assert!(out.submit_signals.canary_echo, "reflected filename canary must infer submission");
+    assert!(
+        out.submit_signals.canary_echo,
+        "reflected filename canary must infer submission"
+    );
 
     // R_fill folds `uploaded` under `w_fill` (paper w3): removing the upload drops exactly w_fill.
     let f = WeightedFitness::default();
@@ -413,6 +523,14 @@ async fn file_form_neutral_without_submit_forms_flag() {
     let out = exec.evaluate(&seq).await;
 
     // Gate-denied upload → fully neutral outcome, no request sent (RT:BLOCKER-3 / UPLOAD-05).
-    assert_eq!(hits.load(Ordering::SeqCst), 0, "no upload without the destructive opt-in");
-    assert_eq!(out, evocrawl::evo::SequenceOutcome::default(), "denied submit must be neutral");
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "no upload without the destructive opt-in"
+    );
+    assert_eq!(
+        out,
+        evocrawl::evo::SequenceOutcome::default(),
+        "denied submit must be neutral"
+    );
 }

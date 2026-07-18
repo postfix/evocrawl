@@ -41,11 +41,11 @@ use regex::Regex;
 
 use crate::report::AttackSurface;
 
+use super::Detector;
 use super::candidate::{Candidate, CandidateExtractor, Locus};
 use super::findings::{Confidence, Finding, Severity};
 use super::harness::{EnumBudget, Harness, HarnessError, HarnessResult, Identity};
 use super::relation::{CoverageStatus, RelationClass, RelationCoverage};
-use super::Detector;
 
 /// Similarity at/above which two bodies are treated as "the same object" (default per IDOR-04).
 const SIMILARITY_THRESHOLD: f64 = 0.85;
@@ -205,49 +205,79 @@ impl IdorDetector {
         };
         // Owner / PeerSameTenant / Anonymous — the v4 baseline, always assessed.
         let peer_status = if self.others.is_empty() {
-            (CoverageStatus::CapabilityUnavailable, "no peer identity supplied")
+            (
+                CoverageStatus::CapabilityUnavailable,
+                "no peer identity supplied",
+            )
         } else {
             (CoverageStatus::Assessed, "assessed (v4 peer differential)")
         };
         // CrossTenant — assessed | control-absent | capability-unavailable.
         let cross = match &self.relations.cross_tenant {
-            Some(t) if t.control.is_some() => {
-                (CoverageStatus::Assessed, "assessed (trialB + ctrlB2 tenant-noise control)")
-            }
+            Some(t) if t.control.is_some() => (
+                CoverageStatus::Assessed,
+                "assessed (trialB + ctrlB2 tenant-noise control)",
+            ),
             Some(_) => (
                 CoverageStatus::AssessedControlAbsent,
                 "tenant noise-control absent — personalization not excluded (capped Medium/Tentative)",
             ),
-            None => (CoverageStatus::CapabilityUnavailable, "no tenant-B principal supplied"),
+            None => (
+                CoverageStatus::CapabilityUnavailable,
+                "no tenant-B principal supplied",
+            ),
         };
         // LowerRole — assessed | control-absent | capability-unavailable.
         let role = match &self.relations.lower_role {
-            Some(t) if t.control.is_some() => {
-                (CoverageStatus::Assessed, "assessed (trialLow + ctrlLow2 role-noise control)")
-            }
+            Some(t) if t.control.is_some() => (
+                CoverageStatus::Assessed,
+                "assessed (trialLow + ctrlLow2 role-noise control)",
+            ),
             Some(_) => (
                 CoverageStatus::AssessedControlAbsent,
                 "role noise-control absent — role-general access not confirmed (capped Medium/Tentative)",
             ),
-            None => (CoverageStatus::CapabilityUnavailable, "no lower-privilege principal supplied"),
+            None => (
+                CoverageStatus::CapabilityUnavailable,
+                "no lower-privilege principal supplied",
+            ),
         };
         // Revoked — assessed (operator credential) | not-assessed (default).
         let revoked = match &self.relations.revoked {
-            Some(_) => (CoverageStatus::Assessed, "assessed (operator revoked credential)"),
+            Some(_) => (
+                CoverageStatus::Assessed,
+                "assessed (operator revoked credential)",
+            ),
             None => (
                 CoverageStatus::NotAssessed,
                 "requires revoked-actor credential / not assessed",
             ),
         };
         vec![
-            cov(RelationClass::Owner, CoverageStatus::Assessed, "assessed (positive control)"),
+            cov(
+                RelationClass::Owner,
+                CoverageStatus::Assessed,
+                "assessed (positive control)",
+            ),
             cov(RelationClass::PeerSameTenant, peer_status.0, peer_status.1),
-            cov(RelationClass::Anonymous, CoverageStatus::Assessed, "assessed (public guard)"),
+            cov(
+                RelationClass::Anonymous,
+                CoverageStatus::Assessed,
+                "assessed (public guard)",
+            ),
             cov(RelationClass::CrossTenant, cross.0, cross.1),
             cov(RelationClass::LowerRole, role.0, role.1),
             cov(RelationClass::Revoked, revoked.0, revoked.1),
-            cov(RelationClass::Privileged, CoverageStatus::NotAssessedV5, "v5-not-assessed (no oracle in v5)"),
-            cov(RelationClass::Delegated, CoverageStatus::NotAssessedV5, "v5-not-assessed (no oracle in v5)"),
+            cov(
+                RelationClass::Privileged,
+                CoverageStatus::NotAssessedV5,
+                "v5-not-assessed (no oracle in v5)",
+            ),
+            cov(
+                RelationClass::Delegated,
+                CoverageStatus::NotAssessedV5,
+                "v5-not-assessed (no oracle in v5)",
+            ),
         ]
     }
 
@@ -267,10 +297,7 @@ impl IdorDetector {
         let owner_attrs = owner.relation().cloned().unwrap_or_default();
         let derive = |id: &Identity| IdentityRelation {
             label: id.label.clone(),
-            class: RelationClass::derive(
-                &id.relation().cloned().unwrap_or_default(),
-                &owner_attrs,
-            ),
+            class: RelationClass::derive(&id.relation().cloned().unwrap_or_default(), &owner_attrs),
         };
 
         let mut classes = Vec::with_capacity(self.others.len() + 3);
@@ -295,6 +322,10 @@ impl IdorDetector {
             Locus::QueryParam(n) => n.clone(),
             Locus::PathSegment(idx) => format!("seg{idx}"),
             Locus::FormField { field, .. } => field.clone(),
+            #[cfg(feature = "proto")]
+            Locus::JsonBody { path, .. } => path.join("."),
+            #[cfg(feature = "inject")]
+            Locus::Header { name } => format!("header:{name}"),
         }
     }
 
@@ -360,7 +391,10 @@ impl IdorDetector {
             }
 
             // Dedup (one finding per endpoint × identity pair).
-            let triple = format!("{}|{}|{}", candidate.endpoint_template, owner.label, other.label);
+            let triple = format!(
+                "{}|{}|{}",
+                candidate.endpoint_template, owner.label, other.label
+            );
             {
                 let mut seen = self.seen.lock();
                 if !seen.insert(triple) {
@@ -431,7 +465,11 @@ impl IdorDetector {
         };
         // Parse the numeric component; UUID/opaque/hashid are recorded non-enumerable + skipped.
         let (prefix, base, suffix) = match parse_id(&raw) {
-            IdShape::Numeric { prefix, base, suffix } => (prefix, base, suffix),
+            IdShape::Numeric {
+                prefix,
+                base,
+                suffix,
+            } => (prefix, base, suffix),
             IdShape::NonEnumerable => return Ok(()),
         };
 
@@ -457,13 +495,20 @@ impl IdorDetector {
                 continue;
             };
             let reader = self.enum_replay(harness, owner, &url, candidate).await?;
-            let anon = self.enum_replay(harness, &self.anonymous, &url, candidate).await?;
+            let anon = self
+                .enum_replay(harness, &self.anonymous, &url, candidate)
+                .await?;
             for r in [reader.as_ref(), anon.as_ref()].into_iter().flatten() {
                 if is_enforcement_signal(r) {
                     enforcement_witness = true;
                 }
             }
-            reads.push(SiblingRead { id, url, reader, anon });
+            reads.push(SiblingRead {
+                id,
+                url,
+                reader,
+                anon,
+            });
         }
 
         // Guard (c) — generic-template/object-distinctness: if the reader gets ≥2 successful,
@@ -472,7 +517,9 @@ impl IdorDetector {
         let ok_bodies: Vec<&str> = reads
             .iter()
             .filter_map(|r| r.reader.as_ref())
-            .filter(|res| (200..300).contains(&res.status) && !self.looks_absent(res, &reader_absent))
+            .filter(|res| {
+                (200..300).contains(&res.status) && !self.looks_absent(res, &reader_absent)
+            })
             .map(|res| res.body.as_str())
             .collect();
         if ok_bodies.len() >= 2 && all_mutually_similar(&ok_bodies, self.threshold) {
@@ -483,7 +530,10 @@ impl IdorDetector {
         for other in &self.others {
             // Dedup: one finding per (endpoint, owner, other). Already emitted (e.g. by the
             // same-object pass) ⇒ skip; the leak is reported once per endpoint × identity-pair.
-            let key = format!("{}|{}|{}", candidate.endpoint_template, owner.label, other.label);
+            let key = format!(
+                "{}|{}|{}",
+                candidate.endpoint_template, owner.label, other.label
+            );
             if self.seen.lock().contains(&key) {
                 continue;
             }
@@ -496,7 +546,8 @@ impl IdorDetector {
             for sr in &reads {
                 let Some(reader) = &sr.reader else { continue };
                 // Reader must have a distinct, present, non-absent 2xx object.
-                if !(200..300).contains(&reader.status) || self.looks_absent(reader, &reader_absent) {
+                if !(200..300).contains(&reader.status) || self.looks_absent(reader, &reader_absent)
+                {
                     continue;
                 }
                 // Guard (a) — active per-id anonymous read: anon ≈ reader ⇒ PUBLIC/shared → out.
@@ -558,7 +609,9 @@ impl IdorDetector {
             if leaked_ids.is_empty() {
                 continue;
             }
-            let Some(request) = evidence_request else { continue };
+            let Some(request) = evidence_request else {
+                continue;
+            };
 
             // Honesty contract (RT:BLOCKER-2): High/Firm ONLY when userC noise-subtraction confirmed
             // the leak AND a per-object enforcement witness fired. Otherwise cap at Medium/Tentative.
@@ -617,8 +670,15 @@ impl IdorDetector {
         // trial/control windows are enumerated ONCE per identity and classified against ALL relations
         // in a FIXED order (cross-tenant → BFLA → lifecycle) — no per-relation re-enumeration
         // (AUTHZ-05), no HashMap-iteration order in finding order (determinism).
-        self.classify_relations(candidate, harness, &reads, &reader_absent, enforcement_witness, findings)
-            .await?;
+        self.classify_relations(
+            candidate,
+            harness,
+            &reads,
+            &reader_absent,
+            enforcement_witness,
+            findings,
+        )
+        .await?;
         Ok(())
     }
 
@@ -634,10 +694,19 @@ impl IdorDetector {
         base_witness: bool,
         findings: &mut Vec<Finding>,
     ) -> anyhow::Result<()> {
-        self.classify_cross_tenant(candidate, harness, reads, reader_absent, base_witness, findings)
+        self.classify_cross_tenant(
+            candidate,
+            harness,
+            reads,
+            reader_absent,
+            base_witness,
+            findings,
+        )
+        .await?;
+        self.classify_bfla(candidate, harness, reads, reader_absent, findings)
             .await?;
-        self.classify_bfla(candidate, harness, reads, reader_absent, findings).await?;
-        self.classify_lifecycle(candidate, harness, reads, reader_absent, findings).await?;
+        self.classify_lifecycle(candidate, harness, reads, reader_absent, findings)
+            .await?;
         Ok(())
     }
 
@@ -653,7 +722,10 @@ impl IdorDetector {
     ) -> anyhow::Result<Vec<Option<HarnessResult>>> {
         let mut out = Vec::with_capacity(reads.len());
         for sr in reads {
-            out.push(self.enum_replay(harness, identity, &sr.url, candidate).await?);
+            out.push(
+                self.enum_replay(harness, identity, &sr.url, candidate)
+                    .await?,
+            );
         }
         Ok(out)
     }
@@ -703,12 +775,17 @@ impl IdorDetector {
             return Ok(());
         };
         let owner = harness.owner();
-        let key = format!("{}|{}|{}|xtenant", candidate.endpoint_template, owner.label, t.trial.label);
+        let key = format!(
+            "{}|{}|{}|xtenant",
+            candidate.endpoint_template, owner.label, t.trial.label
+        );
         if self.seen.lock().contains(&key) {
             return Ok(());
         }
 
-        let trial_w = self.enum_window_for(harness, &t.trial, reads, candidate).await?;
+        let trial_w = self
+            .enum_window_for(harness, &t.trial, reads, candidate)
+            .await?;
         let ctrl_w = match &t.control {
             Some(c) => Some(self.enum_window_for(harness, c, reads, candidate).await?),
             None => None,
@@ -791,7 +868,9 @@ impl IdorDetector {
         if leaked_ids.is_empty() {
             return Ok(());
         }
-        let Some(request) = request else { return Ok(()) };
+        let Some(request) = request else {
+            return Ok(());
+        };
 
         // RT:MAJOR-2 / RT:MAJOR-3 finding class + honesty cap.
         let full_control = ctrl_confirmed_any && witness; // implies ctrlB2 configured.
@@ -828,7 +907,11 @@ impl IdorDetector {
         }
         leaked_ids.sort_unstable();
         leaked_ids.dedup();
-        let ids_str = leaked_ids.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
+        let ids_str = leaked_ids
+            .iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
         let evidence: String = format!(
             "cross-tenant AUTHZ-01 at {}: trialB='{}' read owner='{}'s tenant-A object(s) id[{}] \
              (similarity {:.2}); tenant-namespaces={namespaces}; enforcement-witness={witness}; {note}",
@@ -869,12 +952,17 @@ impl IdorDetector {
             return Ok(());
         };
         let owner = harness.owner();
-        let key = format!("{}|{}|{}|bfla", candidate.endpoint_template, owner.label, t.trial.label);
+        let key = format!(
+            "{}|{}|{}|bfla",
+            candidate.endpoint_template, owner.label, t.trial.label
+        );
         if self.seen.lock().contains(&key) {
             return Ok(());
         }
 
-        let trial_w = self.enum_window_for(harness, &t.trial, reads, candidate).await?;
+        let trial_w = self
+            .enum_window_for(harness, &t.trial, reads, candidate)
+            .await?;
         let ctrl_w = match &t.control {
             Some(c) => Some(self.enum_window_for(harness, c, reads, candidate).await?),
             None => None,
@@ -902,8 +990,7 @@ impl IdorDetector {
             // ctrlLow2 role-noise: a second low-priv user ALSO reads it ⇒ role-general access.
             let role_general = match ctrl_w.as_ref().and_then(|cw| cw[i].as_ref()) {
                 Some(c)
-                    if (200..300).contains(&c.status)
-                        && !self.looks_absent(c, reader_absent) =>
+                    if (200..300).contains(&c.status) && !self.looks_absent(c, reader_absent) =>
                 {
                     similarity(&f_owner.body, &c.body) >= self.threshold
                 }
@@ -927,7 +1014,9 @@ impl IdorDetector {
         if !role_witness {
             return Ok(());
         }
-        let Some(request) = request else { return Ok(()) };
+        let Some(request) = request else {
+            return Ok(());
+        };
 
         // Honesty cap: High iff ctrlLow2 confirmed role-general AND the witness fired; else Medium.
         let (severity, confidence, note) = if role_general_any && t.control.is_some() {
@@ -936,7 +1025,11 @@ impl IdorDetector {
             } else {
                 Confidence::Tentative
             };
-            (Severity::High, conf, "role-general access + role-restriction witness (trialLow denied elsewhere)")
+            (
+                Severity::High,
+                conf,
+                "role-general access + role-restriction witness (trialLow denied elsewhere)",
+            )
         } else if t.control.is_none() {
             (
                 Severity::Medium,
@@ -955,7 +1048,11 @@ impl IdorDetector {
         }
         accessed_ids.sort_unstable();
         accessed_ids.dedup();
-        let ids_str = accessed_ids.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
+        let ids_str = accessed_ids
+            .iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
         let evidence: String = format!(
             "read-only BFLA AUTHZ-02 at {}: trialLow='{}' read owner='{}'s high-context object(s) \
              id[{}] (similarity {:.2}); role-restriction-witness={role_witness}; \
@@ -996,12 +1093,17 @@ impl IdorDetector {
             return Ok(()); // no revoked credential ⇒ coverage reports "not assessed"; no pass.
         };
         let owner = harness.owner();
-        let key = format!("{}|{}|{}|lifecycle", candidate.endpoint_template, owner.label, revoked.label);
+        let key = format!(
+            "{}|{}|{}|lifecycle",
+            candidate.endpoint_template, owner.label, revoked.label
+        );
         if self.seen.lock().contains(&key) {
             return Ok(());
         }
 
-        let rev_w = self.enum_window_for(harness, revoked, reads, candidate).await?;
+        let rev_w = self
+            .enum_window_for(harness, revoked, reads, candidate)
+            .await?;
 
         // Revocation-took-effect control (mandatory): the revoked session denied on a known-protected
         // endpoint (a sibling where anon is ALSO denied). Absent it ⇒ INCONCLUSIVE.
@@ -1041,7 +1143,9 @@ impl IdorDetector {
         if stale_ids.is_empty() {
             return Ok(());
         }
-        let Some(request) = request else { return Ok(()) };
+        let Some(request) = request else {
+            return Ok(());
+        };
 
         // took-effect control satisfied + stale access ⇒ genuine revocation-not-enforced (CWE-613).
         let confidence = if best_score >= self.firm_threshold {
@@ -1054,7 +1158,11 @@ impl IdorDetector {
         }
         stale_ids.sort_unstable();
         stale_ids.dedup();
-        let ids_str = stale_ids.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
+        let ids_str = stale_ids
+            .iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
         let evidence: String = format!(
             "lifecycle AUTHZ-03 at {}: revoked='{}' still read owner='{}'s protected object(s) id[{}] \
              (similarity {:.2}); revocation-took-effect control satisfied; CWE-613; \
@@ -1094,7 +1202,10 @@ impl IdorDetector {
             locus: template.locus.clone(),
             endpoint_template: template.endpoint_template.clone(),
         };
-        match harness.replay_as_metered(identity, &cand, &self.enum_budget).await {
+        match harness
+            .replay_as_metered(identity, &cand, &self.enum_budget)
+            .await
+        {
             Ok(r) => Ok(Some(r)),
             Err(HarnessError::Request(e)) => Err(e),
             Err(_) => Ok(None),
@@ -1155,10 +1266,12 @@ impl Detector for IdorDetector {
             let mut findings = Vec::new();
             // v2 same-object pass (IDOR-01..04): verbatim differential replay. Runs first so its
             // dedup keys (endpoint × identity-pair) suppress a redundant cross-object finding.
-            self.same_object_pass(candidate, harness, &mut findings).await?;
+            self.same_object_pass(candidate, harness, &mut findings)
+                .await?;
             // v4 cross-object pass (BOLA-01..04): bounded sibling enumeration over the reserved
             // budget partition. Independent of the same-object outcome (except method-deny).
-            self.cross_object_pass(candidate, harness, &mut findings).await?;
+            self.cross_object_pass(candidate, harness, &mut findings)
+                .await?;
             Ok(findings)
         })
     }
@@ -1177,7 +1290,11 @@ struct SiblingRead {
 /// Parsed shape of an observed id at an enumeration locus (BOLA-01).
 enum IdShape {
     /// Enumerable: a single contiguous digit run with optional non-digit prefix/suffix.
-    Numeric { prefix: String, base: u64, suffix: String },
+    Numeric {
+        prefix: String,
+        base: u64,
+        suffix: String,
+    },
     /// Non-enumerable (UUID / opaque / hashid) — recorded and skipped (OWASP: GUIDs mitigate).
     NonEnumerable,
 }
@@ -1251,6 +1368,10 @@ fn locus_value(url: &url::Url, locus: &Locus) -> Option<String> {
             .find(|(k, _)| k == name.as_str())
             .map(|(_, v)| v.into_owned()),
         Locus::FormField { .. } => None,
+        #[cfg(feature = "proto")]
+        Locus::JsonBody { .. } => None,
+        #[cfg(feature = "inject")]
+        Locus::Header { .. } => None,
     }
 }
 
@@ -1289,6 +1410,10 @@ fn rebuild_sibling_url(base: &url::Url, locus: &Locus, new_value: &str) -> Optio
             Some(url.to_string())
         }
         Locus::FormField { .. } => None,
+        #[cfg(feature = "proto")]
+        Locus::JsonBody { .. } => None,
+        #[cfg(feature = "inject")]
+        Locus::Header { .. } => None,
     }
 }
 
@@ -1350,9 +1475,30 @@ fn tenant_namespaces(bodies: &[&str]) -> usize {
 fn is_id_like_param(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     const EXACT: &[&str] = &[
-        "id", "uid", "gid", "pid", "oid", "user", "userid", "account", "accountid", "object",
-        "objectid", "key", "ref", "record", "item", "itemid", "doc", "docid", "order", "orderid",
-        "file", "fileid", "num", "no",
+        "id",
+        "uid",
+        "gid",
+        "pid",
+        "oid",
+        "user",
+        "userid",
+        "account",
+        "accountid",
+        "object",
+        "objectid",
+        "key",
+        "ref",
+        "record",
+        "item",
+        "itemid",
+        "doc",
+        "docid",
+        "order",
+        "orderid",
+        "file",
+        "fileid",
+        "num",
+        "no",
     ];
     EXACT.contains(&n.as_str())
         || n.ends_with("_id")
@@ -1402,7 +1548,7 @@ fn tokens(s: &str) -> HashSet<&str> {
 /// After normalization, an exact match is `1.0`; otherwise it is the **Jaccard** overlap of the
 /// normalized token sets. Documented choice: normalized-equality shortcut + Jaccard fallback — cheap,
 /// deterministic, and robust to whitespace and token reordering.
-fn similarity(a: &str, b: &str) -> f64 {
+pub(crate) fn similarity(a: &str, b: &str) -> f64 {
     let na = normalize(a);
     let nb = normalize(b);
     if na == nb {
@@ -1428,14 +1574,20 @@ mod tests {
 
     #[test]
     fn identical_bodies_are_maximally_similar() {
-        assert_eq!(similarity("{\"id\":2,\"data\":\"x\"}", "{\"id\":2,\"data\":\"x\"}"), 1.0);
+        assert_eq!(
+            similarity("{\"id\":2,\"data\":\"x\"}", "{\"id\":2,\"data\":\"x\"}"),
+            1.0
+        );
     }
 
     #[test]
     fn nonce_normalization_makes_same_object_match() {
         let a = "user bob csrf=abc123 ts=1712345678901";
         let b = "user bob csrf=zzz999 ts=1799999999999";
-        assert!(similarity(a, b) >= 0.98, "nonce/epoch noise must normalize away");
+        assert!(
+            similarity(a, b) >= 0.98,
+            "nonce/epoch noise must normalize away"
+        );
     }
 
     #[test]
@@ -1456,20 +1608,38 @@ mod tests {
     #[test]
     fn parse_id_numeric_and_composites() {
         match parse_id("1042") {
-            IdShape::Numeric { prefix, base, suffix } => {
+            IdShape::Numeric {
+                prefix,
+                base,
+                suffix,
+            } => {
                 assert_eq!((prefix.as_str(), base, suffix.as_str()), ("", 1042, ""));
             }
             _ => panic!("pure numeric must be enumerable"),
         }
         match parse_id("order-1042") {
-            IdShape::Numeric { prefix, base, suffix } => {
-                assert_eq!((prefix.as_str(), base, suffix.as_str()), ("order-", 1042, ""));
+            IdShape::Numeric {
+                prefix,
+                base,
+                suffix,
+            } => {
+                assert_eq!(
+                    (prefix.as_str(), base, suffix.as_str()),
+                    ("order-", 1042, "")
+                );
             }
             _ => panic!("word-digits composite must be enumerable"),
         }
         match parse_id("1042.json") {
-            IdShape::Numeric { prefix, base, suffix } => {
-                assert_eq!((prefix.as_str(), base, suffix.as_str()), ("", 1042, ".json"));
+            IdShape::Numeric {
+                prefix,
+                base,
+                suffix,
+            } => {
+                assert_eq!(
+                    (prefix.as_str(), base, suffix.as_str()),
+                    ("", 1042, ".json")
+                );
             }
             _ => panic!("digits.ext composite must be enumerable"),
         }
@@ -1479,11 +1649,14 @@ mod tests {
     fn parse_id_uuid_and_opaque_non_enumerable() {
         for v in [
             "550e8400-e29b-41d4-a716-446655440000", // uuid (many runs)
-            "a1b2c3",                                // hashid (multiple runs)
-            "abcdef",                                // opaque (zero runs)
-            "",                                      // empty
+            "a1b2c3",                               // hashid (multiple runs)
+            "abcdef",                               // opaque (zero runs)
+            "",                                     // empty
         ] {
-            assert!(matches!(parse_id(v), IdShape::NonEnumerable), "{v} must be non-enumerable");
+            assert!(
+                matches!(parse_id(v), IdShape::NonEnumerable),
+                "{v} must be non-enumerable"
+            );
         }
     }
 
@@ -1491,7 +1664,11 @@ mod tests {
     fn enum_window_is_pure_sorted_and_bounded() {
         // W(10) with k=3 = {7,8,9,11,12,13} ∪ {1,2} minus {10}, sorted, capped at 5.
         let w = enum_window_ids(10, 3, 5);
-        assert_eq!(w, vec![1, 2, 7, 8, 9], "sorted ascending + capped + base excluded");
+        assert_eq!(
+            w,
+            vec![1, 2, 7, 8, 9],
+            "sorted ascending + capped + base excluded"
+        );
         // Deterministic: identical inputs → identical output (RNG-free, seed-reproducible).
         assert_eq!(w, enum_window_ids(10, 3, 5));
         // No id < 1, base excluded.
@@ -1517,7 +1694,10 @@ mod tests {
         };
         assert!(is_enforcement_signal(&mk(403, "{}")));
         assert!(is_enforcement_signal(&mk(401, "{}")));
-        assert!(is_enforcement_signal(&mk(200, "Access Denied for this object")));
+        assert!(is_enforcement_signal(&mk(
+            200,
+            "Access Denied for this object"
+        )));
         assert!(!is_enforcement_signal(&mk(200, "{\"id\":1}")));
     }
 
@@ -1529,7 +1709,11 @@ mod tests {
             "{\"tenant\":\"acme\",\"id\":2}",
             "{\"tenant\":\"globex\",\"id\":3}",
         ];
-        assert_eq!(tenant_namespaces(&bodies), 2, "distinct tenant markers counted");
+        assert_eq!(
+            tenant_namespaces(&bodies),
+            2,
+            "distinct tenant markers counted"
+        );
         // No tenant marker ⇒ zero (conservative: never reaches VALIDATED without >=2).
         assert_eq!(tenant_namespaces(&["{\"id\":1}", "{\"id\":2}"]), 0);
         // org=/account= aliases also count, case-insensitive.
@@ -1544,15 +1728,40 @@ mod tests {
         assert_eq!(cov.len(), 8, "all 8 §13.3 rows present");
         let by = |c: RelationClass| cov.iter().find(|r| r.class == c).unwrap();
         assert_eq!(by(RelationClass::Owner).status, CoverageStatus::Assessed);
-        assert_eq!(by(RelationClass::Anonymous).status, CoverageStatus::Assessed);
+        assert_eq!(
+            by(RelationClass::Anonymous).status,
+            CoverageStatus::Assessed
+        );
         // No trials ⇒ capability-unavailable / not-assessed / v5-not-assessed defaults.
-        assert_eq!(by(RelationClass::PeerSameTenant).status, CoverageStatus::CapabilityUnavailable);
-        assert_eq!(by(RelationClass::CrossTenant).status, CoverageStatus::CapabilityUnavailable);
-        assert_eq!(by(RelationClass::LowerRole).status, CoverageStatus::CapabilityUnavailable);
-        assert_eq!(by(RelationClass::Revoked).status, CoverageStatus::NotAssessed);
-        assert!(by(RelationClass::Revoked).note.contains("requires revoked-actor credential"));
-        assert_eq!(by(RelationClass::Privileged).status, CoverageStatus::NotAssessedV5);
-        assert_eq!(by(RelationClass::Delegated).status, CoverageStatus::NotAssessedV5);
+        assert_eq!(
+            by(RelationClass::PeerSameTenant).status,
+            CoverageStatus::CapabilityUnavailable
+        );
+        assert_eq!(
+            by(RelationClass::CrossTenant).status,
+            CoverageStatus::CapabilityUnavailable
+        );
+        assert_eq!(
+            by(RelationClass::LowerRole).status,
+            CoverageStatus::CapabilityUnavailable
+        );
+        assert_eq!(
+            by(RelationClass::Revoked).status,
+            CoverageStatus::NotAssessed
+        );
+        assert!(
+            by(RelationClass::Revoked)
+                .note
+                .contains("requires revoked-actor credential")
+        );
+        assert_eq!(
+            by(RelationClass::Privileged).status,
+            CoverageStatus::NotAssessedV5
+        );
+        assert_eq!(
+            by(RelationClass::Delegated).status,
+            CoverageStatus::NotAssessedV5
+        );
         // Order is the fixed §13.3 order (determinism).
         let order: Vec<RelationClass> = cov.iter().map(|r| r.class).collect();
         assert_eq!(

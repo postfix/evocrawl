@@ -23,6 +23,20 @@ pub enum Locus {
         field: String,
         other_fields: Vec<(String, String)>,
     },
+    /// A field inside a JSON request body, at an object-key `path`, with the canonical base body
+    /// frozen alongside (mirrors `FormField`'s `other_fields`) so the candidate stays self-contained
+    /// and re-issuable. The payload is injected at `path`; `base` is the surrounding JSON. Gated on
+    /// `proto` (RT:B2): only protocol adapters (P35/P36) produce JSON-body candidates, so the default
+    /// build neither compiles this variant nor changes codegen. Base is owned `String` (RT:B1).
+    #[cfg(feature = "proto")]
+    JsonBody { base: String, path: Vec<String> },
+    /// A named request header (INJ-02, v7.0). The payload is injected as the value of the header
+    /// `name` on an otherwise-unmodified GET to the candidate URL. Gated on `inject`: only the
+    /// header/host family (HDR-01) produces these, so the default build neither compiles this variant
+    /// nor changes codegen. Reuses the existing `send()` door via the `build_request` header arm — no
+    /// new harness send method. `name` is owned `String` (RT:B1).
+    #[cfg(feature = "inject")]
+    Header { name: String },
 }
 
 impl Locus {
@@ -32,6 +46,10 @@ impl Locus {
             Locus::QueryParam(name) => format!("q:{name}"),
             Locus::PathSegment(idx) => format!("p:{idx}"),
             Locus::FormField { field, .. } => format!("f:{field}"),
+            #[cfg(feature = "proto")]
+            Locus::JsonBody { path, .. } => format!("j:{}", path.join(".")),
+            #[cfg(feature = "inject")]
+            Locus::Header { name } => format!("h:{name}"),
         }
     }
 }
@@ -221,11 +239,7 @@ fn is_uuid(s: &str) -> bool {
 /// Path segments that look like ids are replaced with `{id}`;
 /// query values are dropped (only key names kept).
 fn template_for_url(url: &Url) -> String {
-    let mut base = format!(
-        "{}://{}",
-        url.scheme(),
-        url.host_str().unwrap_or("")
-    );
+    let mut base = format!("{}://{}", url.scheme(), url.host_str().unwrap_or(""));
     if let Some(port) = url.port() {
         base.push(':');
         base.push_str(&port.to_string());
@@ -235,7 +249,9 @@ fn template_for_url(url: &Url) -> String {
     let path: String = url
         .path_segments()
         .map(|segs| {
-            let normalized: Vec<&str> = segs.map(|seg| if is_id_like(seg) { "{id}" } else { seg }).collect();
+            let normalized: Vec<&str> = segs
+                .map(|seg| if is_id_like(seg) { "{id}" } else { seg })
+                .collect();
             normalized.join("/")
         })
         .unwrap_or_default();
@@ -248,10 +264,7 @@ fn template_for_url(url: &Url) -> String {
     }
 
     // Query: keep key names only, sorted
-    let mut keys: Vec<String> = url
-        .query_pairs()
-        .map(|(k, _)| k.into_owned())
-        .collect();
+    let mut keys: Vec<String> = url.query_pairs().map(|(k, _)| k.into_owned()).collect();
     keys.sort();
     keys.dedup();
     if !keys.is_empty() {
@@ -275,7 +288,13 @@ mod tests {
 
     #[test]
     fn numeric_suffixed_composites_are_id_like() {
-        for s in ["order-1042", "order_1042", "1042.json", "invoice-7", "9.pdf"] {
+        for s in [
+            "order-1042",
+            "order_1042",
+            "1042.json",
+            "invoice-7",
+            "9.pdf",
+        ] {
             assert!(is_id_like(s), "{s} should be id-like");
             assert!(is_numeric_composite(s), "{s} should be a numeric composite");
         }
@@ -285,7 +304,10 @@ mod tests {
     fn version_like_segments_are_not_id_like() {
         // Tight patterns: no separator (v1), multiple runs, or non-numeric parts are rejected.
         for s in ["v1", "api2", "s3", "users", "app.js", "a-b-1", "1.2.3", ""] {
-            assert!(!is_numeric_composite(s), "{s} must NOT be a numeric composite");
+            assert!(
+                !is_numeric_composite(s),
+                "{s} must NOT be a numeric composite"
+            );
         }
         assert!(!is_id_like("users"));
         assert!(!is_id_like("v1"));

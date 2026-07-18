@@ -29,10 +29,10 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
 use evocrawl_sidecar_proto as proto;
 
+use super::default_executor::{TaintGen, ValueGen};
 use super::deps::ObservedRevealMap;
 use super::execute::{Executor, SequenceOutcome, SubmitSignals};
 use super::gene::{Action, ElementRef, Gene, Sequence};
-use super::default_executor::{TaintGen, ValueGen};
 use crate::detect::findings::Confidence;
 use crate::surface::Form;
 
@@ -243,9 +243,7 @@ impl SidecarExecutor {
         stdin.flush().await?;
 
         match self.stdout.next_line().await? {
-            Some(resp_line) => {
-                serde_json::from_str(&resp_line).map_err(std::io::Error::other)
-            }
+            Some(resp_line) => serde_json::from_str(&resp_line).map_err(std::io::Error::other),
             None => Err(std::io::Error::new(
                 std::io::ErrorKind::UnexpectedEof,
                 "sidecar closed stdout before replying",
@@ -258,8 +256,7 @@ impl SidecarExecutor {
     fn absorb(&mut self, resp: proto::SidecarResponse) -> SequenceOutcome {
         // Real MutationObserver dependency edges → the accumulated reveal map (EVO-06).
         for edge in &resp.reveal_edges {
-            let revealed: Vec<ElementRef> =
-                edge.revealed.iter().map(ElementRef::new).collect();
+            let revealed: Vec<ElementRef> = edge.revealed.iter().map(ElementRef::new).collect();
             if !revealed.is_empty() {
                 self.reveal_map
                     .observe(&ElementRef::new(edge.trigger.clone()), &revealed);
@@ -285,10 +282,7 @@ impl SidecarExecutor {
             Confidence::Tentative
         };
         for flow in &resp.taint_flows {
-            let minted = self
-                .taint_markers
-                .iter()
-                .any(|m| m.source == flow.source);
+            let minted = self.taint_markers.iter().any(|m| m.source == flow.source);
             if !minted {
                 continue; // drop a flow for a source we never seeded (spurious / drift guard)
             }
@@ -393,7 +387,10 @@ mod tests {
             proto::WirePolicy::default(),
             0,
         );
-        assert!(err.is_err(), "spawning a missing binary must be a graceful Err");
+        assert!(
+            err.is_err(),
+            "spawning a missing binary must be a graceful Err"
+        );
     }
 
     /// Spawn `cat` as a stand-in child so we can exercise the pure `absorb` / `to_request` folding
@@ -420,7 +417,11 @@ mod tests {
         let req = exec.to_request(&seq);
         assert_eq!(req.taint_seed, 1234);
         // One marker per canonical source, in the fixed source order (TAINT-01/03).
-        let sources: Vec<&str> = req.taint_markers.iter().map(|m| m.source.as_str()).collect();
+        let sources: Vec<&str> = req
+            .taint_markers
+            .iter()
+            .map(|m| m.source.as_str())
+            .collect();
         assert_eq!(
             sources,
             super::super::default_executor::TAINT_SOURCES.to_vec()
@@ -443,7 +444,10 @@ mod tests {
         });
         assert_eq!(exec.taint_findings().len(), 1);
         let f = &exec.taint_findings()[0];
-        assert_eq!((f.source.as_str(), f.sink.as_str()), ("location", "innerHTML"));
+        assert_eq!(
+            (f.source.as_str(), f.sink.as_str()),
+            ("location", "innerHTML")
+        );
         assert_eq!(f.confidence, Confidence::Tentative);
         assert_eq!(TaintFinding::KIND, "xss: taint");
 
@@ -542,8 +546,14 @@ mod tests {
 
         let a = run();
         let b = run();
-        assert!(a.contains("Firm") && a.contains("Tentative"), "both tiers must appear: {a}");
-        assert_eq!(a, b, "taint absorb decision stream must be byte-identical across two runs");
+        assert!(
+            a.contains("Firm") && a.contains("Tentative"),
+            "both tiers must appear: {a}"
+        );
+        assert_eq!(
+            a, b,
+            "taint absorb decision stream must be byte-identical across two runs"
+        );
     }
 
     /// RT:MINOR-4 — the Rust mirror of the sidecar's JS sink predicate

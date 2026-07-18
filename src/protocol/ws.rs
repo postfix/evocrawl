@@ -1,0 +1,279 @@
+//! WebSocket adapter (WS-01, WS-02, SEND-03) — the real P37 discover + normalize + gated one-shot
+//! execute engine.
+//!
+//! Discovery happens during the crawl: the always-on jstier2 static pass recovers `new WebSocket(…)`
+//! callsites + bare `ws://`/`wss://` literals, and (under `jstier4_qjs`) the qjs recorder captures
+//! dynamic `new WebSocket(…)` — both into [`crate::report::AttackSurface::ws_endpoints`]. This
+//! adapter recovers those endpoints ([`WsAdapter::discover_from_surface`]), normalizes observed
+//! frames ([`WsAdapter::normalize`]), and exercises an endpoint through the SOLE gated WS egress
+//! [`crate::detect::harness::Harness::ws_send`] ([`WsAdapter::exercise`]).
+//!
+//! **Send monopoly (§9.2):** recovery + normalization are PURE (no I/O); the ONLY place a byte leaves
+//! the process is a call to `Harness::ws_send`. This file never opens a socket, never imports a WS
+//! client, never reaches reqwest. Enforced by the `src/protocol/**` source-scan in
+//! `tests/sec_regression.rs` (WS-client tokens `.upgrade(` / `into_websocket` / `tungstenite` / …);
+//! the `#[cfg(feature = "test-bypass")]` `_bypass_direct_send` control (bottom) does a DIRECT WS
+//! connect so that scan FIRES on a bypass.
+
+use std::collections::BTreeSet;
+
+use super::capability::{AdapterCapability, CapabilityStatus};
+use super::{DiscoveryPolicy, ProtocolAdapter, RecoveredOperation};
+use crate::detect::harness::Harness;
+use crate::report::AttackSurface;
+use crate::surface::{WsEndpoint, WsMessage};
+
+/// The WebSocket protocol adapter.
+#[derive(Debug, Default)]
+pub struct WsAdapter;
+
+impl WsAdapter {
+    /// The adapter identity used across the capability table + operation provenance.
+    pub const CAPABILITY_ID: &'static str = "websocket";
+
+    /// Construct the adapter.
+    pub fn new() -> Self {
+        Self
+    }
+
+    /// Recover WebSocket endpoints from the observed surface (WS-01). The primary source is the
+    /// typed `surface.ws_endpoints` channel (jstier2 `new WebSocket(…)`/`ws://` literals + the qjs
+    /// recorder, populated during the crawl); as a defensive fallback any `ws://`/`wss://` URL that
+    /// reached `discovered_endpoints` or `pages` is also recovered (`observed` provenance).
+    /// Deduplicated by URL (first-seen wins), deterministic (ws_endpoints, then discovered_endpoints,
+    /// then pages).
+    pub fn discover_from_surface(surface: &AttackSurface) -> Vec<WsEndpoint> {
+        let mut out: Vec<WsEndpoint> = Vec::new();
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        for we in &surface.ws_endpoints {
+            if seen.insert(we.url.clone()) {
+                out.push(we.clone());
+            }
+        }
+        for de in &surface.discovered_endpoints {
+            consider(&de.url, "observed", &mut out, &mut seen);
+        }
+        for pg in &surface.pages {
+            consider(&pg.url, "observed", &mut out, &mut seen);
+        }
+        out
+    }
+
+    /// Normalize one observed frame into a [`WsMessage`] (WS-01): classify the envelope shape
+    /// (`json`/`stomp`/`socketio`/`raw`) and extract a correlation id where the envelope carries one.
+    /// `direction` is `"send"` (client→server) or `"recv"` (server→client). Pure.
+    pub fn normalize(direction: &str, frame: &str) -> WsMessage {
+        let (envelope, correlation_id) = classify_envelope(frame);
+        WsMessage {
+            direction: direction.to_string(),
+            frame_type: "text".to_string(),
+            envelope,
+            correlation_id,
+        }
+    }
+
+    /// Exercise a WS endpoint (SEND-03): send `message` through the SOLE gated egress
+    /// [`Harness::ws_send`] (owner identity, origin-scoped) and normalize the received frames as
+    /// `recv` messages. A gate-denied / failed send yields an EMPTY vec — neutral, no fabricated
+    /// observation, never a panic. The whole gate chain (scope → destructive → budget → rate) + the
+    /// concrete send live in the harness; NO byte leaves here.
+    pub async fn exercise(
+        endpoint: &WsEndpoint,
+        message: &str,
+        harness: &Harness,
+    ) -> Vec<WsMessage> {
+        match harness
+            .ws_send(harness.owner(), &endpoint.url, message)
+            .await
+        {
+            Ok(frames) => frames.iter().map(|f| Self::normalize("recv", f)).collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+}
+
+impl ProtocolAdapter for WsAdapter {
+    fn capability_id(&self) -> &str {
+        Self::CAPABILITY_ID
+    }
+
+    fn report_capability(&self) -> Vec<AdapterCapability> {
+        // §9.3 honest report — all rows present, never omitted. P37 makes discover/normalize real
+        // (SUPPORTED); execute is the gated one-shot send (SUPPORTED — implemented + reachable, but a
+        // WS frame is write-ish egress so it is destructive-gated per call); message-mutation
+        // campaigns / subscription fuzzing are anti-features (POLICY_BLOCKED, → v7).
+        let id = Self::CAPABILITY_ID;
+        vec![
+            AdapterCapability::new(
+                id,
+                "discover",
+                CapabilityStatus::Supported,
+                "ws://|wss:// endpoint recovery from the observed surface (jstier2 new WebSocket()/literals + qjs recorder)",
+            ),
+            AdapterCapability::new(
+                id,
+                "normalize",
+                CapabilityStatus::Supported,
+                "observed-frame normalization (direction/frame-type/envelope=json|stomp|socketio|raw/correlation-id)",
+            ),
+            AdapterCapability::new(
+                id,
+                "execute",
+                CapabilityStatus::Supported,
+                "gated one-shot WS send via Harness::ws_send (destructive-gated: requires allow_destructive; scope/budget/rate as every send)",
+            ),
+            AdapterCapability::new(
+                id,
+                "mutate",
+                CapabilityStatus::PolicyBlocked,
+                "message-mutation campaigns / subscription fuzzing are anti-features (never sent; → v7)",
+            ),
+        ]
+    }
+
+    fn discover(
+        &self,
+        surface: &AttackSurface,
+        _policy: &DiscoveryPolicy,
+    ) -> Vec<RecoveredOperation> {
+        Self::discover_from_surface(surface)
+            .iter()
+            .map(to_recovered)
+            .collect()
+    }
+}
+
+/// Consider `raw` for the WS-endpoint inventory: a `ws://`/`wss://` URL, first occurrence only.
+fn consider(raw: &str, discovery: &str, out: &mut Vec<WsEndpoint>, seen: &mut BTreeSet<String>) {
+    let u = raw.trim();
+    if (u.starts_with("ws://") || u.starts_with("wss://")) && seen.insert(u.to_string()) {
+        out.push(WsEndpoint {
+            url: u.to_string(),
+            discovery: discovery.to_string(),
+            subprotocol: String::new(),
+            messages: Vec::new(),
+        });
+    }
+}
+
+/// Map a recovered [`WsEndpoint`] into the uniform [`RecoveredOperation`] fact. `reachable` is
+/// `false`: discovery is not reachability (an endpoint is confirmed reachable only by a live
+/// [`WsAdapter::exercise`], never from a static/observed signal).
+fn to_recovered(we: &WsEndpoint) -> RecoveredOperation {
+    RecoveredOperation {
+        adapter: WsAdapter::CAPABILITY_ID.to_string(),
+        id: format!("ws {}", we.url),
+        method: "WS".to_string(),
+        endpoint: we.url.clone(),
+        evidence: vec![we.discovery.clone()],
+        reachable: false,
+    }
+}
+
+/// Classify a WS text frame's envelope + correlation id (best-effort, pure). Recognizes:
+/// - socket.io / engine.io text frames (`<digits>[…]` / `<digits>{…}`) → `socketio`,
+/// - JSON object/array → `json` (a top-level / array-member `id`/`correlationId` → correlation id),
+/// - STOMP command frames (`SEND`/`MESSAGE`/… on the first line) → `stomp`,
+/// - anything else → `raw` (no correlation id).
+fn classify_envelope(frame: &str) -> (String, String) {
+    let t = frame.trim_start();
+    if let Some(rest) = strip_socketio_prefix(t) {
+        return ("socketio".to_string(), json_correlation(rest));
+    }
+    if t.starts_with('{') || t.starts_with('[') {
+        return ("json".to_string(), json_correlation(t));
+    }
+    if is_stomp(t) {
+        return ("stomp".to_string(), String::new());
+    }
+    ("raw".to_string(), String::new())
+}
+
+/// A socket.io / engine.io text frame is one or more leading ASCII digits (the packet-type prefix)
+/// followed by a JSON array/object payload. Returns the JSON payload slice, or `None`.
+fn strip_socketio_prefix(s: &str) -> Option<&str> {
+    let end = s.find(|c: char| !c.is_ascii_digit())?;
+    if end == 0 {
+        return None; // no leading digit ⇒ not a socket.io framed message
+    }
+    let rest = &s[end..];
+    if rest.starts_with('[') || rest.starts_with('{') {
+        Some(rest)
+    } else {
+        None
+    }
+}
+
+/// Extract a correlation id (`id`/`correlationId`/`correlation_id`) from a JSON envelope: a top-level
+/// object field, or the first such field on any array member (socket.io payloads are arrays). Returns
+/// the scalar as a string, or empty when absent / unparseable.
+fn json_correlation(s: &str) -> String {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(s) else {
+        return String::new();
+    };
+    correlation_in(&v)
+}
+
+fn correlation_in(v: &serde_json::Value) -> String {
+    use serde_json::Value;
+    match v {
+        Value::Object(map) => {
+            for k in ["id", "correlationId", "correlation_id"] {
+                if let Some(val) = map.get(k) {
+                    return scalar_to_string(val);
+                }
+            }
+            String::new()
+        }
+        Value::Array(items) => {
+            for it in items {
+                let c = correlation_in(it);
+                if !c.is_empty() {
+                    return c;
+                }
+            }
+            String::new()
+        }
+        _ => String::new(),
+    }
+}
+
+fn scalar_to_string(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// Does the first line name a STOMP command? (frame-header recognition, no body parse.)
+fn is_stomp(s: &str) -> bool {
+    const CMDS: [&str; 11] = [
+        "CONNECT",
+        "CONNECTED",
+        "SEND",
+        "SUBSCRIBE",
+        "UNSUBSCRIBE",
+        "MESSAGE",
+        "RECEIPT",
+        "ERROR",
+        "DISCONNECT",
+        "ACK",
+        "NACK",
+    ];
+    let first = s.lines().next().unwrap_or("").trim();
+    CMDS.contains(&first)
+}
+
+/// NEGATIVE CONTROL — proves the `src/protocol/**` send-monopoly source-scan FIRES on a DIRECT WS
+/// egress placed inside an adapter module (bypassing `Harness::ws_send`). Compiled ONLY under
+/// `--features test-bypass`; never in production or ordinary test builds (§9.2 / SEND-04, RT:M-A).
+/// It opens a WebSocket directly via the reqwest client's `.upgrade()` → `.into_websocket()`, so the
+/// WS-client scan tokens are present on live code lines and the scan MUST flag them.
+#[cfg(feature = "test-bypass")]
+pub async fn _bypass_direct_send(client: &reqwest::Client, url: &str) -> anyhow::Result<()> {
+    use reqwest_websocket::Upgrade;
+    let response = client.get(url).upgrade().send().await?;
+    let _ws = response.into_websocket().await?;
+    Ok(())
+}

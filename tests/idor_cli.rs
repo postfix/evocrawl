@@ -23,12 +23,21 @@ const JSON: &str = "application/json";
 fn object_handler(id: u32) -> Handler {
     Arc::new(move |req: &FixtureRequest| {
         let has_bearer = req.headers.iter().any(|(k, v)| {
-            k.eq_ignore_ascii_case("authorization") && v.trim().to_ascii_lowercase().starts_with("bearer ")
+            k.eq_ignore_ascii_case("authorization")
+                && v.trim().to_ascii_lowercase().starts_with("bearer ")
         });
         if has_bearer {
-            (200, JSON.to_string(), format!("{{\"id\":{id},\"data\":\"secret-{id}\"}}"))
+            (
+                200,
+                JSON.to_string(),
+                format!("{{\"id\":{id},\"data\":\"secret-{id}\"}}"),
+            )
         } else {
-            (401, JSON.to_string(), "{\"error\":\"unauthorized\"}".to_string())
+            (
+                401,
+                JSON.to_string(),
+                "{\"error\":\"unauthorized\"}".to_string(),
+            )
         }
     })
 }
@@ -38,6 +47,12 @@ fn write_surface(base: &str, page: &str) -> std::path::PathBuf {
     let surface = AttackSurface {
         seed: base.to_string(),
         target_revision: Default::default(),
+        #[cfg(feature = "proto")]
+        rest_operations: Vec::new(),
+        #[cfg(feature = "proto")]
+        graphql_operations: Vec::new(),
+        #[cfg(feature = "proto")]
+        ws_endpoints: Vec::new(),
         stopped_reason: StopReason::MaxPages,
         pages: vec![PageEntry {
             url: page.to_string(),
@@ -87,7 +102,10 @@ async fn run_scan_cli(surface: &std::path::Path, extra_args: &[&str]) -> serde_j
     })
     .await
     .expect("spawn_blocking join failed");
-    assert!(status.success(), "evocrawl scan exited non-zero: {status:?}");
+    assert!(
+        status.success(),
+        "evocrawl scan exited non-zero: {status:?}"
+    );
 
     let data = std::fs::read_to_string(&out_path).expect("scan output file missing");
     let _ = std::fs::remove_file(&out_path);
@@ -158,7 +176,10 @@ async fn idor_cli_single_identity_no_finding() {
 
 /// Run the built binary's `scan` and return only the process exit status (does not assert success).
 /// Used to prove a bad `--*-lifecycle` value is rejected.
-async fn scan_cli_status(surface: &std::path::Path, extra_args: &[&str]) -> std::process::ExitStatus {
+async fn scan_cli_status(
+    surface: &std::path::Path,
+    extra_args: &[&str],
+) -> std::process::ExitStatus {
     let out_path = surface.with_extension("out.json");
     let mut args: Vec<String> = vec![
         "scan".to_string(),
@@ -200,12 +221,18 @@ async fn idor_cli_relation_flags_accepted_and_finding_unchanged() {
     let report = run_scan_cli(
         &surface,
         &[
-            "--auth-bearer", "owner-a",
-            "--tenant", "A",
-            "--idor-auth-bearer", "owner-b",
-            "--idor-tenant", "B",
-            "--idor-role", "low",
-            "--idor-lifecycle", "active",
+            "--auth-bearer",
+            "owner-a",
+            "--tenant",
+            "A",
+            "--idor-auth-bearer",
+            "owner-b",
+            "--idor-tenant",
+            "B",
+            "--idor-role",
+            "low",
+            "--idor-lifecycle",
+            "active",
         ],
     )
     .await;
@@ -233,9 +260,12 @@ async fn idor_cli_invalid_lifecycle_is_rejected() {
     let status = scan_cli_status(
         &surface,
         &[
-            "--auth-bearer", "owner-a",
-            "--idor-auth-bearer", "owner-b",
-            "--idor-lifecycle", "bogus",
+            "--auth-bearer",
+            "owner-a",
+            "--idor-auth-bearer",
+            "owner-b",
+            "--idor-lifecycle",
+            "bogus",
         ],
     )
     .await;

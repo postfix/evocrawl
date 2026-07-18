@@ -295,6 +295,22 @@ pub enum Command {
         #[arg(long, default_value = "500")]
         injection_budget: usize,
 
+        /// Recover REST operations from an OpenAPI v3 spec file (JSON or YAML) and fold them into
+        /// the surface before scanning (P35, requires the `proto-openapi` build). Read-only: mutating
+        /// operations are reported POLICY_BLOCKED, never fired. A controlled discriminator probe
+        /// (read-only GET, gated by scope/budget/rate) confirms spec-only operation reachability.
+        #[cfg(feature = "proto-openapi")]
+        #[arg(long = "openapi-spec")]
+        openapi_spec: Option<PathBuf>,
+
+        /// Recover GraphQL operations from this endpoint URL before scanning (P36, requires the
+        /// `proto-graphql` build). Introspection is attempted first; if disabled, the §9.5 fallback
+        /// ladder recovers operations under a bounded reserved probe budget. Omit to auto-discover a
+        /// `/graphql`-shaped endpoint from the surface. Read-only: mutations are POLICY_BLOCKED.
+        #[cfg(feature = "proto-graphql")]
+        #[arg(long = "graphql-endpoint")]
+        graphql_endpoint: Option<String>,
+
         /// Permit evo (evolutionary) form submission (POST/form-fill). Default-deny (EVO-09).
         #[arg(long = "evo-submit-forms")]
         evo_submit_forms: bool,

@@ -28,6 +28,8 @@ use rquickjs::context::EvalOptions;
 use rquickjs::{Context, Function, Runtime, Value};
 
 use crate::ladder::{Discovered, ResponseCtx, Signals, Tier, TierId, record_discovered};
+#[cfg(feature = "proto-ws")]
+use crate::surface::WsEndpoint;
 
 /// Outcome of a bounded QuickJS evaluation.
 #[derive(Debug)]
@@ -262,6 +264,21 @@ impl Tier for QjsTier {
         // A bound firing degrades gracefully: we still record whatever was captured before it, and
         // never propagate an error — a Tier-4 failure must never abort the crawl.
         for req in &logic.requests {
+            // WS endpoints (P37, WS-01) ride the typed `ws` channel under `proto-ws` — `record_
+            // discovered` would drop them (non-http scheme). Everything else (incl. SSE/eventsource,
+            // which is http) records unchanged; without `proto-ws` this whole branch vanishes.
+            #[cfg(feature = "proto-ws")]
+            if req.kind == "websocket"
+                && (req.url.starts_with("ws://") || req.url.starts_with("wss://"))
+            {
+                acc.push_ws(WsEndpoint {
+                    url: req.url.clone(),
+                    discovery: "qjs:recorder".to_string(),
+                    subprotocol: String::new(),
+                    messages: Vec::new(),
+                });
+                continue;
+            }
             record_discovered(
                 acc,
                 &resp.url,

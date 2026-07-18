@@ -345,6 +345,64 @@ banned-dep-class gate + its firing negative control run anywhere. Over-engineeri
 dependency hypergraph, resource lineage, Pareto/QD archive, a `SessionGeneration` struct) stays
 **DEFERRED** with explicit earning triggers — one primitive at a time.
 
+## v6.0 — Protocol reconstruction
+
+Protocol-aware reach: recover + (read-only, gated) exercise REST/OpenAPI, GraphQL, and WebSocket
+surface behind the SAME one-chokepoint send discipline, with an honest capability registry. Every v6
+line is `#[cfg(feature="proto"|"proto-*")]`-gated, so the default single-static-musl binary compiles
+and links NONE of it — default dep-graph + codegen + output byte-unchanged (RT:B2; default
+`cargo tree -e no-dev` sha256 == the v5 baseline).
+
+- **Uniform adapter seam (`protocol/mod.rs`, §9.2)** — one `ProtocolAdapter` trait (`capability_id`
+  + `report_capability` + the 8 §9.2 methods `discover`/`import`/`normalize`/`synthesize`/`execute`/
+  `mutate`/`correlate`). Recovery/parse/synthesis are PURE; only `execute` performs I/O, and ONLY by
+  calling a sanctioned `Harness` door — no adapter opens its own client. The whole `protocol` tree is
+  behind the internal umbrella feature `proto` (enabled iff any `proto-*` adapter is).
+- **OpenAPI/REST (`protocol/openapi.rs`, §9.4)** — `import_spec` (oas3, JSON+YAML) + `recover_from_
+  surface` (JS-callsite/route-template), §9.1 evidence-fusion, deterministic order (sorted by
+  `(path, method)`). Recovered concrete GETs fold into the surface + existing detectors; mutating ops
+  are `POLICY_BLOCKED` (never auto-fired). `RestOperation` surface type.
+- **GraphQL (`protocol/graphql.rs`, §9.5)** — introspection import (roll-your-own serde, no new
+  crate) + a §9.5 fallback ladder (observed/embedded/validation-error) under a RESERVED `EnumBudget`
+  that never touches the detect budget. Queries are exercised through the read-classified JSON door;
+  mutations/subscriptions are `POLICY_BLOCKED`. Schema-existence and operation-reachability stay
+  DISTINCT (never collapsed into an authz verdict). `GraphQlOperation` surface type.
+- **WebSocket (`protocol/ws.rs`, WS-01/02/SEND-03)** — the first non-reqwest-shaped egress. Discovery
+  happens during the crawl: the always-on jstier2 static pass (`jsanalyze.rs`) recovers
+  `new WebSocket(...)` callsites + bare `ws://`/`wss://` literals, and (under `jstier4_qjs`) the qjs
+  recorder captures dynamic `new WebSocket(...)` — both into a dedicated `proto`-gated `ws` channel
+  (bypassing the http-only `normalize`, which drops non-http schemes) that folds into
+  `AttackSurface.ws_endpoints`. `WsAdapter` recovers those (`discover_from_surface`), normalizes
+  observed frames (envelope json/socketio/stomp/raw + correlation-id), and exercises via the gated
+  door. `WsEndpoint`/`WsMessage` surface types.
+- **Gated harness doors (`detect/harness.rs`)** — `inject_json`/`inject_json_read`(+`_metered`) (JSON
+  body via `.body()`+header, no reqwest `json` feature; the read door skips ONLY the destructive-
+  METHOD gate for caller-classified read POSTs, keeping scope/destructive-URL/budget/rate) and
+  `ws_send` (upgrades the EXISTING reqwest client via `reqwest-websocket` `.upgrade()` → inherits the
+  process ring TLS provider + the origin-scoped jar; full gate chain scope→destructive→destructive-
+  URL→budget→rate; bounded deterministic read window `MAX_WS_MESSAGES × WS_READ_WINDOW` + clean
+  close). A WS frame is write-ish egress ⇒ `ws_send` requires `allow_destructive`.
+  `AuthContext::decorate_for_upgrade` attaches scoped credentials ONLY same-origin (a cross-origin
+  ws/wss upgrade carries no creds, SEC-07).
+- **Honest §9.3 capability registry (`protocol/capability.rs`)** — a 7-status lattice
+  (`Supported`/`DiscoveryOnly`/`Degraded`/`PolicyBlocked`/`Unavailable`/`NotObserved`/`Unassessed`)
+  with deliberately NO `NotPresent` variant: absence-of-evidence is `NotObserved`, a first-class row,
+  never a silent omission. `protocol::adapter_capability_table()` returns the COMPLETE table for all
+  three adapters regardless of feature combo — a feature-disabled adapter reports `Unavailable`
+  (present). Rendered like the v5 coverage table: JSON (serde), NDJSON (`kind:"adapter_capability"`),
+  SARIF (`runs[0].properties["evocrawl/adapter_capabilities"]`); recovered operations ride
+  `kind:"rest_operation"`/`"graphql_operation"`/`"ws_endpoint"` NDJSON records.
+- **Send-monopoly extended (§9.2, `tests/sec_regression.rs`)** — the source-scan now covers
+  `src/protocol/**` (reqwest + the WS-client tokens `.upgrade(`/`into_websocket`/`tungstenite`/
+  `connect_async`), with a per-adapter `#[cfg(feature="test-bypass")]` `_bypass_direct_send` control
+  that FIRES the scan on a deliberate bypass. Each `proto-*` graph is banned-dep-class-clean (ring,
+  no aws-lc-sys, no `*-sys`).
+
+**Honest fidelity + limits (v6).** WS/GraphQL/REST recovery is behind opt-in features; the default
+binary is byte-unchanged. Message-mutation campaigns, subscription fuzzing, and binary/protobuf WS
+frames are anti-features (deferred → v7). The musl static-link/ldd/reproducible-byte-hash legs remain
+CI-only; the `cargo tree` + banned-dep-class gate runs anywhere.
+
 ## Data / control flow (one crawl)
 
 ```mermaid

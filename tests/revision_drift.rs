@@ -109,13 +109,23 @@ async fn drift_on_resume_reinvestigates_from_seed() {
     // Run 1: cap at 2 pages → checkpoint stamped with revision R1 (asset app.v1.js). Leaf /a crawled.
     let r1 = crawl_resumable(
         &base,
-        CrawlOptions { max_pages: 2, ..base_opts() },
-        PersistOptions { path: path.clone(), resume: false },
+        CrawlOptions {
+            max_pages: 2,
+            ..base_opts()
+        },
+        PersistOptions {
+            path: path.clone(),
+            resume: false,
+        },
     )
     .await
     .unwrap();
     assert_eq!(r1.stopped_reason, StopReason::MaxPages);
-    assert_eq!(counts.get("/a").map(|v| *v).unwrap_or(0), 1, "run 1 crawled leaf /a");
+    assert_eq!(
+        counts.get("/a").map(|v| *v).unwrap_or(0),
+        1,
+        "run 1 crawled leaf /a"
+    );
 
     // DRIFT: redeploy — the seed now references app.v2.js ⇒ revision_id changes ⇒ config_hash differs.
     register_seed(&server, &counts, "app.v2.js");
@@ -124,8 +134,14 @@ async fn drift_on_resume_reinvestigates_from_seed() {
     // `config_hash mismatch` warning fires). The previously-checkpointed leaf /a is RE-crawled.
     let r2 = crawl_resumable(
         &base,
-        CrawlOptions { max_pages: 1000, ..base_opts() },
-        PersistOptions { path: path.clone(), resume: true },
+        CrawlOptions {
+            max_pages: 1000,
+            ..base_opts()
+        },
+        PersistOptions {
+            path: path.clone(),
+            resume: true,
+        },
     )
     .await
     .unwrap();
@@ -137,7 +153,10 @@ async fn drift_on_resume_reinvestigates_from_seed() {
     );
     // Every leaf is present in the fresh crawl (the whole site was re-investigated).
     for p in ["/a", "/b", "/c", "/d"] {
-        assert!(counts.get(p).map(|v| *v).unwrap_or(0) >= 1, "{p} re-investigated after drift");
+        assert!(
+            counts.get(p).map(|v| *v).unwrap_or(0) >= 1,
+            "{p} re-investigated after drift"
+        );
     }
 
     let _ = std::fs::remove_file(&path);
@@ -153,19 +172,35 @@ async fn same_revision_resume_still_resumes() {
 
     let r1 = crawl_resumable(
         &base,
-        CrawlOptions { max_pages: 2, ..base_opts() },
-        PersistOptions { path: path.clone(), resume: false },
+        CrawlOptions {
+            max_pages: 2,
+            ..base_opts()
+        },
+        PersistOptions {
+            path: path.clone(),
+            resume: false,
+        },
     )
     .await
     .unwrap();
     assert_eq!(r1.stopped_reason, StopReason::MaxPages);
-    assert_eq!(counts.get("/a").map(|v| *v).unwrap_or(0), 1, "run 1 crawled leaf /a once");
+    assert_eq!(
+        counts.get("/a").map(|v| *v).unwrap_or(0),
+        1,
+        "run 1 crawled leaf /a once"
+    );
 
     // No drift: the seed is unchanged ⇒ revision_id matches ⇒ the checkpoint resumes.
     let r2 = crawl_resumable(
         &base,
-        CrawlOptions { max_pages: 1000, ..base_opts() },
-        PersistOptions { path: path.clone(), resume: true },
+        CrawlOptions {
+            max_pages: 1000,
+            ..base_opts()
+        },
+        PersistOptions {
+            path: path.clone(),
+            resume: true,
+        },
     )
     .await
     .unwrap();

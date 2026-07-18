@@ -52,6 +52,11 @@ rand = "0.9"
 rand_chacha = "0.9"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "cookies", "form", "multipart"] }
 reqwest_cookie_store = "0.10"
+# WebSocket adapter transport (proto-ws, P37). Upgrades the EXISTING reqwest 0.13 client via
+# `RequestBuilder::upgrade()` → inherits rustls+ring, cookies, auth, proxy (§9.2-clean, no parallel
+# client; pitfall C1/H1 avoided — no aws-lc-rs, no 2nd webpki-roots). `default-features=false`; OFF by
+# default (`dep:reqwest-websocket` under proto-ws), so the default graph is byte-unchanged.
+reqwest-websocket = { version = "0.6", default-features = false, optional = true }
 rquickjs = { version = "0.12", default-features = false, features = ["loader", "futures", "parallel"], optional = true }
 rustls = { version = "0.23.42", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 regex = "1.11"
@@ -62,6 +67,11 @@ regex = "1.11"
 # NEITHER a serde derive on `QueueItem` NOR `url/serde` — the persist feature adds redb and nothing
 # else, and the default graph is untouched (RT:MAJOR-4).
 redb = { version = "4.1", optional = true }
+# OpenAPI v3 recovery (proto-openapi, P35). Pure-Rust serde model/parser for OpenAPI 3.1.x
+# (degrades on 3.0). `yaml-spec` adds a PURE-RUST yaml backend (real specs are often YAML) — NOT
+# `serde_yml` (RUSTSEC-2025-0068, RT:M-F). OFF by default (`dep:oas3` under proto-openapi), so the
+# default single-static-musl graph gains no dep class. `default-features` kept (preserve-order).
+oas3 = { version = "0.22", features = ["yaml-spec"], optional = true }
 scraper = "0.27"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0"
@@ -100,6 +110,25 @@ test-bypass = []
 # always compiles. The test is ALSO `#[ignore]`; run it explicitly:
 #   cargo build -p evocrawl-sidecar && cargo test -p evocrawl --features sidecar -- --ignored
 sidecar     = []
+# v6.0 protocol adapters (§9.2) — all OFF by default so the default single-static-musl graph +
+# binary are byte-unchanged (RT:B2). `proto` is an INTERNAL umbrella (never selected directly): it
+# is enabled iff any adapter feature is, and ALL shared v6 code that must not change default codegen
+# (the `src/protocol/**` tree + the gated `Harness::inject_json`/`Locus::JsonBody` substrate + P38's
+# capability threading) is `#[cfg(feature = "proto")]`-gated — equivalent to
+# `any(proto-graphql, proto-openapi, proto-ws)` but one stable token. EMPTY at P33: gating needs no
+# dep. Adapter deps land in their phases: `oas3` (proto-openapi, P35), `reqwest-websocket` +
+# a reqwest feature passthrough (proto-ws, P37); GraphQL needs no new crate.
+proto         = []
+proto-graphql = ["proto"]
+proto-openapi = ["proto", "dep:oas3"]
+proto-ws      = ["proto", "dep:reqwest-websocket"]
+# v7.0 injection oracle suite (INJ-01, BUILD-13) — ONE off-by-default, dep-free umbrella feature
+# gating all seven in-band injection oracles + their shared substrate (the `Locus::Header` arm, the
+# per-family coverage hook, the budget model, the proto-gated synthesis helper, the differential
+# helper). Zero new crates (reuses in-tree regex/serde_json/url/scraper/reqwest-via-Harness), so the
+# default single-static-musl graph + binary are byte-unchanged. Every `inject`-gated edit to an
+# always-compiled file carries zero un-gated lines (cfg-coverage gate proves it locally).
+inject        = []
 # PERSIST-05: resumable, durable frontier behind an OFF-by-default feature. Pulls ONLY redb
 # (`dep:redb`) — the frontier URL is checkpointed as a String, so there is NO serde-of-`Url` and NO
 # `url/serde` edge introduced by persistence. The default graph gains NEITHER redb NOR any new dep
@@ -123,3 +152,8 @@ tokio = { version = "1.52.3", default-features = false, features = ["rt-multi-th
 # computed a correct challenge response, not just that it sent *something*).
 md-5 = "0.10"
 hex = "0.4"
+# Test-only (P37): an in-process fixture WebSocket server for the proto-ws integration tests. Plain
+# `ws://` on localhost (no TLS ⇒ no rustls/aws-lc in the DEV graph); pure-Rust tungstenite. A
+# dev-dependency NEVER links into the release binary nor the `-e no-dev` graph, so the byte-unchanged
+# default + banned-dep invariants are untouched.
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }

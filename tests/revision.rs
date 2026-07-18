@@ -84,8 +84,16 @@ async fn revision_is_stamped_and_roundtrips() {
 
     let report = crawl(&base, base_opts()).await.unwrap();
     let rev = &report.target_revision;
-    assert_eq!(rev.revision_id.len(), 16, "revision_id is a 16-hex digest: {rev:?}");
-    assert_eq!(rev.schema_fingerprint.len(), 16, "schema_fingerprint present");
+    assert_eq!(
+        rev.revision_id.len(),
+        16,
+        "revision_id is a 16-hex digest: {rev:?}"
+    );
+    assert_eq!(
+        rev.schema_fingerprint.len(),
+        16,
+        "schema_fingerprint present"
+    );
     assert!(
         rev.asset_fingerprints
             .iter()
@@ -96,13 +104,22 @@ async fn revision_is_stamped_and_roundtrips() {
 
     // Stamped identically onto the AttackSurface.
     let surface = AttackSurface::from_report(&report);
-    assert_eq!(surface.target_revision, *rev, "surface carries the same revision");
+    assert_eq!(
+        surface.target_revision, *rev,
+        "surface carries the same revision"
+    );
 
     // JSON round-trip.
     let json = serde_json::to_string(&surface).unwrap();
-    assert!(json.contains("target_revision"), "revision appears in output JSON");
+    assert!(
+        json.contains("target_revision"),
+        "revision appears in output JSON"
+    );
     let back: AttackSurface = serde_json::from_str(&json).unwrap();
-    assert_eq!(back.target_revision, surface.target_revision, "revision round-trips");
+    assert_eq!(
+        back.target_revision, surface.target_revision,
+        "revision round-trips"
+    );
 
     // Back-compat: an older surface JSON (no `target_revision` key) still deserializes to default.
     let legacy = r#"{"seed":"http://x/","stopped_reason":"completed","pages":[],"forms":[],
@@ -151,8 +168,12 @@ async fn deployment_id_dominates_across_targets() {
         deployment_id: Some(id.to_string()),
         ..base_opts()
     };
-    let dep_a = crawl(&server_a.base_url(), with_id("release-7")).await.unwrap();
-    let dep_b = crawl(&server_b.base_url(), with_id("release-7")).await.unwrap();
+    let dep_a = crawl(&server_a.base_url(), with_id("release-7"))
+        .await
+        .unwrap();
+    let dep_b = crawl(&server_b.base_url(), with_id("release-7"))
+        .await
+        .unwrap();
     assert_eq!(
         dep_a.target_revision.revision_id, dep_b.target_revision.revision_id,
         "same --deployment-id dominates divergent auto signals (REVISION-04)"

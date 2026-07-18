@@ -139,7 +139,11 @@ pub fn dependency_ordered(seq: &Sequence, reveal: &dyn RevealMap) -> Sequence {
                 || out.iter().any(|g| g.element_ref == revealed);
             if !already_present {
                 // A revealed element becomes a fillable gene, ordered right after its trigger.
-                out.push(Gene::new(revealed, Action::TypeText, Some("esm".to_string())));
+                out.push(Gene::new(
+                    revealed,
+                    Action::TypeText,
+                    Some("esm".to_string()),
+                ));
             }
         }
     }
@@ -568,7 +572,11 @@ mod tests {
         ]);
         // first half A = [a1,a2]; last half B = [b3,b4]
         let child = crossover(&a, &b);
-        let names: Vec<&str> = child.genes().iter().map(|g| g.element_ref.as_str()).collect();
+        let names: Vec<&str> = child
+            .genes()
+            .iter()
+            .map(|g| g.element_ref.as_str())
+            .collect();
         assert_eq!(names, vec!["a1", "a2", "b3", "b4"]);
     }
 
@@ -576,7 +584,12 @@ mod tests {
     fn crossover_keeps_submit_last() {
         // B's last half carries a submit → crossover output must place it last.
         let a = Sequence::new(vec![typed("a1", "1"), typed("a2", "2")]);
-        let b = Sequence::new(vec![typed("b1", "1"), typed("b2", "2"), submit("bs"), typed("b3", "3")]);
+        let b = Sequence::new(vec![
+            typed("b1", "1"),
+            typed("b2", "2"),
+            submit("bs"),
+            typed("b3", "3"),
+        ]);
         let child = crossover(&a, &b);
         assert!(child.submit_last_holds());
         assert_eq!(child.genes().last().unwrap().action, Action::Submit);
@@ -614,10 +627,17 @@ mod tests {
         let reveal = StaticRevealMap::new().reveal("trigger", &["revealed"]);
         let pool = sample_pool();
         let mut rng = ChaCha8Rng::seed_from_u64(42);
-        let seq = Sequence::new(vec![Gene::new(el("trigger"), Action::Click, None), submit("go")]);
+        let seq = Sequence::new(vec![
+            Gene::new(el("trigger"), Action::Click, None),
+            submit("go"),
+        ]);
         let out = mutate(&seq, &pool, &reveal, &mut rng);
         // Dependency insertion happened (revealed present) and submit is still last.
-        assert!(out.genes().iter().any(|g| g.element_ref.as_str() == "revealed"));
+        assert!(
+            out.genes()
+                .iter()
+                .any(|g| g.element_ref.as_str() == "revealed")
+        );
         assert!(out.submit_last_holds());
         assert_eq!(out.genes().last().unwrap().action, Action::Submit);
     }
@@ -712,7 +732,10 @@ mod tests {
     async fn engine_produces_full_population_and_logs() {
         let log = run_once(99).await;
         assert_eq!(log.generations.len(), EngineConfig::default().generations);
-        assert_eq!(log.final_population.len(), EngineConfig::default().population_size);
+        assert_eq!(
+            log.final_population.len(),
+            EngineConfig::default().population_size
+        );
         // Final population is sorted descending by fitness (barrier held).
         for w in log.final_population.windows(2) {
             assert!(w[0].fitness >= w[1].fitness);
@@ -743,7 +766,11 @@ mod tests {
         ];
         let res = eliminate_navigating_genes(&pool, &sequences, &obs);
         // Navigating gene pruned from the pool; non-navigating genes retained (order preserved).
-        let pool_names: Vec<&str> = res.pruned_pool.iter().map(|g| g.element_ref.as_str()).collect();
+        let pool_names: Vec<&str> = res
+            .pruned_pool
+            .iter()
+            .map(|g| g.element_ref.as_str())
+            .collect();
         assert_eq!(pool_names, vec!["keep", "go"]);
         // Its URL was recorded to the frontier-feed sink.
         assert_eq!(res.discovered_urls, vec!["http://ex.com/next".to_string()]);

@@ -407,7 +407,10 @@ async fn crawl_evo_to_file_then_scan_pipeline() {
     // Read it back as `scan surface.json` does; the evo provenance + fidelity survive the round-trip.
     let data = std::fs::read_to_string(&path).unwrap();
     let loaded: AttackSurface = serde_json::from_str(&data).unwrap();
-    assert!(!loaded.evo.is_empty(), "evo provenance persisted to the surface file");
+    assert!(
+        !loaded.evo.is_empty(),
+        "evo provenance persisted to the surface file"
+    );
     assert!(
         loaded.evo_fidelity.is_some(),
         "the evo-run fidelity block persisted to the surface file"
@@ -448,13 +451,22 @@ async fn evo_run_and_findings_self_label_fidelity() {
         "crawl summary must carry the honest fidelity line:\n{crawl_summary}"
     );
     let crawl_json = evo_surface.to_json_pretty().unwrap();
-    assert!(crawl_json.contains("\"evo_fidelity\""), "crawl JSON carries evo_fidelity");
+    assert!(
+        crawl_json.contains("\"evo_fidelity\""),
+        "crawl JSON carries evo_fidelity"
+    );
 
     // Scan report: top-level block + per-finding labels in JSON.
     let report = scan_surface(&base, evo_surface).await;
     let json = serde_json::to_string_pretty(&report).unwrap();
-    assert!(json.contains("\"evo_fidelity\""), "scan JSON carries evo_fidelity");
-    assert!(json.contains("\"finding_fidelity\""), "scan JSON carries finding_fidelity");
+    assert!(
+        json.contains("\"evo_fidelity\""),
+        "scan JSON carries evo_fidelity"
+    );
+    assert!(
+        json.contains("\"finding_fidelity\""),
+        "scan JSON carries finding_fidelity"
+    );
 
     // The XSS finding self-labels: confirmation=structural, evo-derived, reached via inferred submit.
     let (xss_i, _) = report
@@ -464,7 +476,11 @@ async fn evo_run_and_findings_self_label_fidelity() {
         .find(|(_, f)| f.kind == "xss")
         .expect("an XSS finding");
     let xss_fid = &report.finding_fidelity[xss_i];
-    assert_eq!(xss_fid.confirmation, SignalFidelity::Structural, "xss is structural, not execution");
+    assert_eq!(
+        xss_fid.confirmation,
+        SignalFidelity::Structural,
+        "xss is structural, not execution"
+    );
     assert!(xss_fid.evo_derived, "xss finding is evo-derived");
     assert_eq!(
         xss_fid.reached_via_submission,

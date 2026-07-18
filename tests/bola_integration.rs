@@ -39,6 +39,12 @@ fn surface_from_urls(seed: &str, pages: &[&str]) -> AttackSurface {
     AttackSurface {
         seed: seed.to_string(),
         target_revision: Default::default(),
+        #[cfg(feature = "proto")]
+        rest_operations: Vec::new(),
+        #[cfg(feature = "proto")]
+        graphql_operations: Vec::new(),
+        #[cfg(feature = "proto")]
+        ws_endpoints: Vec::new(),
         stopped_reason: StopReason::MaxPages,
         pages: pages
             .iter()
@@ -100,14 +106,20 @@ fn bearer_of(req: &FixtureRequest) -> Option<String> {
 /// personalization marker — the "same shell, different username" shape the paper's userC oracle
 /// disambiguates (BOLA-03).
 fn personalized_body(id: u64, viewer: &str) -> String {
-    let blob: String = (0..30).map(|i| format!("d{id}t{i}")).collect::<Vec<_>>().join(" ");
+    let blob: String = (0..30)
+        .map(|i| format!("d{id}t{i}"))
+        .collect::<Vec<_>>()
+        .join(" ");
     format!("{{\"item\":{id},\"blob\":\"{blob}\",\"viewer\":\"{viewer}\"}}")
 }
 
 /// A private object body identical for every authorized reader (a genuine leak: the reader sees the
 /// owner's actual bytes verbatim). Distinct per id.
 fn private_body(id: u64, owner: &str) -> String {
-    let blob: String = (0..30).map(|i| format!("s{id}t{i}")).collect::<Vec<_>>().join(" ");
+    let blob: String = (0..30)
+        .map(|i| format!("s{id}t{i}"))
+        .collect::<Vec<_>>()
+        .join(" ");
     format!("{{\"item\":{id},\"owner\":\"{owner}\",\"blob\":\"{blob}\"}}")
 }
 
@@ -129,7 +141,12 @@ async fn scan_bola(
 
     let mut registry = DetectorRegistry::new();
     registry.register(Box::new(
-        IdorDetector::new(others, anon()).with_cross_object(user_c, window, max_per_locus, reserved_budget),
+        IdorDetector::new(others, anon()).with_cross_object(
+            user_c,
+            window,
+            max_per_locus,
+            reserved_budget,
+        ),
     ));
 
     run_scan(surface, registry, config, owner)
@@ -143,22 +160,42 @@ async fn scan_bola(
 fn register_leak_fixture(server: &FixtureServer, leak_ids: &[u64]) {
     server.register(
         "/api/order/1001",
-        Arc::new(move |req: &FixtureRequest| match bearer_of(req).as_deref() {
-            Some("A") => (200, JSON.to_string(), private_body(1001, "A")),
-            Some(_) => (403, JSON.to_string(), "{\"error\":\"forbidden\"}".to_string()),
-            None => (401, JSON.to_string(), "{\"error\":\"unauthorized\"}".to_string()),
-        }),
+        Arc::new(
+            move |req: &FixtureRequest| match bearer_of(req).as_deref() {
+                Some("A") => (200, JSON.to_string(), private_body(1001, "A")),
+                Some(_) => (
+                    403,
+                    JSON.to_string(),
+                    "{\"error\":\"forbidden\"}".to_string(),
+                ),
+                None => (
+                    401,
+                    JSON.to_string(),
+                    "{\"error\":\"unauthorized\"}".to_string(),
+                ),
+            },
+        ),
     );
     for &id in leak_ids {
         server.register(
             &format!("/api/order/{id}"),
-            Arc::new(move |req: &FixtureRequest| match bearer_of(req).as_deref() {
-                // A (reader) and B (owner) both read B's private object → LEAK for A.
-                Some("A") | Some("B") => (200, JSON.to_string(), private_body(id, "B")),
-                // userC is a non-owner control → properly denied ⇒ per-object authz exists.
-                Some(_) => (403, JSON.to_string(), "{\"error\":\"forbidden\"}".to_string()),
-                None => (401, JSON.to_string(), "{\"error\":\"unauthorized\"}".to_string()),
-            }),
+            Arc::new(
+                move |req: &FixtureRequest| match bearer_of(req).as_deref() {
+                    // A (reader) and B (owner) both read B's private object → LEAK for A.
+                    Some("A") | Some("B") => (200, JSON.to_string(), private_body(id, "B")),
+                    // userC is a non-owner control → properly denied ⇒ per-object authz exists.
+                    Some(_) => (
+                        403,
+                        JSON.to_string(),
+                        "{\"error\":\"forbidden\"}".to_string(),
+                    ),
+                    None => (
+                        401,
+                        JSON.to_string(),
+                        "{\"error\":\"unauthorized\"}".to_string(),
+                    ),
+                },
+            ),
         );
     }
 }
@@ -178,13 +215,29 @@ async fn bola_cross_object_leak_high_with_userc() {
 
     let findings = scan_bola(&server, owner, vec![other], Some(userc), &base, 5, 10, 0).await;
 
-    assert_eq!(findings.len(), 1, "expected one cross-object BOLA finding: {findings:?}");
+    assert_eq!(
+        findings.len(),
+        1,
+        "expected one cross-object BOLA finding: {findings:?}"
+    );
     let f = &findings[0];
     assert_eq!(f.kind, "idor");
     assert_eq!(f.cwe, Some(639));
-    assert_eq!(f.severity, Severity::High, "triad + enforcement ⇒ High (RT:BLOCKER-2)");
-    assert!(f.evidence.contains("1002"), "leaked id listed in evidence: {}", f.evidence);
-    assert!(f.evidence.contains("cross-object"), "self-labelled cross-object: {}", f.evidence);
+    assert_eq!(
+        f.severity,
+        Severity::High,
+        "triad + enforcement ⇒ High (RT:BLOCKER-2)"
+    );
+    assert!(
+        f.evidence.contains("1002"),
+        "leaked id listed in evidence: {}",
+        f.evidence
+    );
+    assert!(
+        f.evidence.contains("cross-object"),
+        "self-labelled cross-object: {}",
+        f.evidence
+    );
 }
 
 // ── SC2: gated GET-only, no non-GET / no write ────────────────────────────────────
@@ -203,8 +256,16 @@ async fn bola_enumeration_is_gated_get_only() {
             base_rec.lock().push(req.method.clone());
             match bearer_of(req).as_deref() {
                 Some("A") => (200, JSON.to_string(), private_body(1001, "A")),
-                Some(_) => (403, JSON.to_string(), "{\"error\":\"forbidden\"}".to_string()),
-                None => (401, JSON.to_string(), "{\"error\":\"unauthorized\"}".to_string()),
+                Some(_) => (
+                    403,
+                    JSON.to_string(),
+                    "{\"error\":\"forbidden\"}".to_string(),
+                ),
+                None => (
+                    401,
+                    JSON.to_string(),
+                    "{\"error\":\"unauthorized\"}".to_string(),
+                ),
             }
         }),
     );
@@ -215,8 +276,16 @@ async fn bola_enumeration_is_gated_get_only() {
             leak_rec.lock().push(req.method.clone());
             match bearer_of(req).as_deref() {
                 Some("A") | Some("B") => (200, JSON.to_string(), private_body(1002, "B")),
-                Some(_) => (403, JSON.to_string(), "{\"error\":\"forbidden\"}".to_string()),
-                None => (401, JSON.to_string(), "{\"error\":\"unauthorized\"}".to_string()),
+                Some(_) => (
+                    403,
+                    JSON.to_string(),
+                    "{\"error\":\"forbidden\"}".to_string(),
+                ),
+                None => (
+                    401,
+                    JSON.to_string(),
+                    "{\"error\":\"unauthorized\"}".to_string(),
+                ),
             }
         }),
     );
@@ -230,9 +299,15 @@ async fn bola_enumeration_is_gated_get_only() {
     let _ = scan_bola(&server, owner, vec![other], Some(userc), &base, 5, 10, 0).await;
 
     let captured = methods.lock();
-    assert!(!captured.is_empty(), "enumeration must have issued requests");
+    assert!(
+        !captured.is_empty(),
+        "enumeration must have issued requests"
+    );
     for m in captured.iter() {
-        assert_eq!(m, "GET", "every enumerated read must be a GET (no write path, BOLA-02)");
+        assert_eq!(
+            m, "GET",
+            "every enumerated read must be a GET (no write path, BOLA-02)"
+        );
     }
 }
 
@@ -261,8 +336,16 @@ async fn bola_enumeration_order_is_byte_identical_across_two_runs() {
                     match bearer_of(req).as_deref() {
                         // Reader A and owner B both read B's private object → the full leak pass runs.
                         Some("A") | Some("B") => (200, JSON.to_string(), private_body(id, "B")),
-                        Some(_) => (403, JSON.to_string(), "{\"error\":\"forbidden\"}".to_string()),
-                        None => (401, JSON.to_string(), "{\"error\":\"unauthorized\"}".to_string()),
+                        Some(_) => (
+                            403,
+                            JSON.to_string(),
+                            "{\"error\":\"forbidden\"}".to_string(),
+                        ),
+                        None => (
+                            401,
+                            JSON.to_string(),
+                            "{\"error\":\"unauthorized\"}".to_string(),
+                        ),
                     }
                 }),
             );
@@ -275,8 +358,16 @@ async fn bola_enumeration_order_is_byte_identical_across_two_runs() {
                 rec.lock().push(req.path.clone());
                 match bearer_of(req).as_deref() {
                     Some("A") => (200, JSON.to_string(), private_body(1001, "A")),
-                    Some(_) => (403, JSON.to_string(), "{\"error\":\"forbidden\"}".to_string()),
-                    None => (401, JSON.to_string(), "{\"error\":\"unauthorized\"}".to_string()),
+                    Some(_) => (
+                        403,
+                        JSON.to_string(),
+                        "{\"error\":\"forbidden\"}".to_string(),
+                    ),
+                    None => (
+                        401,
+                        JSON.to_string(),
+                        "{\"error\":\"unauthorized\"}".to_string(),
+                    ),
                 }
             }),
         );
@@ -305,11 +396,21 @@ fn register_personalized_fixture(server: &FixtureServer, ids: &[u64]) {
     // Base: userA's own private report, proper authz (so the same-object pass does NOT fire).
     server.register(
         "/api/feed/5001",
-        Arc::new(move |req: &FixtureRequest| match bearer_of(req).as_deref() {
-            Some("A") => (200, JSON.to_string(), private_body(5001, "A")),
-            Some(_) => (403, JSON.to_string(), "{\"error\":\"forbidden\"}".to_string()),
-            None => (401, JSON.to_string(), "{\"error\":\"unauthorized\"}".to_string()),
-        }),
+        Arc::new(
+            move |req: &FixtureRequest| match bearer_of(req).as_deref() {
+                Some("A") => (200, JSON.to_string(), private_body(5001, "A")),
+                Some(_) => (
+                    403,
+                    JSON.to_string(),
+                    "{\"error\":\"forbidden\"}".to_string(),
+                ),
+                None => (
+                    401,
+                    JSON.to_string(),
+                    "{\"error\":\"unauthorized\"}".to_string(),
+                ),
+            },
+        ),
     );
     // Siblings: shared item, PERSONALIZED per viewer (same object shell, different username).
     for &id in ids {
@@ -317,7 +418,11 @@ fn register_personalized_fixture(server: &FixtureServer, ids: &[u64]) {
             &format!("/api/feed/{id}"),
             Arc::new(move |req: &FixtureRequest| match bearer_of(req) {
                 Some(viewer) => (200, JSON.to_string(), personalized_body(id, &viewer)),
-                None => (401, JSON.to_string(), "{\"error\":\"unauthorized\"}".to_string()),
+                None => (
+                    401,
+                    JSON.to_string(),
+                    "{\"error\":\"unauthorized\"}".to_string(),
+                ),
             }),
         );
     }
@@ -369,20 +474,40 @@ async fn bola_negative_control_authorized_endpoint() {
     // Base = userA's own; every sibling is userB-owned and A is properly denied (403).
     server.register(
         "/api/secure/7001",
-        Arc::new(move |req: &FixtureRequest| match bearer_of(req).as_deref() {
-            Some("A") => (200, JSON.to_string(), private_body(7001, "A")),
-            Some(_) => (403, JSON.to_string(), "{\"error\":\"forbidden\"}".to_string()),
-            None => (401, JSON.to_string(), "{\"error\":\"unauthorized\"}".to_string()),
-        }),
+        Arc::new(
+            move |req: &FixtureRequest| match bearer_of(req).as_deref() {
+                Some("A") => (200, JSON.to_string(), private_body(7001, "A")),
+                Some(_) => (
+                    403,
+                    JSON.to_string(),
+                    "{\"error\":\"forbidden\"}".to_string(),
+                ),
+                None => (
+                    401,
+                    JSON.to_string(),
+                    "{\"error\":\"unauthorized\"}".to_string(),
+                ),
+            },
+        ),
     );
     for id in [7000u64, 7002, 7003, 7004] {
         server.register(
             &format!("/api/secure/{id}"),
-            Arc::new(move |req: &FixtureRequest| match bearer_of(req).as_deref() {
-                Some("B") => (200, JSON.to_string(), private_body(id, "B")),
-                Some(_) => (403, JSON.to_string(), "{\"error\":\"forbidden\"}".to_string()),
-                None => (401, JSON.to_string(), "{\"error\":\"unauthorized\"}".to_string()),
-            }),
+            Arc::new(
+                move |req: &FixtureRequest| match bearer_of(req).as_deref() {
+                    Some("B") => (200, JSON.to_string(), private_body(id, "B")),
+                    Some(_) => (
+                        403,
+                        JSON.to_string(),
+                        "{\"error\":\"forbidden\"}".to_string(),
+                    ),
+                    None => (
+                        401,
+                        JSON.to_string(),
+                        "{\"error\":\"unauthorized\"}".to_string(),
+                    ),
+                },
+            ),
         );
     }
     let seed = Url::parse(&server.base_url()).unwrap();
@@ -392,7 +517,10 @@ async fn bola_negative_control_authorized_endpoint() {
     let base = format!("{}/api/secure/7001", server.base_url());
 
     let findings = scan_bola(&server, owner, vec![other], Some(userc), &base, 5, 10, 0).await;
-    assert!(findings.is_empty(), "properly-authorized endpoint must not fire: {findings:?}");
+    assert!(
+        findings.is_empty(),
+        "properly-authorized endpoint must not fire: {findings:?}"
+    );
 }
 
 // ── SC4b: reserved budget partition — XSS budget survives a capped BOLA pass ───────
@@ -412,7 +540,10 @@ async fn bola_reserved_budget_does_not_starve_shared_pool() {
     let scope = Scope::new(&seed, &[], &[], &[]);
     let config = scan_config(scope, 100);
     let shared_budget = config.budget.clone();
-    let harness = Harness { config: config.clone(), identity: owner };
+    let harness = Harness {
+        config: config.clone(),
+        identity: owner,
+    };
 
     let candidate = Candidate {
         method: "GET".to_string(),
@@ -420,8 +551,7 @@ async fn bola_reserved_budget_does_not_starve_shared_pool() {
         locus: Locus::PathSegment(2), // /api/order/1001 → seg[2] = "1001"
         endpoint_template: "/api/order/{id}".to_string(),
     };
-    let detector =
-        IdorDetector::new(vec![other], anon()).with_cross_object(Some(userc), 5, 10, 2);
+    let detector = IdorDetector::new(vec![other], anon()).with_cross_object(Some(userc), 5, 10, 2);
 
     let _ = detector.run(&candidate, &harness).await.unwrap();
 
@@ -446,7 +576,11 @@ async fn bola_reserved_budget_does_not_starve_shared_pool() {
         .inject(&echo, "<script>bola</script>")
         .await
         .expect("shared-budget inject must still succeed after a capped BOLA pass");
-    assert!((200..300).contains(&res.status), "echo inject returned {}", res.status);
+    assert!(
+        (200..300).contains(&res.status),
+        "echo inject returned {}",
+        res.status
+    );
 }
 
 // ── SC5: dedup — one finding per endpoint × identity-pair, leaked ids listed ──────
@@ -464,9 +598,16 @@ async fn bola_dedup_one_finding_lists_all_leaked_ids() {
 
     let findings = scan_bola(&server, owner, vec![other], Some(userc), &base, 5, 10, 0).await;
 
-    assert_eq!(findings.len(), 1, "one finding per endpoint × identity-pair: {findings:?}");
+    assert_eq!(
+        findings.len(),
+        1,
+        "one finding per endpoint × identity-pair: {findings:?}"
+    );
     let ev = &findings[0].evidence;
-    assert!(ev.contains("1000") && ev.contains("1002"), "both leaked ids listed: {ev}");
+    assert!(
+        ev.contains("1000") && ev.contains("1002"),
+        "both leaked ids listed: {ev}"
+    );
 }
 
 // ── SC1/RT:MINOR-5: UUID / opaque ids are non-enumerable and skipped ──────────────
@@ -483,8 +624,16 @@ async fn bola_uuid_locus_is_non_enumerable_and_skipped() {
             rec.lock().push(req.path.clone());
             match bearer_of(req).as_deref() {
                 Some("A") => (200, JSON.to_string(), private_body(1, "A")),
-                Some(_) => (403, JSON.to_string(), "{\"error\":\"forbidden\"}".to_string()),
-                None => (401, JSON.to_string(), "{\"error\":\"unauthorized\"}".to_string()),
+                Some(_) => (
+                    403,
+                    JSON.to_string(),
+                    "{\"error\":\"forbidden\"}".to_string(),
+                ),
+                None => (
+                    401,
+                    JSON.to_string(),
+                    "{\"error\":\"unauthorized\"}".to_string(),
+                ),
             }
         }),
     );
@@ -495,12 +644,18 @@ async fn bola_uuid_locus_is_non_enumerable_and_skipped() {
     let base = format!("{}/api/doc/{uuid}", server.base_url());
 
     let findings = scan_bola(&server, owner, vec![other], Some(userc), &base, 5, 10, 0).await;
-    assert!(findings.is_empty(), "UUID locus must not enumerate/fire: {findings:?}");
+    assert!(
+        findings.is_empty(),
+        "UUID locus must not enumerate/fire: {findings:?}"
+    );
 
     // Every request hit the base UUID path — enumeration built NO sibling URLs (skip, not "found
     // nothing"): the base uuid appears, no other id-shaped doc path does.
     let hit = paths.lock();
-    assert!(hit.iter().all(|p| p.contains(uuid)), "no sibling paths enumerated: {hit:?}");
+    assert!(
+        hit.iter().all(|p| p.contains(uuid)),
+        "no sibling paths enumerated: {hit:?}"
+    );
 }
 
 // ── Guard (a): active per-id anonymous read classifies PUBLIC/shared objects out ──
@@ -511,17 +666,29 @@ async fn bola_guard_public_resource_suppressed() {
     // Base: userA's own private (same-object won't fire since B is denied).
     server.register(
         "/api/pub/8001",
-        Arc::new(move |req: &FixtureRequest| match bearer_of(req).as_deref() {
-            Some("A") => (200, JSON.to_string(), private_body(8001, "A")),
-            Some(_) => (403, JSON.to_string(), "{\"error\":\"forbidden\"}".to_string()),
-            None => (401, JSON.to_string(), "{\"error\":\"unauthorized\"}".to_string()),
-        }),
+        Arc::new(
+            move |req: &FixtureRequest| match bearer_of(req).as_deref() {
+                Some("A") => (200, JSON.to_string(), private_body(8001, "A")),
+                Some(_) => (
+                    403,
+                    JSON.to_string(),
+                    "{\"error\":\"forbidden\"}".to_string(),
+                ),
+                None => (
+                    401,
+                    JSON.to_string(),
+                    "{\"error\":\"unauthorized\"}".to_string(),
+                ),
+            },
+        ),
     );
     // Sibling 8002 is PUBLIC: identical body for anon AND authenticated callers.
     for id in [8000u64, 8002, 8003] {
         server.register(
             &format!("/api/pub/{id}"),
-            Arc::new(move |_req: &FixtureRequest| (200, JSON.to_string(), private_body(id, "public"))),
+            Arc::new(move |_req: &FixtureRequest| {
+                (200, JSON.to_string(), private_body(id, "public"))
+            }),
         );
     }
     let seed = Url::parse(&server.base_url()).unwrap();
@@ -531,7 +698,10 @@ async fn bola_guard_public_resource_suppressed() {
     let base = format!("{}/api/pub/8001", server.base_url());
 
     let findings = scan_bola(&server, owner, vec![other], Some(userc), &base, 5, 10, 0).await;
-    assert!(findings.is_empty(), "public/shared objects must be classified out (guard a): {findings:?}");
+    assert!(
+        findings.is_empty(),
+        "public/shared objects must be classified out (guard a): {findings:?}"
+    );
 }
 
 // ── Guard (b): per-identity soft-404 / not-found template classifies ABSENT out ───
@@ -541,16 +711,31 @@ async fn bola_guard_soft_404_absent_suppressed() {
     let server = FixtureServer::new().await;
     let base_id = 9001u64;
     let sentinel = base_id.wrapping_add(987_654_321); // must match idor::SENTINEL_OFFSET
-    let soft_404 =
-        |_req: &FixtureRequest| (200u16, JSON.to_string(), "{\"error\":\"no such record\"}".to_string());
+    let soft_404 = |_req: &FixtureRequest| {
+        (
+            200u16,
+            JSON.to_string(),
+            "{\"error\":\"no such record\"}".to_string(),
+        )
+    };
 
     server.register(
         "/api/soft/9001",
-        Arc::new(move |req: &FixtureRequest| match bearer_of(req).as_deref() {
-            Some("A") => (200, JSON.to_string(), private_body(9001, "A")),
-            Some(_) => (403, JSON.to_string(), "{\"error\":\"forbidden\"}".to_string()),
-            None => (401, JSON.to_string(), "{\"error\":\"unauthorized\"}".to_string()),
-        }),
+        Arc::new(
+            move |req: &FixtureRequest| match bearer_of(req).as_deref() {
+                Some("A") => (200, JSON.to_string(), private_body(9001, "A")),
+                Some(_) => (
+                    403,
+                    JSON.to_string(),
+                    "{\"error\":\"forbidden\"}".to_string(),
+                ),
+                None => (
+                    401,
+                    JSON.to_string(),
+                    "{\"error\":\"unauthorized\"}".to_string(),
+                ),
+            },
+        ),
     );
     // The reader's not-found template probe (sentinel) AND the "leak-shaped" siblings all return the
     // soft-404 body → the reader read is ABSENT, not a private object → suppressed.
@@ -565,7 +750,10 @@ async fn bola_guard_soft_404_absent_suppressed() {
     let base = format!("{}/api/soft/9001", server.base_url());
 
     let findings = scan_bola(&server, owner, vec![other], Some(userc), &base, 5, 10, 0).await;
-    assert!(findings.is_empty(), "soft-404 template must classify siblings ABSENT (guard b): {findings:?}");
+    assert!(
+        findings.is_empty(),
+        "soft-404 template must classify siblings ABSENT (guard b): {findings:?}"
+    );
 }
 
 // ── Guard (c): generic-template (no object distinctness) suppressed ───────────────
@@ -575,11 +763,21 @@ async fn bola_guard_generic_template_suppressed() {
     let server = FixtureServer::new().await;
     server.register(
         "/api/tmpl/6001",
-        Arc::new(move |req: &FixtureRequest| match bearer_of(req).as_deref() {
-            Some("A") => (200, JSON.to_string(), private_body(6001, "A")),
-            Some(_) => (403, JSON.to_string(), "{\"error\":\"forbidden\"}".to_string()),
-            None => (401, JSON.to_string(), "{\"error\":\"unauthorized\"}".to_string()),
-        }),
+        Arc::new(
+            move |req: &FixtureRequest| match bearer_of(req).as_deref() {
+                Some("A") => (200, JSON.to_string(), private_body(6001, "A")),
+                Some(_) => (
+                    403,
+                    JSON.to_string(),
+                    "{\"error\":\"forbidden\"}".to_string(),
+                ),
+                None => (
+                    401,
+                    JSON.to_string(),
+                    "{\"error\":\"unauthorized\"}".to_string(),
+                ),
+            },
+        ),
     );
     // Every sibling returns the SAME body regardless of id → no object distinctness across window.
     let tmpl = "{\"page\":\"generic template — same for every id\"}";
@@ -590,7 +788,11 @@ async fn bola_guard_generic_template_suppressed() {
                 if bearer_of(req).is_some() {
                     (200, JSON.to_string(), tmpl.to_string())
                 } else {
-                    (401, JSON.to_string(), "{\"error\":\"unauthorized\"}".to_string())
+                    (
+                        401,
+                        JSON.to_string(),
+                        "{\"error\":\"unauthorized\"}".to_string(),
+                    )
                 }
             }),
         );
@@ -602,7 +804,10 @@ async fn bola_guard_generic_template_suppressed() {
     let base = format!("{}/api/tmpl/6001", server.base_url());
 
     let findings = scan_bola(&server, owner, vec![other], Some(userc), &base, 5, 10, 0).await;
-    assert!(findings.is_empty(), "generic template (no distinctness) must be suppressed (guard c): {findings:?}");
+    assert!(
+        findings.is_empty(),
+        "generic template (no distinctness) must be suppressed (guard c): {findings:?}"
+    );
 }
 
 // ── Guard (d): no enforcement witness ⇒ never High (capped) ───────────────────────
@@ -614,22 +819,26 @@ async fn bola_no_enforcement_witness_not_high() {
     // Base differs per identity so the same-object pass does not fire.
     server.register(
         "/api/noenf/4001",
-        Arc::new(move |req: &FixtureRequest| match bearer_of(req).as_deref() {
-            Some("A") => (200, JSON.to_string(), private_body(4001, "A")),
-            _ => (200, JSON.to_string(), personalized_body(4001, "other")),
-        }),
+        Arc::new(
+            move |req: &FixtureRequest| match bearer_of(req).as_deref() {
+                Some("A") => (200, JSON.to_string(), private_body(4001, "A")),
+                _ => (200, JSON.to_string(), personalized_body(4001, "other")),
+            },
+        ),
     );
     for id in [4000u64, 4002, 4003] {
         server.register(
             &format!("/api/noenf/{id}"),
-            Arc::new(move |req: &FixtureRequest| match bearer_of(req).as_deref() {
-                // A (reader) and B (owner) see the same shared object → naive match.
-                Some("A") | Some("B") => (200, JSON.to_string(), private_body(id, "shared")),
-                // userC sees a DIFFERENT 2xx view (triad-confirmed) but this is NOT a denial.
-                Some(_) => (200, JSON.to_string(), personalized_body(id, "cview")),
-                // anon sees a different 2xx view (not public, but also not a denial).
-                None => (200, JSON.to_string(), personalized_body(id, "anonview")),
-            }),
+            Arc::new(
+                move |req: &FixtureRequest| match bearer_of(req).as_deref() {
+                    // A (reader) and B (owner) see the same shared object → naive match.
+                    Some("A") | Some("B") => (200, JSON.to_string(), private_body(id, "shared")),
+                    // userC sees a DIFFERENT 2xx view (triad-confirmed) but this is NOT a denial.
+                    Some(_) => (200, JSON.to_string(), personalized_body(id, "cview")),
+                    // anon sees a different 2xx view (not public, but also not a denial).
+                    None => (200, JSON.to_string(), personalized_body(id, "anonview")),
+                },
+            ),
         );
     }
     let seed = Url::parse(&server.base_url()).unwrap();
@@ -657,7 +866,9 @@ fn bola_pass_holds_send_monopoly() {
             continue;
         }
         assert!(
-            !(s.contains("reqwest") || s.contains(".send().await") || s.contains(".execute().await")),
+            !(s.contains("reqwest")
+                || s.contains(".send().await")
+                || s.contains(".execute().await")),
             "send-monopoly violated in idor.rs:{}: {s}",
             n + 1
         );

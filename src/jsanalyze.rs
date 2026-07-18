@@ -19,7 +19,11 @@
 #[cfg(not(feature = "jstier2_ts"))]
 use std::sync::LazyLock;
 
+#[cfg(feature = "proto-ws")]
+use crate::surface::WsEndpoint;
 use oxc_allocator::Allocator;
+#[cfg(feature = "proto-ws")]
+use oxc_ast::ast::NewExpression;
 use oxc_ast::ast::{Argument, CallExpression, Expression, StringLiteral, TemplateLiteral};
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -88,6 +92,18 @@ fn analyze_source(src: &str, base: &Url, acc: &mut Discovered) -> bool {
         );
     }
 
+    // WS endpoints (P37, WS-01) ride a dedicated `proto`-gated channel — `ws://`/`wss://` are not
+    // http(s) links so they never reach `record_discovered`/the frontier.
+    #[cfg(feature = "proto-ws")]
+    for (url, discovery) in &visitor.ws_hits {
+        acc.push_ws(WsEndpoint {
+            url: url.clone(),
+            discovery: discovery.clone(),
+            subprotocol: String::new(),
+            messages: Vec::new(),
+        });
+    }
+
     // A partial parse (diagnostics but no panic) may have skipped a broken region — supplement with
     // the regex sweep so we do not lose URLs from the unparsed part. Dedup collapses the overlap.
     if !ret.diagnostics.is_empty() {
@@ -111,6 +127,10 @@ struct UrlVisitor {
     /// Spans of literal arguments already consumed by a request call (fetch/axios/xhr) so the
     /// generic string/template sweep does not re-record them as a spurious GET.
     consumed: std::collections::HashSet<(u32, u32)>,
+    /// `ws://`/`wss://` endpoints harvested from `new WebSocket(...)` callsites + bare WS-URL
+    /// literals (P37, WS-01). `(url, discovery-tag)`; deduped by URL, first-seen tag wins.
+    #[cfg(feature = "proto-ws")]
+    ws_hits: Vec<(String, String)>,
 }
 
 impl UrlVisitor {
@@ -135,6 +155,15 @@ impl UrlVisitor {
             self.push(u, method, kind);
         }
     }
+
+    /// Record a `ws://`/`wss://` URL as a WS endpoint hit (deduped by URL). Non-WS URLs are ignored
+    /// (the http(s) sweep owns those).
+    #[cfg(feature = "proto-ws")]
+    fn push_ws_if_url(&mut self, url: &str, discovery: &str) {
+        if is_ws_url(url) && !self.ws_hits.iter().any(|(u, _)| u == url) {
+            self.ws_hits.push((url.to_string(), discovery.to_string()));
+        }
+    }
 }
 
 impl<'a> Visit<'a> for UrlVisitor {
@@ -143,6 +172,8 @@ impl<'a> Visit<'a> for UrlVisitor {
         // unless it was already recorded as a specific request call's URL argument.
         if !self.consumed.contains(&(it.span.start, it.span.end)) {
             self.push(it.value.as_str().to_string(), "GET", "string-literal");
+            #[cfg(feature = "proto-ws")]
+            self.push_ws_if_url(it.value.as_str(), "jstier2:literal");
         }
         walk::walk_string_literal(self, it);
     }
@@ -150,8 +181,23 @@ impl<'a> Visit<'a> for UrlVisitor {
     fn visit_template_literal(&mut self, it: &TemplateLiteral<'a>) {
         if !self.consumed.contains(&(it.span.start, it.span.end)) {
             self.push(template_to_string(it), "GET", "template-literal");
+            #[cfg(feature = "proto-ws")]
+            self.push_ws_if_url(&template_to_string(it), "jstier2:literal");
         }
         walk::walk_template_literal(self, it);
+    }
+
+    /// `new WebSocket(<url>)` / `new WebSocket(<url>, <proto>)` — the constructor's first string/
+    /// template argument is a WS endpoint (P37, WS-01). Gated: WS types only exist under `proto`.
+    #[cfg(feature = "proto-ws")]
+    fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
+        if let Expression::Identifier(id) = &it.callee
+            && id.name == "WebSocket"
+            && let Some(u) = it.arguments.first().and_then(arg_to_url)
+        {
+            self.push_ws_if_url(&u, "jstier2:new-websocket");
+        }
+        walk::walk_new_expression(self, it);
     }
 
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
@@ -183,6 +229,13 @@ impl<'a> Visit<'a> for UrlVisitor {
         }
         walk::walk_call_expression(self, it);
     }
+}
+
+/// Does `s` look like a WebSocket URL (`ws://`/`wss://`, no embedded whitespace)?
+#[cfg(feature = "proto-ws")]
+fn is_ws_url(s: &str) -> bool {
+    let s = s.trim();
+    (s.starts_with("ws://") || s.starts_with("wss://")) && !s.contains(char::is_whitespace)
 }
 
 /// The source span (start, end) of a string/template literal argument.

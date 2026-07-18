@@ -61,7 +61,12 @@ fn redact_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
         .collect()
 }
 
-fn build_curl_cmd(method: &str, url: &str, headers: &[(String, String)], body: Option<&str>) -> String {
+fn build_curl_cmd(
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: Option<&str>,
+) -> String {
     let mut parts = vec![format!("curl -X {method} '{url}'")];
     for (k, v) in headers {
         parts.push(format!("-H '{k}: {v}'"));

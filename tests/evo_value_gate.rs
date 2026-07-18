@@ -232,7 +232,10 @@ async fn value_gate_evo_reaches_dependency_gated_state_bfs_does_not() {
     let evo_only: Vec<String> = evo_pages.difference(&bfs_pages).cloned().collect();
 
     // Sanity: BFS reached the seed + /about but NOT the gated deep state.
-    assert!(bfs_pages.iter().any(|u| u.ends_with("/about")), "BFS reaches /about");
+    assert!(
+        bfs_pages.iter().any(|u| u.ends_with("/about")),
+        "BFS reaches /about"
+    );
     assert!(
         !bfs_pages.iter().any(|u| u.ends_with("/deep")),
         "BFS must NOT reach the dependency-gated /deep: {bfs_pages:?}"
@@ -287,10 +290,19 @@ async fn coordinator_determinism_fixed_seed_byte_identical() {
     let (order_a, json_a) = run().await;
     let (order_b, json_b) = run().await;
 
-    assert_eq!(order_a, order_b, "frontier/fetch order must be byte-identical across runs");
-    assert_eq!(json_a, json_b, "enriched surface must be byte-identical across runs");
+    assert_eq!(
+        order_a, order_b,
+        "frontier/fetch order must be byte-identical across runs"
+    );
+    assert_eq!(
+        json_a, json_b,
+        "enriched surface must be byte-identical across runs"
+    );
     // The determinism run also reached the deep state (the run is non-trivial).
-    assert!(order_a.iter().any(|u| u.ends_with("/deep")), "evo reached /deep: {order_a:?}");
+    assert!(
+        order_a.iter().any(|u| u.ends_with("/deep")),
+        "evo reached /deep: {order_a:?}"
+    );
 }
 
 // ── Mini dependency-tracking (nodt) ablation (RT:MAJOR-10) ───────────────────────
@@ -355,14 +367,21 @@ async fn esm_reached_deep(base: &str, dep_tracking: bool) -> usize {
         let mut exec = DefaultExecutor::new(evo_harness(base), vec![seed_form(base)]);
         let pool = exec.gene_pool(&[]);
         let log = engine.run(&pool, &mut exec, &fitness, &NoReveal).await;
-        let seqs: Vec<Sequence> = log.final_population.iter().map(|s| s.item.clone()).collect();
+        let seqs: Vec<Sequence> = log
+            .final_population
+            .iter()
+            .map(|s| s.item.clone())
+            .collect();
         let _ = eliminate_navigating_genes(&pool, &seqs, exec.nav_observations());
         exec.discovered_urls()
             .iter()
             .filter(|u| u.ends_with("/deep"))
             .count()
     } else {
-        let mut wrapped = DepBlind(DefaultExecutor::new(evo_harness(base), vec![seed_form(base)]));
+        let mut wrapped = DepBlind(DefaultExecutor::new(
+            evo_harness(base),
+            vec![seed_form(base)],
+        ));
         let pool = wrapped.0.gene_pool(&[]);
         let _ = engine.run(&pool, &mut wrapped, &fitness, &NoReveal).await;
         wrapped
@@ -386,11 +405,17 @@ async fn nodt_ablation_reports_on_vs_off_delta() {
     // dependency the reveal-map loop earns little — the deep link is revealed by the first filled
     // submit regardless of tracking — so ON≈OFF is an EXPECTED, honest result routed UP (the
     // default reveal-map's fidelity is recovered by the P19 sidecar, per RT:MAJOR-10).
-    eprintln!("NODT ABLATION: dep-tracking ON reached-deep={on}, OFF reached-deep={off}, delta={}", on as i64 - off as i64);
+    eprintln!(
+        "NODT ABLATION: dep-tracking ON reached-deep={on}, OFF reached-deep={off}, delta={}",
+        on as i64 - off as i64
+    );
 
     // Both configurations must still reach the deep state at least once (the ESM works either way).
     assert!(on >= 1, "dep-tracking ON must reach the deep state");
-    assert!(off >= 1, "dep-tracking OFF must still reach the deep state (single-step reveal)");
+    assert!(
+        off >= 1,
+        "dep-tracking OFF must still reach the deep state (single-step reveal)"
+    );
 }
 
 // ── Multi-step dependency nodt ablation (ROADMAP P17 criterion 3 gap-closure) ─────
@@ -426,15 +451,21 @@ async fn esm_reached_deep2(base: &str, dep_tracking: bool) -> usize {
         let mut exec = DefaultExecutor::new(evo_harness(base), vec![wizard_form(base)]);
         let pool = exec.gene_pool(&[]);
         let log = engine.run(&pool, &mut exec, &fitness, &NoReveal).await;
-        let seqs: Vec<Sequence> = log.final_population.iter().map(|s| s.item.clone()).collect();
+        let seqs: Vec<Sequence> = log
+            .final_population
+            .iter()
+            .map(|s| s.item.clone())
+            .collect();
         let _ = eliminate_navigating_genes(&pool, &seqs, exec.nav_observations());
         exec.discovered_urls()
             .iter()
             .filter(|u| u.ends_with("/deep2"))
             .count()
     } else {
-        let mut wrapped =
-            DepBlind(DefaultExecutor::new(evo_harness(base), vec![wizard_form(base)]));
+        let mut wrapped = DepBlind(DefaultExecutor::new(
+            evo_harness(base),
+            vec![wizard_form(base)],
+        ));
         let pool = wrapped.0.gene_pool(&[]);
         let _ = engine.run(&pool, &mut wrapped, &fitness, &NoReveal).await;
         wrapped
@@ -490,6 +521,12 @@ async fn candidate_extractor_ignores_evo_provenance() {
     let mut surface = AttackSurface {
         seed: "http://ex.com/".to_string(),
         target_revision: Default::default(),
+        #[cfg(feature = "proto")]
+        rest_operations: Vec::new(),
+        #[cfg(feature = "proto")]
+        graphql_operations: Vec::new(),
+        #[cfg(feature = "proto")]
+        ws_endpoints: Vec::new(),
         stopped_reason: StopReason::Completed,
         pages: vec![PageEntry {
             url: "http://ex.com/item?id=1".to_string(),
@@ -536,7 +573,10 @@ async fn candidate_extractor_ignores_evo_provenance() {
         .map(|c| (c.method.clone(), c.url.clone(), c.locus.key()))
         .collect();
 
-    assert_eq!(before, after, "evo provenance must NOT change extracted candidates");
+    assert_eq!(
+        before, after,
+        "evo provenance must NOT change extracted candidates"
+    );
 }
 
 // ── xss:execution surfaced end-to-end via the stub sidecar (P20, EVO-10) ─────────
@@ -611,8 +651,8 @@ async fn xss_execution_surfaces_end_to_end_via_stub_sidecar() {
 
     // The scan layer flattens the surface, so the ScanReport carries the same execution label
     // (an empty registry suffices — the run-level fidelity rides the surface unchanged).
-    use evocrawl::detect::harness::ScanConfig;
     use evocrawl::detect::DetectorRegistry;
+    use evocrawl::detect::harness::ScanConfig;
     let scope = Scope::new(&url::Url::parse(&base).unwrap(), &[], &[], &[]);
     let scan_config = Arc::new(ScanConfig {
         scope,
@@ -677,10 +717,22 @@ async fn full_nodt_ablation_release_metric_is_repeatable() {
     let multi_off_2 = esm_reached_deep2(&multi_base, false).await;
 
     // REPEATABILITY (RT:MAJOR-7): the stateless fixtures + fixed seed make every arm byte-identical.
-    assert_eq!(single_on_1, single_on_2, "single-step ON arm must be repeatable");
-    assert_eq!(single_off_1, single_off_2, "single-step OFF arm must be repeatable");
-    assert_eq!(multi_on_1, multi_on_2, "multi-step ON arm must be repeatable");
-    assert_eq!(multi_off_1, multi_off_2, "multi-step OFF arm must be repeatable");
+    assert_eq!(
+        single_on_1, single_on_2,
+        "single-step ON arm must be repeatable"
+    );
+    assert_eq!(
+        single_off_1, single_off_2,
+        "single-step OFF arm must be repeatable"
+    );
+    assert_eq!(
+        multi_on_1, multi_on_2,
+        "multi-step ON arm must be repeatable"
+    );
+    assert_eq!(
+        multi_off_1, multi_off_2,
+        "multi-step OFF arm must be repeatable"
+    );
 
     let single_delta = single_on_1 as i64 - single_off_1 as i64;
     let multi_delta = multi_on_1 as i64 - multi_off_1 as i64;

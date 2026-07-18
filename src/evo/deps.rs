@@ -156,9 +156,15 @@ mod tests {
         let mut map = ObservedRevealMap::new();
         assert!(map.is_empty());
         let trigger = ElementRef::new("submit#0");
-        map.observe(&trigger, &[ElementRef::new("reply"), ElementRef::new("rating")]);
+        map.observe(
+            &trigger,
+            &[ElementRef::new("reply"), ElementRef::new("rating")],
+        );
         // A second observation adds a new element but dedupes the repeated one, order-preserving.
-        map.observe(&trigger, &[ElementRef::new("reply"), ElementRef::new("tags")]);
+        map.observe(
+            &trigger,
+            &[ElementRef::new("reply"), ElementRef::new("tags")],
+        );
         let g = Gene::new(trigger, Action::Submit, None);
         assert_eq!(
             map.revealed_by(&g),
@@ -181,7 +187,11 @@ mod tests {
         map.observe(&ElementRef::new("trigger"), &[ElementRef::new("revealed")]);
         let seq = crate::evo::Sequence::new(vec![
             Gene::new(ElementRef::new("trigger"), Action::Click, None),
-            Gene::new(ElementRef::new("other"), Action::TypeText, Some("x".to_string())),
+            Gene::new(
+                ElementRef::new("other"),
+                Action::TypeText,
+                Some("x".to_string()),
+            ),
         ]);
         let out = crate::evo::dependency_ordered(&seq, &map);
         let names: Vec<&str> = out.genes().iter().map(|g| g.element_ref.as_str()).collect();

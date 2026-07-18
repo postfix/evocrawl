@@ -32,8 +32,8 @@ use std::sync::Arc;
 
 use url::Url;
 
-use evocrawl::detect::harness::{Harness, Identity};
 use evocrawl::destructive::default_blocklist;
+use evocrawl::detect::harness::{Harness, Identity};
 use evocrawl::evo::{DefaultExecutor, EvoEgressConfig, Executor, Sequence, Weights};
 use evocrawl::ratelimit::HostRateLimiter;
 use evocrawl::scope::Scope;
@@ -68,8 +68,11 @@ async fn infer_submit(server: &FixtureServer, path: &str) -> (bool, bool) {
         enctype: None,
     };
     let scope = Scope::new(&seed, &[], &[], &[]);
-    let cfg = EvoEgressConfig { submit_forms: true, max_requests: 0 }
-        .to_scan_config(scope, default_blocklist(), HostRateLimiter::new(0));
+    let cfg = EvoEgressConfig {
+        submit_forms: true,
+        max_requests: 0,
+    }
+    .to_scan_config(scope, default_blocklist(), HostRateLimiter::new(0));
     let harness = Arc::new(Harness {
         config: Arc::new(cfg),
         identity: Arc::new(Identity::anonymous().unwrap()),
@@ -101,7 +104,11 @@ fn build_app_a(server: &FixtureServer) {
     server.register(
         "/gb/prg",
         Arc::new(|_req: &FixtureRequest| {
-            (302, "text/html".to_string(), "<html>redirecting</html>".to_string())
+            (
+                302,
+                "text/html".to_string(),
+                "<html>redirecting</html>".to_string(),
+            )
         }),
     );
     server.register(
@@ -136,7 +143,11 @@ fn build_app_b(server: &FixtureServer) {
         "/api/ok",
         Arc::new(|_req: &FixtureRequest| {
             // Bare 2xx, no reflection / no surface — a NO-OP probe that does NOT persist.
-            (200, "text/html".to_string(), "<html><body>OK</body></html>".to_string())
+            (
+                200,
+                "text/html".to_string(),
+                "<html><body>OK</body></html>".to_string(),
+            )
         }),
     );
     server.register(
@@ -192,7 +203,11 @@ async fn r_submit_calibration_gate() {
     // honest surface/state signals carry the search when the submission proxy is unreliable.
     let w = Weights::default();
     let fallback_engaged = w.w_submit < w.w_surface && w.w_submit < w.w_state;
-    let branch = if precision >= BAR { "pass-bar" } else { "fallback" };
+    let branch = if precision >= BAR {
+        "pass-bar"
+    } else {
+        "fallback"
+    };
 
     eprintln!(
         "CALIBRATION: TP={tp} FP={fp} TN={tn} FN={fn_} | precision={precision:.3} \
@@ -208,7 +223,10 @@ async fn r_submit_calibration_gate() {
 
     // Sanity: the corpus actually exercised both classes (no degenerate all-positive/all-negative).
     assert!(tp + fp + tn + fn_ == 6, "all 6 fixtures must be classified");
-    assert!(tp >= 1 && tn >= 1, "corpus must exercise both takes and non-takes");
+    assert!(
+        tp >= 1 && tn >= 1,
+        "corpus must exercise both takes and non-takes"
+    );
     // The PRIMARY signal (canary-echo) must be high precision even when combined R_submit isn't —
     // this is the evidence that justifies down-weighting the noisy combined proxy.
     assert!(

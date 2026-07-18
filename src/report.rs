@@ -12,10 +12,10 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::crawl::{CrawlReport, StopReason};
-use crate::error::Result;
-use crate::surface::{DiscoveredEndpoint, Endpoint, PageForm, SurfaceInventory};
-use crate::revision::TargetRevision;
 use crate::detect::findings::Confidence;
+use crate::error::Result;
+use crate::revision::TargetRevision;
+use crate::surface::{DiscoveredEndpoint, Endpoint, PageForm, SurfaceInventory};
 
 /// One discovered page in the report (OUT-01: per-URL status + auth state).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -290,6 +290,24 @@ pub struct AttackSurface {
     /// output back-compat: old surface JSON without this field still deserializes.
     #[serde(default)]
     pub target_revision: TargetRevision,
+    /// Recovered REST operations (P35, OPENAPI-01..04). Gated on `proto` + `skip_serializing_if`:
+    /// the field is absent from the default build (byte-unchanged default, RT:B2) and omitted from
+    /// JSON when empty (proto-on but no OpenAPI recovery ⇒ identical output). Owned-String records
+    /// keep `AttackSurface: Eq`.
+    #[cfg(feature = "proto")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rest_operations: Vec<crate::surface::RestOperation>,
+    /// Recovered GraphQL operations (P36, GRAPHQL-01..03). Gated on `proto` + `skip_serializing_if`
+    /// exactly like `rest_operations` (byte-unchanged default; omitted when empty). Owned-String
+    /// records keep `AttackSurface: Eq`.
+    #[cfg(feature = "proto")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub graphql_operations: Vec<crate::surface::GraphQlOperation>,
+    /// Recovered WebSocket endpoints (P37, WS-01/WS-02). Gated on `proto` + `skip_serializing_if`
+    /// exactly like the other protocol fields (byte-unchanged default; omitted when empty).
+    #[cfg(feature = "proto")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ws_endpoints: Vec<crate::surface::WsEndpoint>,
 }
 
 /// Machine-readable output encoding for the report file.
@@ -363,6 +381,12 @@ impl AttackSurface {
             evo: report.evo.clone(),
             // The seed-pinned target revision (REVISION-02).
             target_revision: report.target_revision.clone(),
+            #[cfg(feature = "proto")]
+            rest_operations: Vec::new(),
+            #[cfg(feature = "proto")]
+            graphql_operations: Vec::new(),
+            #[cfg(feature = "proto")]
+            ws_endpoints: report.ws_endpoints.clone(),
         }
     }
 
@@ -441,6 +465,26 @@ impl AttackSurface {
             let mut v = serde_json::to_value(t)?;
             tag(&mut v, TaintFlowRecord::KIND);
             writeln!(w, "{}", serde_json::to_string(&v)?)?;
+        }
+        // v6 recovered protocol surface (P38, OUT-09): one record per recovered REST/GraphQL
+        // operation + WS endpoint. All `proto`-gated + empty by default ⇒ default NDJSON unchanged.
+        #[cfg(feature = "proto")]
+        {
+            for op in &self.rest_operations {
+                let mut v = serde_json::to_value(op)?;
+                tag(&mut v, "rest_operation");
+                writeln!(w, "{}", serde_json::to_string(&v)?)?;
+            }
+            for op in &self.graphql_operations {
+                let mut v = serde_json::to_value(op)?;
+                tag(&mut v, "graphql_operation");
+                writeln!(w, "{}", serde_json::to_string(&v)?)?;
+            }
+            for we in &self.ws_endpoints {
+                let mut v = serde_json::to_value(we)?;
+                tag(&mut v, "ws_endpoint");
+                writeln!(w, "{}", serde_json::to_string(&v)?)?;
+            }
         }
         Ok(())
     }
@@ -523,6 +567,12 @@ mod tests {
         AttackSurface {
             seed: "http://ex.com/".to_string(),
             target_revision: Default::default(),
+            #[cfg(feature = "proto")]
+            rest_operations: Vec::new(),
+            #[cfg(feature = "proto")]
+            graphql_operations: Vec::new(),
+            #[cfg(feature = "proto")]
+            ws_endpoints: Vec::new(),
             stopped_reason: StopReason::Completed,
             pages: vec![
                 PageEntry {
@@ -602,7 +652,10 @@ mod tests {
     fn empty_evo_is_omitted_from_json() {
         // Evo-off surface JSON is byte-identical to pre-P17: the `evo` key is not emitted.
         let json = sample().to_json_pretty().unwrap();
-        assert!(!json.contains("\"evo\""), "empty evo must be skipped: {json}");
+        assert!(
+            !json.contains("\"evo\""),
+            "empty evo must be skipped: {json}"
+        );
     }
 
     #[test]

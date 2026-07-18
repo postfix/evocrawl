@@ -87,7 +87,7 @@ control. SMTC LSP was warmed (`rustup component add rust-analyzer`); nav/type no
 **Deferred to v5+:** grey-box lab-mode fitness (DB-binlog/coverage), byte-precise engine-level DOM
 taint, BOLA sibling-id sourcing from index endpoints, non-Linux targets.
 
-## 🚧 v5.0 — State-aware relational authorization (phases 27–31 SHIPPED; close pending)
+## ✅ v5.0 — State-aware relational authorization (SHIPPED 2026-07-17)
 
 **Goal:** turn the shipped v1–v4 crawler/scanner into a **state-aware relational-authz** engine —
 identities carry relation attributes, the target is pinned to a revision (drift-aware on resume),
@@ -127,9 +127,53 @@ clippy == the 17-warning HEAD baseline (zero new). The musl static-link + `ldd` 
 legs are CI-only (toolchain absent locally); smtc Rust-sink detection = 0 (carried v4 limitation — the
 cargo source-scan is the load-bearing gate).
 
-**Phase 32 (BUILD-09 release verification):** COMPLETE for the runnable legs — `cargo tree` triple
-selection (no new crate), banned-dep-class gate + firing negative control, `evocrawl` (default +
-`--features persist`) + `evocrawl-sidecar` builds, 341/352 suites, docs + MAP + this entry refreshed.
-**Close still pending:** the independent **security review** (no High/Critical) and the
-**MILESTONE-AUDIT** (built system re-read against the milestone intent) are the co-driver/architect
-gate, run after a human pause — NOT yet performed.
+**Phase 32 (BUILD-09 release verification) + close:** COMPLETE — `cargo tree` triple selection (no
+new crate), banned-dep-class gate + firing negative control, `evocrawl` (default + `--features
+persist`) + `evocrawl-sidecar` builds, 341/352 suites; independent **security review PASSED**
+(`68d0728`, no High/Critical, 3 Info tracked) + **MILESTONE-AUDIT PASS** (`f41c48a`, built system
+re-read). debt=0. Autonomous run (6 phases, 0 escalations). musl static-link/ldd/reproducible legs
+CI-only.
+
+## ✅ v6.0 — Protocol reconstruction (SHIPPED 2026-07-17)
+
+**Goal:** protocol-aware reach — a uniform `ProtocolAdapter` contract (§9.2) under which
+OpenAPI/REST (§9.4), GraphQL (§9.5), and a WebSocket adapter recover + (read-only, gated) exercise
+surface the BFS/JS crawler can't reach, plus an honest §9.3 capability registry — with every send
+behind the ONE harness chokepoint and every adapter feature-gated so the default single-static-musl
+binary is byte-unchanged.
+
+**Shipped (Phases 33–39):**
+- P33 Adapter seam + §9.3 registry (`src/protocol/{mod,capability}.rs`) — the uniform
+  `ProtocolAdapter` trait + 7-status honest capability lattice (no `NotPresent`); send-monopoly
+  source-scan + banned-dep gate extended to `src/protocol/**` + `--features proto-*`.
+- P34 JSON substrate (`Harness::inject_json`/`inject_json_read`+`_metered`, `Locus::JsonBody`) —
+  gated JSON door via `.body()`+header (no reqwest `json` feature); read door exempts ONLY the method
+  gate; destructive-gated; neutral-denial.
+- P35 OpenAPI/REST adapter (`src/protocol/openapi.rs`) — oas3 import + description-free recovery +
+  §9.1 fusion + producer-consumer edges (DEPS-01); recovered GETs fold into detectors; mutating
+  POLICY_BLOCKED. `RestOperation` surface type.
+- P36 GraphQL adapter (`src/protocol/graphql.rs`) — introspection (roll-your-own serde, no new crate)
+  + §9.5 fallback ladder under a reserved `EnumBudget`; read-classified query exercise; four-way
+  existence≠reachability distinction. `GraphQlOperation` surface type.
+- P37 WebSocket adapter (`src/protocol/ws.rs`) — jstier2 (`new WebSocket()`/`ws://` literals) + qjs
+  dynamic discovery into `AttackSurface.ws_endpoints`; `WsAdapter` normalize + gated one-shot
+  `Harness::ws_send` (reqwest-websocket upgrade, ring TLS, origin-scoped, bounded read); fixed a
+  latent scope-gate bug (ws:// always OutOfScope). `WsEndpoint`/`WsMessage` surface types.
+- P38 Honest output & isolation — recovered REST/GraphQL/WS surface + the feature-complete §9.3
+  capability table render across JSON/NDJSON/SARIF (feature-disabled adapter ⇒ `Unavailable`, never
+  omitted; no `not_present`/`clean`); SEC-07 cross-origin isolation.
+- P39 Determinism, release & close — net-free determinism suite; BUILD-11 byte-unchanged default +
+  clean adapter graphs; docs refresh; independent security review + MILESTONE-AUDIT.
+
+**Requirement roster:** ADAPTER-01/02 · OPENAPI-01..04 · GRAPHQL-01..03 · WS-01/02 · SEND-03 ·
+DEPS-01 · OUT-09 · SEC-07 · BUILD-11/12.
+
+**Evidence:** 7 phase gates PASS; **342 (default) / 360 (proto-ws) / 386 (full proto)** tests green;
+**no new crate in the default graph** — `cargo tree -e no-dev` sha256 == v5 baseline
+`a7753795…` (byte-unchanged); the v6 adapter deps (`oas3`, `reqwest-websocket`) are feature-gated +
+banned-dep-class-clean (ring, no aws-lc/`*-sys`); `tokio-tungstenite` is a dev-dep only. Send-monopoly
+source-scan covers `src/protocol/**` + WS-client tokens and FIRES under `test-bypass`; banned-dep +
+isolation gates PASS with firing controls; clippy == the pre-existing v5 `sarif.rs:171` baseline
+(zero new). Independent **security review PASSED** (no High/Critical, no Info to track; all 5 claims
+CONFIRMED); **MILESTONE-AUDIT PASS** (HIGH grounding). musl static-link/ldd/reproducible-byte-hash
+legs CI-only. Autonomous run (phases 37-39 completed after a mid-P37 context-window resume).

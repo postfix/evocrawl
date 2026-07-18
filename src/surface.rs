@@ -55,7 +55,10 @@ impl Form {
         self.enctype
             .as_deref()
             .is_some_and(|e| e.to_ascii_lowercase().contains("multipart/form-data"))
-            || self.inputs.iter().any(|i| i.kind.eq_ignore_ascii_case("file"))
+            || self
+                .inputs
+                .iter()
+                .any(|i| i.kind.eq_ignore_ascii_case("file"))
     }
 }
 
@@ -91,6 +94,128 @@ pub struct DiscoveredEndpoint {
     pub method: String,
     /// How it was discovered, e.g. `jstier2:fetch`, `jstier2:axios.get`, `jstier3:route-manifest`.
     pub source: String,
+}
+
+/// A single query/path/header/cookie parameter of a recovered [`RestOperation`] (P35, OPENAPI-01).
+/// Owned data only (RT:B1) so `AttackSurface` keeps `derive(Eq)`.
+#[cfg(feature = "proto")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestParam {
+    /// Parameter name.
+    pub name: String,
+    /// Location: `"query"` | `"path"` | `"header"` | `"cookie"`.
+    pub location: String,
+    /// Whether the parameter is required (path params are always required).
+    pub required: bool,
+}
+
+/// A recovered REST operation (P35, OPENAPI-01..04). Produced by the OpenAPI adapter from a spec
+/// (`import`) and/or observed signals (`discover`), fused under §9.1 (evidence, not precedence).
+/// Owned `String`/`Vec<String>` only (RT:B1) so `AttackSurface` keeps `derive(Eq)`.
+#[cfg(feature = "proto")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestOperation {
+    /// HTTP method (upper-cased).
+    pub method: String,
+    /// Path template (e.g. `/users/{id}`), or a concrete observed path.
+    pub path: String,
+    /// Base server URL (spec `servers[0]` or the observed origin); joined with `path` to execute.
+    pub server: String,
+    /// Declared parameters (name + location + required).
+    pub params: Vec<RestParam>,
+    /// Whether the operation declares a request body.
+    pub has_request_body: bool,
+    /// Request-body media types (e.g. `application/json`); empty when none.
+    pub request_body_media_types: Vec<String>,
+    /// Required security-scheme names (operation `security[]`); empty = none declared.
+    pub security: Vec<String>,
+    /// §9.1 evidence-fusion provenance tags, deduplicated + sorted: `"openapi-spec"` | `"observed"`
+    /// | `"js-callsite"` | `"route-template"`. Multiple tags = the same operation seen by multiple
+    /// sources (competing/corroborating evidence retained, never collapsed).
+    pub provenance: Vec<String>,
+    /// Confirmed-reachable ONLY after a controlled discriminator probe (§9.1, H3): a spec-only op is
+    /// `false` until proven; an observed op is `true` (it was seen live). Never inferred from a spec.
+    pub reachable: bool,
+    /// Mutating (non-idempotent) operation — reported `POLICY_BLOCKED` and NEVER auto-fired without
+    /// `allow_destructive` (SC6, read-only default). GET/HEAD/OPTIONS are non-mutating.
+    pub mutating: bool,
+}
+
+/// An argument of a recovered [`GraphQlOperation`] (P36, GRAPHQL-01). Owned data only (RT:B1).
+#[cfg(feature = "proto")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphQlArg {
+    /// Argument name.
+    pub name: String,
+    /// GraphQL type name (e.g. `String`, `ID!`).
+    pub type_name: String,
+    /// Whether the argument is required (non-null, `!`).
+    pub required: bool,
+}
+
+/// A recovered GraphQL operation (P36, GRAPHQL-01..03). Recovered via introspection OR the §9.5
+/// fallback ladder; exercised (queries only) through the P34 JSON door. Owned `String`/`Vec` only
+/// (RT:B1) so `AttackSurface` keeps `derive(Eq)`.
+///
+/// **Four-way distinction (§9.5, M1):** `schema_existence` (layer 1 — the op exists in the recovered
+/// schema) and `operation_reachable` (layer 2 — a query for it actually executed) are tracked as
+/// DISTINCT evidence and never collapsed. Field-authorization (layer 3) and resource-authorization
+/// (layer 4) are NOT booleans here — they are differential evidence the existing IDOR/BOLA detectors
+/// produce across identities; a recovered/reachable field is NEVER by itself an authz finding.
+#[cfg(feature = "proto")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphQlOperation {
+    /// Operation (root-field) name.
+    pub name: String,
+    /// `"query"` | `"mutation"` | `"subscription"`.
+    pub op_type: String,
+    /// GraphQL endpoint URL.
+    pub endpoint: String,
+    /// Declared arguments.
+    pub args: Vec<GraphQlArg>,
+    /// Return (output) type name.
+    pub return_type: String,
+    /// How the operation was recovered (§9.5 evidence): `"introspection"` | `"observed"` |
+    /// `"embedded"` | `"persisted-query"` | `"validation-error"` | `"typename-probe"`.
+    pub recovery: String,
+    /// Layer 1 — the operation exists in the recovered schema (introspection or a ladder source).
+    pub schema_existence: bool,
+    /// Layer 2 — an actual query for this operation executed successfully (reachability), distinct
+    /// from schema existence. `false` until a real execution confirms it (never inferred).
+    pub operation_reachable: bool,
+    /// Mutating operation (`op_type != "query"`) — reported `POLICY_BLOCKED`, never sent (read-only).
+    pub mutating: bool,
+}
+
+/// A normalized observed WebSocket message (P37, WS-01). Owned data only (RT:B1).
+#[cfg(feature = "proto")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WsMessage {
+    /// `"send"` (client→server) or `"recv"` (server→client).
+    pub direction: String,
+    /// Frame type: `"text"` | `"binary"` | `"ping"` | `"pong"` | `"close"`.
+    pub frame_type: String,
+    /// Envelope shape recognized from the payload: `"json"` | `"stomp"` | `"socketio"` | `"raw"`.
+    pub envelope: String,
+    /// Correlation id extracted from the envelope (e.g. a JSON `id`), or empty when none.
+    pub correlation_id: String,
+}
+
+/// A recovered WebSocket endpoint (P37, WS-01/WS-02). Discovered statically from HTML/JS (jstier2)
+/// and/or from the dynamic recorder; observed frames normalized into `messages`. Owned data only
+/// (RT:B1) so `AttackSurface` keeps `derive(Eq)`.
+#[cfg(feature = "proto")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WsEndpoint {
+    /// The `ws://`/`wss://` endpoint URL.
+    pub url: String,
+    /// How discovered: `"jstier2:literal"` | `"jstier2:new-websocket"` | `"qjs:recorder"` |
+    /// `"observed"`.
+    pub discovery: String,
+    /// Negotiated/observed subprotocol (`Sec-WebSocket-Protocol`), or empty.
+    pub subprotocol: String,
+    /// Normalized observed messages (direction/frame-type/envelope/correlation-id).
+    pub messages: Vec<WsMessage>,
 }
 
 /// Accumulates observed URLs into a deduplicated endpoint inventory (EXTRACT-03).

@@ -295,6 +295,17 @@ impl AuthContext {
                 .map_err(anyhow::Error::from),
         }
     }
+
+    /// Apply this identity's SCOPED credentials to a WebSocket-upgrade request builder (P37, SEC-02):
+    /// Basic/Bearer/OAuth2/API-key/headers-file are attached ONLY when `url`'s origin is the
+    /// authenticated origin — a cross-origin WS upgrade gets NONE (SEC-07 isolation). Cookies ride
+    /// the client's `OriginScopedJar` automatically. HTTP Digest is NOT applied here (its
+    /// challenge/response needs the HTTP round-trip the WS handshake does not model) — a Digest
+    /// identity's WS egress is header-unauthenticated (honestly DEGRADED), never a misscoped credential.
+    #[cfg(feature = "proto-ws")]
+    pub fn decorate_for_upgrade(&self, rb: RequestBuilder, url: &Url) -> RequestBuilder {
+        self.apply(rb, url)
+    }
 }
 
 /// Build a `HeaderValue` marked **sensitive** so it is redacted in logs/`Debug` and never cached.

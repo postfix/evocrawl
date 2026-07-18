@@ -23,11 +23,21 @@ pub mod relation;
 pub mod sarif;
 pub mod test_detector;
 pub mod xss;
+/// v7.0 injection oracle suite substrate (INJ-01..05, BUILD-13): the budget model, the per-family
+/// coverage row + hook, the proto-gated protocol-candidate synthesis helper, the stability/
+/// differential helper, and the reserved family detectors. Gated `inject` (OFF by default) so the
+/// default single-static-musl binary neither compiles nor links any of it.
+#[cfg(feature = "inject")]
+pub mod inject;
 
 use self::candidate::Candidate;
 use self::findings::Finding;
 use self::harness::{Harness, Identity, ScanConfig};
 use self::relation::RelationCoverage;
+#[cfg(feature = "proto")]
+use crate::protocol::AdapterCapability;
+#[cfg(feature = "inject")]
+use self::inject::coverage::FamilyCoverage;
 
 // ── Detector trait ────────────────────────────────────────────────────────────
 
@@ -61,6 +71,16 @@ pub trait Detector: Send + Sync {
     /// non-exercised applicable relation is reported, never silently omitted. `run_scan` threads it
     /// onto the [`ScanReport`].
     fn coverage(&self) -> Vec<RelationCoverage> {
+        Vec::new()
+    }
+
+    /// The per-family §9.3 injection-coverage this detector assessed (INJ-04, [RT:m6], v7.0).
+    /// Defaults to empty (shipped XSS/IDOR return nothing); an `inject` family detector overrides it
+    /// to return its honest [`FamilyCoverage`] row so a never-fired-but-applicable family is reported,
+    /// never silently omitted. `run_scan` threads it onto the [`ScanReport`]. `inject`-gated so the
+    /// default trait surface is unchanged.
+    #[cfg(feature = "inject")]
+    fn family_coverage(&self) -> Vec<FamilyCoverage> {
         Vec::new()
     }
 }
@@ -132,6 +152,20 @@ pub struct ScanReport {
     /// unaffected.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub coverage: Vec<RelationCoverage>,
+    /// The §9.3 per-adapter capability table (P38, OUT-09/ADAPTER-02). Gated on `proto` +
+    /// `skip_serializing_if` (default output byte-identical; omitted when empty). Set by `main` from
+    /// `protocol::adapter_capability_table()` after `run_scan`. Never partial — every known adapter
+    /// has a row (a feature-disabled one reports `unavailable`).
+    #[cfg(feature = "proto")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub adapter_capabilities: Vec<AdapterCapability>,
+    /// The v7.0 per-family §9.3 injection-coverage table (INJ-04, [RT:m6]). Gated on `inject` +
+    /// `skip_serializing_if` (default output byte-identical; omitted when empty). Filled by `run_scan`
+    /// from each detector's [`Detector::family_coverage`]. A never-fired-but-applicable family is
+    /// present with its honest [`FamilyCoverage`] status, never omitted.
+    #[cfg(feature = "inject")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub family_coverage: Vec<FamilyCoverage>,
 }
 
 impl ScanReport {
@@ -184,14 +218,42 @@ impl ScanReport {
         for finding in &self.findings {
             let mut v = serde_json::to_value(finding)?;
             if let serde_json::Value::Object(m) = &mut v {
-                m.insert("kind".to_string(), serde_json::Value::String("finding".to_string()));
+                m.insert(
+                    "kind".to_string(),
+                    serde_json::Value::String("finding".to_string()),
+                );
             }
             writeln!(w, "{}", serde_json::to_string(&v)?)?;
         }
         for cov in &self.coverage {
             let mut v = serde_json::to_value(cov)?;
             if let serde_json::Value::Object(m) = &mut v {
-                m.insert("kind".to_string(), serde_json::Value::String("coverage".to_string()));
+                m.insert(
+                    "kind".to_string(),
+                    serde_json::Value::String("coverage".to_string()),
+                );
+            }
+            writeln!(w, "{}", serde_json::to_string(&v)?)?;
+        }
+        #[cfg(feature = "proto")]
+        for cap in &self.adapter_capabilities {
+            let mut v = serde_json::to_value(cap)?;
+            if let serde_json::Value::Object(m) = &mut v {
+                m.insert(
+                    "kind".to_string(),
+                    serde_json::Value::String("adapter_capability".to_string()),
+                );
+            }
+            writeln!(w, "{}", serde_json::to_string(&v)?)?;
+        }
+        #[cfg(feature = "inject")]
+        for fc in &self.family_coverage {
+            let mut v = serde_json::to_value(fc)?;
+            if let serde_json::Value::Object(m) = &mut v {
+                m.insert(
+                    "kind".to_string(),
+                    serde_json::Value::String("family_coverage".to_string()),
+                );
             }
             writeln!(w, "{}", serde_json::to_string(&v)?)?;
         }
@@ -256,10 +318,24 @@ pub async fn run_scan(
         .flat_map(|d| d.coverage())
         .collect();
 
+    // v7.0 per-family injection coverage (INJ-04): each detector reports its honest family status so
+    // an applicable-but-never-fired family is present in the table, never omitted. Shipped XSS/IDOR
+    // return empty (default trait impl), so a non-inject build is unaffected.
+    #[cfg(feature = "inject")]
+    let family_coverage: Vec<FamilyCoverage> = registry
+        .detectors
+        .iter()
+        .flat_map(|d| d.family_coverage())
+        .collect();
+
     Ok(ScanReport {
         surface,
         findings,
         finding_fidelity,
         coverage,
+        #[cfg(feature = "proto")]
+        adapter_capabilities: Vec::new(),
+        #[cfg(feature = "inject")]
+        family_coverage,
     })
 }

@@ -25,7 +25,9 @@ use url::Url;
 
 use evocrawl::destructive::default_blocklist;
 use evocrawl::detect::candidate::{Candidate, Locus};
-use evocrawl::detect::harness::{EnumBudget, Harness, HarnessError, Identity, MultipartFile, ScanConfig};
+use evocrawl::detect::harness::{
+    EnumBudget, Harness, HarnessError, Identity, MultipartFile, ScanConfig,
+};
 use evocrawl::evo::default_executor::SynthUpload;
 use evocrawl::ratelimit::HostRateLimiter;
 use evocrawl::scope::Scope;
@@ -63,7 +65,11 @@ fn method_recording_route(server: &FixtureServer, path: &str) -> Arc<Mutex<Vec<S
 }
 
 fn scan_cfg(seed: &Url, allow_destructive: bool, budget_max: usize) -> ScanConfig {
-    let initial = if budget_max == 0 { usize::MAX } else { budget_max };
+    let initial = if budget_max == 0 {
+        usize::MAX
+    } else {
+        budget_max
+    };
     ScanConfig {
         scope: Scope::new(seed, &[], &[], &[]),
         allow_destructive,
@@ -83,7 +89,12 @@ fn anon_harness(cfg: ScanConfig) -> Arc<Harness> {
 
 fn synth_file(field: &str) -> MultipartFile {
     let up = SynthUpload::for_filename("esm_upload0.txt");
-    MultipartFile { field: field.to_string(), filename: up.filename, content: up.content, mime: up.mime }
+    MultipartFile {
+        field: field.to_string(),
+        filename: up.filename,
+        content: up.content,
+        mime: up.mime,
+    }
 }
 
 fn get_candidate(url: &str) -> Candidate {
@@ -134,7 +145,9 @@ async fn high_throughput_multipart_upload_budget_gate_is_race_free() {
         set.spawn(async move {
             let text: [(String, String); 0] = [];
             let files = [synth_file("avatar")];
-            h.submit_form_multipart(h.owner(), &url, &text, &files).await.map(|_| ())
+            h.submit_form_multipart(h.owner(), &url, &text, &files)
+                .await
+                .map(|_| ())
         });
     }
     let mut results = Vec::with_capacity(CONCURRENCY);
@@ -143,12 +156,23 @@ async fn high_throughput_multipart_upload_budget_gate_is_race_free() {
     }
 
     let (ok, exhausted, other) = tally(&results);
-    assert_eq!(other, 0, "no send should fail for any reason other than the budget gate");
+    assert_eq!(
+        other, 0,
+        "no send should fail for any reason other than the budget gate"
+    );
     assert_eq!(ok, BUDGET, "exactly budget_max uploads may succeed");
-    assert_eq!(exhausted, CONCURRENCY - BUDGET, "every over-budget upload is neutrally denied");
+    assert_eq!(
+        exhausted,
+        CONCURRENCY - BUDGET,
+        "every over-budget upload is neutrally denied"
+    );
     // The wire is the ground truth: the atomic budget gate let EXACTLY budget_max requests leave —
     // never budget_max+1 — even under CONCURRENCY simultaneous attempts (funnel + race-free).
-    assert_eq!(hits.load(Ordering::SeqCst), BUDGET, "budget gate must cap the wire exactly");
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        BUDGET,
+        "budget gate must cap the wire exactly"
+    );
     // Budget fully drained, never underflowed.
     assert_eq!(harness.config.budget.load(Ordering::SeqCst), 0);
 }
@@ -176,7 +200,9 @@ async fn high_throughput_multipart_denials_are_neutral_and_budget_untouched() {
             set.spawn(async move {
                 let text: [(String, String); 0] = [];
                 let files = [synth_file("avatar")];
-                h.submit_form_multipart(h.owner(), &url, &text, &files).await.map(|_| ())
+                h.submit_form_multipart(h.owner(), &url, &text, &files)
+                    .await
+                    .map(|_| ())
             });
         }
         let mut denied = 0;
@@ -187,7 +213,11 @@ async fn high_throughput_multipart_denials_are_neutral_and_budget_untouched() {
             }
         }
         assert_eq!(denied, CONCURRENCY);
-        assert_eq!(harness.config.budget.load(Ordering::SeqCst), BUDGET, "method-denied ⇒ budget untouched");
+        assert_eq!(
+            harness.config.budget.load(Ordering::SeqCst),
+            BUDGET,
+            "method-denied ⇒ budget untouched"
+        );
     }
 
     // (b) SCOPE gate — an off-origin target is rejected before any send (allow_destructive on, so the
@@ -202,7 +232,9 @@ async fn high_throughput_multipart_denials_are_neutral_and_budget_untouched() {
             set.spawn(async move {
                 let text: [(String, String); 0] = [];
                 let files = [synth_file("avatar")];
-                h.submit_form_multipart(h.owner(), &off, &text, &files).await.map(|_| ())
+                h.submit_form_multipart(h.owner(), &off, &text, &files)
+                    .await
+                    .map(|_| ())
             });
         }
         let mut denied = 0;
@@ -213,7 +245,11 @@ async fn high_throughput_multipart_denials_are_neutral_and_budget_untouched() {
             }
         }
         assert_eq!(denied, CONCURRENCY);
-        assert_eq!(harness.config.budget.load(Ordering::SeqCst), BUDGET, "scope-denied ⇒ budget untouched");
+        assert_eq!(
+            harness.config.budget.load(Ordering::SeqCst),
+            BUDGET,
+            "scope-denied ⇒ budget untouched"
+        );
     }
 
     // (c) DESTRUCTIVE-URL gate — a blocklisted token in the path denies even with allow_destructive.
@@ -228,7 +264,9 @@ async fn high_throughput_multipart_denials_are_neutral_and_budget_untouched() {
             set.spawn(async move {
                 let text: [(String, String); 0] = [];
                 let files = [synth_file("avatar")];
-                h.submit_form_multipart(h.owner(), &url, &text, &files).await.map(|_| ())
+                h.submit_form_multipart(h.owner(), &url, &text, &files)
+                    .await
+                    .map(|_| ())
             });
         }
         let mut denied = 0;
@@ -239,11 +277,19 @@ async fn high_throughput_multipart_denials_are_neutral_and_budget_untouched() {
             }
         }
         assert_eq!(denied, CONCURRENCY);
-        assert_eq!(harness.config.budget.load(Ordering::SeqCst), BUDGET, "destructive-denied ⇒ budget untouched");
+        assert_eq!(
+            harness.config.budget.load(Ordering::SeqCst),
+            BUDGET,
+            "destructive-denied ⇒ budget untouched"
+        );
     }
 
     // Not one denied upload — of any class — reached the wire.
-    assert_eq!(in_scope_hits.load(Ordering::SeqCst), 0, "no denied upload may reach the server");
+    assert_eq!(
+        in_scope_hits.load(Ordering::SeqCst),
+        0,
+        "no denied upload may reach the server"
+    );
 }
 
 // ── SEC-05 signature: high-throughput BOLA ENUMERATION — reserved budget holds ─────
@@ -261,7 +307,11 @@ async fn high_throughput_bola_enumeration_reserved_budget_holds_and_is_get_only(
 
     const SHARED_BUDGET: usize = 1000;
     const ENUM_BUDGET: usize = 20;
-    let harness = anon_harness(scan_cfg(&seed, /*allow_destructive=*/ false, SHARED_BUDGET));
+    let harness = anon_harness(scan_cfg(
+        &seed,
+        /*allow_destructive=*/ false,
+        SHARED_BUDGET,
+    ));
     let enum_budget = Arc::new(EnumBudget::new(ENUM_BUDGET));
 
     let mut set: JoinSet<Result<(), HarnessError>> = JoinSet::new();
@@ -277,14 +327,31 @@ async fn high_throughput_bola_enumeration_reserved_budget_holds_and_is_get_only(
     }
 
     let (ok, exhausted, other) = tally(&results);
-    assert_eq!(other, 0, "no enumeration read should fail outside the reserved budget gate");
-    assert_eq!(ok, ENUM_BUDGET, "exactly the reserved partition ceiling may succeed");
-    assert_eq!(exhausted, CONCURRENCY - ENUM_BUDGET, "every over-partition read is neutrally denied");
+    assert_eq!(
+        other, 0,
+        "no enumeration read should fail outside the reserved budget gate"
+    );
+    assert_eq!(
+        ok, ENUM_BUDGET,
+        "exactly the reserved partition ceiling may succeed"
+    );
+    assert_eq!(
+        exhausted,
+        CONCURRENCY - ENUM_BUDGET,
+        "every over-partition read is neutrally denied"
+    );
 
     // Wire ground truth: exactly ENUM_BUDGET reads left, all GET.
     let seen = methods.lock();
-    assert_eq!(seen.len(), ENUM_BUDGET, "reserved budget gate caps the wire exactly (race-free)");
-    assert!(seen.iter().all(|m| m == "GET"), "every enumerated read must be a GET (BOLA-02): {seen:?}");
+    assert_eq!(
+        seen.len(),
+        ENUM_BUDGET,
+        "reserved budget gate caps the wire exactly (race-free)"
+    );
+    assert!(
+        seen.iter().all(|m| m == "GET"),
+        "every enumerated read must be a GET (BOLA-02): {seen:?}"
+    );
     drop(seen);
 
     // Reserved partition drained; the SHARED detect budget is UNTOUCHED (non-starvation, RT:MAJOR-1).
@@ -324,6 +391,14 @@ async fn high_throughput_bola_out_of_scope_reads_are_neutral() {
         }
     }
     assert_eq!(denied, CONCURRENCY);
-    assert_eq!(hits.load(Ordering::SeqCst), 0, "no out-of-scope read may reach the server");
-    assert_eq!(enum_budget.remaining(), ENUM_BUDGET, "scope-denied ⇒ reserved partition untouched");
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "no out-of-scope read may reach the server"
+    );
+    assert_eq!(
+        enum_budget.remaining(),
+        ENUM_BUDGET,
+        "scope-denied ⇒ reserved partition untouched"
+    );
 }

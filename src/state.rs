@@ -80,8 +80,12 @@ impl ControlState {
         let target_revision = target_revision.into();
         let route_class = route_class.into();
         let structure_signature = structure_signature.into();
-        let state_id =
-            compute_state_id(&target_revision, &route_class, &structure_signature, client_class);
+        let state_id = compute_state_id(
+            &target_revision,
+            &route_class,
+            &structure_signature,
+            client_class,
+        );
         Self {
             state_id,
             target_revision,
@@ -283,7 +287,10 @@ mod tests {
         let expected = "https://app.example.com/dashboard|\n\
                         https://app.example.com/item/{id}|\n\
                         https://app.example.com/login|pass,user";
-        assert_eq!(sig, expected, "canonical structure_signature encoding drifted");
+        assert_eq!(
+            sig, expected,
+            "canonical structure_signature encoding drifted"
+        );
 
         // …and it pins a stable state_id (SipHash fixed keys ⇒ cross-process stable).
         let cs = ControlState::new("rev0123456789abcd", "https://app.example.com/", sig, 0);
@@ -305,10 +312,16 @@ mod tests {
                         <a href="/b">and values</a><p>lorem ipsum</p>"#;
         let sig_a = signature_for_page(page_a, &base());
         let sig_b = signature_for_page(page_b, &base());
-        assert_eq!(sig_a, sig_b, "content-only difference must collapse (equal signature)");
+        assert_eq!(
+            sig_a, sig_b,
+            "content-only difference must collapse (equal signature)"
+        );
         let a = ControlState::new("rev", "/", sig_a, 0);
         let b = ControlState::new("rev", "/", sig_b, 0);
-        assert_eq!(a.state_id, b.state_id, "equal signature ⇒ equal state_id (collapse)");
+        assert_eq!(
+            a.state_id, b.state_id,
+            "equal signature ⇒ equal state_id (collapse)"
+        );
     }
 
     // ── COLLAPSE: cosmetic value variation stripped by normalize+canonical (STATE-02)
@@ -335,10 +348,16 @@ mod tests {
                        <form method="post" action="/checkout"><input name="card"></form>"#;
         let sig_before = signature_for_page(before, &base());
         let sig_after = signature_for_page(after, &base());
-        assert_ne!(sig_before, sig_after, "a demonstrated structural change must differ");
+        assert_ne!(
+            sig_before, sig_after,
+            "a demonstrated structural change must differ"
+        );
         let s0 = ControlState::new("rev", "/", sig_before, 0);
         let s1 = ControlState::new("rev", "/", sig_after, 0);
-        assert_ne!(s0.state_id, s1.state_id, "divergent structure ⇒ different state_id (SPLIT)");
+        assert_ne!(
+            s0.state_id, s1.state_id,
+            "divergent structure ⇒ different state_id (SPLIT)"
+        );
     }
 
     // ── actor-view COLLAPSES, never splits (STATE-02/03 — the fatal rule) ──────────
@@ -372,7 +391,10 @@ mod tests {
             vec!["qty".into()],
             None,
         );
-        assert_ne!(owner.visible_actions, peer.visible_actions, "actor views differ (overlay delta)");
+        assert_ne!(
+            owner.visible_actions, peer.visible_actions,
+            "actor views differ (overlay delta)"
+        );
         assert_eq!(
             owner.state_id, peer.state_id,
             "actor-visible difference must COLLAPSE (shared state_id), never split"
@@ -385,14 +407,31 @@ mod tests {
         let html = r#"<a href="/x">x</a>"#;
         let state = ControlState::new("rev", "/", signature_for_page(html, &base()), 0);
         let owner = ActorStateOverlay::observe(
-            &state, "owner", RelationClass::Owner, None, None, vec![], vec![], None,
+            &state,
+            "owner",
+            RelationClass::Owner,
+            None,
+            None,
+            vec![],
+            vec![],
+            None,
         );
         let peer = ActorStateOverlay::observe(
-            &state, "peer", RelationClass::PeerSameTenant, None, None, vec![], vec![], None,
+            &state,
+            "peer",
+            RelationClass::PeerSameTenant,
+            None,
+            None,
+            vec![],
+            vec![],
+            None,
         );
         assert_eq!(owner.state_id, state.state_id);
         assert_eq!(peer.state_id, state.state_id);
-        assert_eq!(owner.state_id, peer.state_id, "owner and peer MUST occupy one control state");
+        assert_eq!(
+            owner.state_id, peer.state_id,
+            "owner and peer MUST occupy one control state"
+        );
     }
 
     // over-split impossible by construction: even a wildly different actor view yields the SAME id.
@@ -400,7 +439,14 @@ mod tests {
     fn overlay_ctor_ignores_actor_view_for_state_id() {
         let state = ControlState::new("rev", "/", "sig", 3);
         let minimal = ActorStateOverlay::observe(
-            &state, "a", RelationClass::Anonymous, None, None, vec![], vec![], None,
+            &state,
+            "a",
+            RelationClass::Anonymous,
+            None,
+            None,
+            vec![],
+            vec![],
+            None,
         );
         let maximal = ActorStateOverlay::observe(
             &state,

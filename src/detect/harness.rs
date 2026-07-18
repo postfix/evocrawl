@@ -4,8 +4,8 @@
 //! `.send()`/`.execute()` directly (ENGINE-02 / REVIEW-03). All other detect modules go through
 //! [`Harness::inject`].
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use url::Url;
@@ -14,7 +14,7 @@ use crate::auth::{Auth, AuthContext, AuthScope, OriginScopedJar, build_jar};
 use crate::destructive::is_destructive;
 use crate::fetch::rustls_config;
 use crate::ratelimit::HostRateLimiter;
-use crate::scope::{authority, Scope};
+use crate::scope::{Scope, authority};
 
 use super::candidate::{Candidate, Locus};
 use super::findings::ReproducibleRequest;
@@ -273,6 +273,15 @@ impl EnumBudget {
     pub fn remaining(&self) -> usize {
         self.budget.load(Ordering::Acquire)
     }
+
+    /// Spend one unit of this reserved partition (v7.0, INJ-01). `inject`-gated: the injection
+    /// budget model draws per-family probes from OWN partitions via this, so one family can never
+    /// deduct another family's or the shared detect budget's counter. `BudgetExhausted` on an empty
+    /// partition (neutral: caller treats it as "stop", never an error).
+    #[cfg(feature = "inject")]
+    pub fn try_spend_one(&self) -> Result<(), HarnessError> {
+        try_spend(&self.budget, self.budget_max)
+    }
 }
 
 /// Atomically spend one unit of a request budget (the gate-4 decrement, shared by every send path).
@@ -334,6 +343,28 @@ impl Harness {
         candidate: &Candidate,
         payload: &str,
     ) -> Result<HarnessResult, HarnessError> {
+        self.inject_as_gated(identity, candidate, payload, true, None)
+            .await
+    }
+
+    /// The single gate-chain implementation shared by [`Harness::inject_as`] and the read-classified
+    /// JSON door. `enforce_method_gate` toggles ONLY gate 2 (the destructive-method check): every
+    /// caller keeps gates 1/3/4/5 (scope, destructive-URL, budget, rate) and the sole `send()`.
+    ///
+    /// `enforce_method_gate = false` is used ONLY by [`Harness::inject_json_read`] for operations the
+    /// caller has classified side-effect-free (a GraphQL **query**, never a mutation): a GraphQL
+    /// query is a read the protocol overloads onto POST, so the destructive-METHOD gate does not
+    /// apply — but the destructive-URL gate, budget, rate, and scope all still do, so no state-
+    /// changing request can slip through (§9.5 read-only default; mutations stay POLICY_BLOCKED
+    /// upstream and never reach here).
+    async fn inject_as_gated(
+        &self,
+        identity: &Identity,
+        candidate: &Candidate,
+        payload: &str,
+        enforce_method_gate: bool,
+        metered: Option<&EnumBudget>,
+    ) -> Result<HarnessResult, HarnessError> {
         // Parse original URL once (used for scope/destructive checks and rate key).
         let base_url = Url::parse(&candidate.url)
             .map_err(|e| HarnessError::Request(anyhow::anyhow!("invalid candidate URL: {e}")))?;
@@ -343,9 +374,13 @@ impl Harness {
             return Err(HarnessError::OutOfScope(candidate.url.clone()));
         }
 
-        // Gate 2 — Method gate (SEC-04): deny non-idempotent methods unless explicitly allowed
+        // Gate 2 — Method gate (SEC-04): deny non-idempotent methods unless explicitly allowed.
+        // Skipped ONLY for a caller-classified read (GraphQL query over POST); see the doc above.
         let method_upper = candidate.method.to_uppercase();
-        if !self.config.allow_destructive && DESTRUCTIVE_METHODS.contains(&method_upper.as_str()) {
+        if enforce_method_gate
+            && !self.config.allow_destructive
+            && DESTRUCTIVE_METHODS.contains(&method_upper.as_str())
+        {
             return Err(HarnessError::MethodDenied {
                 method: candidate.method.clone(),
             });
@@ -356,8 +391,13 @@ impl Harness {
             return Err(HarnessError::DestructiveUrl(candidate.url.clone()));
         }
 
-        // Gate 4 — Budget (ENGINE-03): spend one unit of the shared detect budget (neutral on deny).
-        try_spend(&self.config.budget, self.config.budget_max)?;
+        // Gate 4 — Budget (ENGINE-03): spend one unit. `metered` draws from a RESERVED EnumBudget
+        // partition (bounded GraphQL fallback probing, SC3/§9.5) so it never decrements the shared
+        // detect budget; otherwise the detect budget. Neutral on deny (BudgetExhausted, no send).
+        match metered {
+            Some(eb) => try_spend(&eb.budget, eb.budget_max)?,
+            None => try_spend(&self.config.budget, self.config.budget_max)?,
+        }
 
         // Gate 5 — Rate limit (CRAWL-05): per-host GCRA; uses original URL authority
         let auth_str = authority(&base_url)
@@ -382,7 +422,204 @@ impl Harness {
 
         let request = build_repr_request(&method_upper, &injected_url, identity, form_body);
 
-        Ok(HarnessResult { status, body, request, headers, final_url })
+        Ok(HarnessResult {
+            status,
+            body,
+            request,
+            headers,
+            final_url,
+        })
+    }
+
+    /// Gated JSON-body send door (SEND-01) — the shared substrate GraphQL / JSON-REST execution
+    /// needs (P36). Builds a [`Locus::JsonBody`] candidate (payload injected at `path` into
+    /// `base_body`) and routes it through [`Harness::inject_as`] — the IDENTICAL `scope → method →
+    /// destructive → budget → rate` chain and the sole `identity.auth_ctx.send()`. No parallel
+    /// client, no new gate. JSON is serialized in-tree (`serde_json`) and sent via `.body(..)` +
+    /// an explicit `content-type: application/json` header — NOT reqwest's `json` feature, so the
+    /// default dep graph is unchanged. A body-bearing method (POST/PUT/PATCH/DELETE) is
+    /// destructive-gated by gate 2 (SEND-02): a JSON send without `allow_destructive` is denied
+    /// neutrally (no request leaves, budget intact).
+    #[cfg(feature = "proto")]
+    pub async fn inject_json(
+        &self,
+        identity: &Identity,
+        url: &str,
+        method: &str,
+        base_body: &str,
+        path: &[String],
+        payload: &str,
+    ) -> Result<HarnessResult, HarnessError> {
+        let candidate = Candidate {
+            method: method.to_uppercase(),
+            url: url.to_string(),
+            locus: Locus::JsonBody {
+                base: base_body.to_string(),
+                path: path.to_vec(),
+            },
+            endpoint_template: url.to_string(),
+        };
+        self.inject_as(identity, &candidate, payload).await
+    }
+
+    /// Read-classified JSON-body send door (GRAPHQL-01/03) — a JSON POST the CALLER has classified
+    /// side-effect-free (a GraphQL **query** / introspection, never a mutation). Identical to
+    /// [`Harness::inject_json`] EXCEPT gate 2 (the destructive-method check) is skipped: a GraphQL
+    /// query is a read the protocol overloads onto POST, so `allow_destructive` is NOT required to
+    /// exercise it. Gates 1/3/4/5 (scope, destructive-URL, budget, rate) and the sole `send()` all
+    /// still apply, so no state-changing request can slip through. The GraphQL adapter routes ONLY
+    /// `op_type = query` operations here (mutations/subscriptions stay `POLICY_BLOCKED` upstream and
+    /// never reach this method). Flagged for security review as an intentional, semantically-justified
+    /// read path.
+    #[cfg(feature = "proto")]
+    pub async fn inject_json_read(
+        &self,
+        identity: &Identity,
+        url: &str,
+        base_body: &str,
+        path: &[String],
+        payload: &str,
+    ) -> Result<HarnessResult, HarnessError> {
+        let candidate = Candidate {
+            method: "POST".to_string(),
+            url: url.to_string(),
+            locus: Locus::JsonBody {
+                base: base_body.to_string(),
+                path: path.to_vec(),
+            },
+            endpoint_template: url.to_string(),
+        };
+        // enforce_method_gate = false: the caller guarantees a read (GraphQL query).
+        self.inject_as_gated(identity, &candidate, payload, false, None)
+            .await
+    }
+
+    /// Metered read-classified JSON door (GRAPHQL-02, SC3) — like [`Harness::inject_json_read`] but
+    /// gate 4 spends the supplied RESERVED [`EnumBudget`] partition instead of the shared detect
+    /// budget, so bounded GraphQL fallback probing can NEVER starve XSS/IDOR/BOLA detection. An
+    /// exhausted partition yields `HarnessError::BudgetExhausted` (neutral: no send) — the caller
+    /// treats that as "budget exhausted, stop" (UNASSESSED), never an error.
+    #[cfg(feature = "proto")]
+    pub async fn inject_json_read_metered(
+        &self,
+        identity: &Identity,
+        url: &str,
+        base_body: &str,
+        path: &[String],
+        payload: &str,
+        enum_budget: &EnumBudget,
+    ) -> Result<HarnessResult, HarnessError> {
+        let candidate = Candidate {
+            method: "POST".to_string(),
+            url: url.to_string(),
+            locus: Locus::JsonBody {
+                base: base_body.to_string(),
+                path: path.to_vec(),
+            },
+            endpoint_template: url.to_string(),
+        };
+        self.inject_as_gated(identity, &candidate, payload, false, Some(enum_budget))
+            .await
+    }
+
+    /// Maximum WebSocket messages read after a send + the per-read window (WS-02/SEND-03, M3). Bounds
+    /// the one-shot exchange to a DETERMINISTIC, non-amplifying read: at most N frames, each waited
+    /// at most `WS_READ_WINDOW`, then a clean close. A server that pushes indefinitely cannot stall
+    /// or amplify the scan.
+    #[cfg(feature = "proto-ws")]
+    const MAX_WS_MESSAGES: usize = 8;
+    #[cfg(feature = "proto-ws")]
+    const WS_READ_WINDOW: std::time::Duration = std::time::Duration::from_millis(500);
+
+    /// Gated one-shot WebSocket send (SEND-03, the first non-reqwest-shaped egress). Connect → send
+    /// one text frame → read a BOUNDED window of frames → clean close, all through the identity's
+    /// EXISTING reqwest client via `reqwest-websocket`'s `RequestBuilder::upgrade()` — inheriting the
+    /// process ring TLS provider (H1: no second crypto provider) + the origin-scoped cookie jar. The
+    /// same gate chain as every other send is re-applied: scope (1) → destructive (2, a WS frame is a
+    /// write-ish egress ⇒ needs `allow_destructive`) → destructive-URL (3) → budget (4) → rate (5).
+    /// SEC-02/SEC-07 origin-scoping: scoped auth is decorated via `decorate_for_upgrade` and cookies
+    /// ride the scoped jar, so a cross-origin WS carries NO seed credentials. Returns the received
+    /// text frames (normalized). Send-monopoly: this is the SOLE WS egress; no adapter opens a socket.
+    #[cfg(feature = "proto-ws")]
+    pub async fn ws_send(
+        &self,
+        identity: &Identity,
+        ws_url: &str,
+        message: &str,
+    ) -> Result<Vec<String>, HarnessError> {
+        use futures::{SinkExt, TryStreamExt};
+        use reqwest_websocket::{Message, Upgrade};
+
+        let base_url = Url::parse(ws_url)
+            .map_err(|e| HarnessError::Request(anyhow::anyhow!("invalid WS URL: {e}")))?;
+
+        // Gate 1 — Scope (SEC-01/SEC-03). A `ws://`/`wss://` upgrade shares the origin of its
+        // `http://`/`https://` authority, but `Scope::in_scope` only admits http(s) schemes — so
+        // check the scheme-mapped equivalent (ws→http, wss→https), preserving host+port (the origin).
+        let scope_url_str = match ws_url.split_once("://") {
+            Some(("wss", rest)) => format!("https://{rest}"),
+            Some(("ws", rest)) => format!("http://{rest}"),
+            _ => ws_url.to_string(),
+        };
+        let scope_url = Url::parse(&scope_url_str)
+            .map_err(|e| HarnessError::Request(anyhow::anyhow!("invalid WS URL: {e}")))?;
+        if !self.config.scope.in_scope(&scope_url) {
+            return Err(HarnessError::OutOfScope(ws_url.to_string()));
+        }
+        // Gate 2 — Destructive (SEND-03): a WS frame transmits data (write-ish) ⇒ gated like a
+        // non-idempotent send; no WS frame leaves without `allow_destructive`. Neutral on deny.
+        if !self.config.allow_destructive {
+            return Err(HarnessError::MethodDenied {
+                method: "WS".to_string(),
+            });
+        }
+        // Gate 3 — Destructive-URL filter (SEC-04).
+        if is_destructive(&base_url, &self.config.destructive_blocklist) {
+            return Err(HarnessError::DestructiveUrl(ws_url.to_string()));
+        }
+        // Gate 4 — Budget (ENGINE-03): neutral on deny (no connect).
+        try_spend(&self.config.budget, self.config.budget_max)?;
+        // Gate 5 — Rate limit (CRAWL-05).
+        let auth_str = authority(&base_url)
+            .unwrap_or_else(|| base_url.host_str().unwrap_or("unknown").to_string());
+        self.config.rate_limiter.wait(&auth_str).await;
+
+        // Build the upgrade request via the identity's client (origin-scoped jar → scoped cookies) +
+        // scoped auth decoration (cross-origin ⇒ no creds). Auth is applied BEFORE `.upgrade()`.
+        let rb = identity.client.get(base_url.as_str());
+        let rb = identity.auth_ctx.decorate_for_upgrade(rb, &base_url);
+        let response = rb
+            .upgrade()
+            .send()
+            .await
+            .map_err(|e| HarnessError::Request(anyhow::anyhow!("WS upgrade failed: {e}")))?;
+        let mut ws = response
+            .into_websocket()
+            .await
+            .map_err(|e| HarnessError::Request(anyhow::anyhow!("WS handshake failed: {e}")))?;
+
+        ws.send(Message::Text(message.into()))
+            .await
+            .map_err(|e| HarnessError::Request(anyhow::anyhow!("WS send failed: {e}")))?;
+
+        // Bounded, deterministic read window (M3): at most MAX_WS_MESSAGES frames, each waited at
+        // most WS_READ_WINDOW; break on close/error/timeout. Never loops unbounded.
+        let mut received = Vec::new();
+        for _ in 0..Self::MAX_WS_MESSAGES {
+            match tokio::time::timeout(Self::WS_READ_WINDOW, ws.try_next()).await {
+                Ok(Ok(Some(Message::Text(t)))) => received.push(t.to_string()),
+                Ok(Ok(Some(Message::Binary(b)))) => {
+                    received.push(format!("<binary {} bytes>", b.len()))
+                }
+                Ok(Ok(Some(_))) => {}  // ping/pong/close control frames — skip
+                Ok(Ok(None)) => break, // stream closed by peer
+                Ok(Err(_)) => break,   // WS protocol error
+                Err(_) => break,       // read-window elapsed (deterministic bound)
+            }
+        }
+        // Deterministic clean close (Sink close sends a Close frame + flushes).
+        let _ = SinkExt::close(&mut ws).await;
+        Ok(received)
     }
 
     /// Fill **every** field of a form and submit it in one gated request (EVO-04 multi-locus).
@@ -470,7 +707,13 @@ impl Harness {
         let body = read_capped_body(response).await;
         let request = build_repr_request(&method_upper, &get_url, identity, form_body);
 
-        Ok(HarnessResult { status, body, request, headers, final_url })
+        Ok(HarnessResult {
+            status,
+            body,
+            request,
+            headers,
+            final_url,
+        })
     }
 
     /// Submit a form as `multipart/form-data` through the IDENTICAL gate chain as
@@ -507,7 +750,9 @@ impl Harness {
         // Gate 2 — Method gate (SEC-04): multipart is ALWAYS a body-bearing POST, so the
         // destructive gate is enforced against POST — no upload leaves without `allow_destructive`.
         if !self.config.allow_destructive {
-            return Err(HarnessError::MethodDenied { method: "POST".to_string() });
+            return Err(HarnessError::MethodDenied {
+                method: "POST".to_string(),
+            });
         }
 
         // Gate 3 — Destructive URL filter (SEC-04)
@@ -561,10 +806,15 @@ impl Harness {
         let headers = retain_headers(&response);
         let final_url = response.url().to_string();
         let body = read_capped_body(response).await;
-        let request =
-            build_multipart_repr_request("POST", &base_url, identity, text_fields, files);
+        let request = build_multipart_repr_request("POST", &base_url, identity, text_fields, files);
 
-        Ok(HarnessResult { status, body, request, headers, final_url })
+        Ok(HarnessResult {
+            status,
+            body,
+            request,
+            headers,
+            final_url,
+        })
     }
 
     /// The harness's primary (owner) identity — the one `inject`/`observe` use by default.
@@ -632,7 +882,13 @@ impl Harness {
         let body = read_capped_body(response).await;
         let request = build_repr_request("GET", &base_url, identity, None);
 
-        Ok(HarnessResult { status, body, request, headers, final_url })
+        Ok(HarnessResult {
+            status,
+            body,
+            request,
+            headers,
+            final_url,
+        })
     }
 
     /// Replay a candidate verbatim under `identity`, GET-only, drawing from a **reserved budget
@@ -694,7 +950,13 @@ impl Harness {
         let body = read_capped_body(response).await;
         let request = build_repr_request("GET", &base_url, identity, None);
 
-        Ok(HarnessResult { status, body, request, headers, final_url })
+        Ok(HarnessResult {
+            status,
+            body,
+            request,
+            headers,
+            final_url,
+        })
     }
 
     /// Re-observe a URL with a gated, read-only GET (ENGINE-04b re-observation pass).
@@ -741,7 +1003,13 @@ impl Harness {
         let body = read_capped_body(response).await;
         let request = build_repr_request("GET", &base_url, &self.identity, None);
 
-        Ok(HarnessResult { status, body, request, headers, final_url })
+        Ok(HarnessResult {
+            status,
+            body,
+            request,
+            headers,
+            final_url,
+        })
     }
 
     /// Build the request builder and (possibly modified) URL for a given locus + payload.
@@ -799,10 +1067,12 @@ impl Harness {
                 Ok((url, rb, None))
             }
 
-            Locus::FormField { field, other_fields } => {
+            Locus::FormField {
+                field,
+                other_fields,
+            } => {
                 let url = base_url.clone();
-                let mut pairs: Vec<(String, String)> =
-                    vec![(field.clone(), payload.to_string())];
+                let mut pairs: Vec<(String, String)> = vec![(field.clone(), payload.to_string())];
                 for (k, v) in other_fields {
                     pairs.push((k.clone(), v.clone()));
                 }
@@ -815,8 +1085,72 @@ impl Harness {
                 let rb = identity.client.post(url.as_str()).form(&pairs);
                 Ok((url, rb, Some(body_repr)))
             }
+
+            #[cfg(feature = "proto")]
+            Locus::JsonBody { base, path } => {
+                // JSON body: inject the payload at the object-key path, send via .body(String) +
+                // an explicit content-type header (no reqwest `json` feature → default graph intact).
+                let url = base_url.clone();
+                let body = inject_json_at_path(base, path, payload)?;
+                let rb = identity
+                    .client
+                    .post(url.as_str())
+                    .header("content-type", "application/json")
+                    .body(body.clone());
+                Ok((url, rb, Some(body)))
+            }
+
+            #[cfg(feature = "inject")]
+            Locus::Header { name } => {
+                // Inject the payload as the value of a named request header on an otherwise-
+                // unmodified GET (INJ-02, HDR-01). Reuses the EXISTING send() door: the returned
+                // RequestBuilder flows through the SAME `identity.auth_ctx.send()` at gate 7 as every
+                // other locus — no new send method, no new send token. An invalid header name/value
+                // surfaces neutrally at send time (build error → no bytes leave; gates already passed).
+                let url = base_url.clone();
+                let rb = identity.client.get(url.as_str()).header(name, payload);
+                Ok((url, rb, None))
+            }
         }
     }
+}
+
+/// Inject `payload` (as a JSON string value) into `base` at the object-key `path` (SEND-01).
+///
+/// Parses `base` as JSON, walks `path` creating intermediate objects when a key is absent, sets the
+/// leaf to a JSON string, and reserializes. An empty `path` makes the whole body the payload string.
+/// A parse error or a path that traverses a non-object yields `HarnessError::Request` — neutral,
+/// since `build_request` runs only after the safety gates and a build error sends nothing.
+#[cfg(feature = "proto")]
+fn inject_json_at_path(base: &str, path: &[String], payload: &str) -> Result<String, HarnessError> {
+    use serde_json::{Map, Value};
+    if path.is_empty() {
+        return Ok(Value::String(payload.to_string()).to_string());
+    }
+    let mut root: Value = serde_json::from_str(base)
+        .map_err(|e| HarnessError::Request(anyhow::anyhow!("invalid base JSON body: {e}")))?;
+    let mut cur = &mut root;
+    for key in &path[..path.len() - 1] {
+        if !cur.is_object() {
+            return Err(HarnessError::Request(anyhow::anyhow!(
+                "JSON path traverses a non-object at `{key}`"
+            )));
+        }
+        cur = cur
+            .as_object_mut()
+            .expect("checked is_object")
+            .entry(key.clone())
+            .or_insert_with(|| Value::Object(Map::new()));
+    }
+    let leaf = &path[path.len() - 1];
+    let obj = cur.as_object_mut().ok_or_else(|| {
+        HarnessError::Request(anyhow::anyhow!(
+            "JSON path parent is not an object at `{leaf}`"
+        ))
+    })?;
+    obj.insert(leaf.clone(), Value::String(payload.to_string()));
+    serde_json::to_string(&root)
+        .map_err(|e| HarnessError::Request(anyhow::anyhow!("reserialize JSON body: {e}")))
 }
 
 /// Build a fully-redacted `ReproducibleRequest` for a completed injection.
@@ -867,14 +1201,29 @@ fn build_multipart_repr_request(
         headers.push(("Authorization".to_string(), "REDACTED".to_string()));
     }
     // Semantic Content-Type — NO boundary token (the boundary is nondeterministic wire detail).
-    headers.push(("Content-Type".to_string(), "multipart/form-data".to_string()));
+    headers.push((
+        "Content-Type".to_string(),
+        "multipart/form-data".to_string(),
+    ));
 
     // Semantic body: text fields as `k=v`; each file summarized by name/len/mime — never its bytes.
-    let mut lines: Vec<String> = text_fields.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    let mut lines: Vec<String> = text_fields
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect();
     for f in files {
-        lines.push(format!("file:{} ({} bytes, {})", f.filename, f.content.len(), f.mime));
+        lines.push(format!(
+            "file:{} ({} bytes, {})",
+            f.filename,
+            f.content.len(),
+            f.mime
+        ));
     }
-    let body = if lines.is_empty() { None } else { Some(lines.join("\n")) };
+    let body = if lines.is_empty() {
+        None
+    } else {
+        Some(lines.join("\n"))
+    };
 
     ReproducibleRequest::from_redacted(method, url.as_str(), headers, body)
 }

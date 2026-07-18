@@ -5,10 +5,10 @@
 //! requests and pulls in no new dependencies — it only maps the report via `serde_json::json!`,
 //! so the send-monopoly invariant (ENGINE-02 / REVIEW-03) is preserved (no `reqwest` here).
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::findings::{Confidence, Finding, Severity};
 use super::ScanReport;
+use super::findings::{Confidence, Finding, Severity};
 use crate::report::TaintFlowRecord;
 
 /// SARIF `level` enum value for a severity. The SARIF enum is exactly `none|note|warning|error`.
@@ -200,8 +200,22 @@ pub fn to_sarif(report: &ScanReport) -> Value {
         },
         "results": results,
     });
+    // Run-level PropertyBag (`runs[0].properties`) — freeform, 2.1.0-valid: the §13.3 coverage table
+    // (OUT-08) and the §9.3 adapter capability table (OUT-09, P38). Each key added only when
+    // non-empty; no non-empty key ⇒ no `properties` (byte-identical SARIF for a pre-v6 run).
+    let mut props = serde_json::Map::new();
     if !report.coverage.is_empty() {
-        run["properties"] = json!({ "evocrawl/coverage": report.coverage });
+        props.insert("evocrawl/coverage".to_string(), json!(report.coverage));
+    }
+    #[cfg(feature = "proto")]
+    if !report.adapter_capabilities.is_empty() {
+        props.insert(
+            "evocrawl/adapter_capabilities".to_string(),
+            json!(report.adapter_capabilities),
+        );
+    }
+    if !props.is_empty() {
+        run["properties"] = Value::Object(props);
     }
 
     json!({

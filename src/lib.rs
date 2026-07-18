@@ -16,6 +16,7 @@ pub mod evo;
 /// (P19). Re-exported so callers + tests can name the wire types (e.g. `WirePolicy`) without a
 /// separate dependency. Pure serde — carries NO browser code.
 pub use evocrawl_sidecar_proto as sidecar_proto;
+pub mod detect;
 pub mod extract;
 pub mod fetch;
 pub mod frontier;
@@ -32,13 +33,27 @@ pub mod scope;
 pub mod session;
 pub mod state;
 pub mod surface;
-pub mod detect;
 
 /// Resumable, durable frontier via redb (PERSIST-01..05). OFF by default — the entire module is
 /// `persist`-feature-gated, so the default single-static-musl binary neither links redb nor
 /// compiles any persistence code (byte-identical default build).
 #[cfg(feature = "persist")]
 pub mod persist;
+
+/// Protocol adapters (§9.2 uniform `ProtocolAdapter` contract) + the §9.3 honest capability
+/// registry (v6.0). Gated behind the internal umbrella `proto` feature (enabled iff any `proto-*`
+/// adapter feature is; all OFF by default) — so the default single-static-musl binary compiles/links
+/// none of it: the default graph + codegen are byte-unchanged (RT:B2). Individual adapters gate on
+/// their own feature inside the tree.
+#[cfg(feature = "proto")]
+pub mod protocol;
+
+/// §9.3 honest capability registry (`CapabilityStatus` 7-status lattice + `AdapterCapability`),
+/// relocated here from `protocol::capability` (v7.0, INJ-03/[RT:M2]) so it compiles under EITHER the
+/// v6 `proto` adapters OR the v7 `inject` oracle suite. Gated `any(proto, inject)` — absent from the
+/// default single-static-musl build (byte-unchanged). `protocol` re-exports it unchanged.
+#[cfg(any(feature = "proto", feature = "inject"))]
+pub mod capability;
 
 #[cfg(feature = "jstier4_qjs")]
 pub mod qjs;
