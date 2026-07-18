@@ -22,9 +22,9 @@ See: .planning/PROJECT.md (updated 2026-07-18)
 **Current focus:** v8.0 OAST & blind/out-of-band injection — extend the shipped v7 injection suite with the blind/OOB variants it deferred by name (time-based blind SQLi/cmdi, OOB-callback blind SQLi/cmdi, SSRF, OOB XXE, RFI), via an opt-in OAST collaborator (external interactsh/Burp-compatible client default + feature-gated built-in listener). Over the v6-recovered protocol surface, through the v2 detect engine + the one gated `Harness`. Single-static-musl default byte-unchanged; each family ships only with a real oracle + honest coverage status + a firing negative control; read-safe/non-destructive payloads only.
 
 ## Current Position
-Phase: **v8.0 P46 SHIPPED** (OAST foundation, committed 9ef0ec2). NEXT ACTION: `/anvil-discuss-phase 47` (Phase 47 — Time-based blind SQLi + cmdi).
-Plan: v8.0 roadmap = phases 46-52. Autonomous run in progress (P46 done). Artifacts: REQUIREMENTS.md, ROADMAP.md, research/v8/, phases/46/*.
-Status: P46 verified 8/8 SCs — default 351/0 tests, oast 445/0; run_scan byte-identical; carve-out gate fires. Building P47.
+Phase: **PAUSED mid-P51** (user-requested context clear, 2026-07-18). P46-P50 SHIPPED+committed (9ef0ec2/5adef37/5919de2/3b1fd33/aeeb661). P51 (OOB XXE+RFI) WIP UNCOMMITTED (4 files: candidate/harness/inject-mod/blind_oob). RESUME: `.planning/RESUME-v8-P51.md`. Do NOT auto-resume.
+Plan: v8.0 roadmap = phases 46-52. Autonomous run; 5/7 build phases done. NEXT (on user resume): finish P51 (register xxe/rfi in main.rs, tests, build+test, commit) → P52 close.
+Status: P50 verified. P51 mid-implementation (Locus::XmlBody + OobDetector::xxe/rfi added, not yet compiled/tested).
 Last activity: 2026-07-18 - v8.0 requirements + roadmap approved; red-team folded.
 
 Total Phases: v1.0 = 8 (1-8), v2.0 = 5 (9-13), v3.0 = 7 (14-20), v4.0 = 6 (21-26), v5.0 = 6 (27-32), v6.0 = 7 (33-39), v7.0 = 6 (40-45) — all SHIPPED. v8.0 = 7 (46-52) planned.
