@@ -1,15 +1,15 @@
 ---
 gsd_state_version: 1.0
-status: milestone_complete
-stopped_at: "v8.0 (OAST & blind/out-of-band injection) SHIPPED + CLOSED. All 7 phases (46-52) complete; 16/16 reqs; independent-pass security review PASSED (no High/Critical/Medium); MILESTONE-AUDIT = PASS. Resumed autonomously from a mid-P51 user-requested pause. NEXT ACTION: v9.0 kickoff (/anvil-new-milestone) when the co-driver is ready."
-last_updated: "2026-07-18T15:00:00.000Z"
-last_activity: 2026-07-18 - v8.0 SHIPPED (autonomous resume from mid-P51 pause; P51+P52 completed, milestone closed)
+status: defining_requirements
+stopped_at: "v9.0 (Auth & session-integrity vulnerability families) KICKOFF. v8.0 SHIPPED+CLOSED (phases 46-52). Milestone confirmed with co-driver: 6 families (JWT abuse, OAuth2-flow abuse, session fixation, CSRF, CORS misconfig, mass-assignment); research=first. PROJECT.md rotated. NEXT: 4 parallel researchers → synthesize SUMMARY → REQUIREMENTS.md → ROADMAP.md (red-team gate) → discuss-phase 53."
+last_updated: "2026-07-18T16:00:00.000Z"
+last_activity: 2026-07-18 - v9.0 kickoff (defining requirements; domain research running)
 progress:
-  total_phases: 7
-  completed_phases: 7
-  total_plans: 7
-  completed_plans: 7
-  percent: 100
+  total_phases: 0
+  completed_phases: 0
+  total_plans: 0
+  completed_plans: 0
+  percent: 0
 ---
 
 # Project State
@@ -19,22 +19,20 @@ progress:
 See: .planning/PROJECT.md (updated 2026-07-18)
 
 **Core value:** Reach the surface other crawlers can't — authenticated + JS-derived — as one fast static Rust binary.
-**Current focus:** v8.0 OAST & blind/out-of-band injection — extend the shipped v7 injection suite with the blind/OOB variants it deferred by name (time-based blind SQLi/cmdi, OOB-callback blind SQLi/cmdi, SSRF, OOB XXE, RFI), via an opt-in OAST collaborator (external interactsh/Burp-compatible client default + feature-gated built-in listener). Over the v6-recovered protocol surface, through the v2 detect engine + the one gated `Harness`. Single-static-musl default byte-unchanged; each family ships only with a real oracle + honest coverage status + a firing negative control; read-safe/non-destructive payloads only.
+**Current focus:** v9.0 Auth & session-integrity vulnerability families — black-box oracles for JWT abuse, OAuth2-flow abuse, session fixation, CSRF, CORS misconfiguration, and mass-assignment over the shipped HTTP + v6-recovered protocol surface, through the one gated `Harness`, reusing the v2 detect engine + the v5 relational identity model. Each family ships only with a real black-box oracle + honest coverage status + a firing negative control; single-static-musl default byte-unchanged (feature-gated, zero new default-graph crates); read-safe/non-destructive payloads only.
 
 ## Current Position
-Phase: **v8.0 SHIPPED + CLOSED** (2026-07-18). All 7 phases 46-52 complete + committed
-(9ef0ec2/5adef37/5919de2/3b1fd33/aeeb661/6ffe5db/96281d0/e1fe160). Resumed autonomously from the
-mid-P51 user-requested pause: the inherited P51 WIP was completed (OOB XXE+RFI), then P52 closed the
-milestone.
-Plan: v8.0 roadmap = phases 46-52, all done. NEXT: v9.0 kickoff (auth & session depth) when the
-co-driver is ready.
-Status: v8.0 closed. Security review PASSED; MILESTONE-AUDIT PASS. debt=0.
-Last activity: 2026-07-18 - v8.0 milestone closed (autonomous run).
+Phase: **Not started — defining requirements** (v9.0 kickoff 2026-07-18). PROJECT.md rotated to v9.0;
+domain research (4 parallel dimensions) running; requirements + roadmap next.
+Plan: v9.0 roadmap not yet created. Phase numbering continues from 52 → v9.0 starts at **phase 53**
+(no reset).
+Status: Defining requirements. debt=0. v8.0 closed (security review PASSED; MILESTONE-AUDIT PASS).
+Last activity: 2026-07-18 - v9.0 kickoff (research running).
 
 Total Phases: v1.0 = 8 (1-8), v2.0 = 5 (9-13), v3.0 = 7 (14-20), v4.0 = 6 (21-26), v5.0 = 6 (27-32), v6.0 = 7 (33-39), v7.0 = 6 (40-45), v8.0 = 7 (46-52) — ALL SHIPPED.
 Completed Phases (all milestones): 1-52. NEXT: v9.0 (phase 53+).
 
-Progress (v8.0): [==========] 100% (7/7 phases SHIPPED + closed)
+Progress (v9.0): [          ] 0% (requirements + roadmap pending)
 
 ## Performance Metrics
 
@@ -56,26 +54,30 @@ Full log in PROJECT.md. v1.0–v3.0 as before. **v4.0:** redb resumable frontier
 
 **v8.0 (this milestone):** OAST & blind/out-of-band injection — extend v7 with blind/OOB variants (time-based blind SQLi/cmdi, OOB-callback blind SQLi/cmdi, SSRF, OOB XXE, RFI). Collaborator model = external interactsh/Burp-compatible client (outbound polling, default; static binary needs only URL+token) + an opt-in feature-gated built-in DNS/HTTP listener; both off the default binary. Every OOB send still executes through the one harness chokepoint; each family ships only with a real oracle + honest §9.3 coverage + a firing negative control; read-safe/non-destructive payloads only; deterministic token correlation under seeded-RNG test discipline.
 
-### Subsystem extension points (v7 shipped; v8 reuse — ground fully at phase-discuss time)
+**v9.0 (this milestone):** auth & session-integrity vulnerability families — black-box oracles for JWT abuse (alg:none / key-confusion / weak-secret / kid-jku / claim-tamper), OAuth2-flow abuse (redirect_uri / state-PKCE / token-leak), session fixation (pre/post-auth cookie differential), CSRF (missing/weak/unbound token + SameSite), CORS misconfig (reflected/null/wildcard-Origin + creds), mass-assignment (effective extra-field, v5 userC-triad honesty). Over the v6 protocol surface, through the v2 detect engine + one gated Harness; new detection code feature-gated (zero new default-graph crates); read-safe/non-destructive; per-family firing negative control + honest coverage.
 
-- **Send harness (`src/detect/harness.rs`):** the one send chokepoint (gate order scope→method→destructive→budget→rate). v8's OOB probes MUST execute through this — no parallel OOB client; the collaborator interaction is initiated by the TARGET (out of band), but the crawler's probe-carrying request still goes through the harness.
-- **Detectors (`src/detect/`):** the v8 build site — new blind/OOB oracles register into the existing pluggable detect engine (mirror the v7 SSTI/cmdi/SQLi/NoSQLi oracle pattern). Time-based families reuse the differential/stability helpers; OOB families add token minting + collaborator poll/correlate. Extend SARIF output with new rule IDs + honest per-family coverage status.
-- **Injection scaffolding (`inject` feature + `Locus`, `CapabilityStatus` in `src/capability.rs`, `FamilyCoverage`, per-family `EnumBudget`, three-way differential helper):** the v7 spine to reuse; v8 adds an OAST client module (feature-gated) + an opt-in listener component (feature-gated, off default binary).
-- **Protocol surface (`src/protocol/**`):** OOB probes fire over the same v6-recovered HTTP/REST/GraphQL/WS surface; reuse extraction/output plumbing.
-- **Sidecar/persist pattern:** the OAST built-in listener follows the opt-in-out-of-process precedent — the default build stays single-static, the listener is never required.
-- (SMTC/archaeologist grounding pass at phase-discuss time; codebase MAP.md refreshed 2026-07-17 — refresh at v8 close.)
+### Subsystem extension points (v8 shipped; v9 reuse — ground fully at phase-discuss time)
+
+- **Send harness (`src/detect/harness.rs`):** the one send chokepoint (gate order scope→method→destructive→budget→rate). Every v9 probe (forged-JWT replay, OAuth redirect probe, mass-assignment body-inject, CSRF/CORS request) MUST go through it — no parallel client. State-changing probes stay read-safe (method+destructive gate); CSRF / session-fixation must NOT execute the state change.
+- **Detectors (`src/detect/`):** the v9 build site — new oracles register into the pluggable `Detector` registry (mirror v7 in-band + v8 OOB patterns). Reuse the differential/stability helpers; add per-family coverage + a firing negative control + SARIF rule IDs.
+- **Relational identity model (`src/detect/relation.rs`: `Identity`/`RelationAttrs`/`RelationClass::derive`):** the v5 multi-identity differential — mass-assignment reuses it for the privilege-effect witness (no High without an enforcement witness; userC-triad honesty). Session-fixation reuses the shipped auth login flows (pre/post-auth cookie diff).
+- **Capability/coverage (`src/capability.rs`: `CapabilityStatus`/`FamilyCoverage`/`EnumBudget`):** honest per-family coverage; config-dependent oracles (need an auth flow / baseline token) report `Unavailable`/`PolicyBlocked`, never a false clean.
+- **Protocol surface (`src/protocol/**`):** oracles fire over the same HTTP + v6-recovered REST/GraphQL/WS surface; reuse extraction/output plumbing.
+- **Feature-gating precedent (`inject`/`oast`):** v9 detection ships behind an off-by-default feature (name TBD at plan time) so the default binary stays byte-unchanged; local `nm` cfg-coverage gate + cargo-tree before==after.
+- (SMTC/archaeologist grounding pass at phase-discuss time; refresh the codebase MAP.md — v8 added src/oast/ + blind_time/blind_oob detectors + Locus::XmlBody.)
 
 ### Pending Todos
 
-v8.0 CLOSED. NEXT milestone: v9.0 (auth & session depth — JWT alg/none, OAuth-flow abuse, session fixation, CSRF, CORS, mass-assignment, secret-in-JS) via `/anvil-new-milestone` when the co-driver is ready. `RESUME-v8-P51.md` removed (obsolete — P51+P52 shipped). Refresh the codebase MAP.md at v9 kickoff (v8 added src/oast/ + blind_time/blind_oob detectors + Locus::XmlBody).
+v9.0 kickoff IN PROGRESS (defining requirements). Milestone confirmed (6 families; research=first). Running: 4 parallel domain researchers → `.planning/research/v9/`. NEXT: synthesize SUMMARY.md (in-band), define REQUIREMENTS.md (REQ-IDs continue from v8), create ROADMAP.md (phases 53+) with the anvil-roadmap-red-team gate, then `/anvil-discuss-phase 53`. Refresh codebase MAP.md early in v9 (still pending from v8 close).
 
 ### Blockers/Concerns
 
 - **SMTC LSP: RESOLVED (v4 close).** `rustup component add rust-analyzer` + daemon restart → LSP warm. Re-probe at phase-execution start; the `.smtc` send-monopoly spec's `find_sinks` still yields 0 (an smtc Rust-sink-detection limit, NOT LSP coldness) — cargo source-scan tests remain the load-bearing send-monopoly gate.
 - Permanent fidelity tension from v3: default (no-browser) path is black-box-approximate; full fidelity only in the opt-in sidecar. v6 protocol adapters + v7 injection + v8 OAST are feature-gated the same way — the default binary stays single-static.
 - **New for v8 (OAST):** (1) the collaborator is the FIRST component that reaches outside the target scope — it must be strictly opt-in, feature-gated, and never on the default binary (deployability guarantee); the external-client path is outbound-polling only (no inbound server). (2) **time-based oracles are FP-prone** (network jitter, load) — they need statistical calibration + a firing negative control and honest coverage; risk-first ordering lands them first, collaborator-independent. (3) OOB correlation MUST be deterministic under the seeded-RNG test discipline (token minting seeded; poll/match net-free in tests via injectable collaborator client). (4) payloads stay read-safe/non-destructive (method+destructive gate); (5) SSRF/XXE/RFI must not become an SSRF *vector* from the scanner itself — the built-in listener + client must be origin/scope-disciplined.
+- **New for v9 (auth/session families):** (1) **FP honesty** — JWT `alg:none` / unverified-sig can false-positive on public endpoints; must distinguish forged-accepted from no-auth-required. (2) **Effectiveness proof** — mass-assignment needs proof the extra field was *effective* (v5 userC-triad enforcement witness), not merely accepted; CORS reflected-Origin WITHOUT credentials is low/no risk (don't over-rate). (3) **Read-safe** — CSRF / session-fixation / OAuth probes must NOT execute the state change or complete a grant (method+destructive gate). (4) **Credential hygiene** — never leak captured/forged tokens or session cookies into findings/logs (SEC-02). (5) **Config-dependent coverage** — oracles needing an auth flow or baseline token report honest status when absent. (6) single-static-musl default byte-unchanged — zero new crates in the default graph (JWT forging: prefer hand-rolled base64url+serde_json per the v8 no-new-dep precedent, or a gated feature).
 
 ## Session Continuity
 
-Last session: 2026-07-18 (v8.0 autonomous resume — finished P51 OOB XXE+RFI, ran P52 close: honest PolicyBlocked fix, docs, security review, MILESTONE-AUDIT).
-Stopped at: v8.0 SHIPPED + CLOSED (all 7 phases; 16/16 reqs; security review PASSED; MILESTONE-AUDIT PASS). NEXT: v9.0 kickoff. (RESUME-v8-P51.md removed; v6/v7/v8 closed.)
+Last session: 2026-07-18 (v9.0 kickoff — PROJECT.md rotated; 4 parallel domain researchers dispatched to .planning/research/v9/).
+Stopped at: v9.0 defining requirements. Research running; SUMMARY → REQUIREMENTS → ROADMAP (red-team) → discuss-phase 53 next. v8.0 SHIPPED+CLOSED.
