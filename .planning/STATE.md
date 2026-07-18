@@ -1,15 +1,15 @@
 ---
 gsd_state_version: 1.0
-status: Ready to build. debt=0. v8.0 closed (security review PASSED; MILESTONE-AUDIT PASS).
-stopped_at: v9.0 defining requirements. Research running; SUMMARY → REQUIREMENTS → ROADMAP (red-team) → discuss-phase 53 next. v8.0 SHIPPED+CLOSED.
-last_updated: "2026-07-18T15:47:45.153Z"
-last_activity: 2026-07-18 - v9.0 kickoff complete (research + requirements + roadmap + red-team).
+status: Building v9.0. debt=0. Phase 53 COMPLETE (authvuln foundation shipped + verified PASS).
+stopped_at: v9.0 phase 53 COMPLETE (authvuln foundation & honesty spine). NEXT: phase 54 CORS+CSRF oracles.
+last_updated: "2026-07-18T16:20:00.000Z"
+last_activity: 2026-07-18 - v9.0 P53 shipped (authvuln feature+module+gates; default 357/0; byte-unchanged).
 progress:
-  total_phases: 0
-  completed_phases: 0
-  total_plans: 0
-  completed_plans: 0
-  percent: 0
+  total_phases: 7
+  completed_phases: 1
+  total_plans: 1
+  completed_plans: 1
+  percent: 14
 ---
 
 # Project State
@@ -23,17 +23,15 @@ See: .planning/PROJECT.md (updated 2026-07-18)
 
 ## Current Position
 
-Phase: **v9.0 kickoff COMPLETE — ready to build** (2026-07-18). PROJECT.md / REQUIREMENTS.md / ROADMAP.md
-authored + committed; domain research (research/v9/) done; roadmap red-team gate PASSED (SHIP-WITH-CHANGES,
-0 blockers, 4 majors folded into ROADMAP.md via [RT:...] tags).
-Plan: v9.0 roadmap = phases 53-59 (7 phases, 15 reqs, 100% mapped). NEXT: `/anvil-discuss-phase 53`.
-Status: Ready to build. debt=0. v8.0 closed (security review PASSED; MILESTONE-AUDIT PASS).
-Last activity: 2026-07-18 - v9.0 kickoff complete (research + requirements + roadmap + red-team).
+Phase: **v9.0 phase 53 COMPLETE** (2026-07-18). authvuln foundation & honesty spine shipped + verified PASS.
+Plan: v9.0 roadmap = phases 53-59 (7 phases, 15 reqs). NEXT: phase 54 (CORS-01, CSRF-01).
+Status: Building v9.0. debt=0. Default 357/0 green; authvuln suite green; default -e no-dev graph byte-unchanged (267).
+Last activity: 2026-07-18 - P53 shipped (authvuln feature+module, retain_headers additive, JWT baseline-token accessor, 3 local gates with firing controls).
 
 Total Phases: v1.0 = 8 (1-8), v2.0 = 5 (9-13), v3.0 = 7 (14-20), v4.0 = 6 (21-26), v5.0 = 6 (27-32), v6.0 = 7 (33-39), v7.0 = 6 (40-45), v8.0 = 7 (46-52), v9.0 = 7 (53-59).
-Completed Phases (all milestones): 1-52. NEXT: v9.0 phase 53.
+Completed Phases (all milestones): 1-53. NEXT: v9.0 phase 54.
 
-Progress (v9.0): [          ] 0% (0/7 phases; roadmap ready)
+Progress (v9.0): [=         ] 14% (1/7 phases; P53 shipped)
 
 ## Performance Metrics
 
