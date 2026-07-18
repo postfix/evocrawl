@@ -1,11 +1,11 @@
 ---
 gsd_state_version: 1.0
-status: defining_requirements
-stopped_at: "v9.0 (Auth & session-integrity vulnerability families) KICKOFF. v8.0 SHIPPED+CLOSED (phases 46-52). Milestone confirmed with co-driver: 6 families (JWT abuse, OAuth2-flow abuse, session fixation, CSRF, CORS misconfig, mass-assignment); research=first. PROJECT.md rotated. NEXT: 4 parallel researchers → synthesize SUMMARY → REQUIREMENTS.md → ROADMAP.md (red-team gate) → discuss-phase 53."
-last_updated: "2026-07-18T16:00:00.000Z"
-last_activity: 2026-07-18 - v9.0 kickoff (defining requirements; domain research running)
+status: phase_ready
+stopped_at: "v9.0 KICKOFF COMPLETE — PROJECT.md/REQUIREMENTS.md/ROADMAP.md authored + committed; domain research (research/v9/) done; roadmap red-team gate PASSED (SHIP-WITH-CHANGES, 0 blockers, 4 majors folded). 7 phases (53-59), 15 reqs, 100% mapped. NEXT: /anvil-discuss-phase 53 (Foundation & honesty spine)."
+last_updated: "2026-07-18T17:00:00.000Z"
+last_activity: 2026-07-18 - v9.0 kickoff complete (research + requirements + roadmap + red-team fold)
 progress:
-  total_phases: 0
+  total_phases: 7
   completed_phases: 0
   total_plans: 0
   completed_plans: 0
@@ -22,17 +22,17 @@ See: .planning/PROJECT.md (updated 2026-07-18)
 **Current focus:** v9.0 Auth & session-integrity vulnerability families — black-box oracles for JWT abuse, OAuth2-flow abuse, session fixation, CSRF, CORS misconfiguration, and mass-assignment over the shipped HTTP + v6-recovered protocol surface, through the one gated `Harness`, reusing the v2 detect engine + the v5 relational identity model. Each family ships only with a real black-box oracle + honest coverage status + a firing negative control; single-static-musl default byte-unchanged (feature-gated, zero new default-graph crates); read-safe/non-destructive payloads only.
 
 ## Current Position
-Phase: **Not started — defining requirements** (v9.0 kickoff 2026-07-18). PROJECT.md rotated to v9.0;
-domain research (4 parallel dimensions) running; requirements + roadmap next.
-Plan: v9.0 roadmap not yet created. Phase numbering continues from 52 → v9.0 starts at **phase 53**
-(no reset).
-Status: Defining requirements. debt=0. v8.0 closed (security review PASSED; MILESTONE-AUDIT PASS).
-Last activity: 2026-07-18 - v9.0 kickoff (research running).
+Phase: **v9.0 kickoff COMPLETE — ready to build** (2026-07-18). PROJECT.md / REQUIREMENTS.md / ROADMAP.md
+authored + committed; domain research (research/v9/) done; roadmap red-team gate PASSED (SHIP-WITH-CHANGES,
+0 blockers, 4 majors folded into ROADMAP.md via [RT:...] tags).
+Plan: v9.0 roadmap = phases 53-59 (7 phases, 15 reqs, 100% mapped). NEXT: `/anvil-discuss-phase 53`.
+Status: Ready to build. debt=0. v8.0 closed (security review PASSED; MILESTONE-AUDIT PASS).
+Last activity: 2026-07-18 - v9.0 kickoff complete (research + requirements + roadmap + red-team).
 
-Total Phases: v1.0 = 8 (1-8), v2.0 = 5 (9-13), v3.0 = 7 (14-20), v4.0 = 6 (21-26), v5.0 = 6 (27-32), v6.0 = 7 (33-39), v7.0 = 6 (40-45), v8.0 = 7 (46-52) — ALL SHIPPED.
-Completed Phases (all milestones): 1-52. NEXT: v9.0 (phase 53+).
+Total Phases: v1.0 = 8 (1-8), v2.0 = 5 (9-13), v3.0 = 7 (14-20), v4.0 = 6 (21-26), v5.0 = 6 (27-32), v6.0 = 7 (33-39), v7.0 = 6 (40-45), v8.0 = 7 (46-52), v9.0 = 7 (53-59).
+Completed Phases (all milestones): 1-52. NEXT: v9.0 phase 53.
 
-Progress (v9.0): [          ] 0% (requirements + roadmap pending)
+Progress (v9.0): [          ] 0% (0/7 phases; roadmap ready)
 
 ## Performance Metrics
 
@@ -68,7 +68,7 @@ Full log in PROJECT.md. v1.0–v3.0 as before. **v4.0:** redb resumable frontier
 
 ### Pending Todos
 
-v9.0 kickoff IN PROGRESS (defining requirements). Milestone confirmed (6 families; research=first). Running: 4 parallel domain researchers → `.planning/research/v9/`. NEXT: synthesize SUMMARY.md (in-band), define REQUIREMENTS.md (REQ-IDs continue from v8), create ROADMAP.md (phases 53+) with the anvil-roadmap-red-team gate, then `/anvil-discuss-phase 53`. Refresh codebase MAP.md early in v9 (still pending from v8 close).
+v9.0 kickoff COMPLETE (research + requirements + roadmap + red-team fold, all committed). NEXT: `/anvil-discuss-phase 53` (Foundation & honesty spine). Red-team folds in `.planning/ROADMAP-REDTEAM-v9.md` (authoritative in ROADMAP.md via [RT:...] tags) — P53 must land the corrected `authvuln` feature def (`["inject","proto","dep:base64","dep:cookie","dep:sha2"]` + a `cookie` optional edge), the `retain_headers` whole-const additive, and the JWT baseline-token accessor seam. Refresh codebase MAP.md early in v9 (still pending from v8 close; v8 added src/oast/ + blind detectors + Locus::XmlBody).
 
 ### Blockers/Concerns
 

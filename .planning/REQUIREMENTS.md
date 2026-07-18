@@ -23,7 +23,7 @@ code-verified, seams read at HEAD).
 ## Locked constraints (verified EVERY phase)
 
 1. **Single-static-musl default holds — byte-unchanged default binary.** All v9 code sits behind a new
-   OFF-by-default cargo feature **`authvuln`** (a `dep:`-free umbrella = `["inject"]`: the six oracles + the
+   OFF-by-default cargo feature **`authvuln`** (`= ["inject", "proto", "dep:base64", "dep:cookie", "dep:sha2"]` — activates already-LOCKED optional crates + `proto`; **no NEW crate in any graph**; `ROADMAP-REDTEAM-v9.md` `[RT:dep-graph]`/`[RT:locus]`): the six oracles + the
    shared substrate + the test doubles) plus, ONLY if the JWT-crypto design fork lands on a RustCrypto crate,
    a **`authvuln-jwt`** sub-feature (the sole place any new crate could enter — OFF by default). `default =
    ["jstier2"]` is untouched; the default `x86_64-unknown-linux-musl` graph gains **no crate, no
@@ -66,6 +66,8 @@ code-verified, seams read at HEAD).
 
 Every requirement is **testable** and behavior-centric.
 
+> **Red-team folds (v9.0):** `.planning/ROADMAP-REDTEAM-v9.md` (verdict SHIP-WITH-CHANGES, 0 blockers / 4 majors / 3 minors) is folded into `ROADMAP.md` as AUTHORITATIVE amendments and amends the requirement text below where it diverges: `[RT:dep-graph]` (feature is NOT dep:-free — adds `proto` + pre-locked optional edges base64/cookie/sha2), `[RT:locus]` (mass-assignment via the `proto`-gated `inject_json`, method-gated, no exhaustive-match widening), `[RT:sessfix]` (SESSFIX-01 requires a NEW pre/post session-cookie observation seam over `login.rs` — it exposes neither), `[RT:jwt-inject]`/`[RT:jwt-token]` (JWT injects via an auth-suppressed identity + a cfg-gated in-process baseline-token accessor; `Locus::Header` is GET-only ⇒ POST-only endpoints report honest `Unavailable`/`NotObserved`), `[RT:hdr]` (retain_headers whole-const gating; behavior test both directions), `[RT:sec-verified]` (send-monopoly covers `authvuln/**` by construction, zero scan edits), `[RT:path]` (`rule_for` is `src/detect/sarif.rs`).
+
 REQ-ID format: `CATEGORY-NN`. **New** categories: AUTHVULN (feature/substrate/honesty spine), JWT, OAUTH,
 SESSFIX, CSRF, CORS, MASSASGN. **Extended** from v1–v8: OUT, SEC, BUILD (numbering continues).
 
@@ -76,8 +78,7 @@ SESSFIX, CSRF, CORS, MASSASGN. **Extended** from v1–v8: OUT, SEC, BUILD (numbe
 
 ### AUTHVULN — feature, substrate & honesty spine
 
-- [ ] **AUTHVULN-01**: A new OFF-by-default cargo feature **`authvuln`** (`= ["inject"]`, `dep:`-free umbrella;
-  precedent `oast = ["inject"]`) and a new `src/detect/authvuln/` module (mirroring `src/detect/inject/`) host
+- [ ] **AUTHVULN-01**: A new OFF-by-default cargo feature **`authvuln`** (`= ["inject", "proto", "dep:base64", "dep:cookie", "dep:sha2"]` — activates already-LOCKED optional crates (base64/cookie/sha2 all in Cargo.lock) + `proto` for `Locus::JsonBody`, **no NEW crate in any graph**; add `cookie = {version = "0.18.1", optional = true}` to Cargo.toml; `[RT:dep-graph]`/`[RT:locus]`) and a new `src/detect/authvuln/` module (mirroring `src/detect/inject/`) host
   the six oracle detectors, registered into the v2 `Detector` registry (`src/detect/mod.rs`) and
   `--scan`-selectable by their `name()`s (`jwt`, `oauth`, `session-fixation`, `csrf`, `cors`,
   `mass-assignment`). Reserved per-family `EnumBudget` partitions are added **only under `authvuln`** (the
@@ -171,7 +172,7 @@ SESSFIX, CSRF, CORS, MASSASGN. **Extended** from v1–v8: OUT, SEC, BUILD (numbe
 ### MASSASGN — mass-assignment / auto-binding
 
 - [ ] **MASSASGN-01**: A `Detector` confirms mass-assignment by injecting an **extra protected field**
-  (role / isAdmin / price / owner-id) into a JSON (or form) body via `inject_json` / `Locus::JsonBody`
+  (role / isAdmin / price / owner-id) into a JSON (or form) body via `inject_json` / `Locus::JsonBody` (method-gated; NOT `inject_json_read*`, `[RT:locus]`)
   (AUTHVULN-02) and confirming it is **effective**, not merely accepted — a readback / privilege-effect witness
   using the **v5 relational identities** (a lower-privilege identity setting a protected field and the change
   being observable ⇒ Firm; the userC-triad honesty applies: **no High without an enforcement witness**).
@@ -182,7 +183,7 @@ SESSFIX, CSRF, CORS, MASSASGN. **Extended** from v1–v8: OUT, SEC, BUILD (numbe
 ### OUT — Honest v9 output (extends v1–v8 OUT)
 
 - [ ] **OUT-12**: v9 findings + per-family honest coverage serialize across JSON / NDJSON / SARIF 2.1.0 relying
-  only on the shipped `sarif.rs::rule_for` auto-derivation: each family emits its `kind` + severity + CWE and
+  only on the shipped `src/detect/sarif.rs::rule_for` auto-derivation: each family emits its `kind` + severity + CWE and
   the rule is auto-derived; the new kinds are `cors` (942), `csrf` (352), `session-fixation` (384),
   `oauth-redirect` (601), `oauth-flow` (1275), `jwt` (347), `jwt-alg-confusion` (347), `mass-assignment` (915).
   The per-family `CapabilityStatus` table renders in every format — a never-fired-but-applicable family present
