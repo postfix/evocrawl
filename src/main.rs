@@ -824,6 +824,7 @@ async fn main() -> Result<()> {
                         sessfix_login,
                     ),
                 ));
+                registry.register(Box::new(crate::detect::authvuln::oauth::OAuthDetector::new()));
                 for d in crate::detect::authvuln::reserved::reserved_detectors() {
                     registry.register(d);
                 }
