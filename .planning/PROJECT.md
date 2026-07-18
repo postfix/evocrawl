@@ -31,22 +31,24 @@ structured attack-surface inventory of a target app, as a single static Rust bin
 evolutionary state-exploration and the active vuln detectors (XSS/IDOR) are the product
 vision built ON this foundation — later milestones.
 
-## Current Milestone: v7.0 Injection oracle suite
+## Current Milestone: v8.0 OAST & blind/out-of-band injection
 
-**Goal:** Add server-side **injection detection breadth** on top of the shipped v1–v6 crawler/scanner: ship a per-class **black-box injection oracle** for each of seven families — SSTI, open redirect, path traversal/LFI, SQLi (error + boolean-differential), NoSQLi, header/host injection, and reflected command injection — run over the v6-recovered protocol surface (HTTP + OpenAPI/REST + GraphQL + WebSocket) through the existing v2 pluggable detect engine and the one gated `Harness` send chokepoint. Every family ships **only with a real in-band oracle** and an honest coverage status; the single-static-musl default binary stays byte-unchanged; blind/out-of-band variants are deferred to v8. First detection-breadth increment since v2's XSS/IDOR.
+**Goal:** Extend the shipped v7 injection suite with the **blind / out-of-band** variants it deferred by name: add an out-of-band interaction capability (OAST) so the scanner confirms vulnerabilities the target reveals only via **timing** or an **external callback**, over the same v6-recovered protocol surface (HTTP + OpenAPI/REST + GraphQL + WebSocket), through the one gated `Harness` chokepoint. Ships blind SQLi/cmdi (time-based + OOB), SSRF, OOB XXE, and RFI — each with a real oracle + honest §9.3 coverage status; the single-static-musl default binary stays **byte-unchanged** (OAST client + listener feature-gated). First out-of-band capability in the product.
+
+**OAST collaborator model (co-driver, v8.0 kickoff):**
+- **Default — external-compatible client:** outbound polling against an interactsh-compatible / Burp-Collaborator-style collaborator; the static binary needs only a URL + token, no inbound server (deployability preserved).
+- **Opt-in built-in listener (feature-gated):** self-hosted DNS/HTTP callback capture for self-contained OOB, off the default binary (sidecar/persist pattern).
 
 **Target features:**
-- **SSTI oracle:** arithmetic-evaluation reflection (`{{7*7}}`→`49` polyglot across common template engines); confirmed only on evaluated output, never guessed.
-- **Open-redirect oracle:** inject attacker-controlled URL into redirect parameters; confirm off-origin target in `Location` header / meta-refresh / JS navigation. Deterministic, lowest-FP family.
-- **Path-traversal / LFI oracle:** `../` sequences + known-file content signatures (`root:x:0:0`, `[boot loader]`); confirmed on signature match in the response body.
-- **SQLi oracle:** DBMS error-fingerprint detection + boolean-based blind differential (true/false response divergence). In-band only — time-based / OOB blind deferred to v8.
-- **NoSQLi oracle:** operator/JSON-injection differential (`{"$ne":null}`, `[$gt]=`) — auth-bypass + response divergence; shares the SQLi differential machinery.
-- **Header / Host-injection oracle:** host-header poisoning (reflected in absolute links / reset URLs) + CRLF header-split confirmation.
-- **Command-injection oracle (reflected):** OS command injection where output is reflected (`;id`→`uid=`); blind cmdi deferred to v8 (needs OAST).
-- **Honest per-family coverage registry (§9.3):** each oracle reports `SUPPORTED / DEGRADED / POLICY_BLOCKED / NOT_OBSERVED / UNASSESSED`; `NOT_OBSERVED` is never `NOT_PRESENT`. SARIF 2.1.0 output extended with the new rule IDs.
-- Single-static-musl default (byte-unchanged) + one gated send chokepoint + black-box discipline + no-oracle-bypass all held throughout; any noisy/heavy probe machinery feature-gated.
+- **Time-based blind SQLi + cmdi:** response-time differential / statistical inference (SLEEP/`sleep` timing oracles); collaborator-independent, lands first (risk-first ordering).
+- **OOB-callback blind SQLi + cmdi:** payload induces a target→collaborator interaction, correlated by a unique per-probe token.
+- **SSRF oracle:** confirm a target-initiated request to the collaborator (canonical OAST family).
+- **OOB XXE oracle:** external-entity callback confirmation.
+- **RFI oracle:** remote file inclusion where an attacker-controlled include reaches the collaborator.
+- **Deterministic OOB correlation:** unique-token minting + poll/match under the seeded-RNG test discipline; honest coverage when no collaborator is configured (`PolicyBlocked` / `Unavailable`, never a false-negative claim).
+- Single-static-musl default (byte-unchanged) + one gated send chokepoint + black-box discipline + no-oracle-bypass + read-safe/non-destructive payloads + per-family firing negative controls all held throughout; any noisy/heavy OOB machinery feature-gated.
 
-**Explicitly deferred beyond v7.0:** all **blind / out-of-band** injection variants — time-based inference (SLEEP/`sleep` timing oracles), blind SQLi/cmdi, SSRF, OOB XXE, RFI — land in **v8.0** with the opt-in OAST collaborator; auth/session families (JWT, CSRF, CORS, mass-assignment) in v9; business-logic/workflow in v10; the full typed-dependency hypergraph + the rest of the over-engineering cluster (guardrail 4); mutating/destructive injection (needs `allow_destructive` + cleanup); non-Linux targets.
+**Explicitly deferred beyond v8.0:** auth/session vuln families (JWT, OAuth-flow abuse, session fixation, CSRF, CORS, mass-assignment) → v9; business-logic/workflow families → v10; mutating/destructive OOB (payloads that write/delete target state; needs `allow_destructive` + cleanup); collaborator protocols beyond interactsh/Burp-style; evolutionary API/schema operation discovery (planned future milestone); the full typed-dependency hypergraph + the rest of the over-engineering cluster (guardrail 4); non-Linux release engineering.
 
 ## Product Constraints (locked)
 
@@ -111,16 +113,17 @@ inject,proto 437/0; send-monopoly held (fires under `test-bypass`). Independent 
 (0 High/Critical; 1 Medium — char-boundary panic on hostile bodies — found + fixed at close 9ea96ed;
 1 Info inherited); MILESTONE-AUDIT = **PASS**. See MILESTONES.md / MILESTONE-AUDIT.md.
 
-### Out of Scope for v7.0 (deferred to later milestones)
+### Out of Scope for v8.0 (deferred to later milestones)
 
-- **Blind / out-of-band injection** — time-based inference (SLEEP/`sleep` timing oracles), blind SQLi/cmdi,
-  SSRF, OOB XXE, RFI: deferred to **v8.0** with the opt-in OAST collaborator (north-star v8). v7 ships
-  deterministic/differential/reflection oracles only — high-signal, low-FP honesty contract.
 - **Auth / session vuln families** (JWT alg/none + OAuth-flow abuse, session fixation, CSRF, CORS,
-  mass-assignment) — v9.0.
+  mass-assignment) — v9.0 (next detection-breadth increment).
 - **Business-logic / workflow families** (typed invariants, workflow bypass, source-to-sink chains) — v10.0.
-- **Mutating / destructive injection** (payloads that write/delete target state) — blocked by the
-  send-monopoly method + destructive gate; needs `allow_destructive` + cleanup obligations.
+- **Mutating / destructive OOB injection** (payloads that write/delete target state, or store-then-exfil
+  chains) — blocked by the send-monopoly method + destructive gate; needs `allow_destructive` + cleanup obligations.
+- **Collaborator protocols beyond interactsh / Burp-Collaborator-style** (custom DNS-only rigs, cloud-provider
+  metadata mocks) — ship only when a target demands it.
+- **Evolutionary API/schema operation discovery** (GA ↔ protocol-recovery cooperative loop) — the co-driver
+  audit finding; still a planned future milestone.
 - **Full typed dependency hypergraph** (§6.8) + the rest of the over-engineering cluster — deferred until a
   finding earns it (guardrail 4).
 - **New protocol families** (gRPC/protobuf, AsyncAPI, WSDL/XML) — ship an adapter only when a target demands it.
@@ -143,6 +146,7 @@ inject,proto 437/0; send-monopoly held (fires under `test-bypass`). Independent 
 | **North-star:** unified evolutionary DAST platform (`docs/ideal_modern_dast_architecture_unified_evolutionary_v3.md`) adopted as *directional* vision, NOT as-written conformance | 3 converging independent red-teams (`docs/ideal_modern_dast_architecture_REVIEW.md`): the spine (evolutionary reconstruction, relational authz §13, family oracles, coverage honesty) is right and mostly already shipped, but as-written it silently requires the browser (breaks single-static-musl), leaves "all DAST vulns" unearned, and mandates a 21-crate data-plane rewrite. Adopt incrementally under 8 guardrails; grow vuln coverage per-class; IDOR/BOLA = first campaign family, not the center | Accepted (2026-07-16, co-driver) — governs v5+ trajectory |
 | v6.0 = protocol reconstruction: uniform `ProtocolAdapter` contract (§9.2) + OpenAPI/REST recovery (§9.4) + GraphQL recovery (§9.5) + WebSocket adapter + honest capability registry (§9.3); typed dependency edges grown finding-gated | Next capability-dependency increment on the north-star trajectory (v3 evo + v5 model): the crawler can now reach relational/state surface but is blind to API/WS surface a modern app exposes. Adapters are feature-gated so the single-static-musl default is byte-unchanged; "no adapter bypasses the universal execution service" folds directly into the send-monopoly guardrail; honest capability status folds into the coverage guardrail. gRPC/AsyncAPI/hypergraph deferred until earned | Accepted (v6.0 kickoff 2026-07-17, co-driver) |
 | v7.0 = injection oracle suite: per-class black-box oracles (SSTI / open-redirect / path-traversal-LFI / SQLi error+boolean / NoSQLi / header-host / reflected-cmdi) over the v6-recovered protocol surface; blind/OOB deferred to v8 | First detection-breadth increment since v2 (XSS/IDOR). Each family ships only with a real in-band oracle + honest coverage status; reuses the v2 detect engine + send-monopoly harness so the single-static-musl default stays byte-unchanged; deterministic/differential/reflection oracles only keeps the FP contract honest before OAST (v8) unlocks blind/OOB | Accepted (v7.0 kickoff 2026-07-17, co-driver) — north-star §v7 |
+| v8.0 = OAST & blind/out-of-band injection: opt-in collaborator (external interactsh/Burp-compatible client default + feature-gated built-in listener) unlocking time-based blind SQLi/cmdi, OOB blind SQLi/cmdi, SSRF, OOB XXE, RFI | Completes the injection story v7 deferred BY NAME; the product's first OOB capability. Kept opt-in/feature-gated so the single-static-musl default stays byte-unchanged and deployable (the collaborator is the only component that reaches outside, like the Tier-5 sidecar); every OOB send still executes through the one harness chokepoint; each family ships only with a real oracle + honest coverage + a firing negative control | Accepted (v8.0 kickoff 2026-07-18, co-driver) — north-star §v8 |
 | **Planned milestone — evolutionary protocol reconstruction** (not v7) | Audit finding (co-driver, 2026-07-17): v6's spec-free/introspection-free API recovery is **deterministic evidence-fusion + bounded probing** (`openapi.rs`/`graphql.rs::recover_from_surface`, `probe_fallback`), NOT the evolutionary search algorithm — which was correct per v6's OPENAPI-02/GRAPHQL-02 + the north-star's evidence-fusion framing for API recovery (the evo engine reconstructs STATE/sequences, shipped v3). GA-driven API/schema **operation discovery** (north-star §8 cooperative loop, evolved candidate ops/fields ↔ protocol recovery) is a genuine deferred capability | Scoped as a planned future milestone (ROADMAP trajectory table); NOT part of v7 injection suite |
 
 ## Context
@@ -164,4 +168,4 @@ invalidated → Out of Scope with reason; new ones → Active; decisions → Key
 **After each milestone:** full review; Core Value still right?; audit Out of Scope; update Context.
 
 ---
-*Last updated: 2026-07-17 — v7.0 (Injection oracle suite) SHIPPED+CLOSED: 7 in-band injection oracles (SSTI / reflected-cmdi / open-redirect / path-traversal / SQLi / NoSQLi / header-host) over the shipped + v6 protocol surface; zero new crates; default binary byte-unchanged; independent security review PASSED (1 Medium fixed at close); MILESTONE-AUDIT PASS. v6.0 + v7.0 both Validated. NEXT: v8.0 (OAST + blind/OOB) or the planned evolutionary-protocol-reconstruction milestone.*
+*Last updated: 2026-07-18 — v8.0 (OAST & blind/out-of-band injection) kickoff: extend the v7 injection suite with blind/OOB variants (time-based + OOB blind SQLi/cmdi, SSRF, OOB XXE, RFI) via an opt-in OAST collaborator (external-compatible client default + feature-gated built-in listener); single-static-musl default byte-unchanged; one gated harness held. v7.0 SHIPPED+CLOSED. NEXT: requirements → roadmap → discuss-phase 46.*
