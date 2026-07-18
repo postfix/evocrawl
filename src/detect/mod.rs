@@ -57,6 +57,11 @@ pub mod sqli;
 /// `Locus::Header` (P40); replaces the reserved `host-injection` slot in `main.rs`.
 #[cfg(feature = "inject")]
 pub mod header_injection;
+/// v8.0 time-based blind injection oracle (P47, SQLI-02/CMDI-02): one generic `BlindTimeDetector`
+/// carrying `sqli-blind-time` (CWE-89) + `cmdi-blind-time` (CWE-78), confirming injection by a
+/// calibrated response-time dose-response over the P46 `Clock` seam (collaborator-free). `oast`-gated.
+#[cfg(feature = "oast")]
+pub mod blind_time;
 
 use self::candidate::Candidate;
 use self::findings::Finding;

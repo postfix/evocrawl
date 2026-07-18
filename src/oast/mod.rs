@@ -26,6 +26,7 @@ pub mod clock;
 pub mod drain;
 pub mod mock;
 pub mod pending;
+pub mod timing;
 
 pub use clock::{Clock, MockClock, SystemClock};
 pub use drain::{drain_and_correlate, PollConfig};

@@ -21,6 +21,7 @@ const OAST_MARKERS: &[&str] = &[
     "MockCollaborator",
     "MockClock",
     "PendingProbe",
+    "BlindTimeDetector",
 ];
 
 /// Build the `evocrawl` lib rlib for the given features into `target_subdir` and return its path.

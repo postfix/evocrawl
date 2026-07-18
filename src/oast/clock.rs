@@ -66,6 +66,22 @@ impl MockClock {
     pub fn from_millis(values: impl IntoIterator<Item = u64>) -> Self {
         Self::new(values.into_iter().map(Duration::from_millis))
     }
+
+    /// Script a clock from per-probe **elapsed** durations: a time-based oracle reads `now()` twice
+    /// per probe (before/after), so this expands `[e0, e1, …]` into the absolute monotonic sequence
+    /// `[0, e0, e0, e0+e1, …]` where probe `i` measures exactly `e_i`. The primary net-free driver
+    /// for the P47 timing tests. When the oracle reads past the script the last value repeats (extra
+    /// probes measure `0`, i.e. below any dose ⇒ never a false fire).
+    pub fn from_elapsed(elapsed: impl IntoIterator<Item = Duration>) -> Self {
+        let mut seq: Vec<Duration> = Vec::new();
+        let mut acc = Duration::ZERO;
+        for e in elapsed {
+            seq.push(acc);
+            acc += e;
+            seq.push(acc);
+        }
+        Self::new(seq)
+    }
 }
 
 impl Clock for MockClock {

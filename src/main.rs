@@ -713,6 +713,14 @@ async fn main() -> Result<()> {
                     crate::detect::header_injection::HeaderInjectionDetector::new(),
                 ));
             }
+            // v8.0 OAST families (P47+): registered under `oast` (default-on-`oast`; `--scan` narrows).
+            // P47 lands the two collaborator-free time-based oracles; OOB families (P49-51) register
+            // here too, cloning `oast_pending` into their detector.
+            #[cfg(feature = "oast")]
+            {
+                registry.register(Box::new(crate::detect::blind_time::BlindTimeDetector::sqli()));
+                registry.register(Box::new(crate::detect::blind_time::BlindTimeDetector::cmdi()));
+            }
             if let Some(scan_list) = scan {
                 let names: Vec<&str> = scan_list.split(',').map(str::trim).collect();
                 registry = registry.filter_by_names(&names);

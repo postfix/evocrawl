@@ -22,15 +22,15 @@ See: .planning/PROJECT.md (updated 2026-07-18)
 **Current focus:** v8.0 OAST & blind/out-of-band injection — extend the shipped v7 injection suite with the blind/OOB variants it deferred by name (time-based blind SQLi/cmdi, OOB-callback blind SQLi/cmdi, SSRF, OOB XXE, RFI), via an opt-in OAST collaborator (external interactsh/Burp-compatible client default + feature-gated built-in listener). Over the v6-recovered protocol surface, through the v2 detect engine + the one gated `Harness`. Single-static-musl default byte-unchanged; each family ships only with a real oracle + honest coverage status + a firing negative control; read-safe/non-destructive payloads only.
 
 ## Current Position
-Phase: Not started — **v8.0 kickoff COMPLETE**, roadmap approved. v7.0 SHIPPED+CLOSED (phases 40-45). NEXT ACTION: `/anvil-discuss-phase 46` (Phase 46 — OAST foundation & deferred-confirmation spine).
-Plan: v8.0 roadmap = phases 46-52 (OAST foundation → time-based blind → collaborator clients → OOB SQLi/cmdi → SSRF → OOB XXE+RFI → honest output/close). Artifacts: REQUIREMENTS.md (16 reqs), ROADMAP.md (7 phases, red-team folded), ROADMAP-REDTEAM-v8.md, research/v8/.
-Status: Kickoff complete — requirements + roadmap approved + committed. Ready to build.
+Phase: **v8.0 P46 SHIPPED** (OAST foundation, committed 9ef0ec2). NEXT ACTION: `/anvil-discuss-phase 47` (Phase 47 — Time-based blind SQLi + cmdi).
+Plan: v8.0 roadmap = phases 46-52. Autonomous run in progress (P46 done). Artifacts: REQUIREMENTS.md, ROADMAP.md, research/v8/, phases/46/*.
+Status: P46 verified 8/8 SCs — default 351/0 tests, oast 445/0; run_scan byte-identical; carve-out gate fires. Building P47.
 Last activity: 2026-07-18 - v8.0 requirements + roadmap approved; red-team folded.
 
 Total Phases: v1.0 = 8 (1-8), v2.0 = 5 (9-13), v3.0 = 7 (14-20), v4.0 = 6 (21-26), v5.0 = 6 (27-32), v6.0 = 7 (33-39), v7.0 = 6 (40-45) — all SHIPPED. v8.0 = 7 (46-52) planned.
-Completed Phases (all milestones): 1-45. NEXT: v8.0 phase 46.
+Completed Phases (all milestones): 1-46. NEXT: v8.0 phase 47.
 
-Progress (v8.0): [----------] 0% (0/7 phases; roadmap approved, build not started)
+Progress (v8.0): [=---------] 14% (1/7 phases; P46 shipped)
 
 ## Performance Metrics
 
