@@ -446,6 +446,39 @@ the JSON-body/REST/GraphQL/WS planes render `Unavailable` (feature absent) — h
 `--features inject,proto` reaches the v6-recovered protocol surface. `--features inject` adds ZERO
 crates; banned-dep-class gate clean on both `--features inject` and `--features inject,proto`.
 
+## v8.0 — OAST & blind/out-of-band injection
+
+The blind + out-of-band families the v7 in-band oracles deferred, behind OFF-by-default features
+(`oast` ⊃ `inject`; `oast-interactsh`; `oast-listener`). Every v8 line is `#[cfg(feature="oast")]`-
+gated with zero un-gated lines, so the default single-static-musl binary compiles/links NONE of it —
+dep-graph + codegen + output byte-unchanged, proven **locally** by the cfg-coverage gate + `cargo tree`
+(`Cargo.lock` unchanged). Crypto (`rsa`/`aes`/`ctr`) enters ONLY under `oast-interactsh`, never the
+default graph.
+
+- **Two confirmation shapes** — **time-based** (`detect/blind_time.rs`: in-loop wall-clock differential
+  via the injectable `oast::clock::Clock` + the pinned statistical contract in `oast::timing`; no
+  collaborator, no crypto) and **out-of-band callback** (`detect/blind_oob.rs`: the generic
+  `OobDetector` mints a token, plants a read-safe token-carrying probe THROUGH the harness, records a
+  `PendingProbe`, returns `Ok(vec![])`; after the scan `oast::drain::drain_and_correlate` polls the
+  collaborator and correlates by exact token — deferred confirmation, `run_scan` byte-identical).
+- **Families** — `sqli-blind-time` (89), `cmdi-blind-time` (78), `sqli-blind-oob` (89),
+  `cmdi-blind-oob` (78), `ssrf` (918), `xxe-oob` (611), `rfi` (98). OOB confidence set at correlation
+  (`ConfidenceRule::ByProtocol`: HTTP⇒Firm, DNS-only⇒Tentative). Read-safe corpus only.
+- **Collaborator (`src/oast/`)** — `Collaborator` trait + `InteractshClient` (origin-locked outbound
+  polling; the ONE audited send-monopoly carve-out — its own `reqwest` is confined to `interactsh.rs`)
+  + `LocalCollaborator` (opt-in capture-only DNS/HTTP listener) + `MockCollaborator` (net-free tests).
+- **One new locus, existing doors** — `#[cfg(oast)] Locus::XmlBody{base}` + a `build_request` POST-XML
+  arm reuse the EXISTING `send()` door (no new harness method/token). `xxe-oob` is a POST ⇒ method-
+  gated: fires only under `--allow-destructive` (**no read-classified bypass** — the chokepoint is
+  extended, never bypassed); without it the family reports honest `PolicyBlocked`.
+- **Send-monopoly** — probe egress unchanged (`detect`/`evo` source-scan + SMTC spec, fireable under
+  `test-bypass`); the `src/oast/` carve-out has its own dedicated source-scan gate (`oast_send_monopoly`,
+  also `test-bypass`-fireable) confining HTTP-client tokens to `interactsh.rs`.
+- **Honest coverage ([RT:M5], `oast::drain`)** — canonical mapping: no reachable collaborator ⇒
+  `Unavailable`; planted-no-callback ⇒ `NotObserved`; correlated hit ⇒ `Supported`; policy-disabled
+  probe ⇒ `PolicyBlocked`; never omitted, never a false clean. Same `family_coverage` rendering + `kind`
+  +`cwe`-derived SARIF rule as v7.
+
 ## Data / control flow (one crawl)
 
 ```mermaid
@@ -475,6 +508,9 @@ flowchart TD
 | `test-bypass` | off | Compiles the `harness.rs` direct-send **negative control** (`_bypass_direct_send`) — proves the SMTC `send-monopoly` spec catches a bypass. Never for production. | yes |
 | `persist` | off | redb resumable/durable crawl frontier (`--persist`/`--resume`); adds exactly one crate, `redb` | yes |
 | `inject` (v7) | off | Seven in-band injection oracles + shared substrate (`Locus::Header`, per-family coverage, budget model, protocol-synth + differential helpers). **Dep-free** (reuses in-tree crates) — adds no crate. | yes |
+| `oast` (v8) | off | OAST suite: time-based blind + OOB SQLi/cmdi/SSRF/XXE/RFI, the `Collaborator`/pending/drain spine, the `oast::clock` seam, `#[cfg(oast)] Locus::XmlBody`, `MockCollaborator`. **Dep-free** umbrella (= `inject`) — adds no crate. | yes |
+| `oast-interactsh` (v8) | off | External interactsh/Burp-compatible collaborator client (`--oast-server`/`--oast-token`), origin-locked outbound polling. Adds `rsa`/`aes`/`ctr`/`sha2`/`base64` — gated OFF the default graph. | yes |
+| `oast-listener` (v8) | off | Self-hosted capture-only DNS/HTTP listener (`--oast-listen`). Hand-rolled — adds ZERO new default-graph crate. | yes |
 
 The **Tier-5 browser sidecar** ships as a **separate workspace member** (`evocrawl-sidecar`, a
 GNU-target binary carrying `chromiumoxide`), NOT a feature of the core — so the default `evocrawl`

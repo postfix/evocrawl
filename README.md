@@ -297,8 +297,66 @@ applicable family is present as `not_observed` (never silently omitted, never "c
 off-by-degradation family reports `degraded`. Without `proto`, the JSON-body/REST/GraphQL/WS injection
 planes render `unavailable` (feature absent) — present in the table, never `not_observed`, never
 dropped. **Read-safe & in-band only:** no destructive/mutating payloads (writes stay
-destructive-gated), no blind/out-of-band variants — SSRF, OOB XXE, RFI, and time-based inference are
-deferred to v8's opt-in OAST collaborator.
+destructive-gated), no blind/out-of-band variants in-band — SSRF, OOB XXE, RFI, and time-based
+inference ship in v8's opt-in OAST collaborator (see below).
+
+## OAST & blind/out-of-band injection (v8, `oast`)
+
+The **v8 OAST suite** adds the blind and out-of-band injection families the v7 in-band oracles
+deferred, behind OFF-by-default cargo features. They reuse the same frozen surface, the same one
+gated send `Harness` (scope → method → destructive → budget → rate), and the same `--scan`/coverage
+plumbing — the default single-static-musl binary stays byte-unchanged (`Cargo.lock` unchanged; the
+crypto crates enter ONLY under `oast-interactsh`).
+
+Two confirmation shapes: **time-based** (in-loop wall-clock differential, no collaborator, no crypto)
+and **out-of-band callback** (deferred confirmation — the crawler plants a token-carrying probe
+through the harness, then an attacker-controlled *collaborator* the target contacts out-of-band is
+polled after the scan and correlated by exact token).
+
+| `--scan` name | Finding `kind` | CWE | Confirmation | Collaborator |
+|---|---|---|---|---|
+| `sqli-blind-time` | `sqli-blind-time` | CWE-89 | per-DBMS `SLEEP`/`pg_sleep`/`WAITFOR` dose-response differential | no |
+| `cmdi-blind-time` | `cmdi-blind-time` | CWE-78 | `sleep`/`ping -c` timing differential via shell metacharacters | no |
+| `sqli-blind-oob` | `sqli-blind-oob` | CWE-89 | read-safe OOB primitive (Oracle `UTL_HTTP`/UNC etc.) → callback | yes |
+| `cmdi-blind-oob` | `cmdi-blind-oob` | CWE-78 | read-safe `nslookup`/`curl <token>` callback via shell metacharacters | yes |
+| `ssrf` | `ssrf` | CWE-918 | minted collaborator URL in a forgery-prone param → target fetch | yes |
+| `xxe-oob` | `xxe-oob` | CWE-611 | read-safe external/parameter-entity XML body → target fetch | yes |
+| `rfi` | `rfi` | CWE-98 | minted remote include in an include/template param → target fetch | yes |
+
+OOB confidence is set **at correlation time**: a full HTTP callback ⇒ `Firm`, a DNS-only lookup ⇒
+`Tentative` (never upgraded). All probes are **read-safe** — destructive OOB (`INTO OUTFILE`,
+`xp_cmdshell`, webshell RFI, XXE file-exfil) and advanced SSRF (cloud-metadata / gopher / rebinding)
+are out of scope. `xxe-oob` is an XML **POST**, so it is method-gated: it fires only under
+`--allow-destructive` (no read-classified bypass — the one chokepoint is extended, never bypassed),
+and without it the family reports the honest `policy_blocked`, never a misleading clean/`not_observed`.
+
+```sh
+# External interactsh/Burp-compatible collaborator (outbound polling only — no inbound listener):
+cargo build -p evocrawl --release --features oast-interactsh
+"$EVOCRAWL" scan surface.json --format sarif \
+    --oast-server https://oast.example.net --oast-token "$OAST_TOKEN" \
+    --oast-poll-rounds 5 --oast-poll-interval-ms 3000 -o findings.sarif
+
+# Self-hosted capture-only DNS/HTTP listener (operator controls a delegated zone):
+cargo build -p evocrawl --release --features oast-listener
+"$EVOCRAWL" scan surface.json --oast-listen oast.mydomain.tld -o findings.json
+
+# Time-based families need no collaborator (plain `oast` build):
+cargo build -p evocrawl --release --features oast
+"$EVOCRAWL" scan surface.json --scan sqli-blind-time,cmdi-blind-time -o findings.json
+```
+
+**Honest coverage.** Every OOB family always appears in the per-family `family_coverage` table (all
+three formats). With no reachable collaborator ⇒ `unavailable`; probes planted but no callback in the
+poll window ⇒ `not_observed`; a correlated hit ⇒ `supported`; a policy-disabled probe (e.g. `xxe-oob`
+without `--allow-destructive`) ⇒ `policy_blocked` — never a silent omission, never a false clean.
+
+> **Scope / consent / Rules of Engagement.** An out-of-band probe *by definition* makes the target
+> contact an external host (your collaborator). Only scan systems you are explicitly authorized to
+> test, and only point `--oast-server`/`--oast-listen` at infrastructure you control. The collaborator
+> client is origin-locked (redirects off; register/poll go ONLY to the configured server) and the
+> built-in listener is capture-only, so the scanner never becomes an SSRF/exfil relay — but the
+> callbacks it induces still leave the target, so authorization and a defined RoE are mandatory.
 
 ## The analysis ladder
 
@@ -427,6 +485,9 @@ jstier4_qjs  = …             # Tier-4 bounded QuickJS (rquickjs; static C via 
 perf-alloc   = …             # mimalloc throughput allocator (static C via cc)
 persist      = ["dep:redb"]  # v4 resumable frontier (redb) — OFF by default; pulls ONLY redb
 inject       = []            # v7 injection oracle suite (7 in-band oracles) — OFF by default; ZERO new crates
+oast         = ["inject"]    # v8 OAST suite (blind time + OOB SQLi/cmdi/SSRF/XXE/RFI) — OFF; dep-free umbrella
+oast-interactsh = […]        # + external interactsh/Burp collaborator client (rsa/aes/ctr — gated OFF the default graph)
+oast-listener   = []         # + self-hosted capture-only DNS/HTTP listener — OFF; ZERO new default-graph crate
 ```
 
 `jstier4_qjs` and `perf-alloc` and `jstier2_ts` all keep the binary fully static (their C deps link
@@ -441,6 +502,13 @@ adds **zero crates** and the default musl binary stays byte-unchanged. Build it 
 `--features inject` (optionally `--features inject,proto` to also reach the v6-recovered
 JSON-body/REST/GraphQL/WS planes) to run the seven injection oracles. See
 [Injection oracles](#injection-oracles-v7-inject).
+
+`oast` (the v8 OAST & blind/out-of-band suite) is also **off by default** and a **dep-free** umbrella
+(= `inject`): `--features oast` runs the two collaborator-free time-based families and adds **zero
+crates**, so the default musl binary stays byte-unchanged. The interactsh collaborator's crypto
+(`rsa`/`aes`/`ctr`) enters ONLY under `--features oast-interactsh` and never touches the default
+dependency graph; `oast-listener` adds no new crate. See
+[OAST & blind/out-of-band injection](#oast--blind-out-of-band-injection-v8-oast).
 
 ## Resumable crawls (`--persist` / `--resume`)
 
