@@ -682,9 +682,10 @@ async fn main() -> Result<()> {
             // phases P41–P44 replace each reserved detector with its real oracle.
             #[cfg(feature = "inject")]
             {
-                // P41 replaced `ssti`/`cmdi`; P42 `open-redirect`/`path-traversal`; P43 `sqli`/`nosqli`.
-                // The remaining 1 family (`host-injection`) stays reserved (`NotObserved`) until P44.
-                // Order stays `budget::INJECT_FAMILIES` (the real oracles, then the reserved remainder).
+                // P41 replaced `ssti`/`cmdi`; P42 `open-redirect`/`path-traversal`; P43 `sqli`/`nosqli`;
+                // P44 `host-injection` — the SEVENTH and last family. All of `budget::INJECT_FAMILIES`
+                // now register a real oracle, so the reserved remainder is empty (nothing left to fill).
+                // Order stays `budget::INJECT_FAMILIES`.
                 registry.register(Box::new(crate::detect::ssti::SstiDetector::new()));
                 registry.register(Box::new(crate::detect::cmdi::CmdiDetector::new()));
                 registry.register(Box::new(
@@ -695,14 +696,9 @@ async fn main() -> Result<()> {
                 ));
                 registry.register(Box::new(crate::detect::sqli::SqliDetector::new()));
                 registry.register(Box::new(crate::detect::nosqli::NosqliDetector::new()));
-                for det in crate::detect::inject::reserved_detectors() {
-                    if !matches!(
-                        det.name(),
-                        "ssti" | "cmdi" | "open-redirect" | "path-traversal" | "sqli" | "nosqli"
-                    ) {
-                        registry.register(det);
-                    }
-                }
+                registry.register(Box::new(
+                    crate::detect::header_injection::HeaderInjectionDetector::new(),
+                ));
             }
             if let Some(scan_list) = scan {
                 let names: Vec<&str> = scan_list.split(',').map(str::trim).collect();

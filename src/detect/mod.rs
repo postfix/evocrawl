@@ -50,6 +50,13 @@ pub mod path_traversal;
 pub mod nosqli;
 #[cfg(feature = "inject")]
 pub mod sqli;
+/// v7.0 header / host injection oracle (P44): the seventh (last) family — honestly `Degraded`.
+/// Host-header reflection (`kind:"host-injection"`, CWE-644) + CRLF response-splitting
+/// (`kind:"header-injection"`, CWE-113) confirmable via retained Set-Cookie / body-split; generic
+/// novel-header split bounded by `retain_headers`; reset/cache poisoning Unassessed → v8. Consumes
+/// `Locus::Header` (P40); replaces the reserved `host-injection` slot in `main.rs`.
+#[cfg(feature = "inject")]
+pub mod header_injection;
 
 use self::candidate::Candidate;
 use self::findings::Finding;
