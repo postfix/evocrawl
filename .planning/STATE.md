@@ -1,15 +1,15 @@
 ---
 gsd_state_version: 1.0
-status: Building v9.0. debt=0. Phase 55 COMPLETE (session-fixation oracle shipped + verified PASS).
-stopped_at: v9.0 phase 55 COMPLETE (session-fixation). NEXT: phase 56 OAuth2-flow abuse.
-last_updated: "2026-07-18T17:10:00.000Z"
-last_activity: 2026-07-18 - v9.0 P55 shipped (SessionFixationDetector + login seam; authvuln 473/0; default 357/0).
+status: Building v9.0. debt=0. Phase 56 COMPLETE (OAuth2-flow oracle shipped + verified PASS).
+stopped_at: v9.0 phase 56 COMPLETE (OAuth2-flow abuse). NEXT: phase 57 JWT abuse (carries the HMAC design fork).
+last_updated: "2026-07-18T17:40:00.000Z"
+last_activity: 2026-07-18 - v9.0 P56 shipped (OAuthDetector redirect_uri+flow-integrity; authvuln 477/0; default 357/0).
 progress:
   total_phases: 7
-  completed_phases: 3
-  total_plans: 3
-  completed_plans: 3
-  percent: 43
+  completed_phases: 4
+  total_plans: 4
+  completed_plans: 4
+  percent: 57
 ---
 
 # Project State
