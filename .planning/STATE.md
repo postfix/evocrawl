@@ -1,11 +1,11 @@
 ---
 gsd_state_version: 1.0
-status: phase_ready
-stopped_at: "v9.0 KICKOFF COMPLETE — PROJECT.md/REQUIREMENTS.md/ROADMAP.md authored + committed; domain research (research/v9/) done; roadmap red-team gate PASSED (SHIP-WITH-CHANGES, 0 blockers, 4 majors folded). 7 phases (53-59), 15 reqs, 100% mapped. NEXT: /anvil-discuss-phase 53 (Foundation & honesty spine)."
-last_updated: "2026-07-18T17:00:00.000Z"
-last_activity: 2026-07-18 - v9.0 kickoff complete (research + requirements + roadmap + red-team fold)
+status: Ready to build. debt=0. v8.0 closed (security review PASSED; MILESTONE-AUDIT PASS).
+stopped_at: v9.0 defining requirements. Research running; SUMMARY → REQUIREMENTS → ROADMAP (red-team) → discuss-phase 53 next. v8.0 SHIPPED+CLOSED.
+last_updated: "2026-07-18T15:47:45.153Z"
+last_activity: 2026-07-18 - v9.0 kickoff complete (research + requirements + roadmap + red-team).
 progress:
-  total_phases: 7
+  total_phases: 0
   completed_phases: 0
   total_plans: 0
   completed_plans: 0
@@ -22,6 +22,7 @@ See: .planning/PROJECT.md (updated 2026-07-18)
 **Current focus:** v9.0 Auth & session-integrity vulnerability families — black-box oracles for JWT abuse, OAuth2-flow abuse, session fixation, CSRF, CORS misconfiguration, and mass-assignment over the shipped HTTP + v6-recovered protocol surface, through the one gated `Harness`, reusing the v2 detect engine + the v5 relational identity model. Each family ships only with a real black-box oracle + honest coverage status + a firing negative control; single-static-musl default byte-unchanged (feature-gated, zero new default-graph crates); read-safe/non-destructive payloads only.
 
 ## Current Position
+
 Phase: **v9.0 kickoff COMPLETE — ready to build** (2026-07-18). PROJECT.md / REQUIREMENTS.md / ROADMAP.md
 authored + committed; domain research (research/v9/) done; roadmap red-team gate PASSED (SHIP-WITH-CHANGES,
 0 blockers, 4 majors folded into ROADMAP.md via [RT:...] tags).
