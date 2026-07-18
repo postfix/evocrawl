@@ -258,6 +258,16 @@ async fn main() -> Result<()> {
             cookies,
             cookies_json,
             headers_file,
+            #[cfg(feature = "authvuln")]
+            form_login_url,
+            #[cfg(feature = "authvuln")]
+            form_user_field,
+            #[cfg(feature = "authvuln")]
+            form_pass_field,
+            #[cfg(feature = "authvuln")]
+            form_username,
+            #[cfg(feature = "authvuln")]
+            form_password,
             role,
             tenant,
             lifecycle,
@@ -795,6 +805,25 @@ async fn main() -> Result<()> {
             {
                 registry.register(Box::new(crate::detect::authvuln::cors::CorsDetector::new()));
                 registry.register(Box::new(crate::detect::authvuln::csrf::CsrfDetector::new()));
+                // Session-fixation (P55): build the configured form-login (if any) so the oracle can
+                // perform ONE non-destructive login and diff the session cookie pre/post-auth; `None`
+                // ⇒ the family reports `Unavailable` (honest).
+                let sessfix_login = form_login_url.as_ref().map(|url| evocrawl::login::FormLogin {
+                    login_url: url.clone(),
+                    user_field: form_user_field
+                        .clone()
+                        .unwrap_or_else(|| "username".to_string()),
+                    pass_field: form_pass_field
+                        .clone()
+                        .unwrap_or_else(|| "password".to_string()),
+                    username: form_username.clone().unwrap_or_default(),
+                    password: form_password.clone().unwrap_or_default(),
+                });
+                registry.register(Box::new(
+                    crate::detect::authvuln::session_fixation::SessionFixationDetector::new(
+                        sessfix_login,
+                    ),
+                ));
                 for d in crate::detect::authvuln::reserved::reserved_detectors() {
                     registry.register(d);
                 }

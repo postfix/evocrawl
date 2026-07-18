@@ -21,12 +21,15 @@ pub mod coverage;
 pub mod cors;
 /// v9.0 CSRF oracle (CSRF-01, P54).
 pub mod csrf;
+/// v9.0 session-fixation oracle (SESSFIX-01, P55).
+pub mod session_fixation;
 pub mod reserved;
 
 pub use coverage::FamilyCoverage;
 pub use cors::CorsDetector;
 pub use csrf::CsrfDetector;
 pub use reserved::{reserved_detectors, ReservedAuthvulnDetector};
+pub use session_fixation::SessionFixationDetector;
 
 // ── Negative control (test-bypass feature only) ────────────────────────────────
 

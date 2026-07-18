@@ -233,6 +233,91 @@ pub fn is_login_location(loc: &str) -> bool {
     l.contains("login") || l.contains("signin") || l.contains("sign-in") || l.contains("/auth")
 }
 
+/// v9.0 session-fixation observation ([RT:sessfix], SESSFIX-01, `authvuln`).
+///
+/// A snapshot of the session-cookie jar taken immediately after the pre-auth GET of the login page and
+/// again after the login POST, so the session-fixation detector can diff whether the session identifier
+/// was **rotated** across authentication (a fixed id ⇒ session fixation, CWE-384).
+#[cfg(feature = "authvuln")]
+#[derive(Debug, Clone)]
+pub struct SessionCookieDiff {
+    /// (name, value) of every cookie in the jar after the pre-auth GET of the login page.
+    pub pre_auth: Vec<(String, String)>,
+    /// (name, value) of every cookie in the jar after the login POST.
+    pub post_auth: Vec<(String, String)>,
+    /// Whether the login POST appeared to succeed (so a "not rotated" verdict is trustworthy).
+    pub authenticated: bool,
+}
+
+/// Perform a real, NON-DESTRUCTIVE login on a FRESH isolated cookie jar — reusing the shipped
+/// GET-login-page → POST flow, injecting nothing — and snapshot the jar's cookies pre- and post-auth
+/// ([RT:sessfix], SESSFIX-01). Reuses `parse_form`/`login_succeeded`; needs NO new login-replay door.
+///
+/// All egress here is this module's (auth infrastructure), NOT the detect send-monopoly — the
+/// session-fixation detector calls THIS and issues no HTTP request itself, so the one-chokepoint
+/// invariant for probe traffic is preserved. Gated `authvuln`.
+#[cfg(feature = "authvuln")]
+pub async fn session_fixation_probe(login: &FormLogin) -> Result<SessionCookieDiff> {
+    use reqwest_cookie_store::{CookieStore, CookieStoreMutex};
+
+    let jar = std::sync::Arc::new(CookieStoreMutex::new(CookieStore::new()));
+    let client = reqwest::Client::builder()
+        .use_preconfigured_tls(crate::fetch::rustls_config()?)
+        .redirect(reqwest::redirect::Policy::limited(10))
+        .timeout(std::time::Duration::from_secs(30))
+        .cookie_provider(jar.clone())
+        .build()?;
+
+    // 1. Pre-auth GET of the login page — the server establishes an anonymous session cookie here.
+    let page = client.get(&login.login_url).send().await?;
+    let base = page.url().clone();
+    let body = page.text().await?;
+    let pre_auth = snapshot_jar(&jar);
+
+    // 2. Authenticate: reuse the shipped parse + submit (POST, or GET for a GET-method form).
+    let parsed = parse_form(&body, &base, login);
+    let action_url = Url::parse(&parsed.action)
+        .map_err(|e| anyhow::anyhow!("unparseable login form action {:?}: {e}", parsed.action))?;
+    let encoded: String = form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(parsed.fields.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .finish();
+    let resp = if parsed.method == "GET" {
+        let mut u = action_url;
+        u.set_query(Some(&encoded));
+        client.get(u).send().await?
+    } else {
+        client
+            .post(action_url)
+            .header(
+                reqwest::header::CONTENT_TYPE,
+                "application/x-www-form-urlencoded",
+            )
+            .body(encoded)
+            .send()
+            .await?
+    };
+    let authenticated = login_succeeded(&resp);
+    let post_auth = snapshot_jar(&jar);
+
+    Ok(SessionCookieDiff {
+        pre_auth,
+        post_auth,
+        authenticated,
+    })
+}
+
+/// Snapshot every cookie currently in the jar as `(name, value)` pairs.
+#[cfg(feature = "authvuln")]
+fn snapshot_jar(jar: &reqwest_cookie_store::CookieStoreMutex) -> Vec<(String, String)> {
+    match jar.lock() {
+        Ok(store) => store
+            .iter_any()
+            .map(|c| (c.name().to_string(), c.value().to_string()))
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

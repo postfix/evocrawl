@@ -69,7 +69,6 @@ impl Detector for ReservedAuthvulnDetector {
 pub const RESERVED_FAMILY_CWES: &[(&str, u32)] = &[
     ("jwt", 347),
     ("oauth", 601),
-    ("session-fixation", 384),
     ("mass-assignment", 915),
 ];
 
@@ -88,14 +87,15 @@ mod tests {
     use super::*;
 
     /// The not-yet-implemented families are reserved, each honestly `NotObserved` with its CWE; the
-    /// implemented families (`cors`/`csrf`, P54) are NOT reserved (real detectors register instead).
+    /// implemented families (`cors`/`csrf` P54, `session-fixation` P55) are NOT reserved.
     #[test]
     fn reserved_families_not_observed() {
         let dets = reserved_detectors();
         let names: Vec<&str> = dets.iter().map(|d| d.name()).collect();
-        assert_eq!(names, vec!["jwt", "oauth", "session-fixation", "mass-assignment"]);
-        assert!(!names.contains(&"cors"), "cors has a real oracle (P54)");
-        assert!(!names.contains(&"csrf"), "csrf has a real oracle (P54)");
+        assert_eq!(names, vec!["jwt", "oauth", "mass-assignment"]);
+        for fam in ["cors", "csrf", "session-fixation"] {
+            assert!(!names.contains(&fam), "{fam} has a real oracle, not reserved");
+        }
         for d in &dets {
             let cov = d.family_coverage();
             assert_eq!(cov.len(), 1, "one coverage row per reserved family");

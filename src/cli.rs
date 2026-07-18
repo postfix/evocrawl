@@ -385,6 +385,30 @@ pub enum Command {
         #[arg(long = "headers-file")]
         headers_file: Option<PathBuf>,
 
+        // --- v9.0 session-fixation form login (SESSFIX-01, requires an `authvuln` build) ---
+        /// Form-login page URL — enables the session-fixation oracle (SESSFIX-01). Without it the
+        /// family reports `Unavailable` (honest). The oracle performs ONE non-destructive login on an
+        /// isolated jar and diffs the session cookie pre/post-auth (never leaks the value, SEC-02).
+        #[cfg(feature = "authvuln")]
+        #[arg(long = "form-login-url")]
+        form_login_url: Option<String>,
+        /// Login form username/email field name (default `username`).
+        #[cfg(feature = "authvuln")]
+        #[arg(long = "form-user-field")]
+        form_user_field: Option<String>,
+        /// Login form password field name (default `password`).
+        #[cfg(feature = "authvuln")]
+        #[arg(long = "form-pass-field")]
+        form_pass_field: Option<String>,
+        /// Username value to submit to the login form.
+        #[cfg(feature = "authvuln")]
+        #[arg(long = "form-username")]
+        form_username: Option<String>,
+        /// Password value to submit (secret).
+        #[cfg(feature = "authvuln")]
+        #[arg(long = "form-password")]
+        form_password: Option<String>,
+
         /// Owner-identity role tag (relation attr; only `low`, case-insensitive, maps to LowerRole).
         #[arg(long = "role")]
         role: Option<String>,
