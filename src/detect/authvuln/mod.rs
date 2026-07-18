@@ -17,9 +17,15 @@
 
 pub mod budget;
 pub mod coverage;
+/// v9.0 CORS misconfiguration oracle (CORS-01, P54).
+pub mod cors;
+/// v9.0 CSRF oracle (CSRF-01, P54).
+pub mod csrf;
 pub mod reserved;
 
 pub use coverage::FamilyCoverage;
+pub use cors::CorsDetector;
+pub use csrf::CsrfDetector;
 pub use reserved::{reserved_detectors, ReservedAuthvulnDetector};
 
 // ── Negative control (test-bypass feature only) ────────────────────────────────

@@ -62,20 +62,20 @@ impl Detector for ReservedAuthvulnDetector {
     }
 }
 
-/// The CWE for each reserved family (SARIF `rule_for` auto-derives the rule from `kind`+`cwe`). The
-/// primary CWE per family; families that carry a second sub-kind (OAuth flow-integrity CWE-1275, JWT
-/// alg-confusion CWE-347) add it in their own phase. Order matches [`super::budget::AUTHVULN_FAMILIES`].
+/// The CWE for each **not-yet-implemented** reserved family (SARIF `rule_for` auto-derives the rule
+/// from `kind`+`cwe`). As each family phase lands its real oracle it is removed from this list (P54
+/// filled `cors`+`csrf`); the per-family budget partitions in [`super::budget::AUTHVULN_FAMILIES`] stay
+/// all six. Order matches `AUTHVULN_FAMILIES` (minus the implemented families).
 pub const RESERVED_FAMILY_CWES: &[(&str, u32)] = &[
     ("jwt", 347),
     ("oauth", 601),
     ("session-fixation", 384),
-    ("csrf", 352),
-    ("cors", 942),
     ("mass-assignment", 915),
 ];
 
-/// Build the six reserved family detectors for registration (default-on-`authvuln`; `--scan` narrows).
-/// Deterministic order matches [`super::budget::AUTHVULN_FAMILIES`].
+/// Build the reserved family detectors for the families whose real oracle has NOT yet landed
+/// (default-on-`authvuln`; `--scan` narrows). `main.rs` registers the real `cors`/`csrf` detectors
+/// (P54) alongside these.
 pub fn reserved_detectors() -> Vec<Box<dyn Detector>> {
     RESERVED_FAMILY_CWES
         .iter()
@@ -87,16 +87,15 @@ pub fn reserved_detectors() -> Vec<Box<dyn Detector>> {
 mod tests {
     use super::*;
 
-    /// The six families are reserved in the fixed order, each honestly `NotObserved` with its CWE.
+    /// The not-yet-implemented families are reserved, each honestly `NotObserved` with its CWE; the
+    /// implemented families (`cors`/`csrf`, P54) are NOT reserved (real detectors register instead).
     #[test]
-    fn six_families_reserved_not_observed() {
+    fn reserved_families_not_observed() {
         let dets = reserved_detectors();
-        assert_eq!(dets.len(), 6, "exactly six auth/session families");
         let names: Vec<&str> = dets.iter().map(|d| d.name()).collect();
-        assert_eq!(
-            names,
-            vec!["jwt", "oauth", "session-fixation", "csrf", "cors", "mass-assignment"]
-        );
+        assert_eq!(names, vec!["jwt", "oauth", "session-fixation", "mass-assignment"]);
+        assert!(!names.contains(&"cors"), "cors has a real oracle (P54)");
+        assert!(!names.contains(&"csrf"), "csrf has a real oracle (P54)");
         for d in &dets {
             let cov = d.family_coverage();
             assert_eq!(cov.len(), 1, "one coverage row per reserved family");
@@ -109,10 +108,16 @@ mod tests {
         }
     }
 
-    /// The reserved family set matches the budget partition family set exactly (one budget per family).
+    /// Every reserved family is a known budget partition (reserved ⊆ AUTHVULN_FAMILIES); one budget
+    /// per family stays for all six regardless of which oracles have landed.
     #[test]
-    fn reserved_families_match_budget_partitions() {
-        let reserved: Vec<&str> = RESERVED_FAMILY_CWES.iter().map(|&(n, _)| n).collect();
-        assert_eq!(reserved, super::super::budget::AUTHVULN_FAMILIES.to_vec());
+    fn reserved_families_are_known_budget_partitions() {
+        for &(name, _) in RESERVED_FAMILY_CWES {
+            assert!(
+                super::super::budget::AUTHVULN_FAMILIES.contains(&name),
+                "reserved family {name} must be a known budget partition"
+            );
+        }
+        assert_eq!(super::super::budget::AUTHVULN_FAMILIES.len(), 6, "six partitions total");
     }
 }

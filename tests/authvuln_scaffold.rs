@@ -14,13 +14,21 @@ use evocrawl::capability::CapabilityStatus;
 use evocrawl::detect::authvuln::budget::{AUTHVULN_FAMILIES, DEFAULT_PER_FAMILY_PROBES, FamilyBudgets};
 use evocrawl::detect::authvuln::reserved::reserved_detectors;
 
-/// The six families are reserved in fixed order, `--scan`-selectable by `name()`, each honestly
-/// `NotObserved` (never omitted, never "clean").
+/// The not-yet-implemented families are reserved, `--scan`-selectable by `name()`, each honestly
+/// `NotObserved` (never omitted, never "clean"); every reserved name is a known budget partition. The
+/// implemented families (`cors`/`csrf`, P54) have real oracles and are NOT reserved.
 #[test]
-fn six_reserved_families_selectable_and_honest() {
+fn reserved_families_selectable_and_honest() {
     let dets = reserved_detectors();
     let names: Vec<&str> = dets.iter().map(|d| d.name()).collect();
-    assert_eq!(names, AUTHVULN_FAMILIES.to_vec(), "six families in fixed order");
+    assert!(!names.contains(&"cors"), "cors has a real oracle (P54), not reserved");
+    assert!(!names.contains(&"csrf"), "csrf has a real oracle (P54), not reserved");
+    for name in &names {
+        assert!(
+            AUTHVULN_FAMILIES.contains(name),
+            "reserved family {name} is a known budget partition"
+        );
+    }
     for d in &dets {
         let cov = d.family_coverage();
         assert_eq!(cov.len(), 1, "one coverage row per family");
