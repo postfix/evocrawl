@@ -151,8 +151,10 @@ fn absolute_url_hosts(body: &str) -> Vec<String> {
             if scheme.is_empty() {
                 // find the scheme word before the colon
                 let word_start = prefix[..colon]
-                    .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '+' || c == '-' || c == '.'))
-                    .map(|p| p + 1)
+                    .char_indices()
+                    .rev()
+                    .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '+' || *c == '-' || *c == '.'))
+                    .map(|(p, c)| p + c.len_utf8())
                     .unwrap_or(0);
                 let scheme_word = &prefix[word_start..colon];
                 if !scheme_word.is_empty()
@@ -426,6 +428,13 @@ impl Detector for HeaderInjectionDetector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression (SecReview-v7 Medium): a multibyte char immediately before an empty `scheme://`
+    /// must not panic the scheme-word slicing (pre-fix: `p + 1` landed mid-char).
+    #[test]
+    fn multibyte_prefix_does_not_panic() {
+        let _ = absolute_url_hosts("\u{20ac}://evohost.invalid/"); // must not panic
+    }
 
     #[test]
     fn fresh_detector_reports_not_observed() {

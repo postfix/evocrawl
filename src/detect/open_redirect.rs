@@ -120,8 +120,9 @@ fn meta_refresh_host(request_url: &Url, body: &str) -> Option<String> {
     let content = &after[content_pos + "content=".len()..];
     // The content attribute is quoted; take up to the closing quote.
     let quote = content.chars().next()?;
-    let inner_end = content[1..].find(quote)? + 1;
-    let inner = &content[1..inner_end];
+    let rest = &content[quote.len_utf8()..];
+    let inner_end = rest.find(quote)?;
+    let inner = &rest[..inner_end];
     let url_pos = inner.find("url=")?;
     let target = inner[url_pos + "url=".len()..].trim();
     location_host(request_url, target)
@@ -137,7 +138,10 @@ fn js_navigates_to(body: &str, canary: &str) -> bool {
         while let Some(rel) = lower[from..].find(marker) {
             let idx = from + rel;
             // Look at a bounded window after the marker for the canary host.
-            let end = (idx + marker.len() + 200).min(lower.len());
+            let mut end = (idx + marker.len() + 200).min(lower.len());
+            while end > idx && !lower.is_char_boundary(end) {
+                end -= 1;
+            }
             if lower[idx..end].contains(&canary) {
                 return true;
             }
@@ -320,6 +324,20 @@ impl Detector for OpenRedirectDetector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression (SecReview-v7 Medium): attacker-controlled multibyte response bodies must not
+    /// panic the char-boundary slicing in meta_refresh_host / js_navigates_to (run_scan does not
+    /// catch panics, so a panic here would abort the whole scan).
+    #[test]
+    fn multibyte_body_does_not_panic() {
+        let req = Url::parse("http://target.example/go").unwrap();
+        // `content=` value starting with a multibyte char (pre-fix: `content[1..]` sliced mid-char).
+        let body = "<meta http-equiv=\"refresh\" content=\u{20ac}0;url=x\">";
+        let _ = meta_refresh_host(&req, body); // must not panic
+        // JS window whose +200-byte scan boundary lands inside a multibyte char.
+        let js = format!("location={}\u{20ac}tail", "a".repeat(199));
+        let _ = js_navigates_to(&js, "evoredirx.invalid"); // must not panic
+    }
 
     /// Same-origin / relative Location resolves to the request host, never the canary → no fire.
     #[test]
