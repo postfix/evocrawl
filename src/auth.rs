@@ -308,6 +308,33 @@ impl AuthContext {
     }
 }
 
+/// v9.0 auth/session families ([RT:jwt-token], AUTHVULN-01): the cfg-gated in-process accessor that
+/// hands the raw baseline bearer/OAuth token to a v9 JWT oracle. Gated `authvuln` so the default build
+/// neither compiles nor exposes it.
+#[cfg(feature = "authvuln")]
+impl AuthContext {
+    /// The raw baseline bearer token this identity would present on an in-origin request, for the v9
+    /// JWT oracle to forge from (P57). `Auth::Bearer` ⇒ the token; `Auth::OAuth2` ⇒ the current
+    /// (non-empty) access token from the shared re-auth cell; every other mechanism ⇒ `None` (⇒ the
+    /// oracle reports `Unavailable`, never a false-clean).
+    ///
+    /// **SEC-02 (hard, [RT:cred]):** this value is IN-PROCESS ONLY. It MUST NOT appear in any finding,
+    /// NDJSON, SARIF, log, or `Debug` output — the JWT oracle forges from it and cites only the
+    /// *behavior* (forged-accepted vs garbage-sig-rejected), never the secret. The redacted `Auth`
+    /// `Debug` (`Bearer(<redacted>)`) is unchanged; this accessor is the sole intentional read path.
+    pub fn baseline_bearer_token(&self) -> Option<String> {
+        match &self.auth {
+            Auth::Bearer(token) => Some(token.clone()),
+            Auth::OAuth2(_) => self
+                .oauth_token
+                .as_ref()
+                .map(|cell| cell.read().clone())
+                .filter(|t| !t.is_empty()),
+            _ => None,
+        }
+    }
+}
+
 /// Build a `HeaderValue` marked **sensitive** so it is redacted in logs/`Debug` and never cached.
 fn sensitive_value(
     value: &str,

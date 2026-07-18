@@ -67,6 +67,13 @@ pub mod blind_time;
 /// `oast`-gated.
 #[cfg(feature = "oast")]
 pub mod blind_oob;
+/// v9.0 auth & session-integrity vulnerability families (AUTHVULN-01..03, BUILD-17): the shared
+/// substrate (per-family budget, the canonical honest-coverage mapping, the six reserved family
+/// detectors) + the `_authvuln_bypass_direct_send` grandchild send-monopoly control. Gated `authvuln`
+/// (which pulls `inject`+`proto`) so the default single-static-musl binary neither compiles nor links
+/// any of it. Family oracles land in P54–P58; P53 reserves the six family `name()`s (`NotObserved`).
+#[cfg(feature = "authvuln")]
+pub mod authvuln;
 
 use self::candidate::Candidate;
 use self::findings::Finding;

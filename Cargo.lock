@@ -770,6 +770,7 @@ dependencies = [
  "anyhow",
  "base64",
  "clap",
+ "cookie",
  "cookie_store",
  "ctr",
  "dashmap",

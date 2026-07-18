@@ -19,6 +19,11 @@ rust-version = "1.90"
 [dependencies]
 anyhow = "1.0.103"
 clap = { version = "4.6.1", features = ["derive"] }
+# v9.0 auth/session families (authvuln, P53). CSRF cookie-attribute parsing (SameSite/Secure) + the
+# session-fixation cookie differential. Pure-Rust, musl-clean; ALREADY in Cargo.lock (pulled
+# transitively by reqwest/cookie_store), so `dep:cookie` under `authvuln` grows NO graph. OFF by
+# default (optional) ⇒ the default single-static-musl graph is byte-unchanged ([RT:dep-graph]).
+cookie = { version = "0.18.1", optional = true }
 cookie_store = "0.22"
 dashmap = "6.2"
 diqwest = { version = "3.2", default-features = false }
@@ -152,6 +157,15 @@ inject        = []
 oast            = ["inject"]
 oast-interactsh = ["oast", "dep:rsa", "dep:aes", "dep:ctr", "dep:sha2", "dep:base64", "dep:rand_core", "reqwest/json"]
 oast-listener   = ["oast"]   # P48 hand-rolls the DNS responder + HTTP capture (no new default-graph crate)
+# v9.0 auth & session-integrity vulnerability families (AUTHVULN-01, BUILD-17) — OFF by default so the
+# default single-static-musl graph + binary are byte-unchanged (nm cfg-coverage gate proves it locally).
+# Pulls `inject` (Locus::Header, per-family coverage/budget substrate) + `proto` (Locus::JsonBody +
+# `inject_json` for mass-assignment — [RT:locus], no exhaustive-match widening) + the base64/cookie/sha2
+# optional crates ALREADY in Cargo.lock ⇒ NO NEW crate in any graph ([RT:dep-graph]). Hosts the six
+# oracle detectors under `src/detect/authvuln/`, inside the existing `detect::` send-monopoly scope
+# (recursive scan covers it by construction — [RT:sec-verified]). The JWT-HMAC design fork (P57) may add
+# an `authvuln-jwt` sub-feature; the default graph stays untouched either way.
+authvuln    = ["inject", "proto", "dep:base64", "dep:cookie", "dep:sha2"]
 # PERSIST-05: resumable, durable frontier behind an OFF-by-default feature. Pulls ONLY redb
 # (`dep:redb`) — the frontier URL is checkpointed as a String, so there is NO serde-of-`Url` and NO
 # `url/serde` edge introduced by persistence. The default graph gains NEITHER redb NOR any new dep

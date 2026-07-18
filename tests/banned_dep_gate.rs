@@ -227,3 +227,32 @@ fn build15_oast_subfeature_graphs_carry_no_banned_dependency_class() {
         );
     }
 }
+
+// ── BUILD-17 (v9.0): the banned-dep-class gate extended to the authvuln feature graph ─────────────
+//
+// The `authvuln` suite pulls `inject` + `proto` (dep-free umbrellas) + the base64/cookie/sha2 optional
+// crates, ALL already resolved in Cargo.lock (transitively present in the default graph). So the
+// `--features authvuln` `-e no-dev` graph must (1) carry NO banned dependency CLASS and (2) add ZERO
+// crate over the default graph — the byte-unchanged-default guarantee at the graph level (the binary
+// hash / ldd / reproducible legs stay CI-only). The nm cfg-coverage gate (tests/authvuln_cfg_coverage.rs)
+// proves the intra-crate byte-neutrality that `cargo tree` cannot see.
+#[test]
+fn build17_authvuln_graph_carries_no_banned_dependency_class() {
+    let names = crate_names(&["--features", "authvuln"]);
+    // Sanity: the authvuln graph resolved.
+    assert!(names.iter().any(|n| n == "reqwest"), "authvuln graph resolved");
+    let hits = banned_hits(&names);
+    assert!(
+        hits.is_empty(),
+        "BUILD-17: banned dependency CLASS in the --features authvuln graph: {hits:?} \
+         (openssl/aws-lc*/native-tls/*-sys/redb/browser must be absent)"
+    );
+    // `authvuln` adds NO new crate vs the default graph — base64/cookie/sha2 are already resolved
+    // (transitively present), so `dep:base64`/`dep:cookie`/`dep:sha2` + inject/proto grow nothing.
+    let default = crate_names(&[]);
+    let new_crates: Vec<&String> = names.iter().filter(|n| !default.contains(n)).collect();
+    assert!(
+        new_crates.is_empty(),
+        "BUILD-17: --features authvuln must add NO crate to the graph, but added: {new_crates:?}"
+    );
+}

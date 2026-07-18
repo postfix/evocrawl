@@ -170,6 +170,18 @@ impl Identity {
     }
 }
 
+/// v9.0 auth/session families ([RT:jwt-token], AUTHVULN-01): cfg-gated passthrough to the identity's
+/// baseline bearer/OAuth token for the v9 JWT oracle (P57). Gated `authvuln`.
+#[cfg(feature = "authvuln")]
+impl Identity {
+    /// The raw baseline bearer token this identity would present in-origin, for the JWT oracle to forge
+    /// from. Delegates to [`crate::auth::AuthContext::baseline_bearer_token`]. **SEC-02:** in-process
+    /// only — never into any finding/NDJSON/SARIF/log.
+    pub fn baseline_bearer_token(&self) -> Option<String> {
+        self.auth_ctx.baseline_bearer_token()
+    }
+}
+
 // ── Harness gates ─────────────────────────────────────────────────────────────
 
 /// Reasons the harness may reject an injection before sending any request.
@@ -1250,7 +1262,23 @@ fn build_multipart_repr_request(
 /// re-issuing a request. Values are copied verbatim; missing headers simply do not appear.
 /// `set-cookie` may legitimately repeat, so all occurrences are retained in order.
 fn retain_headers(response: &reqwest::Response) -> Vec<(String, String)> {
+    // AUTHVULN-02 / [RT:hdr]: the RETAINED set is a WHOLE-const cfg pair (never element-cfg — a
+    // fn-local const is invisible to the `nm` cfg-coverage gate, so the byte-unchanged proof for this
+    // additive rides on the AUTHVULN-02 behavior test, which asserts BOTH sets exactly). The default
+    // build keeps EXACTLY the four v1 headers; the `authvuln` build additionally retains the three CORS
+    // response headers the CORS oracle reads (`Access-Control-Allow-Origin`/`-Allow-Credentials`/`Vary`).
+    #[cfg(not(feature = "authvuln"))]
     const RETAINED: &[&str] = &["location", "set-cookie", "content-type", "content-length"];
+    #[cfg(feature = "authvuln")]
+    const RETAINED: &[&str] = &[
+        "location",
+        "set-cookie",
+        "content-type",
+        "content-length",
+        "access-control-allow-origin",
+        "access-control-allow-credentials",
+        "vary",
+    ];
     response
         .headers()
         .iter()
@@ -1301,4 +1329,64 @@ async fn read_capped_body(response: reqwest::Response) -> String {
 pub async fn _bypass_direct_send(url: &str) -> anyhow::Result<reqwest::Response> {
     let client = reqwest::Client::new();
     Ok(client.get(url).send().await?)
+}
+
+// ── AUTHVULN-02 retain_headers behavior test ([RT:hdr], load-bearing) ───────────
+
+#[cfg(test)]
+mod retain_headers_tests {
+    use super::retain_headers;
+    use std::collections::BTreeSet;
+
+    fn resp_with(headers: &[(&str, &str)]) -> reqwest::Response {
+        let mut b = http::Response::builder();
+        for (k, v) in headers {
+            b = b.header(*k, *v);
+        }
+        reqwest::Response::from(b.body(Vec::<u8>::new()).expect("build response"))
+    }
+
+    fn set(items: &[&str]) -> BTreeSet<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// AUTHVULN-02 / [RT:hdr]: the RETAINED set is EXACTLY the four v1 headers by default, and under
+    /// `authvuln` ADDS EXACTLY the three CORS response headers — BOTH directions asserted so the
+    /// whole-const cfg swap is proven (the fn-local const is invisible to the `nm` cfg-coverage gate,
+    /// so this behavior test is the load-bearing byte-unchanged proof for the additive).
+    #[test]
+    fn retained_set_is_exact_for_this_build() {
+        let resp = resp_with(&[
+            ("location", "/x"),
+            ("set-cookie", "a=b"),
+            ("content-type", "text/html"),
+            ("content-length", "0"),
+            ("access-control-allow-origin", "*"),
+            ("access-control-allow-credentials", "true"),
+            ("vary", "Origin"),
+            ("x-frame-options", "DENY"), // never retained (control: a header outside the set)
+            ("server", "nginx"),         // never retained
+        ]);
+        let retained: BTreeSet<String> =
+            retain_headers(&resp).into_iter().map(|(k, _)| k).collect();
+
+        #[cfg(not(feature = "authvuln"))]
+        let expected = set(&["content-length", "content-type", "location", "set-cookie"]);
+        #[cfg(feature = "authvuln")]
+        let expected = set(&[
+            "access-control-allow-credentials",
+            "access-control-allow-origin",
+            "content-length",
+            "content-type",
+            "location",
+            "set-cookie",
+            "vary",
+        ]);
+
+        assert_eq!(
+            retained, expected,
+            "retain_headers set must be EXACTLY the expected set for this build (authvuln={})",
+            cfg!(feature = "authvuln")
+        );
+    }
 }

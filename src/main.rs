@@ -787,6 +787,17 @@ async fn main() -> Result<()> {
                     oast_collaborator.clone(),
                 )));
             }
+            // v9.0 auth & session-integrity families (AUTHVULN-01, [RT:sec-verified]): register the six
+            // reserved family detectors so their `name()`s are `--scan`-selectable and each appears in the
+            // honest coverage table (`NotObserved`). Default-on-`authvuln` — compiling the OFF-by-default
+            // `authvuln` feature IS the explicit opt-in; `--scan cors,jwt,…` narrows. Family phases P54–P58
+            // replace each reserved detector with its real oracle. Order = `authvuln::budget::AUTHVULN_FAMILIES`.
+            #[cfg(feature = "authvuln")]
+            {
+                for d in crate::detect::authvuln::reserved::reserved_detectors() {
+                    registry.register(d);
+                }
+            }
             if let Some(scan_list) = scan {
                 let names: Vec<&str> = scan_list.split(',').map(str::trim).collect();
                 registry = registry.filter_by_names(&names);
