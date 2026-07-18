@@ -237,6 +237,12 @@ async fn main() -> Result<()> {
             oast_poll_rounds,
             #[cfg(feature = "oast")]
             oast_poll_interval_ms,
+            #[cfg(feature = "oast-interactsh")]
+            oast_server,
+            #[cfg(feature = "oast-interactsh")]
+            oast_token,
+            #[cfg(feature = "oast-listener")]
+            oast_listen,
             #[cfg(feature = "proto-openapi")]
             openapi_spec,
             #[cfg(feature = "proto-graphql")]
@@ -687,7 +693,45 @@ async fn main() -> Result<()> {
             #[cfg(feature = "oast")]
             let oast_pending = std::sync::Arc::new(evocrawl::oast::PendingRegistry::new());
             #[cfg(feature = "oast")]
-            let oast_collaborator: Option<Box<dyn evocrawl::oast::Collaborator>> = None;
+            let oast_collaborator: Option<std::sync::Arc<dyn evocrawl::oast::Collaborator>> = {
+                #[allow(unused_mut)]
+                let mut collab: Option<std::sync::Arc<dyn evocrawl::oast::Collaborator>> = None;
+                // Self-hosted listener (`--oast-listen`) takes precedence when built + requested.
+                #[cfg(feature = "oast-listener")]
+                if let Some(domain) = oast_listen.as_deref() {
+                    match evocrawl::oast::LocalCollaborator::start(
+                        domain,
+                        std::net::Ipv4Addr::UNSPECIFIED,
+                        rand::random::<u64>(),
+                    )
+                    .await
+                    {
+                        Ok(l) => {
+                            tracing::info!(dns = %l.dns_addr(), http = %l.http_addr(), "OAST listener bound (capture-only)");
+                            collab = Some(std::sync::Arc::new(l));
+                        }
+                        Err(e) => tracing::warn!("OAST listener failed to start: {e}; OOB families report Unavailable"),
+                    }
+                }
+                // External interactsh collaborator (`--oast-server`), origin-locked; register pre-scan.
+                #[cfg(feature = "oast-interactsh")]
+                if collab.is_none()
+                    && let Some(server) = oast_server.as_deref()
+                {
+                    use evocrawl::oast::Collaborator as _;
+                    match evocrawl::oast::InteractshClient::new(server, oast_token.clone(), rand::random::<u64>()) {
+                        Ok(c) => match c.register().await {
+                            Ok(()) => {
+                                tracing::info!(%server, "OAST interactsh collaborator registered (origin-locked)");
+                                collab = Some(std::sync::Arc::new(c));
+                            }
+                            Err(e) => tracing::warn!("OAST interactsh register failed: {e}; OOB families report Unavailable"),
+                        },
+                        Err(e) => tracing::warn!("OAST interactsh init failed: {e}; OOB families report Unavailable"),
+                    }
+                }
+                collab
+            };
             // v7.0 injection oracle suite (INJ-01, [RT:m3]): register the seven reserved family
             // detectors so their `name()`s are `--scan`-selectable and each family appears in the
             // honest coverage table (`NotObserved`). Default-on-`inject` — compiling the OFF-by-default

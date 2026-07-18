@@ -28,10 +28,22 @@ pub mod mock;
 pub mod pending;
 pub mod timing;
 
+/// External interactsh-compatible collaborator client (`oast-interactsh`, P48) — the ONE audited
+/// send-monopoly carve-out (origin-locked `reqwest`; crypto only here).
+#[cfg(feature = "oast-interactsh")]
+pub mod interactsh;
+/// Opt-in self-hosted capture-only listener (`oast-listener`, P48) — hand-rolled DNS/HTTP, no outbound.
+#[cfg(feature = "oast-listener")]
+pub mod listener;
+
 pub use clock::{Clock, MockClock, SystemClock};
 pub use drain::{drain_and_correlate, PollConfig};
 pub use mock::MockCollaborator;
 pub use pending::{ConfidenceRule, PendingProbe, PendingRegistry};
+#[cfg(feature = "oast-interactsh")]
+pub use interactsh::InteractshClient;
+#[cfg(feature = "oast-listener")]
+pub use listener::LocalCollaborator;
 
 use std::future::Future;
 use std::pin::Pin;

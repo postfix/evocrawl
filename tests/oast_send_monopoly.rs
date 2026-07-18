@@ -128,3 +128,41 @@ fn oast_send_monopoly_carveout_confined_to_interactsh() {
         violations.join("\n")
     );
 }
+
+/// [RT:B1]/[RT:M1] The sanctioned carve-out is CONFINED: `src/oast/interactsh.rs` constructs EXACTLY
+/// ONE HTTP client, origin-locked (`redirect::Policy::none()`), and the listener makes zero outbound.
+#[test]
+fn carveout_interactsh_client_is_single_and_origin_locked() {
+    let interactsh = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/oast/interactsh.rs");
+    // interactsh.rs lands in P48; once present, enforce exactly-one + origin-lock.
+    if !interactsh.exists() {
+        return; // P46 state: no client yet (the confined-scan test above covers "zero anywhere").
+    }
+    let src = std::fs::read_to_string(&interactsh).expect("read interactsh.rs");
+    let builds = src.matches("reqwest::Client::builder(").count()
+        + src.matches("reqwest::Client::new(").count();
+    assert_eq!(
+        builds, 1,
+        "src/oast/interactsh.rs must construct EXACTLY ONE reqwest client (found {builds})"
+    );
+    assert!(
+        src.contains("redirect::Policy::none()"),
+        "the collaborator client must be origin-locked with redirect::Policy::none()"
+    );
+
+    // The listener (if present) makes ZERO outbound: no HTTP-client token at all.
+    let listener = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/oast/listener.rs");
+    if listener.exists() {
+        let lsrc = std::fs::read_to_string(&listener).expect("read listener.rs");
+        for line in lsrc.lines() {
+            let t = line.trim();
+            if t.starts_with("//") || t.starts_with('*') {
+                continue;
+            }
+            assert!(
+                !t.contains("reqwest") && !t.contains(".execute("),
+                "the listener must be capture-only (zero outbound): `{t}`"
+            );
+        }
+    }
+}

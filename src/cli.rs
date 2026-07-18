@@ -310,6 +310,26 @@ pub enum Command {
         #[arg(long = "oast-poll-interval-ms", default_value = "2000")]
         oast_poll_interval_ms: u64,
 
+        /// External interactsh-compatible collaborator server URL (v8.0, requires an `oast-interactsh`
+        /// build). Origin-locked: register/poll/deregister go ONLY here (redirects off), never a target
+        /// URL. OOB families mint `<token>.<host>` callback hosts under this server. Off ⇒ OOB families
+        /// report `Unavailable` (never a false-clean).
+        #[cfg(feature = "oast-interactsh")]
+        #[arg(long = "oast-server")]
+        oast_server: Option<String>,
+
+        /// Optional `Authorization` token for the interactsh server (v8.0, `oast-interactsh`).
+        #[cfg(feature = "oast-interactsh")]
+        #[arg(long = "oast-token")]
+        oast_token: Option<String>,
+
+        /// Self-hosted OAST listener base domain (v8.0, requires an `oast-listener` build): starts a
+        /// capture-only DNS/HTTP responder for `*.<domain>` and uses it as the collaborator. The
+        /// operator is responsible for DNS delegation + privileged-port binding.
+        #[cfg(feature = "oast-listener")]
+        #[arg(long = "oast-listen")]
+        oast_listen: Option<String>,
+
         /// Recover REST operations from an OpenAPI v3 spec file (JSON or YAML) and fold them into
         /// the surface before scanning (P35, requires the `proto-openapi` build). Read-only: mutating
         /// operations are reported POLICY_BLOCKED, never fired. A controlled discriminator probe

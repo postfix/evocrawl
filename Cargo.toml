@@ -80,6 +80,19 @@ texting_robots = "0.2"
 # broken/minified bundles where the oxc parse panics. Static C via cc (musl-clean); OFF by default.
 tree-sitter = { version = "0.26", optional = true }
 tree-sitter-javascript = { version = "0.25", optional = true }
+# v8.0 OAST interactsh-compatible client crypto (oast-interactsh, P48). Pure-Rust RustCrypto — NO
+# C/OpenSSL/native-tls/aws-lc/*-sys (banned-class-clean); ALL optional + OFF by default so the default
+# single-static-musl graph is byte-unchanged. The interactsh wire is RSA-OAEP(SHA-256)-wrapped
+# AES-256-CTR (source-verified [RT:m1]). `rsa`'s RUSTSEC-2023-0071 (Marvin) is an accepted, documented
+# risk: we hold the PRIVATE key + decrypt our OWN collaborator's data (no adversary times our RSA op),
+# and crypto never enters the default graph. `rand_core` 0.6 (getrandom) supplies the keygen CSPRNG
+# (`OsRng`) matching rsa 0.9's rand_core generation.
+rsa = { version = "0.9", default-features = false, features = ["pem"], optional = true }
+aes = { version = "0.8", optional = true }
+ctr = { version = "0.9", optional = true }
+sha2 = { version = "0.10", optional = true }
+base64 = { version = "0.22", optional = true }
+rand_core = { version = "0.6", features = ["getrandom"], optional = true }
 thiserror = "2.0.18"
 # `process` + `io-util`: the musl-clean `SidecarExecutor` spawns the sidecar child and exchanges
 # line-delimited JSON over its stdio (P19). Both are pure-Rust tokio features (no C/OpenSSL) — the
@@ -137,7 +150,7 @@ inject        = []
 # DNS/HTTP capture listener under `oast-listener` adds ZERO new crate. Both dep edges are declared
 # without deps in P46 (wired in P48) so the feature graph is stable but the default graph is untouched.
 oast            = ["inject"]
-oast-interactsh = ["oast"]   # P48 appends dep:rsa/dep:aes/dep:ctr (crypto never in the default graph)
+oast-interactsh = ["oast", "dep:rsa", "dep:aes", "dep:ctr", "dep:sha2", "dep:base64", "dep:rand_core", "reqwest/json"]
 oast-listener   = ["oast"]   # P48 hand-rolls the DNS responder + HTTP capture (no new default-graph crate)
 # PERSIST-05: resumable, durable frontier behind an OFF-by-default feature. Pulls ONLY redb
 # (`dep:redb`) — the frontier URL is checkpointed as a String, so there is NO serde-of-`Url` and NO
