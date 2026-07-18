@@ -36,6 +36,13 @@ pub mod inject;
 pub mod cmdi;
 #[cfg(feature = "inject")]
 pub mod ssti;
+/// v7.0 strongest-signal oracles (P42): open-redirect (`open-redirect`) and path-traversal
+/// (`path-traversal`). Additive `inject`-gated `Detector` impls; they replace their reserved slots in
+/// `main.rs`. Path-traversal widens path-segment candidates in its OWN `candidates()` ([RT:B2]).
+#[cfg(feature = "inject")]
+pub mod open_redirect;
+#[cfg(feature = "inject")]
+pub mod path_traversal;
 
 use self::candidate::Candidate;
 use self::findings::Finding;

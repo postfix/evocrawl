@@ -29,11 +29,17 @@ pub struct FixtureRequest {
 /// Handler: `(request) → (status_code, content_type, body)`.
 pub type Handler = Arc<dyn Fn(&FixtureRequest) -> (u16, String, String) + Send + Sync>;
 
+/// Raw handler: `(request) → (status_code, headers, body)` — full control over response headers so a
+/// test can emit a real `Location:` on a 3xx (open-redirect) or arbitrary headers. Additive; the
+/// plain [`Handler`] path is unchanged.
+pub type RawHandler = Arc<dyn Fn(&FixtureRequest) -> (u16, Vec<(String, String)>, String) + Send + Sync>;
+
 /// An in-process HTTP/1.1 server with a routing table that can be extended after construction.
 pub struct FixtureServer {
     pub port: u16,
     _handle: tokio::task::JoinHandle<()>,
     routes: Arc<Mutex<HashMap<String, Handler>>>,
+    raw_routes: Arc<Mutex<HashMap<String, RawHandler>>>,
 }
 
 impl FixtureServer {
@@ -47,6 +53,8 @@ impl FixtureServer {
         let port = listener.local_addr().unwrap().port();
 
         let routes: Arc<Mutex<HashMap<String, Handler>>> = Arc::new(Mutex::new(HashMap::new()));
+        let raw_routes: Arc<Mutex<HashMap<String, RawHandler>>> =
+            Arc::new(Mutex::new(HashMap::new()));
 
         // Pre-register /echo — reflects q param + all received headers.
         {
@@ -86,12 +94,14 @@ impl FixtureServer {
         }
 
         let routes_task = routes.clone();
+        let raw_routes_task = raw_routes.clone();
         let handle = tokio::spawn(async move {
             loop {
                 let Ok((mut stream, _)) = listener.accept().await else {
                     break;
                 };
                 let routes = routes_task.clone();
+                let raw_routes = raw_routes_task.clone();
                 tokio::spawn(async move {
                     // Read request (one read; fixtures send small requests).
                     let mut buf = vec![0u8; 16384];
@@ -108,18 +118,34 @@ impl FixtureServer {
                     let raw = String::from_utf8_lossy(&buf[..n]);
                     let req = parse_http_request(&raw);
 
-                    let (status, content_type, body) = {
-                        let r = routes.lock();
-                        if let Some(handler) = r.get(&req.path) {
+                    // Raw handlers (full header control) take precedence, then plain handlers.
+                    let (status, headers, body) = {
+                        let raw_r = raw_routes.lock();
+                        if let Some(handler) = raw_r.get(&req.path) {
                             handler(&req)
                         } else {
-                            (404, "text/plain".to_string(), "Not Found".to_string())
+                            drop(raw_r);
+                            let r = routes.lock();
+                            if let Some(handler) = r.get(&req.path) {
+                                let (status, content_type, body) = handler(&req);
+                                (status, vec![("Content-Type".to_string(), content_type)], body)
+                            } else {
+                                (
+                                    404,
+                                    vec![("Content-Type".to_string(), "text/plain".to_string())],
+                                    "Not Found".to_string(),
+                                )
+                            }
                         }
                     };
 
+                    let mut header_block = String::new();
+                    for (k, v) in &headers {
+                        header_block.push_str(&format!("{k}: {v}\r\n"));
+                    }
                     let response = format!(
                         "HTTP/1.1 {status} OK\r\n\
-                         Content-Type: {content_type}\r\n\
+                         {header_block}\
                          Content-Length: {len}\r\n\
                          Connection: close\r\n\
                          \r\n\
@@ -136,6 +162,7 @@ impl FixtureServer {
             port,
             _handle: handle,
             routes,
+            raw_routes,
         }
     }
 
@@ -151,6 +178,13 @@ impl FixtureServer {
     /// Register (or replace) a handler for the given exact path.
     pub fn register(&self, path: &str, handler: Handler) {
         self.routes.lock().insert(path.to_string(), handler);
+    }
+
+    /// Register (or replace) a RAW handler (full response-header control) for the given exact path.
+    /// Raw handlers take precedence over plain [`Handler`]s on the same path.
+    #[allow(dead_code)] // used only by test crates that need custom response headers (open-redirect)
+    pub fn register_raw(&self, path: &str, handler: RawHandler) {
+        self.raw_routes.lock().insert(path.to_string(), handler);
     }
 }
 

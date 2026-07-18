@@ -682,13 +682,23 @@ async fn main() -> Result<()> {
             // phases P41–P44 replace each reserved detector with its real oracle.
             #[cfg(feature = "inject")]
             {
-                // P41 replaces the reserved `ssti`/`cmdi` slots with their real oracles; the
-                // remaining 5 families stay reserved (`NotObserved`) until their phase. Order stays
-                // `budget::INJECT_FAMILIES` (ssti, cmdi, then the reserved remainder).
+                // P41 replaced the reserved `ssti`/`cmdi` slots; P42 replaces `open-redirect`/
+                // `path-traversal`. The remaining 3 families stay reserved (`NotObserved`) until their
+                // phase. Order stays `budget::INJECT_FAMILIES` (the real oracles, then the reserved
+                // remainder).
                 registry.register(Box::new(crate::detect::ssti::SstiDetector::new()));
                 registry.register(Box::new(crate::detect::cmdi::CmdiDetector::new()));
+                registry.register(Box::new(
+                    crate::detect::open_redirect::OpenRedirectDetector::new(),
+                ));
+                registry.register(Box::new(
+                    crate::detect::path_traversal::PathTraversalDetector::new(),
+                ));
                 for det in crate::detect::inject::reserved_detectors() {
-                    if !matches!(det.name(), "ssti" | "cmdi") {
+                    if !matches!(
+                        det.name(),
+                        "ssti" | "cmdi" | "open-redirect" | "path-traversal"
+                    ) {
                         registry.register(det);
                     }
                 }
