@@ -1,11 +1,11 @@
 ---
 gsd_state_version: 1.0
 status: milestone_active
-stopped_at: "v8.0 (OAST & blind/out-of-band injection) kickoff. Milestone goal + collaborator model (external interactsh/Burp-compatible client default + opt-in feature-gated built-in listener) + full deferred-bucket family scope (time-based blind SQLi/cmdi, OOB blind SQLi/cmdi, SSRF, OOB XXE, RFI) confirmed with co-driver; PROJECT.md updated; STATE.md reset. In-progress: research decision -> REQUIREMENTS.md -> roadmap (defines phases 46+)."
+stopped_at: "v8.0 (OAST & blind/out-of-band injection) KICKOFF COMPLETE. Goal + collaborator model + full family scope confirmed; PROJECT.md updated; research (4 parallel scouts + SUMMARY) done; REQUIREMENTS.md (16 reqs) approved; ROADMAP.md (7 phases 46-52) approved with the independent red-team (SHIP-WITH-CHANGES, coverage PASS, 1B/7M/6m) folded. NEXT ACTION: /anvil-discuss-phase 46."
 last_updated: "2026-07-18T00:00:00.000Z"
 last_activity: 2026-07-18 - v8.0 milestone started (anvil-new-milestone)
 progress:
-  total_phases: 0
+  total_phases: 7
   completed_phases: 0
   total_plans: 0
   completed_plans: 0
@@ -22,15 +22,15 @@ See: .planning/PROJECT.md (updated 2026-07-18)
 **Current focus:** v8.0 OAST & blind/out-of-band injection — extend the shipped v7 injection suite with the blind/OOB variants it deferred by name (time-based blind SQLi/cmdi, OOB-callback blind SQLi/cmdi, SSRF, OOB XXE, RFI), via an opt-in OAST collaborator (external interactsh/Burp-compatible client default + feature-gated built-in listener). Over the v6-recovered protocol surface, through the v2 detect engine + the one gated `Harness`. Single-static-musl default byte-unchanged; each family ships only with a real oracle + honest coverage status + a firing negative control; read-safe/non-destructive payloads only.
 
 ## Current Position
-Phase: Not started (defining requirements). v7.0 SHIPPED+CLOSED (phases 40-45). v8.0 kickoff in progress.
-Plan: - (roadmap defines phases 46+)
-Status: Defining requirements — research decision -> REQUIREMENTS.md -> ROADMAP.md.
-Last activity: 2026-07-18 - Milestone v8.0 started; PROJECT.md updated, STATE.md reset.
+Phase: Not started — **v8.0 kickoff COMPLETE**, roadmap approved. v7.0 SHIPPED+CLOSED (phases 40-45). NEXT ACTION: `/anvil-discuss-phase 46` (Phase 46 — OAST foundation & deferred-confirmation spine).
+Plan: v8.0 roadmap = phases 46-52 (OAST foundation → time-based blind → collaborator clients → OOB SQLi/cmdi → SSRF → OOB XXE+RFI → honest output/close). Artifacts: REQUIREMENTS.md (16 reqs), ROADMAP.md (7 phases, red-team folded), ROADMAP-REDTEAM-v8.md, research/v8/.
+Status: Kickoff complete — requirements + roadmap approved + committed. Ready to build.
+Last activity: 2026-07-18 - v8.0 requirements + roadmap approved; red-team folded.
 
-Total Phases: v1.0 = 8 (1-8), v2.0 = 5 (9-13), v3.0 = 7 (14-20), v4.0 = 6 (21-26), v5.0 = 6 (27-32), v6.0 = 7 (33-39), v7.0 = 6 (40-45) — all SHIPPED.
-Completed Phases (all milestones): 1-45. NEXT: v8.0 (phase 46+).
+Total Phases: v1.0 = 8 (1-8), v2.0 = 5 (9-13), v3.0 = 7 (14-20), v4.0 = 6 (21-26), v5.0 = 6 (27-32), v6.0 = 7 (33-39), v7.0 = 6 (40-45) — all SHIPPED. v8.0 = 7 (46-52) planned.
+Completed Phases (all milestones): 1-45. NEXT: v8.0 phase 46.
 
-Progress (v8.0): [----------] 0% (roadmap not yet created)
+Progress (v8.0): [----------] 0% (0/7 phases; roadmap approved, build not started)
 
 ## Performance Metrics
 
@@ -62,7 +62,7 @@ Full log in PROJECT.md. v1.0–v3.0 as before. **v4.0:** redb resumable frontier
 
 ### Pending Todos
 
-v8.0 kickoff in progress: research decision → REQUIREMENTS.md → roadmap (defines phases 46+) → red-team → approve/commit. Then /anvil-discuss-phase 46. Per-phase build todos land at execute time.
+v8.0 kickoff COMPLETE (requirements + roadmap approved + committed; red-team folded). NEXT: `/anvil-discuss-phase 46`. Per-phase build todos land at execute time. Carried into P48 planning: the DESIGN-FORK (confirm interactsh AES-CTR against a live server + pinned vector; apply the `rsa`/RUSTSEC-2023-0071 allowlist decision).
 
 ### Blockers/Concerns
 
@@ -72,5 +72,5 @@ v8.0 kickoff in progress: research decision → REQUIREMENTS.md → roadmap (def
 
 ## Session Continuity
 
-Last session: 2026-07-18 (v8.0 kickoff — anvil-new-milestone).
-Stopped at: milestone goal + collaborator model + full family scope confirmed; PROJECT.md updated; STATE.md reset. In-progress: research decision → REQUIREMENTS.md → roadmap. (RESUME-v6.md is obsolete — v6 closed; v7 closed.)
+Last session: 2026-07-18 (v8.0 kickoff — anvil-new-milestone; requirements + roadmap approved).
+Stopped at: v8.0 kickoff COMPLETE — PROJECT.md updated, research done, REQUIREMENTS.md (16 reqs) + ROADMAP.md (7 phases 46-52, red-team folded) approved + committed. NEXT: /anvil-discuss-phase 46. (RESUME-v6.md obsolete; v6 + v7 closed.)
