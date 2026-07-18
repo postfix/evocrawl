@@ -95,6 +95,30 @@ impl OobDetector {
         )
     }
 
+    /// Server-side request forgery (`ssrf`, CWE-918, P50): inject a minted collaborator URL into
+    /// forgery-prone parameters; confidence set AT CORRELATION time ([RT:m3]) — HTTP ⇒ `Firm`,
+    /// DNS-only ⇒ `Tentative` (`ByProtocol`; the probe carries no hardcoded confidence). Cloud-metadata
+    /// / gopher / DNS-rebinding are out of scope (NOT in the corpus).
+    pub fn ssrf(
+        pending: Arc<PendingRegistry>,
+        collaborator: Option<Arc<dyn Collaborator>>,
+    ) -> Self {
+        Self::new(
+            "ssrf",
+            918,
+            Severity::High,
+            ConfidenceRule::ByProtocol {
+                http: Confidence::Firm,
+                dns: Confidence::Tentative,
+            },
+            "ssrf: minted collaborator URL injected into a forgery-prone parameter",
+            ssrf_primitives(),
+            Some(is_ssrf_param),
+            pending,
+            collaborator,
+        )
+    }
+
     /// Shared constructor (also used by P50 SSRF / P51 XXE+RFI).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
@@ -255,6 +279,28 @@ fn cmdi_oob_primitives() -> Vec<fn(&str) -> String> {
         |h| format!("; curl http://{h}/"),
         |h| format!("| nslookup {h}"),
     ]
+}
+
+/// Read-safe SSRF URL forms embedding the callback host. No cloud-metadata/gopher/rebinding (out of
+/// scope). The scanner never resolves these itself — only the target's fetch reaches the collaborator.
+fn ssrf_primitives() -> Vec<fn(&str) -> String> {
+    vec![
+        |h| format!("http://{h}/"),
+        |h| format!("https://{h}/"),
+        |h| format!("//{h}/"),
+        |h| h.to_string(),
+    ]
+}
+
+/// Forgery-prone parameter names (SSRF-01): case-insensitive substring match on the common set.
+fn is_ssrf_param(name: &str) -> bool {
+    const TOKENS: &[&str] = &[
+        "url", "uri", "dest", "callback", "webhook", "image", "img", "src", "link", "fetch",
+        "proxy", "redirect", "return", "next", "feed", "site", "domain", "host", "remote",
+        "load", "path", "file", "target", "resource", "open", "page", "render",
+    ];
+    let lower = name.to_ascii_lowercase();
+    TOKENS.iter().any(|t| lower.contains(t))
 }
 
 #[cfg(test)]

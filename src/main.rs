@@ -774,6 +774,10 @@ async fn main() -> Result<()> {
                     oast_pending.clone(),
                     oast_collaborator.clone(),
                 )));
+                registry.register(Box::new(crate::detect::blind_oob::OobDetector::ssrf(
+                    oast_pending.clone(),
+                    oast_collaborator.clone(),
+                )));
             }
             if let Some(scan_list) = scan {
                 let names: Vec<&str> = scan_list.split(',').map(str::trim).collect();
