@@ -177,3 +177,33 @@ isolation gates PASS with firing controls; clippy == the pre-existing v5 `sarif.
 (zero new). Independent **security review PASSED** (no High/Critical, no Info to track; all 5 claims
 CONFIRMED); **MILESTONE-AUDIT PASS** (HIGH grounding). musl static-link/ldd/reproducible-byte-hash
 legs CI-only. Autonomous run (phases 37-39 completed after a mid-P37 context-window resume).
+
+## ✅ v7.0 — Injection oracle suite (SHIPPED 2026-07-17)
+
+**Goal:** add server-side injection detection breadth — a per-class black-box in-band oracle for
+SEVEN families (SSTI, reflected command injection, open redirect, path traversal/LFI, SQLi
+error+boolean, NoSQLi, header/host injection) over the shipped HTTP + v6-recovered
+OpenAPI/REST/GraphQL/WS surface, reusing the v2 detect engine + the one gated `Harness`. First
+detection-breadth increment since v2's XSS/IDOR. Blind/OOB deferred to v8.
+
+**Shipped (Phases 40–45):**
+- P40 Foundation & honesty spine (`549ff02`, shared baseline) — `inject` feature, `Locus::Header`+build_request arm, `CapabilityStatus` relocated to `src/capability.rs` under `cfg(any(proto,inject))`, per-family `EnumBudget` partitions, `FamilyCoverage` hook, `all(inject,proto)` synth helper, stability/three-way differential helper, local `nm` cfg-coverage gate
+- P41 Reflection oracles (`1103b14`) — SSTI arithmetic-materialization + reflected-cmdi command-output canaries (reuse xss.rs discipline); cmdi ships `Degraded`
+- P42 Open-redirect + path-traversal (`2d8a881`) — off-origin `Location`/meta (FIRM; JS-nav DiscoveryOnly) + line-anchored known-file signature + benign-baseline diff; detector-local candidate widening (shared extractor byte-frozen)
+- P43 Differential oracles (`964d51e`) — SQLi error-fingerprint (differential + not-substring) + boolean three-way; NoSQLi operator differential + bracket-key round-trip; time-based excluded
+- P44 Header/host injection DEGRADED (`0a1963b`) — host-reflection + Set-Cookie/body-split CRLF via `Locus::Header`; `retain_headers` kept bounded; ships `Degraded`
+- P45 Honest output, determinism & close (`7f5e7a9`) — per-family coverage table across JSON/NDJSON/SARIF, no-`proto` planes `Unavailable`, banned-dep matrix both feature sets, net-free determinism suite, docs refreshed
+- Close fix-tail (`9ea96ed`) — char-boundary-safe slicing fix for the security-review Medium (multibyte-body panic) + 2 regression tests
+
+**Evidence:** 17/17 requirements met; **zero new crates**; default `cargo test` 346/0 (byte-unchanged),
+`--features inject` 424/0, `--features inject,proto` 437/0; default binary byte-unchanged (local `nm`
+cfg-coverage gate + cargo-tree before==after; binary-hash/ldd/reproducible CI-only); send-monopoly held
+(zero egress tokens in the 7 oracle files; `review03` fires under `test-bypass`); honest §9.3 coverage
+(cmdi + header/host `Degraded`, `NotObserved`≠`NotPresent`). Independent security review **PASSED** (0
+High/Critical; 1 Medium found + fixed at close; 1 Info inherited). MILESTONE-AUDIT = **PASS** (HIGH
+grounding, system re-read).
+
+**Close decision (co-driver):** shipped via the autonomous run. Process notes: v6.0 code was never
+git-committed before this milestone (v6 + v7-P40 share baseline `549ff02`, disclosed); the `./anvil`
+ledger sidecar was absent (records authored to schema, not machine-validated). Evolutionary API/schema
+reconstruction scoped as a planned future milestone (co-driver audit).

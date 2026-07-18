@@ -99,10 +99,17 @@ latent `ws_send` scope-gate bug was found + regression-tested during P37. defaul
 full-proto 386/0; graph byte-unchanged; banned-dep + isolation gates PASS; independent security review
 **PASSED** (no High/Critical); MILESTONE-AUDIT = **PASS**. See MILESTONES.md / MILESTONE-AUDIT.md.
 
-### Active milestone: v7.0 Injection oracle suite (kicked off 2026-07-17)
+### Validated (v7.0 — Injection oracle suite, SHIPPED 2026-07-17)
 
-Requirements being defined (categories: SSTI / REDIR / TRAV / SQLI / NOSQLI / HDR / CMDI oracle families +
-CAP coverage-registry + guardrail extensions OUT / SEC / BUILD). See "Current Milestone" above and ROADMAP.md.
+**v7.0 (6 phases, 40–45)** — server-side injection detection breadth delivered: seven in-band black-box
+oracles (SSTI / reflected-cmdi / open-redirect / path-traversal / SQLi error+boolean / NoSQLi /
+header-host) over the shipped + v6-recovered protocol surface, reusing the v2 detect engine + the one gated
+`Harness` (zero new egress). **Zero new crates**; one off-by-default `inject` feature ⇒ default binary
+byte-unchanged (local `nm` cfg-coverage gate; cargo-tree before==after). Honest §9.3 coverage (cmdi +
+header/host `Degraded`; `NotObserved`≠`NotPresent`); blind/OOB deferred to v8. default 346/0, inject 424/0,
+inject,proto 437/0; send-monopoly held (fires under `test-bypass`). Independent security review **PASSED**
+(0 High/Critical; 1 Medium — char-boundary panic on hostile bodies — found + fixed at close 9ea96ed;
+1 Info inherited); MILESTONE-AUDIT = **PASS**. See MILESTONES.md / MILESTONE-AUDIT.md.
 
 ### Out of Scope for v7.0 (deferred to later milestones)
 
@@ -157,4 +164,4 @@ invalidated → Out of Scope with reason; new ones → Active; decisions → Key
 **After each milestone:** full review; Core Value still right?; audit Out of Scope; update Context.
 
 ---
-*Last updated: 2026-07-17 — v7.0 (Injection oracle suite) kicked off; per-class black-box oracles for SSTI / open-redirect / path-traversal-LFI / SQLi / NoSQLi / header-host / reflected-cmdi over the v6 protocol surface, blind/OOB deferred to v8. v6.0 shipped + Validated.*
+*Last updated: 2026-07-17 — v7.0 (Injection oracle suite) SHIPPED+CLOSED: 7 in-band injection oracles (SSTI / reflected-cmdi / open-redirect / path-traversal / SQLi / NoSQLi / header-host) over the shipped + v6 protocol surface; zero new crates; default binary byte-unchanged; independent security review PASSED (1 Medium fixed at close); MILESTONE-AUDIT PASS. v6.0 + v7.0 both Validated. NEXT: v8.0 (OAST + blind/OOB) or the planned evolutionary-protocol-reconstruction milestone.*

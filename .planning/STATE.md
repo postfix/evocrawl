@@ -1,15 +1,15 @@
 ---
 gsd_state_version: 1.0
-status: roadmap_ready
-stopped_at: "v7.0 Injection oracle suite — kickoff complete. Research (4 dimensions, zero-new-crate verdict) → REQUIREMENTS.md (17 reqs) → ROADMAP.md (6 phases, 40-45) drafted + independently red-teamed (SHIP-WITH-CHANGES, coverage PASS, 2 blockers/7 majors folded). NEXT: co-driver roadmap approval, then autonomous execution from phase 40."
-last_updated: "2026-07-17T17:45:00.000Z"
-last_activity: 2026-07-17 - v7.0 roadmap created + red-team folded; awaiting approval → autonomous run
+status: milestone_shipped
+stopped_at: "v7.0 Injection oracle suite SHIPPED+CLOSED 2026-07-17 (phases 40-45). All 17 reqs met; 7 in-band injection oracles (SSTI/cmdi/open-redirect/path-traversal/SQLi/NoSQLi/header-host). Zero new crates; default binary byte-unchanged. Independent security review PASSED (0 High/Critical; 1 Medium found+fixed at close 9ea96ed; 1 Info inherited); MILESTONE-AUDIT PASS (HIGH grounding). default 346/0, inject 424/0, inject,proto 437/0. NEXT: v8.0 kickoff (OAST + blind/OOB) — or the planned evolutionary-protocol-reconstruction milestone."
+last_updated: "2026-07-17T19:30:00.000Z"
+last_activity: 2026-07-17 - v7.0 SHIPPED+CLOSED (autonomous run; security review + audit complete)
 progress:
   total_phases: 6
-  completed_phases: 0
-  total_plans: 0
-  completed_plans: 0
-  percent: 0
+  completed_phases: 6
+  total_plans: 6
+  completed_plans: 6
+  percent: 100
 ---
 
 # Project State
@@ -22,15 +22,15 @@ See: .planning/PROJECT.md (updated 2026-07-17)
 **Current focus:** v7.0 Injection oracle suite — per-class black-box injection oracles (SSTI / open-redirect / path-traversal-LFI / SQLi error+boolean / NoSQLi / header-host / reflected-cmdi) over the v6-recovered protocol surface, through the v2 detect engine + the one gated `Harness` send chokepoint. Blind/OOB deferred to v8; single-static-musl default byte-unchanged; each family ships only with a real in-band oracle + honest coverage status.
 
 ## Current Position
-Phase: 40 (NEXT) — **v7.0 roadmap ready**. Kickoff complete: research → requirements (17) → roadmap (6 phases, 40-45) red-teamed + folded. NEXT ACTION: co-driver roadmap approval, then autonomous execution begins at phase 40 (Injection foundation & honesty spine). v6.0 SHIPPED+CLOSED (33-39).
-Plan: v7.0 = 6 phases. 40 foundation+honesty spine → 41 SSTI+cmdi → 42 open-redirect+path-traversal → 43 SQLi+NoSQLi → 44 header/host (DEGRADED) → 45 output+determinism+close. See ROADMAP.md + ROADMAP-REDTEAM-v7.md.
-Status: v7.0 kicked off — 7 in-band oracle families (blind/OOB → v8). Zero new crates; one off-by-default `inject` feature; default binary byte-unchanged. Roadmap red-teamed SHIP-WITH-CHANGES (PASS), all blockers/majors folded.
-Last activity: 2026-07-17 - v7.0 roadmap + red-team complete.
+Phase: 45 COMPLETE — **v7.0 SHIPPED+CLOSED**. P40-45 all shipped + verified; independent security review PASSED (0 High/Critical, 1 Medium fixed at close); MILESTONE-AUDIT PASS. NEXT ACTION: v8.0 kickoff (`anvil-new-milestone`) — v8 = OAST collaborator unlocking blind/OOB (time-based SQLi/cmdi, SSRF, OOB XXE, RFI); OR the planned evolutionary-protocol-reconstruction milestone (co-driver audit).
+Plan: v7.0 complete. Close artifacts: MILESTONE-AUDIT.md (v7 PASS), MILESTONES.md (v7 entry), SECURITY-REVIEW-v7.md (PASSED), phases/{40..45}/{CONTEXT,PLAN,SUMMARY,VERIFICATION}.md.
+Status: v7.0 SHIPPED (6/6). 7 in-band injection oracle families over the shipped + v6-protocol surface, reusing the v2 detect engine + one gated harness; zero new crates; default binary byte-unchanged; honest §9.3 coverage (cmdi + header/host Degraded). A char-boundary panic-on-hostile-body Medium was found by the security review + fixed at close (regression-tested).
+Last activity: 2026-07-17 - v7.0 milestone closed via the autonomous run.
 
-Total Phases: v1.0 = 8 (1-8), v2.0 = 5 (9-13), v3.0 = 7 (14-20), v4.0 = 6 (21-26), v5.0 = 6 (27-32), v6.0 = 7 (33-39) — all SHIPPED. v7.0 = 6 (40-45).
-Completed Phases (all milestones): 1-39. NEXT: v7.0 phase 40.
+Total Phases: v1.0 = 8 (1-8), v2.0 = 5 (9-13), v3.0 = 7 (14-20), v4.0 = 6 (21-26), v5.0 = 6 (27-32), v6.0 = 7 (33-39), v7.0 = 6 (40-45) — all SHIPPED.
+Completed Phases (all milestones): 1-45. NEXT: v8.0 (phase 46+).
 
-Progress (v7.0): [----------] 0% (6 phases planned; execution not started)
+Progress (v7.0): [##########] 100% (6/6 phases shipped + milestone CLOSED)
 
 ## Performance Metrics
 

@@ -2,95 +2,103 @@
 author: architect
 responsible: architect
 kind: milestone-audit
-milestone: v6.0 — Protocol reconstruction
-verdict: PASS — v6.0 SHIPPED (phases 33-39; requirements met; independent security review PASSED, no High/Critical, no Info to track; byte-unchanged default driver-verifiable). Milestone-close gate presented to the co-driver.
+milestone: v7.0 — Injection oracle suite
+verdict: PASS — v7.0 SHIPPED (phases 40-45; all 17 requirements met; independent security review PASSED, no High/Critical; the one Medium found (char-boundary panic on hostile bodies) was FIXED + regression-tested at close; default binary byte-unchanged, driver-verified). Milestone-close gate presented to the co-driver.
 date: 2026-07-17
-grounding: HIGH (code re-read from HEAD + suites + independent security review + dep-graph gates). The architect BUILT + independently verified P37/P38/P39 and re-read the P33-36 shipped code/artifacts; driver-confirmed default `cargo test` == 342/0, proto-ws == 360/0, full-`proto` == 386/0; default `cargo tree -e no-dev` sha256 == a7753795b130fcedf4d01ed4c55d0acccba70f739664c5faa04910406e0c6f34 (v5 baseline, byte-unchanged across the whole milestone); banned-dep-class gate PASS across default + all proto-* graphs with a FIRING negative control; isolation-gate PASS; the protocol send-monopoly source-scan FIRES under `--features proto-ws,test-bypass` on the ws.rs control (empirically executed); an independent read-only security review (V6SecReview) returned PASS (no High/Critical) confirming all five security claims with line-level evidence. CI-ONLY legs (honestly marked, NOT faked): musl static-LINK / ldd-clean / reproducible-artifact byte-hash (x86_64-linux-musl toolchain absent locally) — the dependency-CLASS gate runs anywhere and is green.
+grounding: HIGH — system re-read from HEAD (all 7 oracle files + registration + send-monopoly grep), NOT the phase SUMMARYs. Driver-verified: default `cargo test` == 346/0 (unchanged by v7); `--features inject` == 424/0 (incl. 2 new panic-regression tests); `--features inject,proto` == 437/0. Send-monopoly: zero `reqwest`/`.send(`/`.execute(` tokens in any of the 7 `src/detect/*.rs` oracle files (the only matches are doc-comments declaring the discipline); `review03_send_monopoly` PASS under `--features inject`, FIRES under `--features inject,test-bypass`. Byte-unchanged default: `nm` cfg-coverage gate green (default rlib has no `inject`-only symbols) + default test count unchanged; absolute `cargo tree` md5 is toolchain/env-dependent (verified before==after in-env, zero new crates). Independent read-only security review (SecurityReviewV7) returned PASSED (0 High/0 Critical); its one Medium fixed at close (commit 9ea96ed).
 ---
 
-# Milestone Audit — EvoCrawl (Rust) v6.0 "Protocol reconstruction"
+# Milestone Audit — EvoCrawl (Rust) v7.0 "Injection oracle suite"
 
 ## Milestone intent (from PROJECT.md / REQUIREMENTS.md / ROADMAP.md)
-Extend the shipped v1-v5 product with **protocol-aware reach**: a uniform `ProtocolAdapter` contract
-(§9.2) under which OpenAPI/REST (§9.4), GraphQL (§9.5), and WebSocket adapters recover — and,
-read-only + gated, exercise — protocol surface the BFS/JS crawler cannot reach on its own, plus an
-**honest §9.3 capability registry**. Under the same three locked constraints (single-static-musl
-default, ONE gated send chokepoint, black-box fitness) + the 8 guardrails, with every adapter
-feature-gated so the default binary is **byte-unchanged**. Risk-first order: adapter seam + registry
-(P33) → JSON substrate (P34) → REST/OpenAPI (P35) → GraphQL (P36) → WebSocket, the highest-transport-
-risk / first non-reqwest egress (P37) → honest output + isolation (P38) → determinism + release +
-docs + security review + close (P39).
+Add server-side **injection detection breadth** on the shipped v1-v6 product: a per-class **black-box
+in-band injection oracle** for SEVEN families — SSTI, reflected command injection, open redirect, path
+traversal/LFI, SQLi (error + boolean-differential), NoSQLi, and header/host injection — run over the
+already-shipped attack surface (HTTP + v6-recovered OpenAPI/REST/GraphQL/WS), reusing the shipped v2
+detect engine + the one gated `Harness`. Under the three locked constraints (single-static-musl default
+byte-unchanged, ONE gated send chokepoint, black-box) + the 8 guardrails, with every oracle behind one
+off-by-default `inject` feature. Blind/out-of-band variants deferred to v8. Risk-first order: foundation +
+honesty spine (P40) → reflection oracles SSTI+cmdi (P41) → open-redirect + path-traversal (P42) →
+differential SQLi+NoSQLi (P43) → header/host DEGRADED (P44) → honest output + determinism + close (P45).
 
 ## Refinement check — does the concrete system satisfy the abstract intent?
-**Yes.** Verified by re-read of the shipped code from HEAD + driver-confirmed suites + an independent
-security review (not by trusting the phase SUMMARYs):
+**Yes.** Verified by a re-read of the shipped code from HEAD + driver-run suites + an independent security
+review (not by trusting the phase SUMMARYs):
 
-- **The uniform seam is real (P33).** `src/protocol/mod.rs` defines ONE `ProtocolAdapter` trait; the
-  whole `protocol` tree is behind the internal umbrella `proto` feature (enabled iff any `proto-*`
-  is), so the default binary compiles/links none of it. Recovery/parse/synthesis are pure; only
-  `execute` does I/O, and only through a `Harness` door — enforced at build time by the
-  `src/protocol/**` source-scan.
-- **The one send chokepoint held for every new transport (§9.2, the load-bearing invariant).** JSON
-  (`inject_json`/`inject_json_read`+`_metered`, P34) and WS (`ws_send`, P37) egress live ONLY in
-  `src/detect/harness.rs`, sharing the one `inject_as_gated` gate chain
-  (scope→method→destructive-URL→budget→rate). The read doors + `ws_send` exempt or restate exactly
-  ONE gate (method) with a documented justification (a GraphQL query / a WS write), keeping the other
-  four + the sole send. The independent review CONFIRMED no mutation path reaches the read door and
-  no `src/protocol/**` file reaches a client outside its `test-bypass` control.
-- **OpenAPI/REST recovery is spec-honest (P35).** `src/protocol/openapi.rs` imports oas3 specs
-  (JSON+YAML) + recovers from observed surface under §9.1 evidence-fusion, deterministic
-  `(path,method)` order; recovered concrete GETs fold into the detectors; mutating ops are
-  POLICY_BLOCKED. Producer-consumer edges (DEPS-01) via `correlate`/`EffectLink`.
-- **GraphQL recovery keeps existence ≠ reachability (P36, §9.5).** `src/protocol/graphql.rs` does
-  introspection import (roll-your-own serde, no new crate) + a bounded fallback ladder under a
-  RESERVED `EnumBudget` that never touches the detect budget; queries exercised through the
-  read-classified door, mutations/subscriptions never sent; schema-existence and operation-
-  reachability stay distinct (never a fabricated authz verdict).
-- **WebSocket is discovered live + exercised safely (P37).** WS endpoints are recovered during the
-  crawl — jstier2 static `new WebSocket(...)`/`ws://` literals + the qjs recorder — into a dedicated
-  `proto`-gated channel that bypasses the http-only `normalize` (a real fix: without it, `ws://` was
-  silently dropped and discovery would have been dead). `WsAdapter` normalizes frames + exercises via
-  `ws_send`, which upgrades the EXISTING reqwest client (ring TLS, no 2nd provider), is
-  destructive-gated (a frame requires `allow_destructive`), origin-scoped (cross-origin ws/wss carries
-  no creds, SEC-07), and bounded (8×500ms read + clean close). A latent scope-gate bug (ws:// always
-  OutOfScope) was found and fixed; the SC2 echo round-trip is its regression test.
-- **Output is honest across formats (P38, §9.3/OUT-09).** The recovered REST/GraphQL/WS surface + the
-  §9.3 capability table render in JSON/NDJSON/SARIF. The table is feature-complete: every known
-  adapter has a row (a feature-disabled one reports `Unavailable`, never omitted); there is no
-  `NotPresent` variant (absence is `NotObserved`); no format emits `not_present`/a misleading `clean`.
-- **Determinism + byte-unchanged default hold (P39, BUILD-11/12).** The recovery + capability paths
-  are byte-identical across runs (sorted/deduped, no RNG); the default dep-graph + `cargo test`
-  (342/0) are unchanged; all proto-* graphs are banned-dep-class-clean.
+- **The foundation is real + byte-neutral (P40).** One off-by-default `inject` feature gates all seven
+  oracle modules + the shared `src/detect/inject/{budget,coverage,differential,synth,reserved,mod}.rs`. The
+  §9.3 `CapabilityStatus` honesty enum was relocated `src/protocol/capability.rs` → `src/capability.rs`
+  under `cfg(any(proto,inject))` (re-exported from `protocol`, golden-wire-label tested) so it compiles in an
+  inject-only build. One new `Locus::Header{name}` + a `build_request` header arm — which REUSES the
+  existing `send()` door (no new harness send method, confirmed at `harness.rs`). Per-family reserved
+  `EnumBudget` partitions prevent cross-family + XSS/IDOR starvation. The local `nm` cfg-coverage gate is the
+  load-bearing byte-unchanged proof (the CI-only binary-hash is honestly marked, not faked).
+- **All seven oracles are sound in-band, materialization/differential — not substring (P41-44).** Reflection
+  families (SSTI arithmetic `{{a*b}}`→product; reflected-cmdi command-output `uid=` shape; open-redirect
+  off-origin `Location`/meta compare) reuse the `xss.rs` canary discipline — a substring is never a finding,
+  each with a firing negative control. Differential families (SQLi boolean; NoSQLi operator) reuse
+  `idor::{normalize,similarity}` via the P40 stability-baselined three-way helper; SQLi error-fingerprints
+  are differential (absent from benign baseline) AND not-a-substring-of-payload [RT:M3]; NoSQLi synthesizes a
+  bracket-operator key with a round-trip-validated percent-encode [RT:M4]. Path-traversal uses line-anchored
+  known-file signatures + benign-baseline diff, widening path-segment candidates ONLY in its own
+  `inject`-gated `candidates()` (the shared `CandidateExtractor` is byte-frozen [RT:B2], verified). Time-based
+  and blind variants are excluded (→ v8).
+- **The one send chokepoint held (send-monopoly, load-bearing).** Every probe rides `Harness::inject` /
+  `inject_json`; NO oracle file contains a `reqwest`/`.send(`/`.execute(`/socket token (grep-confirmed — the
+  only matches are the doc-comments declaring the rule). `review03_send_monopoly` PASSES under `--features
+  inject` and FIRES under `--features inject,test-bypass`. The `Locus::Header` value injection stays inside
+  `harness.rs::build_request`.
+- **Honesty is enforced (§9.3, P40/P44/P45).** Every applicable family reports a `CapabilityStatus`;
+  reflected-cmdi and header/host ship `Degraded` (not `Supported`) — reflected/Set-Cookie/body-split
+  confirmable, blind/CRLF/reset-poisoning honestly not-assessed (→ v8). `NotObserved` is never `NotPresent`
+  (test-enforced); a never-fired-but-applicable family + (in a no-`proto` build) the JSON/REST/GraphQL/WS
+  planes render `Unavailable`, never omitted. The per-family coverage table renders across JSON/NDJSON/SARIF;
+  each finding's SARIF rule auto-derives from `kind`+`cwe`.
+- **Determinism + byte-unchanged default hold (P45).** Seeded ChaCha canaries, fixed probe sets, bounded
+  windows, net-free in-process fixtures; the default dep-graph + `cargo test` (346/0) are unchanged; the
+  banned-dep-class gate is green in BOTH `--features inject` and `--features inject,proto`.
 
 ## Per-requirement verdict (met — code + test + review grounded)
-- **ADAPTER-01 (uniform §9.2 seam):** MET — `ProtocolAdapter` trait; all adapters implement it; `execute` is the sole I/O method routing through the harness.
-- **ADAPTER-02 (§9.3 honest capability registry):** MET — 7-status lattice, no `NotPresent`; `adapter_capability_table` complete; `protocol_capability` + `protocol_output` tests.
-- **OPENAPI-01..04 (REST recovery/fusion/reachability/read-only):** MET — `openapi.rs` import + recover + §9.1 fusion; mutating POLICY_BLOCKED; `openapi_adapter`/`openapi_integration`.
-- **GRAPHQL-01..03 (introspection + §9.5 ladder + read-only exercise):** MET — `graphql.rs`; reserved EnumBudget; four-way distinction; `graphql_adapter`/`graphql_integration`.
-- **WS-01 (discover + normalize):** MET — jstier2 + qjs → `ws_endpoints`; `WsAdapter` normalize; `ws_integration` sc1 + `sc1_jstier2_recovers_ws_endpoints_from_js`.
-- **WS-02 (origin-scoped identity):** MET — `decorate_for_upgrade` + origin-scoped jar; `ws_integration::sc3` (firing control); security review Claim 3.
-- **SEND-03 (gated one-shot WS send):** MET — `Harness::ws_send`; `ws_integration::sc2`; security review Claim 2; scope-gate bug fixed.
-- **DEPS-01 (producer-consumer edges):** MET — `correlate`/`EffectLink` (openapi.rs), finding-gated growth.
-- **OUT-09 (recovered surface + capability table across formats):** MET — P38 rendering; `protocol_output`.
-- **SEC-07 (cross-origin credential isolation across all protocol egress):** MET — `ws_integration::sc3` + `sec06_isolation` + send-monopoly scan; security review Claim 3/4.
-- **BUILD-11 (byte-unchanged default + clean adapter graphs):** MET — graph sha256 == a7753795…; banned-dep + isolation gates PASS. (static-link/ldd/byte-hash CI-only.)
-- **BUILD-12 (net-free determinism + reproducible release):** MET (local half) — determinism test + net-free fixtures; reproducible byte-hash CI-only.
+- **INJ-01..05 (feature gate / `Locus::Header` / `CapabilityStatus` relocate / coverage hook / protocol reuse):** MET — P40; cfg-coverage gate, golden wire-label test, budget no-starvation test, `all(inject,proto)` synth helper.
+- **SSTI-01 / CMDI-01 (reflection oracles):** MET — P41; arithmetic-materialization + command-output canaries, negative controls; cmdi ships `Degraded` [RT:m1].
+- **REDIR-01 / TRAV-01 (open-redirect / path-traversal):** MET — P42; off-origin FIRM + JS-nav DiscoveryOnly; line-anchored signatures + baseline diff; shared extractor byte-frozen [RT:B2].
+- **SQLI-01 / NOSQLI-01 (differential oracles):** MET — P43; error-differential+not-substring [RT:M3] + boolean three-way; operator differential + bracket-key round-trip [RT:M4]; C2/H2 negative controls.
+- **HDR-01 (header/host, DEGRADED):** MET — P44; host-reflection + Set-Cookie/body-split; `retain_headers` kept bounded (recorded decision D44-1); ships `Degraded`.
+- **OUT-10 (honest output all formats):** MET — P45; family coverage table in JSON/NDJSON/SARIF; both host-injection/644 + header-injection/113 rules; no-`proto` planes `Unavailable`.
+- **SEC-08 (safe + scoped egress):** MET — P45; read-safe, origin-scoped, send-monopoly-gated + firing negative control; security review area (a)(b)(d) PASS.
+- **BUILD-13 / BUILD-14 (byte-unchanged + banned-dep matrix + net-free determinism):** MET (local half) — cfg-coverage gate + cargo-tree unchanged + no new crate + matrix green both feature sets; binary-hash/ldd/reproducible CI-only.
+
+## Independent security review (SecurityReviewV7) — PASSED
+0 High / 0 Critical (close gate satisfied). All 7 security claims (send-monopoly, read-safe, origin-scoped
+credentials, honest coverage, bounded/deterministic, byte-unchanged default) CONFIRMED against HEAD.
+- **1 Medium — FIXED at close (commit 9ea96ed):** three sites byte-sliced attacker-controlled response
+  bodies after char-based scanning (`open_redirect.rs` meta/js, `header_injection.rs` scheme-word),
+  panicking on multibyte input; since `run_scan` catches `Err` but not panics, a hostile target aborted the
+  whole scan. Now char-boundary-safe (`len_utf8` / `is_char_boundary` floor / `char_indices`) with two firing
+  regression tests. Did not breach targets, leak credentials, or bypass send-monopoly.
+- **1 Info — inherited, not v7:** `read_capped_body` enforces the 10 MiB cap on declared Content-Length only;
+  a chunked/no-CL hostile body is bounded only by the 30 s timeout (shipped F13-01 behavior, shared by all
+  detectors; v7 adds no new read path). Routed as inherited hardening (future).
 
 ## Guardrails (8) — held
-Single-static-musl default byte-unchanged (RT:B2); ONE gated send chokepoint (§9.2, source-scan +
-firing controls); black-box fitness unchanged; no un-earned abstraction (adapters minimal, anti-
-features deferred → v7); honesty contract (§9.3, no NotPresent/clean); origin-scoping (SEC-07); no new
-banned dep class (ring, no aws-lc/`*-sys`); determinism (sorted outputs, bounded windows, reserved
-budgets).
+Single-static-musl default byte-unchanged (cfg-coverage gate); ONE gated send chokepoint (grep + firing
+control); black-box only; no un-earned abstraction (7 additive detectors, blind/OOB + other families
+deferred); honesty contract (§9.3, cmdi+header/host Degraded, no NotPresent); origin-scoping (SEC-08); no new
+banned dep class (ZERO new crates); determinism (seeded canaries, reserved budgets, bounded windows).
 
-## Honest limits (v6)
-Default no-browser path stays a black-box approximation; WS/GraphQL/REST recovery is opt-in +
-feature-gated. Message-mutation campaigns, subscription fuzzing, binary/protobuf WS frames = deferred
-anti-features (→ v7). The musl static-LINK / ldd / reproducible-byte-hash legs are CI-ONLY (toolchain
-absent locally) — marked, not faked; the dependency-CLASS gate is the runnable local release leg and
-is green. The mutating JSON door (`inject_json`) exists but has no caller yet (reserved; no live
-mutation path) — the security review noted this as expected, not a gap.
+## Honest limits (v7)
+Blind/out-of-band (time-based SQLi/cmdi, SSRF, OOB XXE, RFI) deferred to v8 (OAST). Header/host ships
+`Degraded` (CRLF bounded by `retain_headers`; reset/cache-poisoning → v8). Other injection families (LDAP,
+XPath, SSI, EL, XML, in-band XXE) explicitly out of scope (stated in REQUIREMENTS Out-of-Scope; in-band XXE
+noted as a cheap future candidate reusing the TRAV oracle). The musl static-LINK / ldd / reproducible-byte-
+hash legs are CI-ONLY (toolchain absent locally) — marked, not faked; the dependency-CLASS gate is the
+runnable local release leg and is green. **Process caveats (this run):** (1) v6.0's implementation was never
+git-committed before this milestone — v6 code + v7 phase-40 share the baseline commit `549ff02` (v6 per-phase
+granularity unrecoverable; disclosed, not hidden); (2) the `./anvil` ledger sidecar is absent in this env
+(`anvil` on PATH is Foundry) so typed records were authored to the RECORDS.md schema but not machine-
+validated — `anvil-cc` itself works and was used for the docs commits.
 
 ## Close decision
-v6.0 SHIPPED: requirements met, independent security review PASSED (no High/Critical, nothing to
-track), MILESTONE-AUDIT PASS (HIGH grounding). Presented to the co-driver at the close gate.
+v7.0 SHIPPED: all 17 requirements met, independent security review PASSED (0 High/Critical; the one Medium
+fixed + regression-tested at close), MILESTONE-AUDIT PASS (HIGH grounding, system re-read). Presented to the
+co-driver at the close gate.
