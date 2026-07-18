@@ -1,15 +1,15 @@
 ---
 gsd_state_version: 1.0
-status: Ready to build. debt=0. v9.0 closed (security review PASSED; MILESTONE-AUDIT PASS).
-stopped_at: v9.0 SHIPPED+CLOSED (phases 53-59; 15/15 reqs; security review PASS; MILESTONE-AUDIT PASS). No next milestone defined.
-last_updated: "2026-07-18T19:20:00.000Z"
-last_activity: 2026-07-18 - v9.0 shipped+closed (6 auth/session families; autonomous run, 0 escalations).
+status: v10.0 milestone STARTED (defining requirements). debt=0. v9.0 closed (security review PASS; MILESTONE-AUDIT PASS).
+stopped_at: v10.0 kickoff — 4-dimension research complete (.planning/research/v10/SUMMARY.md); defining REQUIREMENTS → ROADMAP (red-team) → discuss-phase 60.
+last_updated: "2026-07-18T20:30:00.000Z"
+last_activity: 2026-07-18 - v10.0 (New protocol families) started; parallel research (STACK/FEATURES/ARCHITECTURE/PITFALLS) synthesized.
 progress:
-  total_phases: 7
-  completed_phases: 7
-  total_plans: 7
-  completed_plans: 7
-  percent: 100
+  total_phases: 5
+  completed_phases: 0
+  total_plans: 0
+  completed_plans: 0
+  percent: 0
 ---
 
 # Project State
@@ -23,15 +23,16 @@ See: .planning/PROJECT.md (updated 2026-07-18)
 
 ## Current Position
 
-Phase: **v9.0 SHIPPED + CLOSED** (2026-07-18). All 6 auth/session families (CORS/CSRF/session-fixation/OAuth/JWT/mass-assignment) shipped + verified; security review PASS; MILESTONE-AUDIT PASS.
-Plan: v9.0 roadmap = phases 53-59 (7 phases, 15 reqs) — ALL COMPLETE. No next milestone defined (run `/anvil-new-milestone` for v10).
-Status: Ready to build. debt=0. Default 357/0 green; --features authvuln 490/0; default -e no-dev graph byte-unchanged (267); banned-dep 8/8; nm cfg-coverage 2/2.
-Last activity: 2026-07-18 - v9.0 shipped+closed via autonomous run (0 escalations; JWT-HMAC fork resolved to ring).
+Phase: **v10.0 defining requirements** (milestone started 2026-07-18). v9.0 SHIPPED+CLOSED.
+Milestone: **v10.0 New protocol families** — SOAP/WSDL + gRPC-Web + AsyncAPI as feature-gated `ProtocolAdapter`s over the v6 §9.2 contract, through the one gated Harness, feeding the v2 detect engine; single-static-musl default byte-unchanged (each family off-by-default `proto-*`, ≤1 new optional banned-class-clean crate each).
+Plan: v10.0 roadmap = phases 60–64 (planned: Foundation → SOAP → gRPC-Web → AsyncAPI → close). REQUIREMENTS + ROADMAP being authored this session.
+Status: Defining requirements. debt=0. Baseline (v9 close): default 357/0, `authvuln` 490/0 green.
+Last activity: 2026-07-18 - v10.0 kickoff; research complete (`.planning/research/v10/`).
 
-Total Phases: v1.0 = 8 (1-8), v2.0 = 5 (9-13), v3.0 = 7 (14-20), v4.0 = 6 (21-26), v5.0 = 6 (27-32), v6.0 = 7 (33-39), v7.0 = 6 (40-45), v8.0 = 7 (46-52), v9.0 = 7 (53-59).
-Completed Phases (all milestones): 1-59. NEXT: define v10.0 (or maintenance).
+Total Phases: v1.0=8 (1-8), v2.0=5 (9-13), v3.0=7 (14-20), v4.0=6 (21-26), v5.0=6 (27-32), v6.0=7 (33-39), v7.0=6 (40-45), v8.0=7 (46-52), v9.0=7 (53-59), v10.0=5 planned (60-64).
+Completed Phases (all milestones): 1-59. NEXT: v10.0 REQUIREMENTS → ROADMAP → discuss-phase 60.
 
-Progress (v9.0): [==========] 100% (7/7 phases; SHIPPED+CLOSED)
+Progress (v10.0): [----------] 0% (0/5 phases; requirements)
 
 ## Performance Metrics
 
@@ -78,5 +79,5 @@ v9.0 kickoff COMPLETE (research + requirements + roadmap + red-team fold, all co
 
 ## Session Continuity
 
-Last session: 2026-07-18 (v9.0 kickoff — PROJECT.md rotated; 4 parallel domain researchers dispatched to .planning/research/v9/).
-Stopped at: v9.0 defining requirements. Research running; SUMMARY → REQUIREMENTS → ROADMAP (red-team) → discuss-phase 53 next. v8.0 SHIPPED+CLOSED.
+Last session: 2026-07-18 (v10.0 kickoff — v9.0 rotated to Validated in PROJECT.md; 4 parallel domain researchers → `.planning/research/v10/` synthesized into SUMMARY.md).
+Stopped at: v10.0 defining requirements. Research done; REQUIREMENTS → ROADMAP (red-team fold) → discuss-phase 60 next. v9.0 SHIPPED+CLOSED.

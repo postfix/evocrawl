@@ -31,42 +31,41 @@ structured attack-surface inventory of a target app, as a single static Rust bin
 evolutionary state-exploration and the active vuln detectors (XSS/IDOR) are the product
 vision built ON this foundation — later milestones.
 
-## Current Milestone: v9.0 Auth & session-integrity vulnerability families
+## Current Milestone: v10.0 New protocol families
 
-**Goal:** Add the authentication- and session-integrity detection family v8 deferred by name —
-black-box oracles for JWT abuse, OAuth2-flow abuse, session fixation, CSRF, CORS misconfiguration,
-and mass-assignment — over the shipped HTTP + v6-recovered OpenAPI/REST/GraphQL/WS surface, through
-the one gated `Harness` chokepoint, reusing the v2 detect engine + the v5 relational identity model.
-Each family ships only with a real black-box oracle + honest §9.3 coverage status + a firing negative
-control; the single-static-musl default binary stays **byte-unchanged** (new detection code
-feature-gated, zero new crates in the default graph).
+**Goal:** Extend the v6 protocol-reconstruction layer with three new black-box `ProtocolAdapter`
+families — **SOAP/WSDL**, **gRPC-Web**, and **AsyncAPI** — so the crawler reaches enterprise-SOAP,
+modern-gRPC-Web, and event-driven API surface it is currently blind to. Each is a feature-gated
+adapter over the shipped one gated `Harness` send door; recovered operations feed the v2 detect
+engine + crawl frontier exactly as OpenAPI/GraphQL recovery already do. The single-static-musl
+default binary stays **byte-unchanged** (each family behind its own off-by-default `proto-*` feature;
+at most one new optional, pure-Rust, banned-class-clean crate per family).
 
 **Target features:**
-- **JWT abuse:** `alg:none`, HS/RS key confusion, weak-HMAC-secret, `kid`/`jku` injection, claim
-  tampering — confirmed black-box by forging a token from a captured baseline, replaying it through
-  the harness, and observing the accept-vs-reject differential (distinguish forged-accepted from a
-  public endpoint; never leak real tokens — SEC-02).
-- **OAuth2-flow abuse:** `redirect_uri` validation weakness, missing/replayable `state` (OAuth CSRF),
-  missing PKCE, token leakage in URL fragment/referrer — non-destructive (no completed grant).
-- **Session fixation:** session id not rotated across login / privilege transition (pre-auth vs
-  post-auth cookie differential over the shipped auth flows).
-- **CSRF:** missing/weak/unbound anti-CSRF token on state-changing requests + `SameSite` cookie
-  analysis — read-safe (the state change is NOT executed; method+destructive gate holds).
-- **CORS misconfiguration:** ACAO reflects arbitrary / `null` / wildcard `Origin` with credentials;
-  trusted-subdomain / regex bypass.
-- **Mass-assignment:** extra protected-field acceptance (role/isAdmin/price) that is *effective*, not
-  merely accepted — reuses the v5 relational identities + userC-triad honesty (no High without an
-  enforcement witness).
-- Single-static-musl default (byte-unchanged) + one gated send chokepoint + black-box discipline +
-  no-oracle-bypass + read-safe/non-destructive payloads + per-family firing negative controls +
-  honest coverage all held throughout; any config-dependent oracle reports honest status when the
-  needed config (auth flow, baseline token) is absent.
+- **SOAP/WSDL:** WSDL 1.1/2.0 recovery → operations (name/`soapAction`/endpoint); description-free
+  discovery from `?wsdl`/`text/xml`/`application/soap+xml`/envelope signals; SOAP 1.1/1.2 envelope
+  synthesis + execute through a gated POST-body door (correct content-type + `SOAPAction`,
+  destructive-gated); fault-vs-success normalize. The scanner's own XML parse is **XXE-safe**
+  (`quick-xml`, no external-entity/DTD expansion) — a hostile WSDL cannot read a file or SSRF us.
+- **gRPC-Web:** HTTP/1.1 length-prefixed framing (5-byte BE prefix, `0x80` trailers-in-body frame,
+  `grpc-web-text` base64, outcome from `grpc-status` not HTTP status — no `te:trailers`); endpoint
+  discovery + descriptor `import`; **honest schema coverage** — decode only with a real
+  reflection/FileDescriptorSet, else `Degraded`/`Unavailable` (never a guessed protobuf field). Full
+  gRPC-over-HTTP/2 is out of scope (not compiled).
+- **AsyncAPI:** 2.6/3.0 doc recovery (channels/operations/messages/servers); ws/wss channels
+  exercised via the **reused** WS door (`proto-asyncapi` ⇒ `proto-ws`); pub/sub `correlate`
+  EffectLinks (DEPS-01); kafka/mqtt/amqp/nats bindings are first-class **`Unavailable`** (no broker
+  transport in a black-box HTTP/WS crawler — never a false capability).
+- Single-static-musl default (byte-unchanged) + one gated send chokepoint (extend-never-bypass) +
+  black-box + read-safe/non-destructive (mutation/fuzzing `PolicyBlocked`) + honest §9.3 coverage
+  (`NotObserved` ≠ `NotPresent`) + per-family firing negative control + banned-dep-class-clean all
+  held throughout; recovery/synthesis stay pure, only `execute` touches the network.
 
-**Explicitly deferred beyond v9.0:** business-logic / workflow families (typed invariants, workflow
-bypass, source-to-sink chains) → v10; mutating / destructive auth probes (completed OAuth grants,
-executed CSRF state changes, full JWT-`jku`→SSRF chains) behind `allow_destructive` + cleanup;
-SAML/OIDC-specific flows + assertion attacks; secret-in-JS-bundle static scan (candidate 7th family,
-deferred by the co-driver at kickoff); non-Linux release engineering.
+**Explicitly deferred beyond v10.0:** business-logic / workflow families (typed invariants, workflow
+bypass, source-to-sink chains); full gRPC over HTTP/2 (needs banned h2/aws-lc transport); protobuf /
+SOAP / AsyncAPI mutation-fuzzing campaigns (destructive, a future family); non-HTTP broker transports
+(Kafka/MQTT/AMQP/NATS); evolutionary API/schema operation discovery (GA ↔ recovery loop); further
+protocol families (gRPC-over-HTTP/2, WSDL mutation, SSE/HTTP-streaming); non-Linux release engineering.
 
 ## Product Constraints (locked)
 
@@ -146,20 +145,30 @@ collaborator + capture-only listener; honest coverage (`PolicyBlocked` for metho
 independent security review **PASSED** (0 High/Critical/Medium; 1 close-finding fixed, 1 Info carried);
 MILESTONE-AUDIT = **PASS**. See MILESTONES.md / MILESTONE-AUDIT.md.
 
-### Out of Scope for v9.0 (deferred to later milestones)
+### Validated (v9.0 — Auth & session-integrity vulnerability families, SHIPPED 2026-07-18)
 
-- **Business-logic / workflow families** (typed invariants, workflow bypass, source-to-sink chains) — v10.0.
-- **Mutating / destructive auth probes** (completed OAuth token grants, executed CSRF state changes,
-  full JWT-`jku`→SSRF exploitation) — blocked by the send-monopoly method + destructive gate; needs
-  `allow_destructive` + cleanup obligations.
+**v9.0 (7 phases, 53–59; 15 requirements)** — all validated (AUTHVULN-01/02/03 / CORS-01 / CSRF-01 /
+SESSFIX-01 / OAUTH-01/02 / JWT-01/02 / MASSASGN-01 / OUT-12 / SEC-10 / BUILD-17/18): six black-box
+auth/session oracles — CORS misconfig, CSRF (missing/weak-token + SameSite), session fixation
+(pre/post-auth cookie rotation differential), OAuth2-flow abuse (`redirect_uri`/state/PKCE), JWT abuse
+(`alg:none`/claim-tamper/weak-secret/alg-confusion, 3-way differential), mass-assignment (v5
+userC-triad effectiveness witness) — over the shipped HTTP + v6 protocol surface, through the one
+gated `Harness`. **Zero new crates in the default graph** (Cargo.lock byte-unchanged; JWT-HMAC fork
+resolved to `ring`); off-by-default `authvuln` feature ⇒ default byte-unchanged (`nm` cfg-coverage).
+default 357/0, `authvuln` 490/0; send-monopoly held (`authvuln/**` covered by construction, fires under
+`test-bypass`); honest coverage + per-family firing negative controls; independent security review
+**PASSED**; MILESTONE-AUDIT = **PASS**. Autonomous run (0 escalations). See MILESTONES.md / MILESTONE-AUDIT.md.
+
+### Out of Scope for v10.0 (deferred to later milestones)
+
+- **Business-logic / workflow families** (typed invariants, workflow bypass, source-to-sink chains) — next milestone.
+- **Full gRPC over HTTP/2** — needs the banned `h2`/`aws-lc` transport class (+ reqwest has no http2 compiled); gRPC-**Web** over HTTP/1.1 is the v10 scope.
+- **Protocol mutation / fuzzing campaigns** (SOAP envelope, protobuf field, AsyncAPI message) — destructive; `PolicyBlocked` in v10, a future family behind `allow_destructive` + cleanup.
+- **Non-HTTP broker transports** (Kafka / MQTT / AMQP / NATS for AsyncAPI channels) — no broker transport in a black-box HTTP/WS crawler; first-class `Unavailable`, never faked.
+- **Evolutionary API/schema operation discovery** (GA ↔ protocol-recovery cooperative loop, north-star §8) — still a planned future milestone.
+- **Secret-in-JS-bundle static scan** — candidate family, still deferred.
 - **SAML / OIDC-specific flows and assertion attacks** — ship only when a target demands it.
-- **Secret-in-JS-bundle static scan** — candidate 7th family, deferred (co-driver, v9.0 kickoff).
-- **Business-logic / workflow families** already listed above; **evolutionary API/schema operation
-  discovery** (GA ↔ protocol-recovery cooperative loop) — the co-driver audit finding; still a planned
-  future milestone.
-- **Full typed dependency hypergraph** (§6.8) + the rest of the over-engineering cluster — deferred
-  until a finding earns it (guardrail 4).
-- **New protocol families** (gRPC/protobuf, AsyncAPI, WSDL/XML) — ship an adapter only when a target demands it.
+- **Full typed dependency hypergraph** (§6.8) + the rest of the over-engineering cluster — deferred until a finding earns it (guardrail 4).
 - **Grey-box target instrumentation** (DB-binlog / coverage fitness) — still black-box only.
 - **Windows/macOS / non-Linux release engineering** — Linux musl static default remains the target.
 
@@ -181,6 +190,7 @@ MILESTONE-AUDIT = **PASS**. See MILESTONES.md / MILESTONE-AUDIT.md.
 | v7.0 = injection oracle suite: per-class black-box oracles (SSTI / open-redirect / path-traversal-LFI / SQLi error+boolean / NoSQLi / header-host / reflected-cmdi) over the v6-recovered protocol surface; blind/OOB deferred to v8 | First detection-breadth increment since v2 (XSS/IDOR). Each family ships only with a real in-band oracle + honest coverage status; reuses the v2 detect engine + send-monopoly harness so the single-static-musl default stays byte-unchanged; deterministic/differential/reflection oracles only keeps the FP contract honest before OAST (v8) unlocks blind/OOB | Accepted (v7.0 kickoff 2026-07-17, co-driver) — north-star §v7 |
 | v8.0 = OAST & blind/out-of-band injection: opt-in collaborator (external interactsh/Burp-compatible client default + feature-gated built-in listener) unlocking time-based blind SQLi/cmdi, OOB blind SQLi/cmdi, SSRF, OOB XXE, RFI | Completes the injection story v7 deferred BY NAME; the product's first OOB capability. Kept opt-in/feature-gated so the single-static-musl default stays byte-unchanged and deployable (the collaborator is the only component that reaches outside, like the Tier-5 sidecar); every OOB send still executes through the one harness chokepoint; each family ships only with a real oracle + honest coverage + a firing negative control | Accepted (v8.0 kickoff 2026-07-18, co-driver) — north-star §v8 |
 | v9.0 = auth & session-integrity vulnerability families: black-box oracles for JWT abuse / OAuth2-flow abuse / session fixation / CSRF / CORS misconfig / mass-assignment over the v6 protocol surface, reusing the v2 detect engine + v5 relational identities | Next detection-breadth increment after v7 (in-band injection) + v8 (blind/OOB) — closes the auth/session family v8 deferred BY NAME. Each family ships only with a real black-box oracle + honest coverage + a firing negative control; new detection code feature-gated with zero new crates in the default graph so the single-static-musl default stays byte-unchanged; mass-assignment reuses the v5 userC-triad enforcement-witness honesty (no High without proof the field was effective) | Accepted (v9.0 kickoff 2026-07-18, co-driver) — north-star §v9 |
+| v10.0 = new protocol families: SOAP/WSDL + gRPC-Web + AsyncAPI as feature-gated `ProtocolAdapter`s over the v6 contract | Next capability/reach increment on the north-star trajectory — the crawler reached relational/state (v5), API/WS (v6), and grew injection (v7/v8) + auth/session (v9) detection, but is blind to enterprise SOAP, modern gRPC-Web, and event-driven (AsyncAPI) surface. Each family is one adapter on the shipped §9.2 contract behind its own off-by-default `proto-*` feature (at most one new optional pure-Rust banned-class-clean crate each) so the single-static-musl default is byte-unchanged; all I/O through the one gated Harness (no parallel client); honest per-binding coverage (protobuf-without-descriptor + broker transports `Degraded`/`Unavailable`, never faked); the scanner's own untrusted-XML parse is XXE-safe. gRPC-over-HTTP/2 + mutation-fuzzing deferred | Accepted (v10.0 kickoff 2026-07-18, co-driver) — north-star §protocol-families |
 | **Planned milestone — evolutionary protocol reconstruction** (not v7) | Audit finding (co-driver, 2026-07-17): v6's spec-free/introspection-free API recovery is **deterministic evidence-fusion + bounded probing** (`openapi.rs`/`graphql.rs::recover_from_surface`, `probe_fallback`), NOT the evolutionary search algorithm — which was correct per v6's OPENAPI-02/GRAPHQL-02 + the north-star's evidence-fusion framing for API recovery (the evo engine reconstructs STATE/sequences, shipped v3). GA-driven API/schema **operation discovery** (north-star §8 cooperative loop, evolved candidate ops/fields ↔ protocol recovery) is a genuine deferred capability | Scoped as a planned future milestone (ROADMAP trajectory table); NOT part of v7 injection suite |
 
 ## Context
@@ -202,4 +212,4 @@ invalidated → Out of Scope with reason; new ones → Active; decisions → Key
 **After each milestone:** full review; Core Value still right?; audit Out of Scope; update Context.
 
 ---
-*Last updated: 2026-07-18 — v9.0 (Auth & session-integrity vulnerability families) kickoff: black-box oracles for JWT abuse, OAuth2-flow abuse, session fixation, CSRF, CORS misconfig, and mass-assignment over the v6 protocol surface, through the one gated Harness, reusing the v2 detect engine + v5 relational identities; single-static-musl default byte-unchanged (feature-gated, zero new default-graph crates). v8.0 SHIPPED+CLOSED. NEXT: research → requirements → roadmap → discuss-phase 53.*
+*Last updated: 2026-07-18 — v10.0 (New protocol families) kickoff: SOAP/WSDL + gRPC-Web + AsyncAPI as feature-gated `ProtocolAdapter`s over the v6 §9.2 contract, through the one gated Harness, feeding the v2 detect engine; single-static-musl default byte-unchanged (each family off-by-default `proto-*`, ≤1 new optional banned-class-clean crate each). v9.0 SHIPPED+CLOSED. NEXT: requirements → roadmap (red-team) → discuss-phase 60.*
