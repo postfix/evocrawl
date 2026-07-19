@@ -38,6 +38,12 @@ pub mod graphql;
 pub mod openapi;
 #[cfg(feature = "proto-ws")]
 pub mod ws;
+#[cfg(feature = "proto-soap")]
+pub mod soap;
+#[cfg(feature = "proto-grpcweb")]
+pub mod grpcweb;
+#[cfg(feature = "proto-asyncapi")]
+pub mod asyncapi;
 
 pub use capability::{AdapterCapability, CapabilityStatus};
 
@@ -46,7 +52,8 @@ pub use capability::{AdapterCapability, CapabilityStatus};
 /// Honest + feature-complete: a compiled adapter contributes its real [`ProtocolAdapter::report_capability`];
 /// a feature-disabled adapter (this `proto` build with that adapter's own feature OFF) contributes a
 /// single [`CapabilityStatus::Unavailable`] row — present in the table, never silently omitted (§9.3:
-/// absence is a status, not a gap). Deterministic order: openapi, graphql, websocket.
+/// absence is a status, not a gap). Deterministic order: openapi, graphql, websocket, soap, grpcweb,
+/// asyncapi (the v6 three keep their golden order; v10 appends soap→grpcweb→asyncapi — ADAPTER-03).
 pub fn adapter_capability_table() -> Vec<AdapterCapability> {
     #[allow(unused_mut)]
     let mut caps: Vec<AdapterCapability> = Vec::new();
@@ -79,6 +86,36 @@ pub fn adapter_capability_table() -> Vec<AdapterCapability> {
         "adapter",
         CapabilityStatus::Unavailable,
         "proto-ws feature not enabled in this build",
+    ));
+
+    #[cfg(feature = "proto-soap")]
+    caps.extend(soap::SoapAdapter::new().report_capability());
+    #[cfg(not(feature = "proto-soap"))]
+    caps.push(AdapterCapability::new(
+        "soap",
+        "adapter",
+        CapabilityStatus::Unavailable,
+        "proto-soap feature not enabled in this build",
+    ));
+
+    #[cfg(feature = "proto-grpcweb")]
+    caps.extend(grpcweb::GrpcWebAdapter::new().report_capability());
+    #[cfg(not(feature = "proto-grpcweb"))]
+    caps.push(AdapterCapability::new(
+        "grpcweb",
+        "adapter",
+        CapabilityStatus::Unavailable,
+        "proto-grpcweb feature not enabled in this build",
+    ));
+
+    #[cfg(feature = "proto-asyncapi")]
+    caps.extend(asyncapi::AsyncApiAdapter::new().report_capability());
+    #[cfg(not(feature = "proto-asyncapi"))]
+    caps.push(AdapterCapability::new(
+        "asyncapi",
+        "adapter",
+        CapabilityStatus::Unavailable,
+        "proto-asyncapi feature not enabled in this build",
     ));
 
     caps

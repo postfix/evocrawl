@@ -77,9 +77,21 @@ redb = { version = "4.1", optional = true }
 # `serde_yml` (RUSTSEC-2025-0068, RT:M-F). OFF by default (`dep:oas3` under proto-openapi), so the
 # default single-static-musl graph gains no dep class. `default-features` kept (preserve-order).
 oas3 = { version = "0.22", features = ["yaml-spec"], optional = true }
+# v10.0 SOAP/WSDL adapter (proto-soap, P61). XXE-safe-BY-CONSTRUCTION pure-Rust XML reader — does NOT
+# resolve external entities or expand DTDs (SEC-11: a hostile WSDL cannot read a file or SSRF the
+# scanner host). `default-features=false` (streaming Reader only). `>=0.41` pins past RUSTSEC-2026-0194.
+# OFF by default (`dep:quick-xml` under proto-soap) ⇒ the default single-static-musl graph is
+# byte-unchanged. NEW crate (proto-soap's one dep). Pure-Rust, musl-clean, no `*-sys`.
+quick-xml = { version = "0.41", default-features = false, optional = true }
 scraper = "0.27"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0"
+# v10.0 AsyncAPI adapter (proto-asyncapi, P63) YAML backend. AsyncAPI docs are JSON (free via
+# serde_json) or YAML. serde_norway is the maintained yaml_serde fork — NOT `serde_yaml`/`serde_yml`
+# (RUSTSEC-2025-0068, hard-banned by banned-dep-gate). It is NOT reachable via `oas3` (oas3 parses
+# OpenAPI only), so proto-asyncapi declares it DIRECTLY ([RT:asyncapi-yaml]). Pure-Rust, musl-clean.
+# NEW crate (proto-asyncapi's one dep). OFF by default (`dep:serde_norway` under proto-asyncapi).
+serde_norway = { version = "0.9", optional = true }
 texting_robots = "0.2"
 # Tier-2 error-tolerant CST fallback (jstier2_ts): tree-sitter recovers URLs/request calls from
 # broken/minified bundles where the oxc parse panics. Static C via cc (musl-clean); OFF by default.
@@ -146,6 +158,18 @@ proto         = []
 proto-graphql = ["proto"]
 proto-openapi = ["proto", "dep:oas3"]
 proto-ws      = ["proto", "dep:reqwest-websocket"]
+# v10.0 new protocol families (SOAP/WSDL, gRPC-Web, AsyncAPI) — all OFF by default so the default
+# single-static-musl graph + binary are byte-unchanged (the `nm` cfg-coverage gate proves it locally).
+# Each is one `ProtocolAdapter` over the v6 §9.2 contract; recovery/synthesis are pure, only `execute`
+# touches the network (through the one gated Harness). Folds: [RT:asyncapi-yaml]/[RT:dep]/[RT:door].
+proto-soap     = ["proto", "dep:quick-xml"]
+# gRPC-Web's 5-byte frame codec is hand-rolled; `base64` carries the `-text` wire body (already in
+# Cargo.lock via reqwest-multipart ⇒ NO new crate; [RT:dep]). The protobuf descriptor-decode crate is
+# the P62 design-fork call ([FORK:grpcweb-crate]); until resolved, opaque payloads are honestly
+# `Degraded` (no guessed decode), so the frame/discover work needs only base64.
+proto-grpcweb  = ["proto", "dep:base64"]
+# AsyncAPI reuses the shipped WS door (⇒ proto-ws) + serde_norway for YAML ([RT:asyncapi-yaml]).
+proto-asyncapi = ["proto", "proto-ws", "dep:serde_norway"]
 # v7.0 injection oracle suite (INJ-01, BUILD-13) — ONE off-by-default, dep-free umbrella feature
 # gating all seven in-band injection oracles + their shared substrate (the `Locus::Header` arm, the
 # per-family coverage hook, the budget model, the proto-gated synthesis helper, the differential

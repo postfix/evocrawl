@@ -328,6 +328,8 @@ impl IdorDetector {
             Locus::Header { name } => format!("header:{name}"),
             #[cfg(feature = "oast")]
             Locus::XmlBody { .. } => "xml_body".to_string(),
+            #[cfg(any(feature = "proto-soap", feature = "proto-grpcweb"))]
+            Locus::ProtoBody { .. } => "proto_body".to_string(),
         }
     }
 
@@ -1376,6 +1378,8 @@ fn locus_value(url: &url::Url, locus: &Locus) -> Option<String> {
         Locus::Header { .. } => None,
         #[cfg(feature = "oast")]
         Locus::XmlBody { .. } => None,
+        #[cfg(any(feature = "proto-soap", feature = "proto-grpcweb"))]
+        Locus::ProtoBody { .. } => None,
     }
 }
 
@@ -1420,6 +1424,8 @@ fn rebuild_sibling_url(base: &url::Url, locus: &Locus, new_value: &str) -> Optio
         Locus::Header { .. } => None,
         #[cfg(feature = "oast")]
         Locus::XmlBody { .. } => None,
+        #[cfg(any(feature = "proto-soap", feature = "proto-grpcweb"))]
+        Locus::ProtoBody { .. } => None,
     }
 }
 

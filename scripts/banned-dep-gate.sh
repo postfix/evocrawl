@@ -31,7 +31,7 @@ ALLOWLIST='mime mime_guess base64'
 # (esp. `aws-lc-sys` — rustls 0.23's default provider, pitfall C1 — and any `*-sys`). At P33 these
 # graphs are vacuously clean (no adapter deps yet); the substantive per-graph hits land as
 # `oas3` (P35) / `reqwest-websocket` (P37) are added — each MUST arrive banned-class-clean.
-PROTO_FEATURES='proto-graphql proto-openapi proto-ws'
+PROTO_FEATURES='proto-graphql proto-openapi proto-ws proto-soap proto-grpcweb proto-asyncapi'
 
 # Banned-class hits in the graph selected by the extra `cargo tree` args (none = the default graph).
 # The graph is resolved from Cargo.lock — the musl TARGET only selects the triple, it does NOT need
@@ -120,9 +120,9 @@ for f in $PROTO_FEATURES; do
   echo "  OK: --features ${f} graph carries no banned class."
 done
 # Also assert the all-three-together graph (feature unification can differ from per-feature graphs).
-ALL_HITS="$(banned_hits --features proto-graphql,proto-openapi,proto-ws)"
+ALL_HITS="$(banned_hits --features proto-graphql,proto-openapi,proto-ws,proto-soap,proto-grpcweb,proto-asyncapi)"
 if [ -n "$ALL_HITS" ]; then
-  echo "FAIL: banned class in the combined proto-graphql,proto-openapi,proto-ws graph:"
+  echo "FAIL: banned class in the combined proto-* (v6+v10) graph:"
   printf '  %s\n' $ALL_HITS
   exit 1
 fi
@@ -139,6 +139,19 @@ if [ -n "$YAML_HITS" ]; then
   exit 1
 fi
 echo "  OK: proto-openapi graph carries neither serde_yml nor serde_yaml (uses yaml_serde)."
+
+# v10 (RT:asyncapi-yaml / SEC-11 / [RT:dep]) supply-chain rule: the v10 family graphs must carry NO
+# banned pure-Rust crate invisible to the `*-sys` class gate — `serde_yaml`/`serde_yml`
+# (RUSTSEC-2025-0068, unsound/unmaintained) NOR `libxml` (C libxml2 via bindgen, breaks musl-static).
+# AsyncAPI YAML uses the maintained `serde_norway` backend; SOAP XML uses the XXE-safe `quick-xml`.
+V10_BANNED="$(cargo tree -p "$PKG" --target "$TARGET" -e no-dev --features proto-soap,proto-grpcweb,proto-asyncapi 2>/dev/null \
+  | grep -ioE '\b(serde_yml|serde_yaml|libxml)\b' | sort -u || true)"
+if [ -n "$V10_BANNED" ]; then
+  echo "FAIL: banned pure-Rust crate in the combined v10 graph (serde_yaml/serde_yml/libxml):"
+  printf '  %s\n' $V10_BANNED
+  exit 1
+fi
+echo "  OK: v10 graphs carry neither serde_yaml/serde_yml nor libxml (quick-xml + serde_norway)."
 
 # Always run the synthetic firing control inline so a routine gate run PROVES the detector still
 # fires on a bad TLS/*-sys adapter wiring (RT:M-A) — not only under the explicit control flag.

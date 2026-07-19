@@ -44,6 +44,21 @@ pub enum Locus {
     /// EXISTING `send()` door — no new harness send method. `base` is owned `String` (RT:B1).
     #[cfg(feature = "oast")]
     XmlBody { base: String },
+    /// A raw POST body for a SOAP or gRPC-Web request (ADAPTER-04, [RT:door], v10.0). ONE generic
+    /// door for BOTH families: the injected payload IS the request body, `content_type` is the
+    /// caller-chosen media type (`text/xml`|`application/soap+xml` for SOAP;
+    /// `application/grpc-web-text` for gRPC-Web), and `headers` is a small ALLOWLISTED set
+    /// (`SOAPAction`/`x-grpc-web` only — enforced at the `Harness::inject_proto` door, never
+    /// `te:trailers`). `base` keeps the endpoint's template body for re-issuability (mirrors
+    /// `FormField`/`JsonBody`/`XmlBody`). Gated on `any(proto-soap, proto-grpcweb)`: only those
+    /// families produce these, so the default build neither compiles this variant nor changes codegen.
+    /// Sent via `build_request`'s POST arm through the EXISTING `send()` door — no new send token.
+    #[cfg(any(feature = "proto-soap", feature = "proto-grpcweb"))]
+    ProtoBody {
+        base: String,
+        content_type: String,
+        headers: Vec<(String, String)>,
+    },
 }
 
 impl Locus {
@@ -59,6 +74,8 @@ impl Locus {
             Locus::Header { name } => format!("h:{name}"),
             #[cfg(feature = "oast")]
             Locus::XmlBody { .. } => "x:xml".to_string(),
+            #[cfg(any(feature = "proto-soap", feature = "proto-grpcweb"))]
+            Locus::ProtoBody { content_type, .. } => format!("pb:{content_type}"),
         }
     }
 }

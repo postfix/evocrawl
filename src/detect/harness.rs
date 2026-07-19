@@ -534,6 +534,38 @@ impl Harness {
             .await
     }
 
+    /// Gated POST-body door for SOAP + gRPC-Web (ADAPTER-04, [RT:door], v10.0) — the shared substrate
+    /// families P61/P62 execute through. ONE generic door for BOTH: builds a [`Locus::ProtoBody`]
+    /// candidate (caller-chosen `content_type` + an ALLOWLISTED header set) and routes it through
+    /// [`Harness::inject_as`] — the IDENTICAL `scope → method → destructive → budget → rate` chain and
+    /// the sole `identity.auth_ctx.send()`. No parallel client, no new gate. `body` IS the raw request
+    /// body (a SOAP envelope / a base64 `grpc-web-text` frame). A body-bearing POST is
+    /// destructive-gated by gate 2 (SEND-02): a SOAP/gRPC-Web send without `allow_destructive` is
+    /// denied neutrally (no request leaves, budget intact). The header allowlist
+    /// ([`PROTO_ALLOWED_HEADERS`] — `SOAPAction`/`x-grpc-web` only; NEVER `te:trailers`) is enforced
+    /// HERE at construction: any other header is dropped and never forwarded.
+    #[cfg(any(feature = "proto-soap", feature = "proto-grpcweb"))]
+    pub async fn inject_proto(
+        &self,
+        identity: &Identity,
+        url: &str,
+        content_type: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<HarnessResult, HarnessError> {
+        let candidate = Candidate {
+            method: "POST".to_string(),
+            url: url.to_string(),
+            locus: Locus::ProtoBody {
+                base: body.to_string(),
+                content_type: content_type.to_string(),
+                headers: allowlist_proto_headers(headers),
+            },
+            endpoint_template: url.to_string(),
+        };
+        self.inject_as(identity, &candidate, body).await
+    }
+
     /// Maximum WebSocket messages read after a send + the per-read window (WS-02/SEND-03, M3). Bounds
     /// the one-shot exchange to a DETERMINISTIC, non-amplifying read: at most N frames, each waited
     /// at most `WS_READ_WINDOW`, then a clean close. A server that pushes indefinitely cannot stall
@@ -1138,6 +1170,29 @@ impl Harness {
                     .body(payload.to_string());
                 Ok((url, rb, Some(payload.to_string())))
             }
+
+            #[cfg(any(feature = "proto-soap", feature = "proto-grpcweb"))]
+            Locus::ProtoBody {
+                content_type,
+                headers,
+                ..
+            } => {
+                // Send the injected payload as a raw POST body with a caller-chosen content-type + an
+                // already-allowlisted header set (SOAPAction / x-grpc-web), through the EXISTING
+                // send() door — no new send method or token; the SAME gate chain +
+                // `identity.auth_ctx.send()` apply. `base` is kept on the candidate for
+                // re-issuability; the injected `payload` IS the request body ([RT:door]).
+                let url = base_url.clone();
+                let mut rb = identity
+                    .client
+                    .post(url.as_str())
+                    .header("content-type", content_type.as_str())
+                    .body(payload.to_string());
+                for (name, value) in headers {
+                    rb = rb.header(name.as_str(), value.as_str());
+                }
+                Ok((url, rb, Some(payload.to_string())))
+            }
         }
     }
 }
@@ -1178,6 +1233,24 @@ fn inject_json_at_path(base: &str, path: &[String], payload: &str) -> Result<Str
     obj.insert(leaf.clone(), Value::String(payload.to_string()));
     serde_json::to_string(&root)
         .map_err(|e| HarnessError::Request(anyhow::anyhow!("reserialize JSON body: {e}")))
+}
+
+/// The ONLY request headers a SOAP / gRPC-Web adapter may set through [`Harness::inject_proto`]
+/// ([RT:door]). Compared case-insensitively; anything else is dropped at the door. `te:trailers` is
+/// deliberately excluded (gRPC-Web over HTTP/1.1 does not use it, [RT:grpcweb-status]).
+#[cfg(any(feature = "proto-soap", feature = "proto-grpcweb"))]
+const PROTO_ALLOWED_HEADERS: &[&str] = &["soapaction", "x-grpc-web"];
+
+/// Filter caller-supplied headers down to [`PROTO_ALLOWED_HEADERS`] (case-insensitive), preserving
+/// the caller's original name/value casing for the ones that survive. Enforced at the door so no
+/// arbitrary header can ride a SOAP/gRPC-Web send.
+#[cfg(any(feature = "proto-soap", feature = "proto-grpcweb"))]
+fn allowlist_proto_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
+    headers
+        .iter()
+        .filter(|(name, _)| PROTO_ALLOWED_HEADERS.contains(&name.to_ascii_lowercase().as_str()))
+        .cloned()
+        .collect()
 }
 
 /// Build a fully-redacted `ReproducibleRequest` for a completed injection.

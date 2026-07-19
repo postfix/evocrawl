@@ -74,6 +74,8 @@ impl Detector for EchoDetector {
                 Locus::Header { name } => name.clone(),
                 #[cfg(feature = "oast")]
                 Locus::XmlBody { .. } => "xml_body".to_string(),
+                #[cfg(any(feature = "proto-soap", feature = "proto-grpcweb"))]
+                Locus::ProtoBody { .. } => "proto_body".to_string(),
             };
 
             Ok(vec![Finding {

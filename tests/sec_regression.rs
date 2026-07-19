@@ -546,8 +546,11 @@ fn protocol_send_monopoly_no_direct_reqwest_in_protocol() {
         .collect();
     // `capability.rs` was RELOCATED to `src/capability.rs` (v7.0, INJ-03) so it compiles under
     // any(proto,inject); it is pure data + serde (no I/O, no send) and no longer lives under
-    // src/protocol/. The seam + the three adapters remain the send-monopoly coverage set here.
-    for required in ["mod.rs", "graphql.rs", "openapi.rs", "ws.rs"] {
+    // src/protocol/. The seam + the six adapters remain the send-monopoly coverage set here (v10
+    // appends soap/grpcweb/asyncapi — SEC-12; each ships a `_bypass_direct_send` firing control).
+    for required in [
+        "mod.rs", "graphql.rs", "openapi.rs", "ws.rs", "soap.rs", "grpcweb.rs", "asyncapi.rs",
+    ] {
         assert!(
             scanned.contains(required),
             "protocol send-monopoly scan must cover src/protocol/**/{required} (found: {scanned:?})"

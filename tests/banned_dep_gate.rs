@@ -256,3 +256,55 @@ fn build17_authvuln_graph_carries_no_banned_dependency_class() {
         "BUILD-17: --features authvuln must add NO crate to the graph, but added: {new_crates:?}"
     );
 }
+
+// ── BUILD-19 (v10.0): the banned-dep-class gate extended to the three new-protocol-family graphs ───
+//
+// Each v10 family feature (`proto-soap`/`proto-grpcweb`/`proto-asyncapi`) + the combined graph must
+// (1) carry NO banned dependency CLASS (openssl/aws-lc*/native-tls/*-sys/redb/browser), (2) carry no
+// banned pure-Rust YAML/XML crate invisible to the `*-sys` gate (`serde_yaml`/`serde_yml`/`libxml`),
+// and (3) match the declared dep budget: proto-grpcweb adds NO crate (base64 already in the lock),
+// proto-soap adds `quick-xml` (its one dep), proto-asyncapi adds `serde_norway` (its one dep;
+// [RT:asyncapi-yaml]) — pulling `reqwest-websocket` only because it reuses the shipped proto-ws door.
+// The default graph stays byte-unchanged (proven at the crate level here + intra-crate by the nm
+// cfg-coverage gate, tests/v10_cfg_coverage.rs).
+#[test]
+fn build19_v10_family_graphs_carry_no_banned_dependency_class() {
+    let default = crate_names(&[]);
+    for feat in [
+        "proto-soap",
+        "proto-grpcweb",
+        "proto-asyncapi",
+        "proto-soap,proto-grpcweb,proto-asyncapi",
+    ] {
+        let names = crate_names(&["--features", feat]);
+        assert!(names.iter().any(|n| n == "reqwest"), "{feat} graph resolved");
+        let hits = banned_hits(&names);
+        assert!(
+            hits.is_empty(),
+            "BUILD-19: banned dependency CLASS in the --features {feat} graph: {hits:?}"
+        );
+        // Pure-Rust YAML/XML crates the `*-sys` gate can't see (RUSTSEC-2025-0068 / C libxml2).
+        for banned in ["serde_yaml", "serde_yml", "libxml"] {
+            assert!(
+                !names.iter().any(|n| n == banned),
+                "BUILD-19: banned crate `{banned}` in the --features {feat} graph"
+            );
+        }
+    }
+    // Dep-budget accounting: proto-grpcweb adds NO crate over the default graph (base64 present).
+    let grpcweb = crate_names(&["--features", "proto-grpcweb"]);
+    let grpcweb_new: Vec<&String> = grpcweb.iter().filter(|n| !default.contains(n)).collect();
+    assert!(
+        grpcweb_new.is_empty(),
+        "BUILD-19: --features proto-grpcweb must add NO crate, but added: {grpcweb_new:?}"
+    );
+    // proto-soap adds quick-xml (its one declared dep); proto-asyncapi adds serde_norway.
+    assert!(
+        crate_names(&["--features", "proto-soap"]).iter().any(|n| n == "quick-xml"),
+        "BUILD-19: proto-soap graph must carry quick-xml (the XXE-safe XML reader)"
+    );
+    assert!(
+        crate_names(&["--features", "proto-asyncapi"]).iter().any(|n| n == "serde_norway"),
+        "BUILD-19: proto-asyncapi graph must carry serde_norway (the maintained YAML backend)"
+    );
+}
