@@ -247,6 +247,8 @@ async fn main() -> Result<()> {
             openapi_spec,
             #[cfg(feature = "proto-graphql")]
             graphql_endpoint,
+            #[cfg(feature = "proto-soap")]
+            soap_wsdl,
             evo_submit_forms,
             evo_max_requests,
             format,
@@ -438,6 +440,26 @@ async fn main() -> Result<()> {
                     };
                     attack_surface.graphql_operations.append(&mut ops);
                 }
+            }
+
+            // 3d. SOAP/WSDL recovery enrichment (P61, proto-soap): fetch the operator WSDL URL (if
+            //     any) + observed ?wsdl-style surface through the harness read door, parse it
+            //     XXE-safely, and fold each SOAP endpoint into the surface for visibility. Gated —
+            //     absent from the default binary (byte-unchanged). Read-only: SOAP POST execution is
+            //     destructive-gated and never auto-fired here (recovery only).
+            #[cfg(feature = "proto-soap")]
+            {
+                let soap_harness = evocrawl::detect::harness::Harness {
+                    config: config.clone(),
+                    identity: identity.clone(),
+                };
+                evocrawl::protocol::soap::SoapAdapter::enrich_surface(
+                    &mut attack_surface,
+                    soap_wsdl.as_deref(),
+                    &soap_harness,
+                    true,
+                )
+                .await;
             }
 
             // 4. Build the optional IDOR second identity from the `--idor-*` flags. Only present

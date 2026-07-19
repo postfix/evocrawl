@@ -308,6 +308,11 @@ pub struct AttackSurface {
     #[cfg(feature = "proto")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ws_endpoints: Vec<crate::surface::WsEndpoint>,
+    /// Recovered SOAP operations (P61, SOAP-01/02). Gated on `proto` + `skip_serializing_if` exactly
+    /// like the other protocol fields (byte-unchanged default; omitted when empty).
+    #[cfg(feature = "proto")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub soap_operations: Vec<crate::surface::SoapOperation>,
 }
 
 /// Machine-readable output encoding for the report file.
@@ -387,6 +392,8 @@ impl AttackSurface {
             graphql_operations: Vec::new(),
             #[cfg(feature = "proto")]
             ws_endpoints: report.ws_endpoints.clone(),
+            #[cfg(feature = "proto")]
+            soap_operations: Vec::new(),
         }
     }
 
@@ -485,6 +492,11 @@ impl AttackSurface {
                 tag(&mut v, "ws_endpoint");
                 writeln!(w, "{}", serde_json::to_string(&v)?)?;
             }
+            for op in &self.soap_operations {
+                let mut v = serde_json::to_value(op)?;
+                tag(&mut v, "soap_operation");
+                writeln!(w, "{}", serde_json::to_string(&v)?)?;
+            }
         }
         Ok(())
     }
@@ -573,6 +585,8 @@ mod tests {
             graphql_operations: Vec::new(),
             #[cfg(feature = "proto")]
             ws_endpoints: Vec::new(),
+            #[cfg(feature = "proto")]
+            soap_operations: Vec::new(),
             stopped_reason: StopReason::Completed,
             pages: vec![
                 PageEntry {

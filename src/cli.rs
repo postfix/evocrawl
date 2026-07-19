@@ -346,6 +346,14 @@ pub enum Command {
         #[arg(long = "graphql-endpoint")]
         graphql_endpoint: Option<String>,
 
+        /// Recover SOAP operations from this WSDL URL (fetched read-only through the harness) and
+        /// fold the SOAP endpoint into the surface before scanning (P61, requires the `proto-soap`
+        /// build). Also description-free-discovers observed `?wsdl`/`.asmx`/`.svc` surface. Read-only:
+        /// SOAP POST execution is destructive-gated (requires `--allow-destructive`), never auto-fired.
+        #[cfg(feature = "proto-soap")]
+        #[arg(long = "soap-wsdl")]
+        soap_wsdl: Option<String>,
+
         /// Permit evo (evolutionary) form submission (POST/form-fill). Default-deny (EVO-09).
         #[arg(long = "evo-submit-forms")]
         evo_submit_forms: bool,

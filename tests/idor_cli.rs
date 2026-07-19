@@ -53,6 +53,8 @@ fn write_surface(base: &str, page: &str) -> std::path::PathBuf {
         graphql_operations: Vec::new(),
         #[cfg(feature = "proto")]
         ws_endpoints: Vec::new(),
+        #[cfg(feature = "proto")]
+        soap_operations: Vec::new(),
         stopped_reason: StopReason::MaxPages,
         pages: vec![PageEntry {
             url: page.to_string(),

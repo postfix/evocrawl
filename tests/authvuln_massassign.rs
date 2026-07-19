@@ -71,6 +71,7 @@ fn surface_with_put(base: &str, path: &str) -> AttackSurface {
         rest_operations: vec![op],
         graphql_operations: vec![],
         ws_endpoints: vec![],
+        soap_operations: vec![],
     }
 }
 

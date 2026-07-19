@@ -17,6 +17,8 @@ fn empty_surface(seed: &str) -> AttackSurface {
         graphql_operations: Vec::new(),
         #[cfg(feature = "proto")]
         ws_endpoints: Vec::new(),
+        #[cfg(feature = "proto")]
+        soap_operations: Vec::new(),
         stopped_reason: StopReason::Completed,
         pages: vec![],
         forms: vec![],
@@ -200,6 +202,8 @@ fn sarif_cli_smoke() {
         graphql_operations: Vec::new(),
         #[cfg(feature = "proto")]
         ws_endpoints: Vec::new(),
+        #[cfg(feature = "proto")]
+        soap_operations: Vec::new(),
         stopped_reason: StopReason::Completed,
         pages: vec![],
         forms: vec![],

@@ -171,6 +171,8 @@ fn minimal_surface(seed: &str) -> AttackSurface {
         graphql_operations: Vec::new(),
         #[cfg(feature = "proto")]
         ws_endpoints: Vec::new(),
+        #[cfg(feature = "proto")]
+        soap_operations: Vec::new(),
         stopped_reason: StopReason::MaxPages,
         pages: vec![],
         forms: vec![],

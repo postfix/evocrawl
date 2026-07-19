@@ -63,6 +63,8 @@ fn empty_surface(seed: &str) -> AttackSurface {
         graphql_operations: vec![],
         #[cfg(feature = "proto")]
         ws_endpoints: vec![],
+        #[cfg(feature = "proto")]
+        soap_operations: vec![],
     }
 }
 

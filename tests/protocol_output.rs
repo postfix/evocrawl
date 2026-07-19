@@ -53,6 +53,7 @@ fn surface_with_v6() -> AttackSurface {
             subprotocol: String::new(),
             messages: vec![],
         }],
+        soap_operations: vec![],
     }
 }
 

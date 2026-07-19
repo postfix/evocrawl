@@ -527,6 +527,8 @@ async fn candidate_extractor_ignores_evo_provenance() {
         graphql_operations: Vec::new(),
         #[cfg(feature = "proto")]
         ws_endpoints: Vec::new(),
+        #[cfg(feature = "proto")]
+        soap_operations: Vec::new(),
         stopped_reason: StopReason::Completed,
         pages: vec![PageEntry {
             url: "http://ex.com/item?id=1".to_string(),

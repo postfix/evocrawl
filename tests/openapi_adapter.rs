@@ -114,6 +114,8 @@ fn surface_with(pages: Vec<PageEntry>) -> AttackSurface {
         graphql_operations: Vec::new(),
         #[cfg(feature = "proto")]
         ws_endpoints: Vec::new(),
+        #[cfg(feature = "proto")]
+        soap_operations: Vec::new(),
     }
 }
 

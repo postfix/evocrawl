@@ -29,6 +29,7 @@ fn empty_surface(seed: &str) -> AttackSurface {
         rest_operations: Vec::new(),
         graphql_operations: Vec::new(),
         ws_endpoints: Vec::new(),
+        soap_operations: Vec::new(),
         stopped_reason: evocrawl::crawl::StopReason::Completed,
         pages: vec![],
         forms: vec![],

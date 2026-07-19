@@ -68,6 +68,8 @@ fn surface_with(seed: &str, page_urls: &[String]) -> AttackSurface {
         graphql_operations: vec![],
         #[cfg(feature = "proto")]
         ws_endpoints: vec![],
+        #[cfg(feature = "proto")]
+        soap_operations: vec![],
     }
 }
 

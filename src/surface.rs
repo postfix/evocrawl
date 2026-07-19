@@ -218,6 +218,29 @@ pub struct WsEndpoint {
     pub messages: Vec<WsMessage>,
 }
 
+/// A recovered SOAP operation (P61, SOAP-01/02). Produced by the SOAP adapter from a fetched WSDL
+/// (`import_wsdl`) and/or observed `?wsdl`-style surface signals (`recover_from_surface`). Owned
+/// `String`/`Vec<String>` only (RT:B1) so `AttackSurface` keeps `derive(Eq)`. Gated on `proto` like
+/// the other recovered-operation records (byte-unchanged default).
+#[cfg(feature = "proto")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SoapOperation {
+    /// Operation (portType/interface) name; empty for an endpoint-only description-free recovery.
+    pub name: String,
+    /// The `SOAPAction` value from the binding (may be empty).
+    pub soap_action: String,
+    /// The service port `address` endpoint URL.
+    pub endpoint: String,
+    /// The binding style (`document`/`rpc`/empty).
+    pub binding_style: String,
+    /// SOAP version (`1.1`/`1.2`) inferred from the WSDL namespaces.
+    pub soap_version: String,
+    /// Evidence-fusion provenance tags (§9.1): `"wsdl"` (parsed) / `"observed"` (surface signal).
+    pub provenance: Vec<String>,
+    /// Confirmed reachable only after a live `exercise`; recovery alone is never reachability (H3).
+    pub reachable: bool,
+}
+
 /// Accumulates observed URLs into a deduplicated endpoint inventory (EXTRACT-03).
 #[derive(Debug, Default)]
 pub struct SurfaceInventory {

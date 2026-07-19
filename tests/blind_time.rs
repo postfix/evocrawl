@@ -41,6 +41,8 @@ fn surface_one_param(base: &str) -> AttackSurface {
         graphql_operations: Vec::new(),
         #[cfg(feature = "proto")]
         ws_endpoints: Vec::new(),
+        #[cfg(feature = "proto")]
+        soap_operations: Vec::new(),
         stopped_reason: StopReason::MaxPages,
         pages: vec![PageEntry {
             url: format!("{base}/echo?id=1"),
