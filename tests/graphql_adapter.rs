@@ -92,6 +92,8 @@ fn surface_with_pages(pages: Vec<PageEntry>) -> AttackSurface {
         graphql_operations: Vec::new(),
         ws_endpoints: Vec::new(),
         soap_operations: Vec::new(),
+        grpcweb_endpoints: Vec::new(),
+        asyncapi_channels: Vec::new(),
     }
 }
 

@@ -529,6 +529,10 @@ async fn candidate_extractor_ignores_evo_provenance() {
         ws_endpoints: Vec::new(),
         #[cfg(feature = "proto")]
         soap_operations: Vec::new(),
+        #[cfg(feature = "proto")]
+        grpcweb_endpoints: Vec::new(),
+        #[cfg(feature = "proto")]
+        asyncapi_channels: Vec::new(),
         stopped_reason: StopReason::Completed,
         pages: vec![PageEntry {
             url: "http://ex.com/item?id=1".to_string(),

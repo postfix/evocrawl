@@ -462,6 +462,13 @@ async fn main() -> Result<()> {
                 .await;
             }
 
+            // 3e. gRPC-Web recovery enrichment (P62, proto-grpcweb): schema-free discovery of
+            //     /pkg.Service/Method endpoints from the surface, folded into discovered_endpoints.
+            //     Pure (no I/O); gated — absent from the default binary. Fields are never decoded
+            //     without a descriptor (honest Degraded). Execution is destructive-gated (not here).
+            #[cfg(feature = "proto-grpcweb")]
+            evocrawl::protocol::grpcweb::GrpcWebAdapter::enrich_surface(&mut attack_surface);
+
             // 4. Build the optional IDOR second identity from the `--idor-*` flags. Only present
             //    when at least one is set; otherwise IDOR has nothing to differentiate (no-op).
             let any_idor_flag = idor_auth_bearer.is_some()

@@ -1335,14 +1335,17 @@ fn build_multipart_repr_request(
 /// re-issuing a request. Values are copied verbatim; missing headers simply do not appear.
 /// `set-cookie` may legitimately repeat, so all occurrences are retained in order.
 fn retain_headers(response: &reqwest::Response) -> Vec<(String, String)> {
-    // AUTHVULN-02 / [RT:hdr]: the RETAINED set is a WHOLE-const cfg pair (never element-cfg — a
-    // fn-local const is invisible to the `nm` cfg-coverage gate, so the byte-unchanged proof for this
-    // additive rides on the AUTHVULN-02 behavior test, which asserts BOTH sets exactly). The default
-    // build keeps EXACTLY the four v1 headers; the `authvuln` build additionally retains the three CORS
-    // response headers the CORS oracle reads (`Access-Control-Allow-Origin`/`-Allow-Credentials`/`Vary`).
-    #[cfg(not(feature = "authvuln"))]
+    // AUTHVULN-02 / [RT:hdr] / [RT:grpcweb-status]: RETAINED is a set of WHOLE-const cfg alternatives
+    // (never element-cfg — a fn-local const is invisible to the `nm` cfg-coverage gate, so the
+    // byte-unchanged proof rides on the behavior test below, which asserts each build's set exactly).
+    // The DEFAULT build keeps EXACTLY the four v1 headers (byte-identical). `authvuln` additionally
+    // retains the three CORS response headers the CORS oracle reads; `proto-grpcweb` additionally
+    // retains `grpc-status`/`grpc-message` for trailers-only gRPC-Web errors (emitted as HTTP headers
+    // under HTTP 200, no body trailer frame). The four cfg combinations compose so `authvuln` ×
+    // `proto-grpcweb` is well-defined; each is a fully-materialized whole const (nm-safe).
+    #[cfg(all(not(feature = "authvuln"), not(feature = "proto-grpcweb")))]
     const RETAINED: &[&str] = &["location", "set-cookie", "content-type", "content-length"];
-    #[cfg(feature = "authvuln")]
+    #[cfg(all(feature = "authvuln", not(feature = "proto-grpcweb")))]
     const RETAINED: &[&str] = &[
         "location",
         "set-cookie",
@@ -1351,6 +1354,27 @@ fn retain_headers(response: &reqwest::Response) -> Vec<(String, String)> {
         "access-control-allow-origin",
         "access-control-allow-credentials",
         "vary",
+    ];
+    #[cfg(all(not(feature = "authvuln"), feature = "proto-grpcweb"))]
+    const RETAINED: &[&str] = &[
+        "location",
+        "set-cookie",
+        "content-type",
+        "content-length",
+        "grpc-status",
+        "grpc-message",
+    ];
+    #[cfg(all(feature = "authvuln", feature = "proto-grpcweb"))]
+    const RETAINED: &[&str] = &[
+        "location",
+        "set-cookie",
+        "content-type",
+        "content-length",
+        "access-control-allow-origin",
+        "access-control-allow-credentials",
+        "vary",
+        "grpc-status",
+        "grpc-message",
     ];
     response
         .headers()
@@ -1437,20 +1461,43 @@ mod retain_headers_tests {
             ("access-control-allow-origin", "*"),
             ("access-control-allow-credentials", "true"),
             ("vary", "Origin"),
+            ("grpc-status", "0"),
+            ("grpc-message", "OK"),
             ("x-frame-options", "DENY"), // never retained (control: a header outside the set)
             ("server", "nginx"),         // never retained
         ]);
         let retained: BTreeSet<String> =
             retain_headers(&resp).into_iter().map(|(k, _)| k).collect();
 
-        #[cfg(not(feature = "authvuln"))]
+        #[cfg(all(not(feature = "authvuln"), not(feature = "proto-grpcweb")))]
         let expected = set(&["content-length", "content-type", "location", "set-cookie"]);
-        #[cfg(feature = "authvuln")]
+        #[cfg(all(feature = "authvuln", not(feature = "proto-grpcweb")))]
         let expected = set(&[
             "access-control-allow-credentials",
             "access-control-allow-origin",
             "content-length",
             "content-type",
+            "location",
+            "set-cookie",
+            "vary",
+        ]);
+        #[cfg(all(not(feature = "authvuln"), feature = "proto-grpcweb"))]
+        let expected = set(&[
+            "content-length",
+            "content-type",
+            "grpc-message",
+            "grpc-status",
+            "location",
+            "set-cookie",
+        ]);
+        #[cfg(all(feature = "authvuln", feature = "proto-grpcweb"))]
+        let expected = set(&[
+            "access-control-allow-credentials",
+            "access-control-allow-origin",
+            "content-length",
+            "content-type",
+            "grpc-message",
+            "grpc-status",
             "location",
             "set-cookie",
             "vary",

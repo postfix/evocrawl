@@ -54,6 +54,10 @@ fn surface_from_urls(seed: &str, pages: &[&str]) -> AttackSurface {
         ws_endpoints: Vec::new(),
         #[cfg(feature = "proto")]
         soap_operations: Vec::new(),
+        #[cfg(feature = "proto")]
+        grpcweb_endpoints: Vec::new(),
+        #[cfg(feature = "proto")]
+        asyncapi_channels: Vec::new(),
         stopped_reason: StopReason::MaxPages,
         pages: pages
             .iter()

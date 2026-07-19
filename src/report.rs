@@ -313,6 +313,14 @@ pub struct AttackSurface {
     #[cfg(feature = "proto")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub soap_operations: Vec<crate::surface::SoapOperation>,
+    /// Recovered gRPC-Web endpoints (P62, GRPCWEB-01/02). Gated on `proto`; omitted when empty.
+    #[cfg(feature = "proto")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grpcweb_endpoints: Vec<crate::surface::GrpcWebEndpoint>,
+    /// Recovered AsyncAPI channels (P63, ASYNCAPI-01/02). Gated on `proto`; omitted when empty.
+    #[cfg(feature = "proto")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asyncapi_channels: Vec<crate::surface::AsyncApiChannel>,
 }
 
 /// Machine-readable output encoding for the report file.
@@ -394,6 +402,10 @@ impl AttackSurface {
             ws_endpoints: report.ws_endpoints.clone(),
             #[cfg(feature = "proto")]
             soap_operations: Vec::new(),
+            #[cfg(feature = "proto")]
+            grpcweb_endpoints: Vec::new(),
+            #[cfg(feature = "proto")]
+            asyncapi_channels: Vec::new(),
         }
     }
 
@@ -497,6 +509,16 @@ impl AttackSurface {
                 tag(&mut v, "soap_operation");
                 writeln!(w, "{}", serde_json::to_string(&v)?)?;
             }
+            for ep in &self.grpcweb_endpoints {
+                let mut v = serde_json::to_value(ep)?;
+                tag(&mut v, "grpcweb_endpoint");
+                writeln!(w, "{}", serde_json::to_string(&v)?)?;
+            }
+            for ch in &self.asyncapi_channels {
+                let mut v = serde_json::to_value(ch)?;
+                tag(&mut v, "asyncapi_channel");
+                writeln!(w, "{}", serde_json::to_string(&v)?)?;
+            }
         }
         Ok(())
     }
@@ -587,6 +609,10 @@ mod tests {
             ws_endpoints: Vec::new(),
             #[cfg(feature = "proto")]
             soap_operations: Vec::new(),
+            #[cfg(feature = "proto")]
+            grpcweb_endpoints: Vec::new(),
+            #[cfg(feature = "proto")]
+            asyncapi_channels: Vec::new(),
             stopped_reason: StopReason::Completed,
             pages: vec![
                 PageEntry {

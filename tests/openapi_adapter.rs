@@ -116,6 +116,10 @@ fn surface_with(pages: Vec<PageEntry>) -> AttackSurface {
         ws_endpoints: Vec::new(),
         #[cfg(feature = "proto")]
         soap_operations: Vec::new(),
+        #[cfg(feature = "proto")]
+        grpcweb_endpoints: Vec::new(),
+        #[cfg(feature = "proto")]
+        asyncapi_channels: Vec::new(),
     }
 }
 

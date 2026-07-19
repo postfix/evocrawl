@@ -241,6 +241,48 @@ pub struct SoapOperation {
     pub reachable: bool,
 }
 
+/// A recovered gRPC-Web service/method endpoint (P62, GRPCWEB-01/02). Discovered schema-free from
+/// `application/grpc-web*` content-types + `/pkg.Service/Method` path structure; message fields are
+/// NEVER decoded without a real descriptor (honest `schema_coverage`). Owned data only (RT:B1) so
+/// `AttackSurface` keeps `derive(Eq)`. Gated on `proto` (byte-unchanged default).
+#[cfg(feature = "proto")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrpcWebEndpoint {
+    /// The `pkg.Service` (may be empty when only the path was observed).
+    pub service: String,
+    /// The RPC `Method` name.
+    pub method: String,
+    /// The full endpoint URL (`.../pkg.Service/Method`).
+    pub endpoint: String,
+    /// Observed/assumed content subtype (`grpc-web-text`/`grpc-web`).
+    pub content_subtype: String,
+    /// Honest schema coverage wire label (`degraded`/`discovery_only`/`unavailable`) — never a
+    /// guessed field decode without a descriptor.
+    pub schema_coverage: String,
+    /// Confirmed reachable only after a live `exercise` (H3).
+    pub reachable: bool,
+}
+
+/// A recovered AsyncAPI channel/operation (P63, ASYNCAPI-01/02). Recovered from a 2.6/3.0 doc; ws/wss
+/// channels are exercised via the reused WS door, broker (kafka/mqtt/amqp/nats) bindings are honest
+/// `Unavailable`. Owned data only (RT:B1) so `AttackSurface` keeps `derive(Eq)`. Gated on `proto`.
+#[cfg(feature = "proto")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AsyncApiChannel {
+    /// Channel name/id (2.x channel key / 3.0 channel object name).
+    pub name: String,
+    /// Channel address (3.0 `address`, else the channel key).
+    pub address: String,
+    /// Binding protocol (`ws`/`wss`/`http`/`kafka`/`mqtt`/`amqp`/`nats`/empty).
+    pub protocol: String,
+    /// Operation action (`send`/`receive` in 3.0; `publish`/`subscribe` in 2.x; empty if none).
+    pub action: String,
+    /// Honest per-binding coverage wire label (`unavailable` for brokers, `degraded` for SSE, etc.).
+    pub binding_coverage: String,
+    /// Confirmed reachable only after a live exercise (H3).
+    pub reachable: bool,
+}
+
 /// Accumulates observed URLs into a deduplicated endpoint inventory (EXTRACT-03).
 #[derive(Debug, Default)]
 pub struct SurfaceInventory {

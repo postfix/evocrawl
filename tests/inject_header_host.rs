@@ -271,6 +271,10 @@ fn candidates_synthesize_host_header_loci_per_page() {
         ws_endpoints: Vec::new(),
         #[cfg(feature = "proto")]
         soap_operations: Vec::new(),
+        #[cfg(feature = "proto")]
+        grpcweb_endpoints: Vec::new(),
+        #[cfg(feature = "proto")]
+        asyncapi_channels: Vec::new(),
         stopped_reason: StopReason::MaxPages,
         pages: vec![PageEntry {
             url: "http://target.example/reset".to_string(),

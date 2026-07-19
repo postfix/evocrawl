@@ -116,6 +116,8 @@ async fn proto_synthesis_yields_candidates_and_openapi_pages_reachable() {
         }],
         ws_endpoints: Vec::new(),
         soap_operations: Vec::new(),
+        grpcweb_endpoints: Vec::new(),
+        asyncapi_channels: Vec::new(),
         stopped_reason: StopReason::MaxPages,
         pages: vec![PageEntry {
             url: "http://t.example/api/orders?id=1".to_string(),

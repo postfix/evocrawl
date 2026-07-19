@@ -55,6 +55,10 @@ fn write_surface(base: &str, page: &str) -> std::path::PathBuf {
         ws_endpoints: Vec::new(),
         #[cfg(feature = "proto")]
         soap_operations: Vec::new(),
+        #[cfg(feature = "proto")]
+        grpcweb_endpoints: Vec::new(),
+        #[cfg(feature = "proto")]
+        asyncapi_channels: Vec::new(),
         stopped_reason: StopReason::MaxPages,
         pages: vec![PageEntry {
             url: page.to_string(),

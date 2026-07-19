@@ -70,6 +70,10 @@ fn surface_with(seed: &str, page_urls: &[String]) -> AttackSurface {
         ws_endpoints: vec![],
         #[cfg(feature = "proto")]
         soap_operations: vec![],
+        #[cfg(feature = "proto")]
+        grpcweb_endpoints: vec![],
+        #[cfg(feature = "proto")]
+        asyncapi_channels: vec![],
     }
 }
 

@@ -54,6 +54,7 @@ pub use capability::{AdapterCapability, CapabilityStatus};
 /// single [`CapabilityStatus::Unavailable`] row — present in the table, never silently omitted (§9.3:
 /// absence is a status, not a gap). Deterministic order: openapi, graphql, websocket, soap, grpcweb,
 /// asyncapi (the v6 three keep their golden order; v10 appends soap→grpcweb→asyncapi — ADAPTER-03).
+#[allow(clippy::vec_init_then_push)]
 pub fn adapter_capability_table() -> Vec<AdapterCapability> {
     #[allow(unused_mut)]
     let mut caps: Vec<AdapterCapability> = Vec::new();

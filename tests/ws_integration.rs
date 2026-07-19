@@ -143,6 +143,8 @@ fn sc1a_discover_from_surface_dedups_and_ignores_http() {
             messages: vec![],
         }],
         soap_operations: vec![],
+        grpcweb_endpoints: vec![],
+        asyncapi_channels: vec![],
     };
 
     let recovered = WsAdapter::discover_from_surface(&surface);

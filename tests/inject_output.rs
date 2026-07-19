@@ -72,6 +72,10 @@ fn empty_surface() -> AttackSurface {
         ws_endpoints: Vec::new(),
         #[cfg(feature = "proto")]
         soap_operations: Vec::new(),
+        #[cfg(feature = "proto")]
+        grpcweb_endpoints: Vec::new(),
+        #[cfg(feature = "proto")]
+        asyncapi_channels: Vec::new(),
         stopped_reason: StopReason::Completed,
         pages: vec![],
         forms: vec![],

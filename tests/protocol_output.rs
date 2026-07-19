@@ -54,6 +54,8 @@ fn surface_with_v6() -> AttackSurface {
             messages: vec![],
         }],
         soap_operations: vec![],
+        grpcweb_endpoints: vec![],
+        asyncapi_channels: vec![],
     }
 }
 
