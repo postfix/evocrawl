@@ -1,9 +1,9 @@
 ---
 gsd_state_version: 1.0
-status: v12.0 STARTED — defining requirements (multi-step business-logic: workflow bypass + source-to-sink chains; co-driver scoped, race/TOCTOU OUT; read-safe decided per family). debt=0.
-stopped_at: "v12.0 kickoff: PROJECT.md + STATE.md updated. Next: research → REQUIREMENTS → ROADMAP → red-team gate → autonomous phase loop."
-last_updated: "2026-07-20T20:30:00.000Z"
-last_activity: 2026-07-20 - Milestone v12.0 started (workflow bypass + source-to-sink chains).
+status: v12.0 — roadmap drafted (red-team gate in flight). 12 reqs mapped (MULTISTEP 8, OUT 1, SEC 1, BUILD 2) to phases 70–73. debt=0.
+stopped_at: "v12.0 ROADMAP.md drafted (phases 70–73, 12/12 reqs). Next: anvil-roadmap-red-team gate → fold → commit → autonomous phase loop."
+last_updated: "2026-07-20T21:00:00.000Z"
+last_activity: 2026-07-20 - v12.0 REQUIREMENTS + ROADMAP drafted (e287196 kickoff, c14ca5c research, 10ec6ac reqs).
 progress:
   total_phases: 5
   completed_phases: 5
@@ -23,14 +23,14 @@ See: .planning/PROJECT.md (updated 2026-07-18)
 
 ## Current Position
 
-Phase: **Not started (defining requirements)**
-Plan: -
-Milestone: **v12.0 Multi-step business-logic** — workflow bypass (step skip/replay/reorder via a bounded login-replay door + v5 ControlState) + source-to-sink chains (v2 stored-XSS taint discipline extended to non-XSS sinks) over the shipped HTTP + v6/v10/v11 surface, through the one gated `Harness`; feature-gated, zero new default-graph crates, default byte-unchanged; honest coverage + firing negative control. Race/TOCTOU explicitly OUT (co-driver).
-Status: Defining requirements
-Last activity: 2026-07-20 - Milestone v12.0 started
+Phase: **Roadmap drafted (red-team gate in flight)**
+Plan: v12.0 roadmap = phases 70–73 (Foundation → Workflow bypass → Source-to-sink → Close). 12 reqs mapped; red-team pending.
+Milestone: **v12.0 Multi-step business-logic** — workflow bypass (step skip/replay/reorder via a bounded login-replay door + v5 ControlState) + source-to-sink chains (v2 stored-XSS taint discipline extended to non-XSS sinks) over the shipped HTTP + v6/v10/v11 surface, through the one gated `Harness`; feature-gated, zero new default-graph crates, default byte-unchanged; honest coverage + firing negative control. Race/TOCTOU explicitly OUT (co-driver). MITRE CWE-840→841/837 correction folded.
+Status: Roadmap drafted — red-team gate in flight
+Last activity: 2026-07-20 - v12.0 REQUIREMENTS + ROADMAP drafted
 
-Total Phases: v1.0=8 (1-8), v2.0=5 (9-13), v3.0=7 (14-20), v4.0=6 (21-26), v5.0=6 (27-32), v6.0=7 (33-39), v7.0=6 (40-45), v8.0=7 (46-52), v9.0=7 (53-59), v10.0=5 (60-64), v11.0=5 (65-69), v12.0=TBD (70-).
-Completed Phases (all milestones): 1-69. NEXT: v12.0 requirements + roadmap.
+Total Phases: v1.0=8 (1-8), v2.0=5 (9-13), v3.0=7 (14-20), v4.0=6 (21-26), v5.0=6 (27-32), v6.0=7 (33-39), v7.0=6 (40-45), v8.0=7 (46-52), v9.0=7 (53-59), v10.0=5 (60-64), v11.0=5 (65-69), v12.0=4 planned (70-73).
+Completed Phases (all milestones): 1-69. NEXT: v12.0 phase 70 (Foundation).
 
 Progress (v11.0): [##########] 100% — CLOSED (5/5 phases + security review + audit + docs)
 
