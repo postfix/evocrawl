@@ -1,15 +1,15 @@
 ---
 gsd_state_version: 1.0
-status: v10.0 P60 (Foundation) COMPLETE. debt=0. v9.0 closed (security review PASS; MILESTONE-AUDIT PASS).
-stopped_at: v10.0 P60 shipped — features/scaffold/generic ProtoBody door + all gates green. NEXT: P61 SOAP/WSDL.
-last_updated: "2026-07-18T21:30:00.000Z"
-last_activity: 2026-07-18 - v10.0 P60 foundation shipped (default 360/0, features-on 379/0, nm cfg-coverage + banned-dep + send-monopoly gates green).
+status: v10.0 P60-P63 SHIPPED+COMMITTED. NEXT: P64 (close: honest output/safety/determinism, OUT-13/SEC-12/BUILD-20). debt=0.
+stopped_at: "P63 AsyncAPI shipped+committed fac926a (all gates green). P60(c8225c3)/P61(a8954a8)/P62(db7f77b)/P63(fac926a) committed+green. Next: /anvil-discuss-phase 64 (milestone close)."
+last_updated: "2026-07-20T00:00:00.000Z"
+last_activity: 2026-07-20 - v10.0 P63 AsyncAPI adapter shipped (resumed from mid-P63 pause: 3 pending fixes + 1 extra clippy lint applied, all gates green, committed fac926a).
 progress:
   total_phases: 5
-  completed_phases: 1
-  total_plans: 1
-  completed_plans: 1
-  percent: 20
+  completed_phases: 4
+  total_plans: 3
+  completed_plans: 3
+  percent: 80
 ---
 
 # Project State
@@ -23,16 +23,16 @@ See: .planning/PROJECT.md (updated 2026-07-18)
 
 ## Current Position
 
-Phase: **v10.0 P61 SOAP/WSDL** (next). P60 Foundation SHIPPED. v9.0 SHIPPED+CLOSED.
+Phase: **v10.0 P64 close** (next). P60/P61/P62/P63 SHIPPED. v9.0 SHIPPED+CLOSED.
 Milestone: **v10.0 New protocol families** — SOAP/WSDL + gRPC-Web + AsyncAPI as feature-gated `ProtocolAdapter`s over the v6 §9.2 contract, through the one gated Harness, feeding the v2 detect engine; single-static-musl default byte-unchanged (each family off-by-default `proto-*`).
 Plan: v10.0 roadmap = phases 60–64 (Foundation ✓ → SOAP → gRPC-Web → AsyncAPI → close). REQUIREMENTS + ROADMAP + red-team folded (committed 1104c8c).
-Status: P60 complete. debt=0. Baseline: default 360/0 (was 357 at v9 close; +3 v10 gates), v10-features-on 379/0.
-Last activity: 2026-07-18 - v10.0 P60 foundation shipped.
+Status: P63 complete. debt=0. Baseline: default 360/0 (was 357 at v9 close; +3 v10 gates), proto-asyncapi full 387/0.
+Last activity: 2026-07-20 - v10.0 P63 AsyncAPI shipped (fac926a).
 
 Total Phases: v1.0=8 (1-8), v2.0=5 (9-13), v3.0=7 (14-20), v4.0=6 (21-26), v5.0=6 (27-32), v6.0=7 (33-39), v7.0=6 (40-45), v8.0=7 (46-52), v9.0=7 (53-59), v10.0=5 planned (60-64).
-Completed Phases (all milestones): 1-60. NEXT: v10.0 discuss/plan+build P61 SOAP/WSDL.
+Completed Phases (all milestones): 1-63. NEXT: v10.0 discuss/plan+build P64 (close).
 
-Progress (v10.0): [##--------] 20% (1/5 phases; P60 Foundation shipped)
+Progress (v10.0): [####------] 80% (4/5 phases; P60-P63 shipped)
 
 ## Performance Metrics
 
@@ -68,7 +68,12 @@ Full log in PROJECT.md. v1.0–v3.0 as before. **v4.0:** redb resumable frontier
 
 ### Pending Todos
 
-v9.0 kickoff COMPLETE (research + requirements + roadmap + red-team fold, all committed). NEXT: `/anvil-discuss-phase 53` (Foundation & honesty spine). Red-team folds in `.planning/ROADMAP-REDTEAM-v9.md` (authoritative in ROADMAP.md via [RT:...] tags) — P53 must land the corrected `authvuln` feature def (`["inject","proto","dep:base64","dep:cookie","dep:sha2"]` + a `cookie` optional edge), the `retain_headers` whole-const additive, and the JWT baseline-token accessor seam. Refresh codebase MAP.md early in v9 (still pending from v8 close; v8 added src/oast/ + blind detectors + Locus::XmlBody).
+**v10.0 IN PROGRESS — P60-P63 shipped+committed+green.** P60 Foundation (`c8225c3`), P61 SOAP/WSDL (`a8954a8`), P62 gRPC-Web (`db7f77b`), P63 AsyncAPI (`fac926a`). Design fork resolved: gRPC-Web = hand-roll, NO protobuf crate (co-driver). Milestone adds exactly 2 crates: quick-xml (proto-soap), serde_norway (proto-asyncapi).
+
+**NEXT: P64 close** (OUT-13, SEC-12, BUILD-20) — the shipped close pattern (v7 P45 / v8 P52 / v9 P59): render honest per-family coverage, prove the guardrails at the locally-provable bar, net-free determinism suite + scope/consent docs, security review, MILESTONE-AUDIT, archaeologist docs refresh. Open roadmap items landing at P64: [RT:unassessed] add `Unassessed` to the canonical status mapping + the "never silently omitted" row list; [FLAG:findings] confirm the recovered-surface finding set + CWEs.
+**Disk note:** `target/debug` had ballooned to 161G (filled the disk once); freeing `target/cfg-cov-*` + a rebuild consolidated it (170G free). The cfg-coverage tests each build isolated target subdirs (~1.3G each) — iterate with targeted `--test <name>` binaries; run the full/cfg-coverage gates only at phase close and `rm -rf target/cfg-cov-* target/inject-nm` after.
+
+**Env note:** `anvil-cc spawn` is NON-FUNCTIONAL here (OMP-native worker drive unbuilt — "Phase 111"); the milestone is being built by the architect acting as the whole team (OMP `task`/`sonic` subagents used only for mechanical sweeps like the ~30-site AttackSurface field additions). `anvil-cc`/`smtc` CLIs + cargo work normally.
 
 ### Blockers/Concerns
 
@@ -79,5 +84,5 @@ v9.0 kickoff COMPLETE (research + requirements + roadmap + red-team fold, all co
 
 ## Session Continuity
 
-Last session: 2026-07-18 (v10.0 kickoff — v9.0 rotated to Validated in PROJECT.md; 4 parallel domain researchers → `.planning/research/v10/` synthesized into SUMMARY.md).
-Stopped at: v10.0 defining requirements. Research done; REQUIREMENTS → ROADMAP (red-team fold) → discuss-phase 60 next. v9.0 SHIPPED+CLOSED.
+Last session: 2026-07-20 (resumed mid-P63 pause; P63 AsyncAPI shipped+committed+green).
+Stopped at: P63 done (fac926a). Next: /anvil-discuss-phase 64 (milestone close). Nothing uncommitted that belongs to v10.
