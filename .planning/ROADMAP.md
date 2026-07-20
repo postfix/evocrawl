@@ -62,16 +62,105 @@ Workflow bypass binds **CWE-841** (Improper Enforcement of Behavioral Workflow, 
 > all source-cited; every integration seam verified at HEAD against `detect/mod.rs` / `bizlogic/` /
 > `authvuln/` / `harness.rs` / `state.rs` / `oast/` / `xss.rs` / `login.rs` / `capability.rs` /
 > `Cargo.toml`).
+## Red-team fold — `.planning/ROADMAP-REDTEAM-v12.md` (independent pass, 2026-07-20)
+
+> **Verdict: SHIP-WITH-CHANGES. Coverage PASS (12/12 mapped). 0 BLOCKER / 7 MAJOR / 5 MINOR — ALL
+> folded here as AUTHORITATIVE amendments (they override any diverging inline wording below).** 16
+> seam claims verified sound at HEAD (cited inline), incl. the MITRE CWE-840→841/837 correction
+> (verified MITRE-accurate). No silent-false claim on the order of v11's observe-budget-free
+> BLOCKER — the load-bearing `replay_flow` door shape was honestly flagged as `[FORK:replay-flow-
+> door]`, not hidden; the folds below RESOLVE it.
+>
+> - **[RT:replay-flow-door-shape] (MAJOR · P70) — `replay_flow` is a NEW ORCHESTRATOR METHOD, NOT a
+>   new send-class.** `inject_as` (`harness.rs:352-360`) takes ONE `Candidate` + ONE payload; a
+>   login-replay is a GET→parse→POST *sequence*. **FOLD (chosen):** `Harness::replay_flow` is a NEW
+>   orchestrator method that (1) GETs the login page via a read-locus candidate through
+>   `inject_as_gated(.., enforce_method_gate=true, Some(&witness_budget))`, (2) parses the form
+>   in-tree, (3) POSTs creds via a `FormField`/`JsonBody` candidate through `inject_as_gated(..,
+>   enforce_method_gate=true, ..)` — gate chain inherited verbatim, **NO new `Locus`, NO widening
+>   of `inject_json_read`**. Record the resolution as a typed `gate_result`. Reword every "NEW
+>   send-class" wording (MULTISTEP-02, Standing Invariants, P70 SC3) → "new orchestrator method
+>   routing two existing-door calls through `inject_as_gated`" — the extend-never-bypass invariant
+>   holds; the structural-novelty claim was overclaimed.
+> - **[RT:replay-flow-helper-visibility] (MAJOR · P70) — `login::parse_form`/`login_succeeded` are
+>   PRIVATE.** (`login.rs:102`/`:207`, no `pub`; always-compiled module). **FOLD:** make both
+>   `pub(crate)` (un-gated visibility edit; no default codegen change; nm cfg-coverage stays green).
+>   Name as a P70 SC3 sub-task. (Alternative: re-implement inline — rejected, breaks reuse.)
+> - **[RT:replay-flow-not-generalizable-to-privileged-steps] (MAJOR · P70↔P71) — `replay_flow` is
+>   AUTH-TRANSITION-ONLY.** `parse_form`/`login_succeeded` are login-form-specific (password-field
+>   location, login-redirect heuristic); they do NOT fit arbitrary privileged steps (checkout,
+>   confirm). **FOLD:** `replay_flow` is auth-transition-only (establishes pre-probe session
+>   state). The P71 privileged-step probes use the EXISTING `inject`/`inject_json`/`inject_proto`
+>   doors with the baseline-authenticated identity — **NOT `replay_flow`**. Update MULTISTEP-03/04
+>   + P71 SC2/SC3 wording: the privileged step is attempted via `inject_*`; `replay_flow` only
+>   establishes the pre-probe session.
+> - **[RT:taintchainregistry-mintedtoken-mismatch] (MAJOR · P70/P72) — do NOT reuse `MintedToken`
+>   nor `drain_and_correlate`.** `MintedToken` (`oast/mod.rs:60-67`) carries a callback `host`
+>   (OOB-shaped); source-to-sink is SYNCHRONOUS observe with no callback. `drain_and_correlate`
+>   (`oast/drain.rs:48`) is async + polls a `Collaborator`. **FOLD:** `TaintChainRegistry` is a
+>   sibling to `oast/pending.rs` reusing the `DashMap<String, PendingChain>` + `take`-on-correlate
+>   discipline, but with a `ChainToken { marker: String }` (NOT `MintedToken` — no callback host).
+>   `drain_and_correlate_chains` is a NEW synchronous function (observes via `Harness::observe`,
+>   no async poll). Correct SUMMARY.md/ROADMAP.md/REQUIREMENTS.md wording: "reuses
+>   `PendingRegistry` discipline; does NOT reuse `MintedToken`/`drain_and_correlate`". The v2
+>   stored-XSS generalization is plant→observe PATTERN only (v2 uses neither registry).
+> - **[RT:storedxss-double-report-real] (MAJOR · P72↔P73) — DROP `chain-xss` as a finding kind.**
+>   The v2 stored-XSS detector (`xss.rs:117-215`) already emits `Finding { kind: "xss", cwe: 79,
+>   confidence: Firm }` for plant→observe XSS. The `[FORK:storedxss-dedup]` resolution makes
+>   `chain-xss` fire ONLY on cross-sink confirmation ⇒ effectively dead code (always
+>   `NotObserved`/`Unavailable` in OUT-15). **FOLD (chosen):** DROP `chain-xss` as a finding kind
+>   entirely — the v2 `xss` detector covers stored-XSS; the chain registry's XSS-class correlation
+>   is an INTERNAL delegation, not a separate finding. OUT-15 simplifies to **3 workflow kinds +
+>   5 chain kinds** (`chain-sqli`/`chain-cmdi`/`chain-ssrf`/`chain-redirect`/`chain-authz`).
+>   MULTISTEP-06 drops the stored-XSS sink class from the chain handler list (v2 owns it); the
+>   `chain-xss` reserved detector + FamilyBudgets partition drop too (6 chain detectors, not 7).
+> - **[RT:sec-regression-tripwire-not-extended] (MAJOR · P70/P73) — extend the required-files list
+>   AND the per-module control assertion to multistep.** `sec_regression.rs:298-307` required-files
+>   list + `:319-333` per-module control assertion are HARDCODED to bizlogic. The token scan IS
+>   recursive + path-aware (so multistep IS scanned), but silent deletion of
+>   `_multistep_bypass_direct_send` or `multistep/mod.rs` would NOT fail the test. **FOLD:** at P70,
+>   extend the required-files list (`:298-307`) to include `multistep/mod.rs`, `multistep/budget.rs`,
+>   `multistep/coverage.rs`, `multistep/reserved.rs`. At P73 (SEC-14), extend the per-module control
+>   assertion (`:319-333`) to ALSO check for `_multistep_bypass_direct_send` — mirrors the bizlogic
+>   assertion verbatim. Name both as sub-tasks.
+> - **[RT:banned-dep-gate-not-extended] (MAJOR · P73) — add a `--features multistep` banned-class
+>   assertion.** `banned-dep-gate.sh` checks default + proto-* + v10 graphs but NOT `--features
+>   multistep`. The invariant holds at HEAD (`cargo tree -e no-dev --features bizlogic,authvuln`
+>   carries no banned crate; rustls uses `ring` not `aws-lc` in all graphs), but a future transitive
+>   dep change would slip through. **FOLD:** at P73, add a `--features multistep` banned-class +
+>   `serde_yaml`/`serde_yml`/`libxml` assertion to `banned-dep-gate.sh` mirroring the v10 block
+>   (`:147-154`). Cheap; closes the future-drift gap.
+> - **[RT:summary-zero-new-crates-overclaim] (MINOR · docs) — SUMMARY.md "zero new crates in ANY
+>   graph" is false.** The multistep graph is +27 crate lines vs default (oas3/quick-xml/cookie/
+>   sha2/ring edges via bizlogic→proto-openapi/proto-soap + authvuln). **FOLD:** correct
+>   SUMMARY.md:12-13 to "zero new dep declarations (feature-composition only); the multistep graph
+>   is the union of bizlogic + authvuln (already-shipped features); default graph unchanged".
+>   REQUIREMENTS.md locked-constraint text is already correct (no change).
+> - **[RT:workflow-phase-stale-v10-comment] (MINOR · P70) — `state.rs:63-64` doc says "until v10";
+>   stale.** v10/v11 shipped without promoting `workflow_phase`. **FOLD:** when promoting it at P70,
+>   update the doc to "ALWAYS `None` until v12 (RT:MINOR-2); v12 promotes it to a declared-only
+>   advisory." Trivial; name in P70 SC4.
+> - **[RT:relogin-guard-precedent-overload] (MINOR · P70) — `ReloginGuard` is a crawl-lifetime
+>   coordinator, not a per-probe guard.** (`session.rs:73-84`, held as `Arc<ReloginGuard>` in the
+>   crawl loop). **FOLD:** reword MULTISTEP-02 + ROADMAP "bounded by the `ReloginGuard` AUTH-06
+>   precedent" → "bounded by the AUTH-06 `ReloginGuard` DISCIPLINE (bounded attempts + exponential
+>   backoff, mirroring `session.rs:73-84`)" — the pattern, not the type. No code change.
+> - **[RT:attacksurface-literal-construction-cost] (MINOR · P70) — additive `declared_flows` field
+>   ≈40 literal-construction sites.** `AttackSurface` does not derive `Default`. **FOLD:** allocate
+>   the literal-construction update as a named P70 sub-task (mirror v10/v11 discipline).
+>   Serialized output is byte-stable (correct); source-compat is housekeeping.
+> - **[RT:p71-p72-not-fully-disjoint] (MINOR · P70↔P71↔P72) — pre-register ALL reserved detectors
+>   + partitions in P70.** P71+P72 both edit `multistep/mod.rs` (registration) +
+>   `multistep::FamilyBudgets` (partitions) — NOT fully disjoint. **FOLD:** at P70, pre-register
+>   ALL 6 chain detectors (`chain-sqli`/`cmdi`/`ssrf`/`redirect`/`authz` — `chain-xss` dropped per
+>   M5) + `workflow-bypass` + ALL `FamilyBudgets` partitions (honest `Unavailable`). Then P71/P72
+>   are genuinely disjoint (each replaces its reserved detector with a real oracle). P72 does NOT
+>   need `replay_flow` (rides the baseline-authenticated `Harness::observe`, `harness.rs:1036` uses
+>   `self.identity`). State both dependencies explicitly in traceability.
 
 ## Design forks & plan-time unknowns (resolve at the named phase plan)
 
-- **[FORK:replay-flow-door] (P70) — new send-class vs `replay_as` extension.** The login-replay
-  door MUST be a NEW gated send-class routed through `inject_as` (gate order inherited verbatim),
-  NOT a widening of `inject_json_read` (pitfall #1: re-opens the v6 `[RT:door]` gate-bypass
-  anti-pattern). Open question: does it live as a new `Harness::replay_flow` method (recommended —
-  mirrors `replay_as_metered`) or extend `session_fixation_probe` (rejected — `login.rs` owns its
-  own client + runs NO gates + is outside send-monopoly by design; privileged-step probes MUST
-  cross the gate chain). Resolve at the P70 plan; record as a typed `gate_result`.
+- **[FORK:replay-flow-door] (P70) — RESOLVED by [RT:replay-flow-door-shape] toward an orchestrator method.** `Harness::replay_flow` is a NEW orchestrator method routing two existing-door calls (GET-login-page via a read-locus candidate, then POST-creds via `FormField`/`JsonBody`) through `inject_as_gated` (gate order inherited verbatim) — NO new `Locus`, NO widening of `inject_json_read` (pitfall #1: that re-opens the v6 `[RT:door]` gate-bypass anti-pattern). It is NOT a new send-class (the "NEW send-class" framing was overclaimed); it is NOT a `session_fixation_probe` extension (that runs outside send-monopoly with its own client + no gates). Auth-transition-only (per [RT:replay-flow-not-generalizable]); privileged-step probes use the EXISTING `inject_*` doors. `login::parse_form`/`login_succeeded` made `pub(crate)`. Record as a typed `gate_result` at the P70 plan.
 - **[FORK:workflow-phase-collapse] (P70) — keep `workflow_phase` OUT of `state_id`.** The v5
   equality-collapse invariant (over-split impossible by construction) MUST hold. `workflow_phase`
   is a read-side advisory for step-order, NOT a collapse key. Confirm at the P70 plan.
@@ -103,9 +192,7 @@ Workflow bypass binds **CWE-841** (Improper Enforcement of Behavioral Workflow, 
   compiles into `default = ["jstier2"]`. Every v12 edit to an always-compiled file is wholly
   `#[cfg]`-gated with zero un-gated lines. Local proof = `nm` cfg-coverage gate + unchanged-default
   behavior test + cargo-tree before==after; binary-hash / `ldd` / reproducible legs CI-only.
-- **Send-monopoly holds — ONE probe chokepoint + ONE new gated door (extend-never-bypass).** The
-  new `Harness::replay_flow` door is a NEW send-class routed through `inject_as` (gate order
-  inherited); it is NOT a widening of `inject_json_read` (pitfall #1). `src/detect/multistep/**`
+- **Send-monopoly holds — ONE probe chokepoint + ONE new orchestrator door (extend-never-bypass).** `Harness::replay_flow` is a new orchestrator method routing two existing-door calls through `inject_as_gated` (gate order inherited); it is NOT a new send-class, NOT a widening of `inject_json_read` (per [RT:replay-flow-door-shape]). `src/detect/multistep/**`
   introduces zero new `reqwest`/`.send(`/`.execute(`/`.upgrade(`/`into_websocket` tokens on a live
   line; probes are value substitutions through the EXISTING `inject`/`inject_json`/`inject_proto`/
   `ws_send` doors; witness readbacks via `Harness::observe` rate-limited by a reserved
@@ -153,14 +240,14 @@ the door + the registry carry the phase). Mirrors v11 P65 / v10 P60.
    -e no-dev` graph is identical to v11 HEAD (adds **no crate**). (BUILD-23)
 2. A `src/detect/multistep/` module exists (mirroring `bizlogic/`'s four-part shape), each file
    `#[cfg(feature="multistep")]`-gated; reserved detectors (`workflow-bypass`, `chain-sqli`,
-   `chain-cmdi`, `chain-ssrf`, `chain-redirect`, `chain-authz`, `chain-xss`) registered in the
+   `chain-cmdi`, `chain-ssrf`, `chain-redirect`, `chain-authz` — 6 detectors, `chain-xss` DROPPED per [RT:storedxss-double-report-real]) registered in the
    `DetectorRegistry` with honest all-`Unavailable` coverage; a SEPARATE
    `multistep::FamilyBudgets` struct (v7/v9/v11 budget lists byte-unchanged) with per-family
    64-probe + reserved `witness_budget` partitions. (BUILD-23)
-3. **MULTISTEP-02:** `Harness::replay_flow` exists — a NEW gated send-class (destructive-gated,
-   metered, bounded by `ReloginGuard`) routed through `inject_as` (gate order inherited verbatim),
-   NOT a widening of `inject_json_read` ([FORK:replay-flow-door] resolved + recorded as a typed
-   `gate_result`); reuses `login::parse_form`/`login_succeeded`. Net-free fixture: replay_flow
+3. **MULTISTEP-02:** `Harness::replay_flow` exists — a new orchestrator method (destructive-gated,
+   metered, bounded by the AUTH-06 `ReloginGuard` DISCIPLINE) routing two existing-door calls through `inject_as_gated` (gate order inherited verbatim),
+   NOT a new send-class, NOT a widening of `inject_json_read` ([FORK:replay-flow-door] resolved by [RT:replay-flow-door-shape] + recorded as a typed
+   `gate_result`); `login::parse_form`/`login_succeeded` made `pub(crate)`. Auth-transition-only. Net-free fixture: replay_flow
    establishes session state through the gate chain (fires under `test-bypass`).
 4. **MULTISTEP-08 (substrate):** the `ControlState::workflow_phase` promotion (`state.rs:65`,
    hard-`None` since v5) lands as a declared-only advisory (`[FORK:workflow-phase-collapse]`:
@@ -224,10 +311,9 @@ phase-discuss decision recorded in CONTEXT.
    only ⇒ Degraded. Net-free in-process fixture (plant at A, observe at B).
 2. **MULTISTEP-06:** The sink-class oracles fire for each sink type — SQLi (CWE-89, v7 error/
    boolean), cmdi (CWE-78, v7+v8 canary), SSRF (CWE-918, v8 OAST callback), open-redirect
-   (CWE-601, v7 `retain_headers`), authz (CWE-639, v5+v2 IDOR), stored-XSS (CWE-79, v2
-   `stored_pass` — [FORK:storedxss-dedup] resolved: delegates to the v2 XSS detector, emits
-   `chain-xss` ONLY on cross-sink confirmation) — each with a per-sink-class execution witness
-   for Firm.
+   (CWE-601, v7 `retain_headers`), authz (CWE-639, v5+v2 IDOR) — each with a per-sink-class
+   execution witness for Firm. (Stored-XSS/CWE-79 OWNED by the v2 XSS detector — NOT a chain
+   handler; `chain-xss` dropped per [RT:storedxss-double-report-real].)
 3. [FORK:chain-plant-destructive] resolved at the P72 plan: planting at a mutating source is
    `PolicyBlocked` without `--allow-destructive` (mass-assignment precedent); GET/read-only
    sources fire regardless. Recorded as a typed `gate_result`.
@@ -251,7 +337,7 @@ determinism, docs, security review, milestone audit.
 1. **OUT-15:** The workflow-bypass finding kinds (`workflow-step-skip` CWE-841 /
    `workflow-step-replay` CWE-837 / `workflow-step-reorder` CWE-841) + the source-to-sink finding
    kinds (`chain-sqli` CWE-89 / `chain-cmdi` CWE-78 / `chain-ssrf` CWE-918 / `chain-redirect`
-   CWE-601 / `chain-authz` CWE-639 / `chain-xss` CWE-79) + per-family coverage table render across
+   CWE-601 / `chain-authz` CWE-639) + per-family coverage table render across
    JSON/NDJSON/SARIF — **CWE-840 NEVER emitted** (test-enforced PROHIBITED category); acceptance-
    only ⇒ Degraded/Tentative; every §9.3 status incl. `PolicyBlocked` + `Unassessed` renders.
 2. **SEC-14:** State-pollution + credential hygiene — sentinels/markers use `TaintGen::mint_markers`

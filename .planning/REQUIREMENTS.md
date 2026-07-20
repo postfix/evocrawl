@@ -95,8 +95,7 @@ BUILD (numbering continues from OUT-14 / SEC-13 / BUILD-22).
   (anti-inference).
 - [ ] **MULTISTEP-02**: A bounded login-replay door — `Harness::replay_flow` (destructive-gated,
   metered, bounded by the `ReloginGuard` AUTH-06 precedent) — replays a captured auth sequence to
-  establish session state before a probe; it is a NEW gated send-class routed through `inject_as`
-  (gate order inherited verbatim), NOT a widening of `inject_json_read`.
+  establish session state before a probe; it is a new orchestrator method routing two existing-door calls (GET-login-page then POST-creds) through `inject_as_gated` (gate order inherited verbatim) — NOT a new send-class, NOT a widening of `inject_json_read` (per [RT:replay-flow-door-shape]); auth-transition-only (per [RT:replay-flow-not-generalizable]).
 - [ ] **MULTISTEP-03**: The workflow-bypass oracle detects a step-SKIP (a privileged step's
   `ControlState` reached WITHOUT the prerequisite step's `workflow_phase` in history) —
   effect-witnessed (the privileged action actually executed, confirmed by read-back); CWE-841;
@@ -111,9 +110,10 @@ BUILD (numbering continues from OUT-14 / SEC-13 / BUILD-22).
   token kills stale-taint FP); reflection-only ships Degraded.
 - [ ] **MULTISTEP-06**: The source-to-sink sink-class oracles fire for each sink type — SQLi
   (CWE-89, v7 error/boolean), cmdi (CWE-78, v7+v8 canary), SSRF (CWE-918, v8 OAST callback),
-  open-redirect (CWE-601, v7 `retain_headers`), authz (CWE-639, v5+v2 IDOR), stored-XSS (CWE-79,
-  v2 `stored_pass` — deduped with the v2 XSS detector, not double-reported) — each with a
-  per-sink-class execution witness for Firm.
+  open-redirect (CWE-601, v7 `retain_headers`), authz (CWE-639, v5+v2 IDOR) — each with a
+  per-sink-class execution witness for Firm. (Stored-XSS/CWE-79 is OWNED by the v2 XSS detector —
+  NOT a chain handler; `chain-xss` dropped per [RT:storedxss-double-report-real]; the chain
+  registry's XSS-class correlation is an internal delegation to the v2 detector.)
 - [ ] **MULTISTEP-07**: Effect-witness honesty holds end-to-end — no Firm workflow/chain finding
   without the effect/sink-execution witness (acceptance-only=Tentative/Degraded); CWE-841 emitted
   ONLY when the effect witness fired; each family ships a firing negative control asserting probe
@@ -127,7 +127,7 @@ BUILD (numbering continues from OUT-14 / SEC-13 / BUILD-22).
 - [ ] **OUT-15**: The workflow-bypass finding kinds (`workflow-step-skip` CWE-841 /
   `workflow-step-replay` CWE-837 / `workflow-step-reorder` CWE-841) + the source-to-sink finding
   kinds (`chain-sqli` CWE-89 / `chain-cmdi` CWE-78 / `chain-ssrf` CWE-918 / `chain-redirect`
-  CWE-601 / `chain-authz` CWE-639 / `chain-xss` CWE-79) + a per-family coverage table render across
+  CWE-601 / `chain-authz` CWE-639) + a per-family coverage table render across
   JSON/NDJSON/SARIF — **CWE-840 is NEVER emitted** (PROHIBITED category); acceptance-only findings
   ship Degraded/Tentative; the coverage table renders every §9.3 status including `PolicyBlocked`
   for the state-changing/blocked classes + `Unassessed` (never silently omitted).
