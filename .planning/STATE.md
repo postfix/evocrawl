@@ -1,15 +1,15 @@
 ---
 gsd_state_version: 1.0
-status: v10.0 SHIPPED+CLOSED (phases 60-64; 13/13 reqs; security review PASSED, 2 Info fixed at close cc19e1e; MILESTONE-AUDIT PASS; default byte-unchanged). debt=0.
-stopped_at: "v10.0 CLOSED 2026-07-20. P60(c8225c3)/P61(a8954a8)/P62(db7f77b)/P63(fac926a)/P64(d0baeb4)/close-fix(cc19e1e) committed+green; MILESTONE-AUDIT.md + SECURITY-REVIEW-v10.md + MILESTONES.md + PROJECT.md rotated. Next: new milestone (anvil-new-milestone)."
-last_updated: "2026-07-20T00:00:00.000Z"
-last_activity: 2026-07-20 - v10.0 milestone CLOSED: security review PASSED (2 Info fixed cc19e1e), MILESTONE-AUDIT PASS (HIGH grounding), MILESTONES.md + PROJECT.md rotated, debt=0.
+status: v11.0 STARTED — defining requirements (typed-invariant business-logic detection; co-driver scoped to typed invariants only, read-safe decided per family). debt=0.
+stopped_at: "v11.0 kickoff: PROJECT.md + STATE.md updated. Next: research → REQUIREMENTS → ROADMAP → red-team gate."
+last_updated: "2026-07-20T17:30:00.000Z"
+last_activity: 2026-07-20 - Milestone v11.0 started (typed-invariant business-logic detection).
 progress:
-  total_phases: 5
-  completed_phases: 5
-  total_plans: 3
-  completed_plans: 3
-  percent: 100
+  total_phases: 0
+  completed_phases: 0
+  total_plans: 0
+  completed_plans: 0
+  percent: 0
 ---
 
 # Project State
@@ -23,14 +23,14 @@ See: .planning/PROJECT.md (updated 2026-07-18)
 
 ## Current Position
 
-Phase: **v10.0 SHIPPED+CLOSED** (phases 60–64; security review PASSED, 2 Info fixed at close cc19e1e; MILESTONE-AUDIT PASS). Next milestone TBD.
-Milestone: **v10.0 New protocol families** — SOAP/WSDL + gRPC-Web + AsyncAPI as feature-gated `ProtocolAdapter`s over the v6 §9.2 contract, through the one gated Harness, feeding the v2 detect engine; single-static-musl default byte-unchanged (each family off-by-default `proto-*`).
-Plan: v10.0 roadmap = phases 60–64 (Foundation ✓ → SOAP → gRPC-Web → AsyncAPI → close). REQUIREMENTS + ROADMAP + red-team folded (committed 1104c8c).
-Status: P64 complete (code-side). debt=0. Baseline: default 360/0, proto-asyncapi full 390/0 (was 387; +3 P64 tests), combined trio 409/0.
-Last activity: 2026-07-20 - v10.0 P64 close shipped (d0baeb4).
+Phase: **Not started (defining requirements)**
+Plan: -
+Milestone: **v11.0 Typed-invariant business-logic detection** — black-box typed-invariant oracles (per-endpoint numeric/enum/cross-field invariants, user-declared + spec-derived) over the shipped HTTP + v6/v10 protocol surface, through the one gated `Harness`; feature-gated, zero new default-graph crates, default byte-unchanged; honest coverage + firing negative control. Workflow bypass / source-to-sink / race-TOCTOU explicitly OUT (co-driver).
+Status: Defining requirements
+Last activity: 2026-07-20 - Milestone v11.0 started
 
-Total Phases: v1.0=8 (1-8), v2.0=5 (9-13), v3.0=7 (14-20), v4.0=6 (21-26), v5.0=6 (27-32), v6.0=7 (33-39), v7.0=6 (40-45), v8.0=7 (46-52), v9.0=7 (53-59), v10.0=5 planned (60-64).
-Completed Phases (all milestones): 1-64. NEXT: new milestone (anvil-new-milestone).
+Total Phases: v1.0=8 (1-8), v2.0=5 (9-13), v3.0=7 (14-20), v4.0=6 (21-26), v5.0=6 (27-32), v6.0=7 (33-39), v7.0=6 (40-45), v8.0=7 (46-52), v9.0=7 (53-59), v10.0=5 (60-64), v11.0=TBD (65-).
+Completed Phases (all milestones): 1-64. NEXT: v11.0 requirements + roadmap.
 
 Progress (v10.0): [##########] 100% — CLOSED (5/5 phases + security review + audit + docs)
 

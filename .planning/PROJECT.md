@@ -31,41 +31,45 @@ structured attack-surface inventory of a target app, as a single static Rust bin
 evolutionary state-exploration and the active vuln detectors (XSS/IDOR) are the product
 vision built ON this foundation — later milestones.
 
-## Current Milestone: none — v10.0 SHIPPED+CLOSED 2026-07-20 (see Validated below). Next milestone TBD (candidates: business-logic / workflow families; evolutionary API/schema discovery).
+## Current Milestone: v11.0 Typed-invariant business-logic detection
 
-**Goal:** Extend the v6 protocol-reconstruction layer with three new black-box `ProtocolAdapter`
-families — **SOAP/WSDL**, **gRPC-Web**, and **AsyncAPI** — so the crawler reaches enterprise-SOAP,
-modern-gRPC-Web, and event-driven API surface it is currently blind to. Each is a feature-gated
-adapter over the shipped one gated `Harness` send door; recovered operations feed the v2 detect
-engine + crawl frontier exactly as OpenAPI/GraphQL recovery already do. The single-static-musl
-default binary stays **byte-unchanged** (each family behind its own off-by-default `proto-*` feature;
-at most one new optional, pure-Rust, banned-class-clean crate per family).
+**Goal:** Add the business-logic detection family — **typed invariants** — as black-box
+`Detector`s: per-endpoint invariants (numeric bounds, non-negative money/quantity, enum /
+role-gated fields, cross-field consistency) checked via differential probes over the shipped
+HTTP + v6/v10-recovered protocol surface, reusing the v2 detect engine, the one gated
+`Harness`, and the v5 relational identities. The read-safe/non-destructive approach is
+resolved **per family at phase-discuss time** (probe-only vs opt-in destructive tier,
+recorded in CONTEXT); honest §9.3 coverage + a firing negative control; single-static-musl
+default byte-unchanged (feature-gated, zero new default-graph crates).
 
 **Target features:**
-- **SOAP/WSDL:** WSDL 1.1/2.0 recovery → operations (name/`soapAction`/endpoint); description-free
-  discovery from `?wsdl`/`text/xml`/`application/soap+xml`/envelope signals; SOAP 1.1/1.2 envelope
-  synthesis + execute through a gated POST-body door (correct content-type + `SOAPAction`,
-  destructive-gated); fault-vs-success normalize. The scanner's own XML parse is **XXE-safe**
-  (`quick-xml`, no external-entity/DTD expansion) — a hostile WSDL cannot read a file or SSRF us.
-- **gRPC-Web:** HTTP/1.1 length-prefixed framing (5-byte BE prefix, `0x80` trailers-in-body frame,
-  `grpc-web-text` base64, outcome from `grpc-status` not HTTP status — no `te:trailers`); endpoint
-  discovery + descriptor `import`; **honest schema coverage** — decode only with a real
-  reflection/FileDescriptorSet, else `Degraded`/`Unavailable` (never a guessed protobuf field). Full
-  gRPC-over-HTTP/2 is out of scope (not compiled).
-- **AsyncAPI:** 2.6/3.0 doc recovery (channels/operations/messages/servers); ws/wss channels
-  exercised via the **reused** WS door (`proto-asyncapi` ⇒ `proto-ws`); pub/sub `correlate`
-  EffectLinks (DEPS-01); kafka/mqtt/amqp/nats bindings are first-class **`Unavailable`** (no broker
-  transport in a black-box HTTP/WS crawler — never a false capability).
-- Single-static-musl default (byte-unchanged) + one gated send chokepoint (extend-never-bypass) +
-  black-box + read-safe/non-destructive (mutation/fuzzing `PolicyBlocked`) + honest §9.3 coverage
-  (`NotObserved` ≠ `NotPresent`) + per-family firing negative control + banned-dep-class-clean all
-  held throughout; recovery/synthesis stay pure, only `execute` touches the network.
+- **Invariant sourcing:** user-declared per-endpoint invariants (config/CLI) + spec-derived
+  invariants from recovered OpenAPI/SOAP schemas (min/max, required, enum) — honest
+  `Unavailable` when neither a spec nor a declaration exists, never a false clean.
+- **Differential invariant oracle:** in-bounds vs out-of-bounds value probes through the one
+  gated `Harness`; a violation = invariant-breaching value accepted while the baseline
+  behaves — accepted-both / rejected-both / error-both ⇒ no finding (FP-guarded).
+- **Effect witness:** no High on reflection alone — a Firm invariant finding needs an
+  acceptance/persistence witness (mirrors the v9 mass-assignment honesty contract);
+  reflection-only ships `Degraded`.
+- **Honest output:** new finding kinds across JSON/NDJSON/SARIF with CWE bindings (CWE-20
+  improper input validation family), per-family coverage table, per-family firing negative
+  control.
+- **Held invariants:** single-static-musl default byte-unchanged (off-by-default feature,
+  zero new default-graph crates) + one gated send chokepoint (extend-never-bypass) +
+  black-box only + honest §9.3 coverage + read-safe per the per-family decision recorded in
+  CONTEXT.
 
-**Explicitly deferred beyond v10.0:** business-logic / workflow families (typed invariants, workflow
-bypass, source-to-sink chains); full gRPC over HTTP/2 (needs banned h2/aws-lc transport); protobuf /
-SOAP / AsyncAPI mutation-fuzzing campaigns (destructive, a future family); non-HTTP broker transports
-(Kafka/MQTT/AMQP/NATS); evolutionary API/schema operation discovery (GA ↔ recovery loop); further
-protocol families (gRPC-over-HTTP/2, WSDL mutation, SSE/HTTP-streaming); non-Linux release engineering.
+**Explicitly scoped OUT of v11.0 (co-driver, 2026-07-20):** workflow bypass (step
+skip/replay/reorder), source-to-sink chains (cross-request taint beyond XSS), race / TOCTOU.
+Only the typed-invariants family ships this milestone.
+
+**Explicitly deferred beyond v11.0:** workflow bypass + source-to-sink chains + race/TOCTOU
+(the rest of the business-logic cluster); protocol mutation/fuzzing campaigns (SOAP envelope,
+protobuf field — destructive); full gRPC over HTTP/2; non-HTTP broker transports; evolutionary
+API/schema operation discovery (GA ↔ recovery loop); secret-in-JS-bundle static scan; the v9
+deferred auth variants (`jku`/`kid` JWT, session-fixation privilege-elevation); multi-identity
+userC-triad mass-assignment witness; non-Linux release engineering.
 
 ## Product Constraints (locked)
 
@@ -175,9 +179,9 @@ is never itself an authz finding); independent security review **PASSED** (2 Inf
 `cc19e1e`); MILESTONE-AUDIT = **PASS**. Autonomous run (0 escalations). See MILESTONES.md /
 MILESTONE-AUDIT.md.
 
-### Out of Scope for v10.0 (deferred to later milestones)
+### Out of Scope for v11.0 (deferred to later milestones)
 
-- **Business-logic / workflow families** (typed invariants, workflow bypass, source-to-sink chains) — next milestone.
+- **Workflow bypass / source-to-sink chains / race-TOCTOU** — the rest of the business-logic cluster; v11.0 ships typed invariants only (co-driver scope call).
 - **Full gRPC over HTTP/2** — needs the banned `h2`/`aws-lc` transport class (+ reqwest has no http2 compiled); gRPC-**Web** over HTTP/1.1 is the v10 scope.
 - **Protocol mutation / fuzzing campaigns** (SOAP envelope, protobuf field, AsyncAPI message) — destructive; `PolicyBlocked` in v10, a future family behind `allow_destructive` + cleanup.
 - **Non-HTTP broker transports** (Kafka / MQTT / AMQP / NATS for AsyncAPI channels) — no broker transport in a black-box HTTP/WS crawler; first-class `Unavailable`, never faked.
@@ -228,4 +232,4 @@ invalidated → Out of Scope with reason; new ones → Active; decisions → Key
 **After each milestone:** full review; Core Value still right?; audit Out of Scope; update Context.
 
 ---
-*Last updated: 2026-07-20 — v10.0 (New protocol families) SHIPPED+CLOSED: SOAP/WSDL + gRPC-Web + AsyncAPI adapters shipped (phases 60–64, 13/13 reqs, exactly 2 new crates, default byte-unchanged); security review PASSED (2 Info fixed at close); MILESTONE-AUDIT = PASS; debt=0. NEXT: new milestone (candidates: business-logic / workflow families; evolutionary API/schema discovery).*
+*Last updated: 2026-07-20 — v11.0 (Typed-invariant business-logic detection) STARTED: PROJECT.md + STATE.md updated; requirements + roadmap next. v10.0 SHIPPED+CLOSED same day (phases 60–64, 13/13 reqs, security review PASSED, MILESTONE-AUDIT = PASS, debt=0).*
