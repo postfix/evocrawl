@@ -329,6 +329,14 @@ pub struct AttackSurface {
     #[cfg(feature = "proto")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declared_invariants: Vec<crate::surface::DeclaredInvariant>,
+    /// Sourced multi-step workflow flows (P70 carrier, [FORK:surface-carrier]). Populated by user
+    /// `--flows` declarations (MULTISTEP-01, P71) and/or spec-derived structure; empty in P70 (no
+    /// sourcing yet). Gated on `multistep` + `skip_serializing_if` exactly like `declared_invariants`
+    /// (byte-unchanged default; omitted when empty). The `FlowSource` provenance enum has NO
+    /// `TraceInferred` variant — the anti-inference type-level guard (MULTISTEP-08).
+    #[cfg(feature = "multistep")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub declared_flows: Vec<crate::surface::DeclaredFlow>,
 }
 
 /// Machine-readable output encoding for the report file.
@@ -416,6 +424,8 @@ impl AttackSurface {
             asyncapi_channels: Vec::new(),
             #[cfg(feature = "proto")]
             declared_invariants: Vec::new(),
+            #[cfg(feature = "multistep")]
+            declared_flows: Vec::new(),
         }
     }
 
@@ -625,6 +635,8 @@ mod tests {
             asyncapi_channels: Vec::new(),
             #[cfg(feature = "proto")]
             declared_invariants: Vec::new(),
+            #[cfg(feature = "multistep")]
+            declared_flows: Vec::new(),
             stopped_reason: StopReason::Completed,
             pages: vec![
                 PageEntry {

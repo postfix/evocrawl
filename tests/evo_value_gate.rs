@@ -549,6 +549,8 @@ async fn candidate_extractor_ignores_evo_provenance() {
         evo_fidelity: None,
         #[cfg(feature = "proto")]
         declared_invariants: Vec::new(),
+        #[cfg(feature = "multistep")]
+        declared_flows: Vec::new(),
     };
 
     // Candidates from the plain (evo-empty) surface.

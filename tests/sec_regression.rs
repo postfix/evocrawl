@@ -304,6 +304,12 @@ fn review03_send_monopoly_no_direct_reqwest_in_detect() {
         "bizlogic/budget.rs",
         "bizlogic/coverage.rs",
         "bizlogic/reserved.rs",
+        // v12.0 P70 ([RT:sec-regression-tripwire-not-extended]): extend the PATH-AWARE tripwire to
+        // the multistep grandchild tree so silent deletion of a multistep file would fail the test.
+        "multistep/mod.rs",
+        "multistep/budget.rs",
+        "multistep/coverage.rs",
+        "multistep/reserved.rs",
     ] {
         assert!(
             scanned.contains(required),

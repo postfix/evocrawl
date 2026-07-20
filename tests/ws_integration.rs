@@ -147,6 +147,8 @@ fn sc1a_discover_from_surface_dedups_and_ignores_http() {
         asyncapi_channels: vec![],
         #[cfg(feature = "proto")]
         declared_invariants: Vec::new(),
+        #[cfg(feature = "multistep")]
+        declared_flows: Vec::new(),
     };
 
     let recovered = WsAdapter::discover_from_surface(&surface);

@@ -83,6 +83,16 @@ pub mod authvuln;
 /// four family `name()`s (honest `Unavailable` — no sourced invariants yet, never a false clean).
 #[cfg(feature = "bizlogic")]
 pub mod bizlogic;
+/// v12.0 multi-step business-logic detection families (BUILD-23, P70): the shared substrate
+/// (per-family probe+witness budget partitions, the re-exported FamilyCoverage row + the shared
+/// honest_status decision, the six reserved family detectors, the synchronous TaintChainRegistry +
+/// drain_and_correlate_chains) + the `_multistep_bypass_direct_send` grandchild send-monopoly
+/// control. Gated `multistep` (= `["bizlogic","authvuln"]`, composition-only, zero new dep) so the
+/// default single-static-musl binary neither compiles nor links any of it. Family oracles land in
+/// P71 (workflow-bypass) and P72 (chain-*); P70 reserves all six family `name()`s (honest
+/// `Unavailable` — no sourced flows yet, never a false clean).
+#[cfg(feature = "multistep")]
+pub mod multistep;
 
 use self::candidate::Candidate;
 use self::findings::Finding;

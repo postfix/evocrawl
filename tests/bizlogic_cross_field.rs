@@ -114,6 +114,8 @@ fn surface_crossfield(base: &str, relation: &str, has_body: bool) -> AttackSurfa
         grpcweb_endpoints: vec![],
         asyncapi_channels: vec![],
         declared_invariants: vec![inv],
+        #[cfg(feature = "multistep")]
+        declared_flows: Vec::new(),
     }
 }
 

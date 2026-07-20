@@ -60,6 +60,8 @@ fn surface_with_v6() -> AttackSurface {
         asyncapi_channels: vec![],
         #[cfg(feature = "proto")]
         declared_invariants: Vec::new(),
+        #[cfg(feature = "multistep")]
+        declared_flows: Vec::new(),
     }
 }
 

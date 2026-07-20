@@ -67,6 +67,8 @@ fn surface_from_urls(seed: &str, pages: &[&str]) -> AttackSurface {
         evo_fidelity: None,
         #[cfg(feature = "proto")]
         declared_invariants: Vec::new(),
+        #[cfg(feature = "multistep")]
+        declared_flows: Vec::new(),
     }
 }
 

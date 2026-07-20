@@ -76,6 +76,8 @@ fn surface_with(seed: &str, page_urls: &[String]) -> AttackSurface {
         asyncapi_channels: vec![],
         #[cfg(feature = "proto")]
         declared_invariants: Vec::new(),
+        #[cfg(feature = "multistep")]
+        declared_flows: Vec::new(),
     }
 }
 

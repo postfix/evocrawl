@@ -78,6 +78,8 @@ fn surface_with_put(base: &str, path: &str) -> AttackSurface {
         asyncapi_channels: vec![],
         #[cfg(feature = "proto")]
         declared_invariants: Vec::new(),
+        #[cfg(feature = "multistep")]
+        declared_flows: Vec::new(),
     }
 }
 

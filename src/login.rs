@@ -47,13 +47,13 @@ impl std::fmt::Debug for FormLogin {
 
 /// The parsed shape of a login form: where to submit and what to send.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct ParsedForm {
+pub(crate) struct ParsedForm {
     /// Absolute submission URL (form `action` resolved against the login page).
-    action: String,
+    pub(crate) action: String,
     /// HTTP method (upper-cased); `POST` for a classic login, `GET` supported too.
-    method: String,
+    pub(crate) method: String,
     /// All input `name=value` pairs harvested from the form (hidden CSRF tokens included).
-    fields: Vec<(String, String)>,
+    pub(crate) fields: Vec<(String, String)>,
 }
 
 /// Submit the login form and return whether authentication appears to have succeeded.
@@ -98,8 +98,9 @@ pub async fn submit(login: &FormLogin, client: &reqwest::Client) -> Result<bool>
 }
 
 /// Parse the login form out of `html`, resolving the action against `base` and merging in the
-/// configured credentials. Public-crate-internal so it is unit-testable without a live server.
-fn parse_form(html: &str, base: &Url, login: &FormLogin) -> ParsedForm {
+/// configured credentials. Public-crate-internal ([RT:replay-flow-helper-visibility], MULTISTEP-02)
+/// so `Harness::replay_flow` can reuse the shipped GET→parse→POST flow without a live server.
+pub(crate) fn parse_form(html: &str, base: &Url, login: &FormLogin) -> ParsedForm {
     let doc = Html::parse_document(html);
     let form = select_login_form(&doc, &login.pass_field);
 
@@ -209,7 +210,9 @@ fn set_field(fields: &mut Vec<(String, String)>, name: &str, value: &str) {
 /// ends on a 200 login page — detecting that via the **final URL** (not the status) is what keeps a
 /// permanently-failing login from being mistaken for success. Success = the final URL is not a login
 /// page AND the final status is a 2xx (or, if redirects were disabled, a redirect away from login).
-fn login_succeeded(resp: &reqwest::Response) -> bool {
+/// Public-crate-internal ([RT:replay-flow-helper-visibility], MULTISTEP-02) for reuse by
+/// `Harness::replay_flow` + the v9 `session_fixation_probe`.
+pub(crate) fn login_succeeded(resp: &reqwest::Response) -> bool {
     // Ended back on a login page ⇒ the login did not take.
     if is_login_location(resp.url().as_str()) {
         return false;

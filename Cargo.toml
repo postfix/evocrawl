@@ -211,6 +211,15 @@ persist     = ["dep:redb"]
 # `authvuln` precedent above). Hosts the four reserved family detectors under `src/detect/bizlogic/`,
 # inside the existing `detect::` send-monopoly scope (recursive scan covers it by construction).
 bizlogic    = ["inject", "proto", "proto-openapi", "proto-soap"]
+# v12.0 multi-step business-logic detection (BUILD-23) — OFF by default so the default
+# single-static-musl graph + binary are byte-unchanged (nm cfg-coverage gate proves it locally).
+# Feature-COMPOSITION only: pulls `bizlogic` (inject+proto+proto-openapi+proto-soap) + `authvuln`
+# (inject+proto+base64+cookie+sha2+ring) — BOTH already shipped, ALL their deps already in
+# Cargo.lock under their own features. multistep adds ZERO new dep declarations and ZERO new crates
+# to ANY graph (the multistep graph is the UNION of bizlogic+authvuln, both already shipped). Hosts
+# the workflow-bypass + source-to-sink reserved family detectors under `src/detect/multistep/`,
+# inside the existing `detect::` send-monopoly scope (recursive scan covers it by construction).
+multistep   = ["bizlogic", "authvuln"]
 
 # STACK release profile: size-optimized, single-codegen-unit, fat-LTO, abort-on-panic, stripped.
 [profile.release]

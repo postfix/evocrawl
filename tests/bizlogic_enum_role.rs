@@ -130,6 +130,8 @@ fn mk_surface(base: &str, ops: Vec<RestOperation>, invs: Vec<DeclaredInvariant>)
         grpcweb_endpoints: vec![],
         asyncapi_channels: vec![],
         declared_invariants: invs,
+        #[cfg(feature = "multistep")]
+        declared_flows: Vec::new(),
     }
 }
 

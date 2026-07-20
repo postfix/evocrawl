@@ -228,6 +228,25 @@ pub struct HarnessResult {
     pub final_url: String,
 }
 
+/// The resolved outcome of a [`Harness::replay_flow`] attempt (MULTISTEP-02). Records the
+/// `gate_result` for EACH step — GET-login-page then POST-creds — so the caller knows exactly which
+/// gate fired and whether session state was established. Both steps route through the EXISTING
+/// `inject_as_gated` gate chain (scope → method → destructive → budget → rate → send); a gate
+/// denial is recorded as `Err(HarnessError)`, never silently swallowed.
+#[cfg(feature = "multistep")]
+#[derive(Debug)]
+pub struct ReplayFlowResult {
+    /// Step 1 — GET-login-page via a read-locus `Candidate` through `inject_as_gated`. `Ok` if the
+    /// page was fetched; `Err` records which gate denied it (scope/destructive-URL/budget/rate).
+    pub get_login_page: Result<HarnessResult, HarnessError>,
+    /// Step 2 — POST-creds via a `FormField` `Candidate` through `inject_as_gated`. `None` when the
+    /// GET step was gate-denied or the form could not be parsed (step 2 never attempted).
+    pub post_credentials: Option<Result<HarnessResult, HarnessError>>,
+    /// Whether the login appeared to succeed (the POST landed off the login page at a 2xx). `false`
+    /// when the POST was not attempted or bounced back to the login page.
+    pub authenticated: bool,
+}
+
 /// One in-memory file part for a [`Harness::submit_form_multipart`] send (UPLOAD-01).
 ///
 /// Synthesized upstream by the evo `UploadGen` (benign, size-bounded, non-traversing; UPLOAD-04).
@@ -1053,6 +1072,104 @@ impl Harness {
             request,
             headers,
             final_url,
+        })
+    }
+
+    /// **MULTISTEP-02** — auth-transition-only login-replay orchestrator (destructive-gated,
+    /// metered, bounded by the AUTH-06 `ReloginGuard` DISCIPLINE). Routes TWO existing-door calls
+    /// through [`Harness::inject_as_gated`] — the IDENTICAL `scope → method → destructive → budget
+    /// → rate` chain — NOT a new send-class, NOT a widening of `inject_json_read`
+    /// ([RT:replay-flow-door-shape]):
+    ///
+    /// 1. **GET-login-page** — a read-locus `Candidate` (`GET`, `QueryParam("_evo_replay")`)
+    ///    through `inject_as_gated(.., enforce_method_gate=true, Some(witness_budget))`. The
+    ///    benign `_evo_replay` self-marker is appended to the login URL (harmless for form parsing).
+    /// 2. **parse** — `crate::login::parse_form` (pub(crate)) on the GET response body, merging
+    ///    the configured credentials.
+    /// 3. **POST-creds** — a `FormField` `Candidate` (password field injectable, other fields
+    ///    frozen at their parsed values) through `inject_as_gated(.., enforce_method_gate=true,
+    ///    Some(witness_budget))`. The POST is method-gated (gate 2): without `--allow-destructive`
+    ///    it is denied neutrally (`MethodDenied`, no request leaves, budget intact).
+    ///
+    /// **Auth-transition-only** ([RT:replay-flow-not-generalizable]): establishes pre-probe session
+    /// state. P71 privileged-step probes use the EXISTING `inject_*` doors with the baseline-
+    /// authenticated identity — NOT this method. Both steps spend the supplied `witness_budget`
+    /// (a reserved `EnumBudget` partition, [RT:observe-budget-free] option 2) so login-replay can
+    /// never starve the shared detect budget. Returns a [`ReplayFlowResult`] recording both steps'
+    /// gate outcomes + the `authenticated` heuristic.
+    #[cfg(feature = "multistep")]
+    pub async fn replay_flow(
+        &self,
+        identity: &Identity,
+        login: &crate::login::FormLogin,
+        witness_budget: &EnumBudget,
+    ) -> Result<ReplayFlowResult, HarnessError> {
+        // Step 1 — GET the login page via a read-locus candidate through inject_as_gated.
+        let get_candidate = Candidate {
+            method: "GET".to_string(),
+            url: login.login_url.clone(),
+            locus: Locus::QueryParam("_evo_replay".to_string()),
+            endpoint_template: login.login_url.clone(),
+        };
+        let get_result = self
+            .inject_as_gated(identity, &get_candidate, "", true, Some(witness_budget))
+            .await;
+
+        let get_resp = match get_result {
+            Ok(r) => r,
+            Err(e) => {
+                // Gate denied on the GET step — record + short-circuit (POST never attempted).
+                return Ok(ReplayFlowResult {
+                    get_login_page: Err(e),
+                    post_credentials: None,
+                    authenticated: false,
+                });
+            }
+        };
+
+        // Step 2 — parse the form in-tree (pub(crate) login::parse_form).
+        let base = Url::parse(&login.login_url).map_err(|e| {
+            HarnessError::Request(anyhow::anyhow!("invalid login_url for replay_flow: {e}"))
+        })?;
+        let parsed = crate::login::parse_form(&get_resp.body, &base, login);
+
+        // Step 3 — POST creds via a FormField candidate through inject_as_gated. The password field
+        // is the injectable `field` (payload = password); all other fields are frozen at their
+        // parsed values (username + hidden CSRF tokens).
+        let pass_field = login.pass_field.clone();
+        let other_fields: Vec<(String, String)> = parsed
+            .fields
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .filter(|(k, _)| *k != pass_field)
+            .collect();
+        let post_candidate = Candidate {
+            method: parsed.method.clone(),
+            url: parsed.action.clone(),
+            locus: Locus::FormField {
+                field: pass_field,
+                other_fields,
+            },
+            endpoint_template: parsed.action.clone(),
+        };
+        let post_result = self
+            .inject_as_gated(identity, &post_candidate, &login.password, true, Some(witness_budget))
+            .await;
+
+        // Adapted login_succeeded heuristic on the HarnessResult (final_url + status). The harness
+        // records the FINAL url after redirects + the final status, so the redirect-detection part
+        // of login_succeeded is subsumed: success = final_url is NOT a login page + status is 2xx.
+        let authenticated = match &post_result {
+            Ok(r) => {
+                !crate::login::is_login_location(&r.final_url) && (200..300).contains(&r.status)
+            }
+            Err(_) => false,
+        };
+
+        Ok(ReplayFlowResult {
+            get_login_page: Ok(get_resp),
+            post_credentials: Some(post_result),
+            authenticated,
         })
     }
 

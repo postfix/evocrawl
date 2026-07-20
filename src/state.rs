@@ -60,8 +60,12 @@ pub struct ControlState {
     pub structure_signature: String,
     /// Coarse client-state class bitset from [`Signals`] (SPA / route-manifest / data-endpoints / …).
     pub client_class: u8,
-    /// Optional workflow-phase label. **ALWAYS `None` in v5** (RT:MINOR-2): no transition-inference
-    /// mechanism ships until v10.
+    /// Optional workflow-phase label (a declared-only advisory — MULTISTEP-08, [FORK:workflow-phase-
+    /// collapse]). **ALWAYS `None` until v12** (RT:MINOR-2, [RT:workflow-phase-stale-v10-comment]):
+    /// v10/v11 shipped without promoting it. v12 promotes it to a declared-only advisory — sourced
+    /// exclusively from Declared|SpecDerived flows (anti-inference: a trace-inferred state machine
+    /// can never set it). **Kept OUT of `state_id`** (compute_state_id does NOT hash it) so the v5
+    /// equality-collapse invariant is preserved (over-split impossible by construction).
     pub workflow_phase: Option<String>,
     /// `0.0..=1.0` — confirmed-by-observation confidence. First observation = 0.5; each collapsing
     /// re-observation halves the remaining gap toward 1.0 (deterministic, monotone).
@@ -516,5 +520,25 @@ mod tests {
         cs.confirm();
         assert_eq!(cs.confidence, 0.875);
         assert!(cs.confidence < 1.0);
+    }
+
+    // ── MULTISTEP-08: workflow_phase is a declared-only advisory, OUT of state_id ──────────
+
+    /// [FORK:workflow-phase-collapse] Two ControlStates identical except `workflow_phase` MUST
+    /// collapse to the SAME `state_id` — `workflow_phase` is NOT a `compute_state_id` input. This
+    /// is the equality-collapse invariant: promoting `workflow_phase` (v12 P70) cannot split a
+    /// control state. A regression here would re-open over-splitting.
+    #[test]
+    fn workflow_phase_not_in_state_id() {
+        let mut a = ControlState::new("rev", "/checkout", "sig", 0);
+        let mut b = ControlState::new("rev", "/checkout", "sig", 0);
+        a.workflow_phase = None; // pre-v12 / non-workflow observation
+        b.workflow_phase = Some("payment".to_string()); // v12 declared-only advisory
+        assert_eq!(
+            a.state_id, b.state_id,
+            "workflow_phase MUST NOT be a state_id input — equality-collapse invariant"
+        );
+        // The fields themselves differ (advisory is advisory, not a collapse key).
+        assert_ne!(a.workflow_phase, b.workflow_phase);
     }
 }

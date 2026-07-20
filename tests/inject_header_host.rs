@@ -288,6 +288,8 @@ fn candidates_synthesize_host_header_loci_per_page() {
         evo_fidelity: None,
         #[cfg(feature = "proto")]
         declared_invariants: Vec::new(),
+        #[cfg(feature = "multistep")]
+        declared_flows: Vec::new(),
     };
 
     let det = HeaderInjectionDetector::new();

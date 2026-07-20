@@ -68,6 +68,8 @@ fn empty_surface() -> AttackSurface {
         evo: Default::default(),
         evo_fidelity: None,
         declared_invariants: Vec::new(),
+        #[cfg(feature = "multistep")]
+        declared_flows: Vec::new(),
     }
 }
 
@@ -269,6 +271,8 @@ fn surface_with_get(base: &str, path: &str) -> AttackSurface {
         grpcweb_endpoints: vec![],
         asyncapi_channels: vec![],
         declared_invariants: vec![inv],
+        #[cfg(feature = "multistep")]
+        declared_flows: Vec::new(),
     }
 }
 

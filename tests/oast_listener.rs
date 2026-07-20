@@ -93,6 +93,8 @@ fn minimal_report() -> ScanReport {
             evo_fidelity: None,
             #[cfg(feature = "proto")]
             declared_invariants: Vec::new(),
+            #[cfg(feature = "multistep")]
+            declared_flows: Vec::new(),
         },
         findings: vec![],
         finding_fidelity: vec![],

@@ -934,6 +934,17 @@ async fn main() -> Result<()> {
                     registry.register(d);
                 }
             }
+            // v12.0 multi-step business-logic families (BUILD-23, P70): register ALL 6 reserved
+            // family detectors (`workflow-bypass` + five `chain-*`) so their `name()`s are
+            // `--scan`-selectable + each family appears in the honest coverage table (`Unavailable` —
+            // no sourced flows yet). P71 replaces `workflow-bypass` with a real oracle; P72 replaces
+            // the five `chain-*` detectors. Default-on-`multistep`; `--scan` narrows.
+            #[cfg(feature = "multistep")]
+            {
+                for d in crate::detect::multistep::reserved::reserved_detectors() {
+                    registry.register(d);
+                }
+            }
             if let Some(scan_list) = scan {
                 let names: Vec<&str> = scan_list.split(',').map(str::trim).collect();
                 registry = registry.filter_by_names(&names);

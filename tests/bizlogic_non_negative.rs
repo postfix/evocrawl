@@ -92,6 +92,8 @@ fn get_surface(base: &str, path: &str, source: InvariantSource) -> AttackSurface
         asyncapi_channels: vec![],
         #[cfg(feature = "proto")]
         declared_invariants: vec![inv],
+        #[cfg(feature = "multistep")]
+        declared_flows: Vec::new(),
     }
 }
 
@@ -137,6 +139,8 @@ fn post_surface(base: &str, path: &str, source: InvariantSource) -> AttackSurfac
         asyncapi_channels: vec![],
         #[cfg(feature = "proto")]
         declared_invariants: vec![inv],
+        #[cfg(feature = "multistep")]
+        declared_flows: Vec::new(),
     }
 }
 

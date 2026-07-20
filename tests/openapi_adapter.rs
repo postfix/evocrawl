@@ -124,6 +124,8 @@ fn surface_with(pages: Vec<PageEntry>) -> AttackSurface {
         asyncapi_channels: Vec::new(),
         #[cfg(feature = "proto")]
         declared_invariants: Vec::new(),
+        #[cfg(feature = "multistep")]
+        declared_flows: Vec::new(),
     }
 }
 

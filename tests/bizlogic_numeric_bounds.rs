@@ -96,6 +96,8 @@ fn surface_with_get(base: &str, path: &str) -> AttackSurface {
         asyncapi_channels: vec![],
         #[cfg(feature = "proto")]
         declared_invariants: vec![inv],
+        #[cfg(feature = "multistep")]
+        declared_flows: Vec::new(),
     }
 }
 
@@ -279,6 +281,8 @@ async fn budget_exhaustion_caps_at_degraded() {
         asyncapi_channels: vec![],
         #[cfg(feature = "proto")]
         declared_invariants: invs,
+        #[cfg(feature = "multistep")]
+        declared_flows: Vec::new(),
     };
     let det = NumericBoundsDetector::new();
     let findings = run_all(&det, &surface, &harness_for(&server)).await;

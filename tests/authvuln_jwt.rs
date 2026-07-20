@@ -83,6 +83,8 @@ fn surface_protected(seed: &str, page_url: &str) -> AttackSurface {
         asyncapi_channels: vec![],
         #[cfg(feature = "proto")]
         declared_invariants: Vec::new(),
+        #[cfg(feature = "multistep")]
+        declared_flows: Vec::new(),
     }
 }
 

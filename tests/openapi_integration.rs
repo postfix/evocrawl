@@ -41,6 +41,8 @@ fn empty_surface(seed: &str) -> AttackSurface {
         evo_fidelity: None,
         #[cfg(feature = "proto")]
         declared_invariants: Vec::new(),
+        #[cfg(feature = "multistep")]
+        declared_flows: Vec::new(),
     }
 }
 

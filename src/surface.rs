@@ -396,6 +396,37 @@ pub struct DeclaredInvariant {
     #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub constraint: serde_json::Value,
 }
+/// Provenance of a sourced multi-step workflow flow — the v12 anti-inference spine (MULTISTEP-08).
+///
+/// Only `Declared` (user `--flows`) and `SpecDerived` (recovered spec structure) may drive a probe
+/// target. Trace-inferred state machines are an explicit ANTI-FEATURE for black-box (the v11
+/// BIZLOGIC-08 hard rule, carried verbatim): a black-box crawler cannot gather normal-behavior
+/// traces, so a trace-inferred state machine can never become a probe target. There is NO variant
+/// for it, so the type system forbids an inferred flow from ever entering a [`DeclaredFlow`].
+#[cfg(feature = "multistep")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FlowSource {
+    /// User-declared (`--flows <path>` JSON, MULTISTEP-01) — exact to authoring text.
+    Declared,
+    /// Recovered from a machine-readable spec (deferred to v12.x; the variant exists so the
+    /// type-level guard is precise about what IS allowed — never trace-inferred).
+    SpecDerived,
+}
+
+/// One sourced multi-step workflow flow, carried on [`crate::report::AttackSurface`] as the additive
+/// `declared_flows` field (P70 carrier). P71 (MULTISTEP-01) POPULATES this carrier — the full
+/// `WorkflowFlow`/`Step`/`FlowVariant` model, declaration parse, and spec-derived threading. P70
+/// ships the empty carrier + the provenance spine only. Owned `String` only (RT:B1) so
+/// `AttackSurface` keeps `Eq`. Gated on `multistep` (byte-unchanged default).
+#[cfg(feature = "multistep")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeclaredFlow {
+    /// Stable flow identifier (e.g. `"checkout"`), used in findings/coverage.
+    pub id: String,
+    /// Provenance — the honesty spine. NEVER trace-inferred (no such variant exists on
+    /// [`FlowSource`]).
+    pub source: FlowSource,
+}
 
 /// Accumulates observed URLs into a deduplicated endpoint inventory (EXTRACT-03).
 #[derive(Debug, Default)]
