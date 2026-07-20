@@ -179,6 +179,21 @@ is never itself an authz finding); independent security review **PASSED** (2 Inf
 `cc19e1e`); MILESTONE-AUDIT = **PASS**. Autonomous run (0 escalations). See MILESTONES.md /
 MILESTONE-AUDIT.md.
 
+### Validated (v11.0 — Typed-invariant business-logic detection, SHIPPED 2026-07-20)
+
+**v11.0 (5 phases, 65–69; 12 requirements)** — all validated (BUILD-21 / BIZLOGIC-01..08 / OUT-14 /
+SEC-13 / BUILD-22): four black-box typed-invariant oracles — numeric-bounds (CWE-1284), non-negative
+money/quantity (CWE-681), enum/role-gated (CWE-20), cross-field consistency (CWE-20) — over the
+shipped HTTP + v6/v10-recovered protocol surface, through the one gated Harness. Invariants sourced
+from user declarations (`--invariants`) or spec-derived (OpenAPI/SOAP facets); trace-inferred
+constraints are an explicit anti-feature (type-level guard). Acceptance-only ⇒ Tentative/Degraded
+(Firm deferred to v11.x). **Zero new crates in any graph** (bizlogic = feature-composition only;
+default `-e no-dev` sha256 byte-identical to v10); default 363/0 (+3 over v10's 360), `bizlogic`
+590/0, combined 590/0; `bizlogic_cfg_coverage` 2/2; send-monopoly fires under `test-bypass` (grandchild
+control); CWE-20/1284/681 (never CWE-840); every §9.3 status renders; independent security review
+**PASSED** (0 findings); MILESTONE-AUDIT = **PASS**. Autonomous run (0 escalations). See
+MILESTONES.md / MILESTONE-AUDIT-v11.md.
+
 ### Out of Scope for v11.0 (deferred to later milestones)
 
 - **Workflow bypass / source-to-sink chains / race-TOCTOU** — the rest of the business-logic cluster; v11.0 ships typed invariants only (co-driver scope call).
@@ -212,6 +227,7 @@ MILESTONE-AUDIT.md.
 | v9.0 = auth & session-integrity vulnerability families: black-box oracles for JWT abuse / OAuth2-flow abuse / session fixation / CSRF / CORS misconfig / mass-assignment over the v6 protocol surface, reusing the v2 detect engine + v5 relational identities | Next detection-breadth increment after v7 (in-band injection) + v8 (blind/OOB) — closes the auth/session family v8 deferred BY NAME. Each family ships only with a real black-box oracle + honest coverage + a firing negative control; new detection code feature-gated with zero new crates in the default graph so the single-static-musl default stays byte-unchanged; mass-assignment reuses the v5 userC-triad enforcement-witness honesty (no High without proof the field was effective) | Accepted (v9.0 kickoff 2026-07-18, co-driver) — north-star §v9 |
 | v10.0 = new protocol families: SOAP/WSDL + gRPC-Web + AsyncAPI as feature-gated `ProtocolAdapter`s over the v6 contract | Next capability/reach increment on the north-star trajectory — the crawler reached relational/state (v5), API/WS (v6), and grew injection (v7/v8) + auth/session (v9) detection, but is blind to enterprise SOAP, modern gRPC-Web, and event-driven (AsyncAPI) surface. Each family is one adapter on the shipped §9.2 contract behind its own off-by-default `proto-*` feature (at most one new optional pure-Rust banned-class-clean crate each) so the single-static-musl default is byte-unchanged; all I/O through the one gated Harness (no parallel client); honest per-binding coverage (protobuf-without-descriptor + broker transports `Degraded`/`Unavailable`, never faked); the scanner's own untrusted-XML parse is XXE-safe. gRPC-over-HTTP/2 + mutation-fuzzing deferred | Accepted (v10.0 kickoff 2026-07-18, co-driver) — north-star §protocol-families |
 | **Planned milestone — evolutionary protocol reconstruction** (not v7) | Audit finding (co-driver, 2026-07-17): v6's spec-free/introspection-free API recovery is **deterministic evidence-fusion + bounded probing** (`openapi.rs`/`graphql.rs::recover_from_surface`, `probe_fallback`), NOT the evolutionary search algorithm — which was correct per v6's OPENAPI-02/GRAPHQL-02 + the north-star's evidence-fusion framing for API recovery (the evo engine reconstructs STATE/sequences, shipped v3). GA-driven API/schema **operation discovery** (north-star §8 cooperative loop, evolved candidate ops/fields ↔ protocol recovery) is a genuine deferred capability | Scoped as a planned future milestone (ROADMAP trajectory table); NOT part of v7 injection suite |
+| v11.0 = typed-invariant business-logic detection: black-box oracles for numeric-bounds / non-negative money/quantity / enum-role-gated / cross-field invariants over the shipped + recovered protocol surface, reusing the v2 detect engine + one gated Harness + v5 identities | Next detection-depth increment — business-logic is the least-automatable class (CWE-840 mapping-prohibited; OWASP WSTG-BUSL manual), but typed invariants are the one subclass with an app-independent oracle shape ("a value the API's own contract forbids was accepted"). Sourcing honesty: Declared \| SpecDerived ONLY — trace-inferred/Daikon-style invariants are an explicit anti-feature (type-level guard). Acceptance-only ⇒ Tentative/Degraded; Firm deferred to v11.x. Feature-composition only (zero new crate); default byte-unchanged | Accepted (v11.0 kickoff 2026-07-20, co-driver) — scoped to typed invariants only (workflow bypass / source-to-sink / race-TOCTOU OUT) |
 
 ## Context
 
@@ -232,4 +248,4 @@ invalidated → Out of Scope with reason; new ones → Active; decisions → Key
 **After each milestone:** full review; Core Value still right?; audit Out of Scope; update Context.
 
 ---
-*Last updated: 2026-07-20 — v11.0 (Typed-invariant business-logic detection) STARTED: PROJECT.md + STATE.md updated; requirements + roadmap next. v10.0 SHIPPED+CLOSED same day (phases 60–64, 13/13 reqs, security review PASSED, MILESTONE-AUDIT = PASS, debt=0).*
+*Last updated: 2026-07-20 — v11.0 (Typed-invariant business-logic detection) SHIPPED+CLOSED: phases 65–69, 12/12 reqs, security review PASSED (0 findings), MILESTONE-AUDIT = PASS, debt=0. Default 363/0 (byte-unchanged), bizlogic 590/0.*

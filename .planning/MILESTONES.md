@@ -367,3 +367,60 @@ descriptor/reflection import (ships Degraded — no field decode without a descr
 exercise for kafka/mqtt/amqp/nats (Unavailable by construction — no broker transport in a black-box
 HTTP/WS crawler); HTTP-streaming/SSE AsyncAPI bindings (Degraded); bidirectional-streaming gRPC-Web
 (unreachable over HTTP/1.1 gRPC-Web).
+
+## ✅ v11.0 — Typed-invariant business-logic detection (SHIPPED 2026-07-20)
+
+**Goal:** add the business-logic detection family — **typed invariants** — as black-box `Detector`s:
+per-endpoint invariants (numeric bounds, non-negative money/quantity, enum/role-gated fields,
+cross-field consistency) declared by the user (`--invariants`) or derived from recovered OpenAPI/SOAP
+schemas, checked via differential probes over the shipped HTTP + v6/v10-recovered protocol surface,
+reusing the v2 detect engine, the one gated `Harness`, and the v5 relational identities. Off-by-default
+`bizlogic` feature (feature-composition only — zero new crates); single-static-musl default
+byte-unchanged; honest §9.3 coverage + per-family firing negative control.
+
+**Shipped (Phases 65–69):**
+- P65 Foundation, honesty spine & module scaffold (`d77d688`) — `bizlogic = ["inject","proto",
+  "proto-openapi","proto-soap"]` (feature-composition only, zero new crate) + `src/detect/bizlogic/`
+  (four-part shape: budget/coverage/reserved/mod) + four reserved detectors + separate
+  `bizlogic::FamilyBudgets` + `honest_status` ADD+DELEGATE to `capability.rs` + the path-aware
+  `sec_regression` tripwire + the `_bizlogic_bypass_direct_send` control + nm cfg-coverage gate.
+- P66 Invariant sourcing (`073b59b`) — `--invariants` JSON declarations + OpenAPI facet threading
+  + SOAP/WSDL XSD `xs:restriction` extraction (the 4-level join) + the anti-inference type-level
+  guard + the additive `declared_invariants` AttackSurface carrier + `request_body_schema`.
+- P67 Numeric oracles (`6e4eec9`) — the probe engine (`differential_probe`: 4-way acceptance matrix +
+  sentinel-asymmetry) + the exact-decimal `dec` module + numeric-bounds (CWE-1284) + non-negative
+  (CWE-681 at P69 re-bind) oracles. Acceptance-only Tentative/Degraded ladder.
+- P68 Enum/role-gated + cross-field oracles (`542ca3b`) — enum-role (CWE-20, enum-allowlist + v5
+  identity differential; single-identity ⇒ Degraded) + cross-field (CWE-20, solver-free declaration-
+  driven typed-AST eval, i128-exact). All four families now real oracles.
+- P69 Honest output, safety, determinism & close — OUT-14 (4 kinds + CWE-20/1284/681 across
+  JSON/NDJSON/SARIF, never CWE-840; every §9.3 status renders) + SEC-13 (hygiene tests +
+  `bizlogic_send_monopoly` grandchild proof + sentinel determinism) + BUILD-22 (determinism +
+  byte-unchanged re-verify); docs (README + ARCHITECTURE) refreshed; CWE-681 re-bind.
+
+**Requirement roster (12):** BUILD-21 · BIZLOGIC-01/02/03/04/05/06/07/08 · OUT-14 · SEC-13 ·
+BUILD-22.
+
+**Evidence:** 12/12 requirements met; **zero new crates in any graph** (default `-e no-dev` sha256
+== `a7753795…` byte-identical to v10; bizlogic = feature-composition only, `oas3`/`quick-xml` already
+optional); default `cargo test` **363/0** (byte-unchanged; +3 over v10's 360: +2 P65 default gates,
++1 P69 `bizlogic_send_monopoly`); `--features bizlogic` **590/0**; combined `bizlogic,inject,proto`
+**590/0**; `bizlogic_cfg_coverage` 2/2 (default rlib has no bizlogic-only symbols). Send-monopoly:
+`review03` green + FIRES under `test-bypass` naming `bizlogic/mod.rs:52` (the grandchild control);
+dedicated `bizlogic_send_monopoly` 1/1 default + FIRES. Honest coverage (Unavailable/Degraded/
+PolicyBlocked/NotObserved/Supported/Unassessed/DiscoveryOnly, never a false clean); CWE-20/1284/681
+(never CWE-840); each family ships a firing negative control. Credential-clean (SEC-13): no captured
+secret/PII in any finding/output (dedicated hygiene test). Independent-pass **security review
+PASSED** (`SECURITY-REVIEW-v11.md`; 0 Critical/High/Medium/Low/Info); **MILESTONE-AUDIT = PASS**
+(HIGH grounding, system re-read at HEAD). musl static-link/ldd/reproducible-release legs CI-only
+(carried v4–v10 caveat).
+
+**Close decision (co-driver):** shipped via the autonomous run (P65-P69, 0 escalations; the CWE-681
+re-bind + the cross-field solver fork were resolved in-band). Security review approved at the
+milestone-close gate.
+
+**Deferred beyond v11.0 (honest):** Firm-witness persistence readback behind `--allow-destructive` +
+cleanup (v11.x); decimal-multiplication families needing `rust_decimal`; workflow bypass /
+source-to-sink chains / race-TOCTOU (the rest of the business-logic cluster); protocol-general
+invariants over gRPC-Web/AsyncAPI bodies (protobuf-field blocked by the no-descriptor honesty
+constraint); inference-as-suggestions (Daikon-style, v12+).

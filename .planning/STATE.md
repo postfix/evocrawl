@@ -1,15 +1,15 @@
 ---
 gsd_state_version: 1.0
-status: v11.0 — roadmap drafted (red-team gate in flight). 12 reqs mapped (BIZLOGIC 8, OUT 1, SEC 1, BUILD 2) to phases 65–69. debt=0.
-stopped_at: "v11.0 ROADMAP.md drafted (phases 65–69, 12/12 reqs). Next: anvil-roadmap-red-team gate → fold → commit → autonomous phase loop."
-last_updated: "2026-07-20T18:00:00.000Z"
-last_activity: 2026-07-20 - v11.0 REQUIREMENTS + ROADMAP drafted (c756f98 kickoff, 25a7d77 research, 5e0a816 reqs).
+status: v11.0 CLOSED — Typed-invariant business-logic detection SHIPPED (phases 65-69, 12/12 reqs, security review PASSED 0 findings, MILESTONE-AUDIT PASS, debt=0). default 363/0 (byte-unchanged), bizlogic 590/0.
+stopped_at: "v11.0 CLOSED. All 5 phases + security review + audit + rotation done. NEXT: /anvil-new-milestone (candidates: workflow bypass / source-to-sink / race-TOCTOU business-logic cluster; evolutionary API/schema discovery)."
+last_updated: "2026-07-20T20:00:00.000Z"
+last_activity: 2026-07-20 - v11.0 SHIPPED+CLOSED (P65-P69, 12/12 reqs; security review PASS 0 findings; MILESTONE-AUDIT PASS; default 363/0 byte-unchanged, bizlogic 590/0).
 progress:
-  total_phases: 0
-  completed_phases: 0
-  total_plans: 0
-  completed_plans: 0
-  percent: 0
+  total_phases: 5
+  completed_phases: 5
+  total_plans: 5
+  completed_plans: 5
+  percent: 100
 ---
 
 # Project State
@@ -23,16 +23,16 @@ See: .planning/PROJECT.md (updated 2026-07-18)
 
 ## Current Position
 
-Phase: **Roadmap drafted (red-team gate in flight)**
-Plan: v11.0 roadmap = phases 65–69 (Foundation → Sourcing → Numeric → Enum/cross-field → Close). 12 reqs mapped; red-team pending.
-Milestone: **v11.0 Typed-invariant business-logic detection** — black-box typed-invariant oracles (per-endpoint numeric/enum/cross-field invariants, user-declared + spec-derived) over the shipped HTTP + v6/v10 protocol surface, through the one gated `Harness`; feature-gated, zero new default-graph crates, default byte-unchanged; honest coverage + firing negative control. Workflow bypass / source-to-sink / race-TOCTOU explicitly OUT (co-driver).
-Status: Roadmap drafted — red-team gate in flight
-Last activity: 2026-07-20 - v11.0 REQUIREMENTS + ROADMAP drafted
+Phase: **v11.0 CLOSED**
+Plan: v11.0 complete — phases 65–69 all shipped (Foundation → Sourcing → Numeric → Enum/cross-field → Close). 12/12 reqs validated.
+Milestone: **v11.0 Typed-invariant business-logic detection — SHIPPED+CLOSED** — four black-box typed-invariant oracles (numeric-bounds / non-negative / enum-role / cross-field) over the shipped HTTP + v6/v10 protocol surface, through the one gated `Harness`; feature-composition only (zero new crate), default byte-unchanged; honest coverage + firing negative controls; CWE-20/1284/681 (never CWE-840). Security review PASS (0 findings); MILESTONE-AUDIT PASS.
+Status: v11.0 CLOSED
+Last activity: 2026-07-20 - v11.0 SHIPPED+CLOSED
 
-Total Phases: v1.0=8 (1-8), v2.0=5 (9-13), v3.0=7 (14-20), v4.0=6 (21-26), v5.0=6 (27-32), v6.0=7 (33-39), v7.0=6 (40-45), v8.0=7 (46-52), v9.0=7 (53-59), v10.0=5 (60-64), v11.0=5 planned (65-69).
-Completed Phases (all milestones): 1-64. NEXT: v11.0 phase 65 (Foundation).
+Total Phases: v1.0=8 (1-8), v2.0=5 (9-13), v3.0=7 (14-20), v4.0=6 (21-26), v5.0=6 (27-32), v6.0=7 (33-39), v7.0=6 (40-45), v8.0=7 (46-52), v9.0=7 (53-59), v10.0=5 (60-64), v11.0=5 (65-69).
+Completed Phases (all milestones): 1-69. NEXT: /anvil-new-milestone.
 
-Progress (v10.0): [##########] 100% — CLOSED (5/5 phases + security review + audit + docs)
+Progress (v11.0): [##########] 100% — CLOSED (5/5 phases + security review + audit + docs)
 
 ## Performance Metrics
 
@@ -43,6 +43,7 @@ Progress (v10.0): [##########] 100% — CLOSED (5/5 phases + security review + a
 - v6.0 close: 12 reqs (ADAPTER/OPENAPI/GRAPHQL/WS/SEND-03/DEPS-01/OUT-09/SEC-07/BUILD-11/12); 342 (default) / 360 (proto-ws) / 386 (full proto) tests green; no new crate in default graph (cargo-tree sha256 == v5 baseline); adapter deps feature-gated + banned-dep-class-clean; security review PASSED (no High/Critical); MILESTONE-AUDIT PASS. debt=0.
 - v7.0 close: 17/17 reqs; 346 (default) / 424 (inject) / 437 (inject,proto) tests green; zero new crates; default binary byte-unchanged (local `nm` cfg-coverage gate + cargo-tree before==after); send-monopoly held (fires under `test-bypass`); honest §9.3 coverage (cmdi + header/host Degraded); security review PASSED (0 High/Critical; 1 Medium found+fixed at close 9ea96ed; 1 Info inherited); MILESTONE-AUDIT PASS. debt=0. Autonomous run.
 - v8.0 close: 16/16 reqs (OAST-01..05 / SQLI-02,03 / CMDI-02,03 / SSRF-01 / XXE-01 / RFI-01 / OUT-11 / SEC-09 / BUILD-15,16); 352 (default) / 475 (oast) / 483 (oast-interactsh,oast-listener) / 430 (inject regression) tests green; zero new crates in default graph (Cargo.lock unchanged); default byte-unchanged (oast_cfg_coverage 2/2); send-monopoly probe scan (sec_regression 8/8) + src/oast/ carve-out (oast_send_monopoly 2/2) both fire under test-bypass; origin-locked collaborator + capture-only listener; banned-dep matrix clean ×3; honest coverage (PolicyBlocked for method-gated XXE); security review PASSED (0 High/Critical/Medium; 1 close-finding fixed, 1 Info carried); MILESTONE-AUDIT PASS. debt=0. Autonomous run (resumed from mid-P51 pause; 0 escalations). CI-only: musl static-link/ldd/reproducible legs.
+- v11.0 close: 12/12 reqs (BUILD-21 / BIZLOGIC-01..08 / OUT-14 / SEC-13 / BUILD-22); 363 (default, byte-unchanged +3 over v10's 360) / 590 (bizlogic) / 590 (bizlogic,inject,proto) tests green; zero new crates in any graph (bizlogic = feature-composition only; default `-e no-dev` sha256 == a7753795… byte-identical to v10); bizlogic_cfg_coverage 2/2; send-monopoly fires under test-bypass (grandchild control bizlogic/mod.rs:52); CWE-20/1284/681 (never CWE-840); every §9.3 status renders; security review PASSED (0 findings); MILESTONE-AUDIT PASS. debt=0. Autonomous run (5 phases, 0 escalations).
 
 ## Accumulated Context
 
@@ -69,8 +70,7 @@ Full log in PROJECT.md. v1.0–v3.0 as before. **v4.0:** redb resumable frontier
 ### Pending Todos
 
 **v10.0 P60-P64 shipped+committed+green.** P60 Foundation (`c8225c3`), P61 SOAP/WSDL (`a8954a8`), P62 gRPC-Web (`db7f77b`), P63 AsyncAPI (`fac926a`), P64 close (`d0baeb4`). Design fork resolved: gRPC-Web = hand-roll, NO protobuf crate (co-driver). Milestone adds exactly 2 crates: quick-xml (proto-soap), serde_norway (proto-asyncapi). P64 resolved the deferred roadmap items: [RT:unassessed] (Unassessed in the canonical mapping + every-status-renders test), [FLAG:findings] (recovered-surface finding set = EMPTY by design; recovery is never an authz finding; no new kinds/CWEs), [RT:scan-token] (bespoke-client tokens in the send-monopoly scan).
-
-**v10.0 CLOSED.** All close steps done: independent security review (`SECURITY-REVIEW-v10.md`, PASS, 2 Info fixed at close cc19e1e), MILESTONE-AUDIT.md (PASS, HIGH grounding), MILESTONES.md v10 entry, PROJECT.md rotated (v10 → Validated), STATE closed. NEXT: `/anvil-new-milestone` (candidates: business-logic / workflow families; evolutionary API/schema discovery).
+**v11.0 CLOSED.** All close steps done: independent security review (`SECURITY-REVIEW-v11.md`, PASS, 0 findings), MILESTONE-AUDIT-v11.md (PASS, HIGH grounding), MILESTONES.md v11 entry, PROJECT.md rotated (v11 → Validated), STATE closed. NEXT: `/anvil-new-milestone` (candidates: workflow bypass / source-to-sink / race-TOCTOU business-logic cluster; evolutionary API/schema discovery).
 **Disk note:** `target/debug` had ballooned to 161G (filled the disk once); freeing `target/cfg-cov-*` + a rebuild consolidated it (170G free). The cfg-coverage tests each build isolated target subdirs (~1.3G each) — iterate with targeted `--test <name>` binaries; run the full/cfg-coverage gates only at phase close and `rm -rf target/cfg-cov-* target/inject-nm` after.
 
 **Env note:** `anvil-cc spawn` is NON-FUNCTIONAL here (OMP-native worker drive unbuilt — "Phase 111"); the milestone is being built by the architect acting as the whole team (OMP `task`/`sonic` subagents used only for mechanical sweeps like the ~30-site AttackSurface field additions). `anvil-cc`/`smtc` CLIs + cargo work normally.
@@ -84,5 +84,5 @@ Full log in PROJECT.md. v1.0–v3.0 as before. **v4.0:** redb resumable frontier
 
 ## Session Continuity
 
-Last session: 2026-07-20 (P64 close shipped+committed+green, d0baeb4).
-Stopped at: P64 done (d0baeb4). Next: v10.0 milestone close — security review + MILESTONE-AUDIT (driver step). Nothing uncommitted that belongs to v10.
+Last session: 2026-07-20 (v11.0 milestone CLOSED — P69 close shipped+committed+green).
+Stopped at: v11.0 CLOSED. All 5 phases (65-69) + security review (PASS, 0 findings) + MILESTONE-AUDIT (PASS) + rotation done. Nothing uncommitted that belongs to v11. NEXT: `/anvil-new-milestone`.
