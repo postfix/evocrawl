@@ -81,6 +81,8 @@ fn surface_protected(seed: &str, page_url: &str) -> AttackSurface {
         grpcweb_endpoints: vec![],
         #[cfg(feature = "proto")]
         asyncapi_channels: vec![],
+        #[cfg(feature = "proto")]
+        declared_invariants: Vec::new(),
     }
 }
 

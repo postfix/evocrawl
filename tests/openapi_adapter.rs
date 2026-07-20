@@ -120,6 +120,8 @@ fn surface_with(pages: Vec<PageEntry>) -> AttackSurface {
         grpcweb_endpoints: Vec::new(),
         #[cfg(feature = "proto")]
         asyncapi_channels: Vec::new(),
+        #[cfg(feature = "proto")]
+        declared_invariants: Vec::new(),
     }
 }
 

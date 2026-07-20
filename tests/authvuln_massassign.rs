@@ -74,6 +74,8 @@ fn surface_with_put(base: &str, path: &str) -> AttackSurface {
         soap_operations: vec![],
         grpcweb_endpoints: vec![],
         asyncapi_channels: vec![],
+        #[cfg(feature = "proto")]
+        declared_invariants: Vec::new(),
     }
 }
 

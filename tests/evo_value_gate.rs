@@ -547,6 +547,8 @@ async fn candidate_extractor_ignores_evo_provenance() {
         discovered_endpoints: vec![],
         evo: EvoProvenance::default(),
         evo_fidelity: None,
+        #[cfg(feature = "proto")]
+        declared_invariants: Vec::new(),
     };
 
     // Candidates from the plain (evo-empty) surface.

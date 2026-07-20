@@ -286,6 +286,8 @@ fn candidates_synthesize_host_header_loci_per_page() {
         discovered_endpoints: vec![],
         evo: Default::default(),
         evo_fidelity: None,
+        #[cfg(feature = "proto")]
+        declared_invariants: Vec::new(),
     };
 
     let det = HeaderInjectionDetector::new();

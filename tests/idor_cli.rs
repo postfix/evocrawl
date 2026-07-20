@@ -70,6 +70,8 @@ fn write_surface(base: &str, page: &str) -> std::path::PathBuf {
         discovered_endpoints: vec![],
         evo: Default::default(),
         evo_fidelity: None,
+        #[cfg(feature = "proto")]
+        declared_invariants: Vec::new(),
     };
     let json = serde_json::to_string(&surface).unwrap();
     let path = std::env::temp_dir().join(format!(

@@ -890,6 +890,17 @@ async fn main() -> Result<()> {
                     registry.register(d);
                 }
             }
+            // v11.0 typed-invariant business-logic families (BUILD-21, P65): register the four
+            // reserved detectors so their `name()`s are `--scan`-selectable and each family appears in
+            // the honest coverage table (`Unavailable` — no sourced invariants yet, never clean).
+            // Default-on-`bizlogic`; `--scan numeric-bounds,…` narrows. Family oracles replace these in
+            // P67 (numeric-bounds/non-negative) and P68 (enum-role/cross-field).
+            #[cfg(feature = "bizlogic")]
+            {
+                for d in crate::detect::bizlogic::reserved::reserved_detectors() {
+                    registry.register(d);
+                }
+            }
             if let Some(scan_list) = scan {
                 let names: Vec<&str> = scan_list.split(',').map(str::trim).collect();
                 registry = registry.filter_by_names(&names);

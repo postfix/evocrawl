@@ -321,6 +321,14 @@ pub struct AttackSurface {
     #[cfg(feature = "proto")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asyncapi_channels: Vec<crate::surface::AsyncApiChannel>,
+    /// Sourced typed invariants (P65 carrier, [FORK:surface-carrier]). Populated by user
+    /// `--invariants` declarations (BIZLOGIC-01, P66) and/or recovered OpenAPI/SOAP facets
+    /// (BIZLOGIC-02/03, P66); empty in P65 (no sourcing yet). Gated on `proto` + `skip_serializing_if`
+    /// exactly like the other protocol fields (byte-unchanged default; omitted when empty). The
+    /// carrier's `source` provenance is the honesty spine — only `Declared` | `SpecDerived` exist.
+    #[cfg(feature = "proto")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub declared_invariants: Vec<crate::surface::DeclaredInvariant>,
 }
 
 /// Machine-readable output encoding for the report file.
@@ -406,6 +414,8 @@ impl AttackSurface {
             grpcweb_endpoints: Vec::new(),
             #[cfg(feature = "proto")]
             asyncapi_channels: Vec::new(),
+            #[cfg(feature = "proto")]
+            declared_invariants: Vec::new(),
         }
     }
 
@@ -613,6 +623,8 @@ mod tests {
             grpcweb_endpoints: Vec::new(),
             #[cfg(feature = "proto")]
             asyncapi_channels: Vec::new(),
+            #[cfg(feature = "proto")]
+            declared_invariants: Vec::new(),
             stopped_reason: StopReason::Completed,
             pages: vec![
                 PageEntry {

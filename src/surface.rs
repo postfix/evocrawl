@@ -283,6 +283,59 @@ pub struct AsyncApiChannel {
     pub reachable: bool,
 }
 
+/// Provenance of a sourced typed invariant — the v11 honesty spine (BIZLOGIC-08, [RT:M-honesty]).
+///
+/// Only `Declared` (user `--invariants`) and `SpecDerived` (recovered OpenAPI/SOAP facets) may drive
+/// a probe target. Trace-inferred / Daikon-style invariants are an explicit ANTI-FEATURE for black-box
+/// (Waler FP evidence) and are therefore **non-constructible**: there is no variant for them, so the
+/// type system forbids an inferred invariant from ever entering a [`DeclaredInvariant`]. BIZLOGIC-08's
+/// firing guard (P66) asserts this at the type boundary; this enum IS that boundary.
+#[cfg(feature = "proto")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InvariantSource {
+    /// User-declared (`--invariants <path>` JSON) — exact to authoring text.
+    Declared,
+    /// Recovered from a spec (OpenAPI `minimum`/`maximum`/…; SOAP/WSDL `xs:restriction` facets).
+    SpecDerived,
+}
+
+/// The four v11 typed-invariant families (scope-locked: workflow bypass / source-to-sink / race-TOCTOU
+/// are OUT). P66 expands each variant with its constraint payload (the facet values); P65 ships the
+/// family discriminator only as the carrier scaffold.
+#[cfg(feature = "proto")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InvariantKind {
+    /// Numeric bounds (`min`/`max`/`exclusiveMin`/`exclusiveMax`/`multipleOf`).
+    NumericBounds,
+    /// Non-negative money/quantity.
+    NonNegative,
+    /// Enum-allowlist or role-gated field.
+    EnumOrRole,
+    /// Cross-field consistency (e.g. `quantity * unitPrice == totalPrice`).
+    CrossField,
+}
+
+/// One sourced typed invariant, keyed by endpoint, carried on [`crate::report::AttackSurface`] as the
+/// additive `declared_invariants` field ([FORK:surface-carrier], P65 carrier). P66 (BIZLOGIC-01/02/03)
+/// POPULATES this carrier (declaration parse + OpenAPI/SOAP facet threading); P65 ships the empty
+/// carrier + the provenance spine only. Owned `String` only (RT:B1) so `AttackSurface` keeps `Eq`.
+/// Gated on `proto` (byte-unchanged default) so both the proto adapters (BIZLOGIC-02/03) and the
+/// bizlogic detectors can name it.
+#[cfg(feature = "proto")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeclaredInvariant {
+    /// HTTP method of the endpoint the invariant constrains (uppercased).
+    pub method: String,
+    /// Path template of the endpoint (e.g. `/items/{id}`).
+    pub path: String,
+    /// The field/parameter the invariant constrains (query/path/header/body field name).
+    pub field: String,
+    /// The invariant family.
+    pub kind: InvariantKind,
+    /// Provenance — the honesty spine. NEVER trace-inferred (no such variant exists).
+    pub source: InvariantSource,
+}
+
 /// Accumulates observed URLs into a deduplicated endpoint inventory (EXTRACT-03).
 #[derive(Debug, Default)]
 pub struct SurfaceInventory {

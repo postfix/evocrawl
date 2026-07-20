@@ -201,6 +201,16 @@ authvuln    = ["inject", "proto", "dep:base64", "dep:cookie", "dep:sha2", "dep:r
 # `url/serde` edge introduced by persistence. The default graph gains NEITHER redb NOR any new dep
 # class (RT:MAJOR-4). redb's MSRV 1.90 is asserted via the package `rust-version` (RT:MINOR-1).
 persist     = ["dep:redb"]
+# v11.0 typed-invariant business-logic detection (BUILD-21) — OFF by default so the default
+# single-static-musl graph + binary are byte-unchanged (nm cfg-coverage gate proves it locally).
+# Feature-COMPOSITION only (per [RT:bizlogic-proto-soap-dep]): pulls `inject` (Locus::Header, the
+# per-family coverage/budget substrate) + `proto` (Locus::JsonBody + `inject_json`) + `proto-openapi`
+# + `proto-soap` so BIZLOGIC-02/03 spec-derived sourcing paths compile under the umbrella alone —
+# this is a feature-composition change, NOT a dep-graph change (oas3 + quick-xml are ALREADY optional
+# under proto-openapi/proto-soap; NO new crate; banned-dep-class invariant holds; mirrors the
+# `authvuln` precedent above). Hosts the four reserved family detectors under `src/detect/bizlogic/`,
+# inside the existing `detect::` send-monopoly scope (recursive scan covers it by construction).
+bizlogic    = ["inject", "proto", "proto-openapi", "proto-soap"]
 
 # STACK release profile: size-optimized, single-codegen-unit, fat-LTO, abort-on-panic, stripped.
 [profile.release]

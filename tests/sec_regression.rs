@@ -280,19 +280,57 @@ fn review03_send_monopoly_no_direct_reqwest_in_detect() {
     let mut files: Vec<std::path::PathBuf> = Vec::new();
     collect_rs_files(&detect_dir, &mut files);
 
-    // Coverage assertion: the scan MUST include the load-bearing widened-matrix file (idor.rs) and
-    // the sanctioned sender (harness.rs, which carries the negative control). If either is renamed
-    // out of src/detect/, this fails loudly rather than silently un-covering it.
+    // PATH-AWARE coverage assertion (P65, [RT:send-monopoly-coverage-tripwire]): match RELATIVE paths
+    // (`src/detect/bizlogic/mod.rs`), NOT basenames. The previous basename match (`p.file_name()`)
+    // could not extend to the bizlogic grandchild tree — `"bizlogic/mod.rs"` would match ANY `mod.rs`
+    // and `"bizlogic"` matches no file. `p.strip_prefix(detect_dir)` matches each file uniquely.
     let scanned: std::collections::BTreeSet<String> = files
         .iter()
-        .filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(String::from))
+        .filter_map(|p| {
+            p.strip_prefix(&detect_dir)
+                .ok()
+                .and_then(|r| r.to_str())
+                .map(|s| s.replace(std::path::MAIN_SEPARATOR, "/"))
+        })
         .collect();
-    for required in ["idor.rs", "harness.rs", "xss.rs", "sarif.rs"] {
+    // Required load-bearing files by RELATIVE path: the widened-matrix + sanctioned sender (top
+    // level) AND the v11 bizlogic module tree (so the scan is proven to cover the grandchild dir).
+    for required in [
+        "idor.rs",
+        "harness.rs",
+        "xss.rs",
+        "sarif.rs",
+        "bizlogic/mod.rs",
+        "bizlogic/budget.rs",
+        "bizlogic/coverage.rs",
+        "bizlogic/reserved.rs",
+    ] {
         assert!(
             scanned.contains(required),
-            "send-monopoly scan must cover src/detect/**/{required} (found: {scanned:?})"
+            "send-monopoly scan must cover src/detect/{required} (found: {scanned:?})"
         );
     }
+
+    // Per-module control existence (P65, [RT:send-monopoly-coverage-tripwire]): the bizlogic
+    // grandchild `_bizlogic_bypass_direct_send` control MUST be present in the scanned bizlogic tree —
+    // not just the GLOBAL `_bypass_direct_send` (which other detect files already satisfy). Without
+    // this per-module check, silently deleting the bizlogic control would leave the global control
+    // assertion passing. Reads SOURCE text (the cfg-gated control is always present on disk).
+    let bizlogic_control_present = files.iter().any(|p| {
+        let under_bizlogic = p
+            .strip_prefix(&detect_dir)
+            .map(|r| r.starts_with("bizlogic"))
+            .unwrap_or(false);
+        under_bizlogic
+            && std::fs::read_to_string(p)
+                .map(|src| src.contains("_bizlogic_bypass_direct_send"))
+                .unwrap_or(false)
+    });
+    assert!(
+        bizlogic_control_present,
+        "send-monopoly per-module control missing: `_bizlogic_bypass_direct_send` not found in any \
+         scanned src/detect/bizlogic/** file"
+    );
 
     let mut real: Vec<String> = Vec::new();
     let mut control: Vec<String> = Vec::new();

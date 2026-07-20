@@ -74,6 +74,15 @@ pub mod blind_oob;
 /// any of it. Family oracles land in P54–P58; P53 reserves the six family `name()`s (`NotObserved`).
 #[cfg(feature = "authvuln")]
 pub mod authvuln;
+/// v11.0 typed-invariant business-logic detection families (BUILD-21, P65): the shared substrate
+/// (per-family probe+witness budget partitions, the re-exported FamilyCoverage row + the shared
+/// honest_status decision, the four reserved family detectors) + the `_bizlogic_bypass_direct_send`
+/// grandchild send-monopoly control. Gated `bizlogic` (which pulls `inject`+`proto`+`proto-openapi`+
+/// `proto-soap`) so the default single-static-musl binary neither compiles nor links any of it. Family
+/// oracles land in P67 (numeric-bounds/non-negative) and P68 (enum-role/cross-field); P65 reserves the
+/// four family `name()`s (honest `Unavailable` — no sourced invariants yet, never a false clean).
+#[cfg(feature = "bizlogic")]
+pub mod bizlogic;
 
 use self::candidate::Candidate;
 use self::findings::Finding;

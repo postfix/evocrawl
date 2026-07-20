@@ -30,6 +30,8 @@ fn empty_surface(seed: &str) -> AttackSurface {
         discovered_endpoints: vec![],
         evo: Default::default(),
         evo_fidelity: None,
+        #[cfg(feature = "proto")]
+        declared_invariants: Vec::new(),
     }
 }
 
@@ -219,6 +221,8 @@ fn sarif_cli_smoke() {
         discovered_endpoints: vec![],
         evo: Default::default(),
         evo_fidelity: None,
+        #[cfg(feature = "proto")]
+        declared_invariants: Vec::new(),
     };
     let dir = std::env::temp_dir();
     let path = dir.join(format!("evocrawl_sarif_smoke_{}.json", std::process::id()));

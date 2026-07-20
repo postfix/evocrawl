@@ -143,3 +143,44 @@ impl<'de> serde::Deserialize<'de> for AdapterCapability {
         })
     }
 }
+
+// ── Canonical honest-status decision (v9 AUTHVULN-03 + v11 bizlogic, the ONE shared impl) ──────
+
+/// The canonical honest-status decision — the ONE shared implementation reused by every v9 authvuln
+/// family AND every v11 bizlogic family (ADD + DELEGATE per [FORK:honest-status-shared] /
+/// [RT:honest-status-not-in-capability]; `authvuln::coverage::honest_status` delegates here so there
+/// is exactly one impl and bizlogic does NOT pull `authvuln`).
+///
+/// Precedence, most-informative gate first (test-enforced):
+/// - `precondition_absent` (no configured auth flow / baseline token / CORS-reflecting surface; OR —
+///   for bizlogic — no sourced invariants: neither a user declaration nor a recoverable spec) ⇒
+///   [`CapabilityStatus::Unavailable`].
+/// - `destructive_gated_off` (a confirm that would mutate state, blocked by the method+destructive
+///   gate) ⇒ [`CapabilityStatus::PolicyBlocked`].
+/// - `observational` (partial / config-only signal) ⇒ [`CapabilityStatus::Degraded`].
+/// - `fired_hit` (a probe fired and the oracle confirmed) ⇒ [`CapabilityStatus::Supported`].
+/// - otherwise (applicable + fired, no hit) ⇒ [`CapabilityStatus::NotObserved`] — NEVER conflated
+///   with "not present".
+///
+/// Never returns a status omitted from the table; never a false-clean. (Body lifted verbatim from the
+/// former `authvuln::coverage::honest_status`; the authvuln cfg-coverage `honest_status` marker stays
+/// valid because this whole module is `#[cfg(any(feature="proto",feature="inject"))]`-gated at
+/// `lib.rs:55-56`, so the DEFAULT build does NOT compile it and the symbol is absent there.)
+pub fn honest_status(
+    precondition_absent: bool,
+    destructive_gated_off: bool,
+    observational: bool,
+    fired_hit: bool,
+) -> CapabilityStatus {
+    if precondition_absent {
+        CapabilityStatus::Unavailable
+    } else if destructive_gated_off {
+        CapabilityStatus::PolicyBlocked
+    } else if observational {
+        CapabilityStatus::Degraded
+    } else if fired_hit {
+        CapabilityStatus::Supported
+    } else {
+        CapabilityStatus::NotObserved
+    }
+}

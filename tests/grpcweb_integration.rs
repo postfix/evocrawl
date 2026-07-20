@@ -38,6 +38,8 @@ fn empty_surface(seed: &str) -> AttackSurface {
         discovered_endpoints: vec![],
         evo: Default::default(),
         evo_fidelity: None,
+        #[cfg(feature = "proto")]
+        declared_invariants: Vec::new(),
     }
 }
 

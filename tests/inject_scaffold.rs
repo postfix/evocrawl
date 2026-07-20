@@ -129,6 +129,8 @@ async fn proto_synthesis_yields_candidates_and_openapi_pages_reachable() {
         discovered_endpoints: vec![],
         evo: Default::default(),
         evo_fidelity: None,
+        #[cfg(feature = "proto")]
+        declared_invariants: Vec::new(),
     };
 
     // GraphQL query → one JSON-body candidate targeting a variables slot.

@@ -22,23 +22,22 @@ use crate::capability::CapabilityStatus;
 /// - otherwise (applicable + fired, no hit) ⇒ `NotObserved` — NEVER conflated with "not present".
 ///
 /// Never returns a status omitted from the table; never a false-clean.
+/// Thin delegate to the ONE shared impl [`crate::capability::honest_status`] (ADD + DELEGATE per
+/// [FORK:honest-status-shared] / [RT:honest-status-not-in-capability]). Kept here so every existing
+/// v9 call site (`super::coverage::honest_status`, the six families) resolves unchanged; the body
+/// lives in `capability.rs` so v11 `bizlogic` can reuse it WITHOUT pulling `authvuln`.
 pub fn honest_status(
     precondition_absent: bool,
     destructive_gated_off: bool,
     observational: bool,
     fired_hit: bool,
 ) -> CapabilityStatus {
-    if precondition_absent {
-        CapabilityStatus::Unavailable
-    } else if destructive_gated_off {
-        CapabilityStatus::PolicyBlocked
-    } else if observational {
-        CapabilityStatus::Degraded
-    } else if fired_hit {
-        CapabilityStatus::Supported
-    } else {
-        CapabilityStatus::NotObserved
-    }
+    crate::capability::honest_status(
+        precondition_absent,
+        destructive_gated_off,
+        observational,
+        fired_hit,
+    )
 }
 
 #[cfg(test)]
@@ -81,5 +80,41 @@ mod tests {
         );
         let v = serde_json::to_value(&row).unwrap();
         assert_eq!(v["status"], "unavailable");
+    }
+
+    /// [FORK:honest-status-shared] golden-output: the authvuln coverage rows are BYTE-IDENTICAL
+    /// before/after the delegate to `capability::honest_status`. The serialized wire form of every
+    /// canonical-status row is pinned here; if the delegate ever changed a status ⇒ wire label, this
+    /// fails. (The status determines `as_str` ⇒ the JSON `status` field, so byte-identity of the row
+    /// reduces to byte-identity of the status mapping, which the delegate preserves verbatim.)
+    #[test]
+    fn golden_honest_status_rows_byte_identical_after_delegate() {
+        // (precondition_absent, destructive_gated_off, observational, fired_hit) → expected wire label.
+        let cases: &[(bool, bool, bool, bool, &str)] = &[
+            (true, true, true, true, "unavailable"),
+            (false, true, true, true, "policy_blocked"),
+            (false, false, true, true, "degraded"),
+            (false, false, false, true, "supported"),
+            (false, false, false, false, "not_observed"),
+        ];
+        for &(pa, dg, ob, fh, expected) in cases {
+            let row = FamilyCoverage::new(
+                "authvuln-family",
+                honest_status(pa, dg, ob, fh),
+                "golden pin",
+            );
+            let v = serde_json::to_value(&row).unwrap();
+            assert_eq!(
+                v["status"], expected,
+                "delegate changed the wire label for ({pa},{dg},{ob},{fh}): got {} expected {expected}",
+                v["status"],
+            );
+            // The shared impl MUST agree with the delegate (one impl, two call paths).
+            assert_eq!(
+                crate::capability::honest_status(pa, dg, ob, fh),
+                honest_status(pa, dg, ob, fh),
+                "delegate diverged from the shared capability::honest_status impl",
+            );
+        }
     }
 }

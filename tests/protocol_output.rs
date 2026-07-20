@@ -56,6 +56,8 @@ fn surface_with_v6() -> AttackSurface {
         soap_operations: vec![],
         grpcweb_endpoints: vec![],
         asyncapi_channels: vec![],
+        #[cfg(feature = "proto")]
+        declared_invariants: Vec::new(),
     }
 }
 

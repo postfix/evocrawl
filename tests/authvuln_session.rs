@@ -69,6 +69,8 @@ fn empty_surface(seed: &str) -> AttackSurface {
         grpcweb_endpoints: vec![],
         #[cfg(feature = "proto")]
         asyncapi_channels: vec![],
+        #[cfg(feature = "proto")]
+        declared_invariants: Vec::new(),
     }
 }
 
