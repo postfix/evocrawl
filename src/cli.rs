@@ -354,6 +354,14 @@ pub enum Command {
         #[arg(long = "soap-wsdl")]
         soap_wsdl: Option<String>,
 
+        /// Recover an AsyncAPI 2.6/3.0 event-driven API from this document URL (fetched read-only
+        /// through the harness) before scanning (P63, requires the `proto-asyncapi` build). ws/wss
+        /// channels are folded into the WS surface; http channels into discovered endpoints; broker
+        /// bindings (kafka/mqtt/amqp/nats) are honest `Unavailable`. Read-only recovery.
+        #[cfg(feature = "proto-asyncapi")]
+        #[arg(long = "asyncapi-doc")]
+        asyncapi_doc: Option<String>,
+
         /// Permit evo (evolutionary) form submission (POST/form-fill). Default-deny (EVO-09).
         #[arg(long = "evo-submit-forms")]
         evo_submit_forms: bool,

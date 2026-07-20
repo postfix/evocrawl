@@ -249,6 +249,8 @@ async fn main() -> Result<()> {
             graphql_endpoint,
             #[cfg(feature = "proto-soap")]
             soap_wsdl,
+            #[cfg(feature = "proto-asyncapi")]
+            asyncapi_doc,
             evo_submit_forms,
             evo_max_requests,
             format,
@@ -468,6 +470,25 @@ async fn main() -> Result<()> {
             //     without a descriptor (honest Degraded). Execution is destructive-gated (not here).
             #[cfg(feature = "proto-grpcweb")]
             evocrawl::protocol::grpcweb::GrpcWebAdapter::enrich_surface(&mut attack_surface);
+
+            // 3f. AsyncAPI recovery enrichment (P63, proto-asyncapi): fetch the doc URL (if any) +
+            //     observed asyncapi.* docs through the harness read door, parse 2.6/3.0, fold ws/http
+            //     channels into the surface. Gated — absent from the default binary. Broker bindings
+            //     stay honest Unavailable; recovery only (execution destructive-gated, not here).
+            #[cfg(feature = "proto-asyncapi")]
+            {
+                let aa_harness = evocrawl::detect::harness::Harness {
+                    config: config.clone(),
+                    identity: identity.clone(),
+                };
+                evocrawl::protocol::asyncapi::AsyncApiAdapter::enrich_surface(
+                    &mut attack_surface,
+                    asyncapi_doc.as_deref(),
+                    &aa_harness,
+                    true,
+                )
+                .await;
+            }
 
             // 4. Build the optional IDOR second identity from the `--idor-*` flags. Only present
             //    when at least one is set; otherwise IDOR has nothing to differentiate (no-op).
