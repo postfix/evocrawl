@@ -424,3 +424,63 @@ cleanup (v11.x); decimal-multiplication families needing `rust_decimal`; workflo
 source-to-sink chains / race-TOCTOU (the rest of the business-logic cluster); protocol-general
 invariants over gRPC-Web/AsyncAPI bodies (protobuf-field blocked by the no-descriptor honesty
 constraint); inference-as-suggestions (Daikon-style, v12+).
+
+## ✅ v12.0 — Multi-step business-logic: workflow bypass + source-to-sink chains (SHIPPED 2026-07-21)
+
+**Goal:** add the two remaining state-aware business-logic families — **workflow bypass** (step
+skip/replay/reorder, step-state confusion) and **source-to-sink chains** (stored input reaching non-XSS
+sinks on a later request) — as black-box `Detector`s over the shipped HTTP + v6/v10/v11 surface,
+reusing the v2 detect engine, the one gated `Harness`, the v5 relational identities + `ControlState`,
+the v2 stored-XSS plant→observe discipline, and the v8 `MintedToken`/`PendingRegistry` correlation
+discipline. Off-by-default `multistep = ["bizlogic","authvuln"]` feature (feature-composition only —
+zero new dep declarations); single-static-musl default byte-unchanged; honest §9.3 coverage + per-family
+firing negative control. Race/TOCTOU explicitly OUT. CWE-840 PROHIBITED (MITRE category); bind
+CWE-841/837 + 89/78/918/601/639 only.
+
+**Shipped (Phases 70–73):**
+- P70 Foundation, honesty spine, replay-flow door + registry (`d118be0`) — `multistep = ["bizlogic",
+  "authvuln"]` (feature-composition only, zero new crate) + `src/detect/multistep/` (budget/coverage/
+  reserved/mod) + six reserved detectors + the `TaintChainRegistry` + `drain_and_correlate_chains`
+  (synchronous sibling to `oast/pending.rs`) + the `Harness::replay_flow` orchestrator door + nm
+  cfg-coverage gate + the `_multistep_bypass_direct_send` control.
+- P71 Workflow-bypass oracles (`e15b766`) — the `--flows` JSON parser + `WorkflowBypassDetector`
+  (SKIP CWE-841 / REPLAY CWE-837 / REORDER CWE-841) with an effect-witness ladder over declared
+  `DeclaredFlow`s; probes ride the existing `Harness::inject` door; replay_flow is auth-transition-only.
+- P72 Source-to-sink chain oracles (`b68a1be`) — `ChainDetector` parameterized by `ChainClass`
+  (SQLi CWE-89, cmdi CWE-78, SSRF CWE-918, redirect CWE-601, authz CWE-639); plant via
+  `TaintGen::next_marker` → observe via `Harness::observe` → correlate via `TaintChainRegistry`;
+  per-class execution witness for Firm; reflection-only Degraded; `chain-xss` dropped as a finding
+  kind.
+- P73 Honest output, safety, determinism & close (`49717da` + `985f0eb`) — OUT-15 (8 v12 finding
+  kinds + CWE-841/837/89/78/918/601/639, never CWE-840; per-family coverage table across JSON/NDJSON/
+  SARIF) + SEC-14 (state-pollution + credential hygiene + `multistep_send_monopoly` grandchild proof +
+  `sec_regression` per-module extension + `banned-dep-gate.sh` `--features multistep` block) +
+  BUILD-24 (determinism + byte-unchanged re-verify); docs (README + ARCHITECTURE) refreshed with the
+  two families + scope/consent/RoE; independent security review + MILESTONE-AUDIT both PASS.
+
+**Requirement roster (12):** MULTISTEP-01/02/03/04/05/06/07/08 · OUT-15 · SEC-14 · BUILD-23/24.
+
+**Evidence:** 12/12 requirements met; **zero new crates in any graph** (default `-e no-dev` sha256
+== `a7753795…` byte-identical to v10/v11; multistep = feature-composition only, the union of already-
+shipped bizlogic + authvuln graphs); default `cargo test` **367/0** (byte-unchanged; +4 over v11's 363:
++2 P70 default gates, +1 P70 workflow_phase invariant, +1 P73 `multistep_send_monopoly`); `--features
+multistep` **702/0**; combined `multistep,bizlogic,authvuln` **702/0** (feature unification);
+`multistep_cfg_coverage` 2/2 (default rlib has no multistep-only symbols). Send-monopoly: `review03`
+green + FIRES under `test-bypass` naming `multistep/mod.rs:58` (the grandchild control); dedicated
+`multistep_send_monopoly` 1/1 default + FIRES. Honest coverage (Unavailable/Degraded/PolicyBlocked/
+NotObserved/Supported/Unassessed/DiscoveryOnly, never a false clean); CWE-841/837/89/78/918/601/639
+(never CWE-840); each family ships a firing negative control. Credential-clean (SEC-14): no captured
+secret/PII in any finding/output (dedicated hygiene test). Independent-pass **security review
+PASSED** (`SECURITY-REVIEW-v12.md`; 0 Critical/High/Medium/Low/Info); **MILESTONE-AUDIT = PASS**
+(HIGH grounding, system re-read at HEAD). musl static-link/ldd/reproducible-release legs CI-only
+(carried v4–v11 caveat).
+
+**Close decision (co-driver):** shipped via the autonomous run (P70-P73, 0 escalations). Security
+review approved and run at the milestone-close gate; 0 findings.
+
+**Deferred beyond v12.0 (honest):** race / TOCTOU (concurrent-request double-spend, coupon reuse,
+balance TOCTOU); full gRPC over HTTP/2; protocol mutation/fuzzing campaigns (SOAP envelope, protobuf
+field, AsyncAPI message) behind `--allow-destructive` + cleanup; non-HTTP broker transports
+(Kafka/MQTT/AMQP/NATS); evolutionary API/schema operation discovery; secret-in-JS-bundle static scan;
+SAML/OIDC-specific flows; v12.x Firm-witness persistence readback behind `--allow-destructive` +
+cleanup; multi-identity userC-triad mass-assignment witness; non-Linux release engineering.

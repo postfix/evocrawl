@@ -31,20 +31,19 @@ structured attack-surface inventory of a target app, as a single static Rust bin
 evolutionary state-exploration and the active vuln detectors (XSS/IDOR) are the product
 vision built ON this foundation — later milestones.
 
-## Current Milestone: v12.0 Multi-step business-logic (workflow bypass + source-to-sink)
+## Current Milestone: v12.0 CLOSED — Multi-step business-logic (workflow bypass + source-to-sink)
 
-**Goal:** Add the two remaining state-aware business-logic families — **workflow bypass** and
-**source-to-sink chains** — as black-box `Detector`s over the shipped HTTP + v6/v10/v11 surface,
-reusing the v2 detect engine, the one gated `Harness`, the v5 relational identities + control
-state, and the v11 sourced-invariant + acceptance-witness substrate. Workflow bypass probes
-multi-step flow ordering (step skip/replay/reorder, step-state confusion) via a new bounded
-login-replay door (deferred since v9). Source-to-sink chains extend the v2 stored-XSS taint
-discipline to non-XSS sinks (stored input reaching SSRF / cmdi / authz / redirect contexts at a
-later request). Race/TOCTOU explicitly OUT. Read-safe approach resolved per family at
-phase-discuss (probe-only vs opt-in destructive tier, recorded in CONTEXT); honest §9.3 coverage
-+ per-family firing negative control; single-static-musl default byte-unchanged (feature-gated,
-zero new default-graph crates).
+**Status:** ✅ SHIPPED+CLOSED 2026-07-21. All 12 requirements validated (MULTISTEP-01..08, OUT-15,
+SEC-14, BUILD-23/24). Independent security review **PASSED** (0 findings); MILESTONE-AUDIT **PASS**
+(HIGH grounding). Default cargo test 367/0, `--features multistep` 702/0, combined
+`multistep,bizlogic,authvuln` 702/0. Default binary byte-unchanged (`cargo tree -e no-dev` sha256 ==
+`a7753795…`). See MILESTONES.md / MILESTONE-AUDIT-v12.md.
 
+**Next milestone:** TBD (candidates from the deferred list include race/TOCTOU business-logic oracle;
+ evolutionary API/schema operation discovery; secret-in-JS-bundle static scan; v12.x Firm-witness
+ persistence readback behind `--allow-destructive`).
+
+**Original v12.0 intent (now validated):**
 **Target features:**
 - **Workflow bypass:** declare/recover multi-step flows (checkout→payment→confirm; login→2FA→
   dashboard); probe step skip (jump to step N+1), step replay (re-submit step N), step reorder;
@@ -197,6 +196,25 @@ constraints are an explicit anti-feature (type-level guard). Acceptance-only ⇒
 renders; independent security review **PASSED** (0 findings); MILESTONE-AUDIT = **PASS**. Autonomous
 run (0 escalations). See MILESTONES.md / MILESTONE-AUDIT-v11.md.
 
+### Validated (v12.0 — Multi-step business-logic: workflow bypass + source-to-sink chains, SHIPPED 2026-07-21)
+
+**v12.0 (4 phases, 70–73; 12 requirements)** — all validated (MULTISTEP-01..08 / OUT-15 / SEC-14 /
+BUILD-23/24): two black-box state-aware business-logic families — **workflow bypass** (SKIP CWE-841,
+REPLAY CWE-837, REORDER CWE-841) and **source-to-sink chains** (SQLi CWE-89, cmdi CWE-78, SSRF CWE-918,
+open-redirect CWE-601, authz CWE-639) — over the shipped HTTP + v6/v10/v11-recovered protocol surface,
+through the one gated Harness. `multistep = ["bizlogic","authvuln"]` (feature-composition only — zero new
+dep declarations); the whole `src/detect/multistep/**` tree is `#[cfg(feature="multistep")]`-gated so the
+default binary is byte-unchanged. The new `Harness::replay_flow` orchestrator is auth-transition-only
+and routes through the existing `inject_as_gated` chokepoint; the `TaintChainRegistry` is a run-scoped
+synchronous correlation map with `take`-on-correlate dedup. Acceptance-only / reflection-only ⇒
+Tentative/Degraded; Firm requires an effect/execution witness; CWE-840 never emitted; every §9.3 status
+renders; state-changing probes are `PolicyBlocked` without `--allow-destructive`. Default `cargo test`
+367/0 (byte-unchanged; +4 over v11's 363), `--features multistep` 702/0, combined
+`multistep,bizlogic,authvuln` 702/0; `cargo tree -e no-dev` default sha256 == `a7753795…`;
+`multistep_cfg_coverage` 2/2; send-monopoly + banned-dep-gate extensions both fire under test-bypass;
+no captured secret/PII in findings/logs. Independent security review **PASSED** (0 findings);
+MILESTONE-AUDIT = **PASS**. Autonomous run (0 escalations). See MILESTONES.md / MILESTONE-AUDIT-v12.md.
+
 ### Out of Scope for v12.0 (deferred to later milestones)
 
 - **Race / TOCTOU** (concurrent-request double-spend, coupon reuse, balance TOCTOU) — the hardest oracle in the business-logic cluster; FP-prone, timing-sensitive; deferred to a later milestone with bounded-concurrency + statistical discipline (mirrors v8 time-based blind). v12.0 ships workflow bypass + source-to-sink only (co-driver scope call).
@@ -251,4 +269,4 @@ invalidated → Out of Scope with reason; new ones → Active; decisions → Key
 **After each milestone:** full review; Core Value still right?; audit Out of Scope; update Context.
 
 ---
-*Last updated: 2026-07-20 — v12.0 (Multi-step business-logic: workflow bypass + source-to-sink chains) STARTED: PROJECT.md + STATE.md updated; requirements + roadmap next. v11.0 SHIPPED+CLOSED same day (phases 65–69, 12/12 reqs, security review PASSED 0 findings, MILESTONE-AUDIT = PASS, debt=0; default 363/0 byte-unchanged, bizlogic 590/0).*
+*Last updated: 2026-07-21 — v12.0 (Multi-step business-logic: workflow bypass + source-to-sink chains) SHIPPED+CLOSED: all 12 requirements validated, security review PASSED (0 findings), MILESTONE-AUDIT = PASS, debt=0; default 367/0 byte-unchanged, multistep 702/0. PROJECT.md + MILESTONES.md + STATE.md rotated. v11.0 SHIPPED+CLOSED 2026-07-20 (phases 65–69, 12/12 reqs).*
