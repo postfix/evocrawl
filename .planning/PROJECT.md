@@ -31,45 +31,52 @@ structured attack-surface inventory of a target app, as a single static Rust bin
 evolutionary state-exploration and the active vuln detectors (XSS/IDOR) are the product
 vision built ON this foundation — later milestones.
 
-## Current Milestone: v11.0 Typed-invariant business-logic detection
+## Current Milestone: v12.0 Multi-step business-logic (workflow bypass + source-to-sink)
 
-**Goal:** Add the business-logic detection family — **typed invariants** — as black-box
-`Detector`s: per-endpoint invariants (numeric bounds, non-negative money/quantity, enum /
-role-gated fields, cross-field consistency) checked via differential probes over the shipped
-HTTP + v6/v10-recovered protocol surface, reusing the v2 detect engine, the one gated
-`Harness`, and the v5 relational identities. The read-safe/non-destructive approach is
-resolved **per family at phase-discuss time** (probe-only vs opt-in destructive tier,
-recorded in CONTEXT); honest §9.3 coverage + a firing negative control; single-static-musl
-default byte-unchanged (feature-gated, zero new default-graph crates).
+**Goal:** Add the two remaining state-aware business-logic families — **workflow bypass** and
+**source-to-sink chains** — as black-box `Detector`s over the shipped HTTP + v6/v10/v11 surface,
+reusing the v2 detect engine, the one gated `Harness`, the v5 relational identities + control
+state, and the v11 sourced-invariant + acceptance-witness substrate. Workflow bypass probes
+multi-step flow ordering (step skip/replay/reorder, step-state confusion) via a new bounded
+login-replay door (deferred since v9). Source-to-sink chains extend the v2 stored-XSS taint
+discipline to non-XSS sinks (stored input reaching SSRF / cmdi / authz / redirect contexts at a
+later request). Race/TOCTOU explicitly OUT. Read-safe approach resolved per family at
+phase-discuss (probe-only vs opt-in destructive tier, recorded in CONTEXT); honest §9.3 coverage
++ per-family firing negative control; single-static-musl default byte-unchanged (feature-gated,
+zero new default-graph crates).
 
 **Target features:**
-- **Invariant sourcing:** user-declared per-endpoint invariants (config/CLI) + spec-derived
-  invariants from recovered OpenAPI/SOAP schemas (min/max, required, enum) — honest
-  `Unavailable` when neither a spec nor a declaration exists, never a false clean.
-- **Differential invariant oracle:** in-bounds vs out-of-bounds value probes through the one
-  gated `Harness`; a violation = invariant-breaching value accepted while the baseline
-  behaves — accepted-both / rejected-both / error-both ⇒ no finding (FP-guarded).
-- **Effect witness:** no High on reflection alone — a Firm invariant finding needs an
-  acceptance/persistence witness (mirrors the v9 mass-assignment honesty contract);
+- **Workflow bypass:** declare/recover multi-step flows (checkout→payment→confirm; login→2FA→
+  dashboard); probe step skip (jump to step N+1), step replay (re-submit step N), step reorder;
+  detect a state-machine violation accepted (the app performed a privileged action without the
+  prerequisite step). Needs a bounded login-replay door (extends the one gated `Harness`,
+  destructive-gated) + the v5 `ControlState`/`ActorOverlay` to model expected step order.
+- **Source-to-sink chains:** taint a value planted at a source endpoint (profile-update, form
+  submit, comment) with a deterministic sentinel; trace its surfacing at a privileged sink on a
+  LATER request (admin page, SSRF fetch, cmdi exec, authz decision, open-redirect). Extends the
+  v2 stored-XSS marker-taint + the v8 `MintedToken` correlation discipline to non-XSS sinks.
+- **Effect witness + honesty:** no High on reflection alone — a Firm workflow/chain finding needs
+  an acceptance/effect witness (the privileged action actually executed, or the tainted value
+  reached the sink), mirroring the v9 mass-assignment + v11 invariant honesty contracts;
   reflection-only ships `Degraded`.
-- **Honest output:** new finding kinds across JSON/NDJSON/SARIF with CWE bindings (CWE-20
-  improper input validation family), per-family coverage table, per-family firing negative
-  control.
-- **Held invariants:** single-static-musl default byte-unchanged (off-by-default feature,
-  zero new default-graph crates) + one gated send chokepoint (extend-never-bypass) +
-  black-box only + honest §9.3 coverage + read-safe per the per-family decision recorded in
-  CONTEXT.
+- **Honest output:** new finding kinds across JSON/NDJSON/SARIF with CWE bindings
+  (CWE-840 business-logic for workflow bypass is the ONE exception where black-box CAN map it —
+  the violation IS the business logic; CWE-89/78/79/918 sink-typed for source-to-sink chains),
+  per-family coverage table, per-family firing negative control.
+- **Held invariants:** single-static-musl default byte-unchanged (off-by-default feature, zero
+  new default-graph crates) + one gated send chokepoint (extend-never-bypass) + black-box only +
+  honest §9.3 coverage + read-safe per the per-family decision recorded in CONTEXT.
 
-**Explicitly scoped OUT of v11.0 (co-driver, 2026-07-20):** workflow bypass (step
-skip/replay/reorder), source-to-sink chains (cross-request taint beyond XSS), race / TOCTOU.
-Only the typed-invariants family ships this milestone.
+**Explicitly scoped OUT of v12.0 (co-driver, 2026-07-20):** race / TOCTOU (concurrent-request
+double-spend, coupon reuse) — the hardest oracle in the cluster, FP-prone, deferred to a later
+milestone with bounded-concurrency + statistical discipline (mirrors v8 time-based blind).
 
-**Explicitly deferred beyond v11.0:** workflow bypass + source-to-sink chains + race/TOCTOU
-(the rest of the business-logic cluster); protocol mutation/fuzzing campaigns (SOAP envelope,
-protobuf field — destructive); full gRPC over HTTP/2; non-HTTP broker transports; evolutionary
-API/schema operation discovery (GA ↔ recovery loop); secret-in-JS-bundle static scan; the v9
-deferred auth variants (`jku`/`kid` JWT, session-fixation privilege-elevation); multi-identity
-userC-triad mass-assignment witness; non-Linux release engineering.
+**Explicitly deferred beyond v12.0:** race/TOCTOU; protocol mutation/fuzzing campaigns (SOAP
+envelope, protobuf field — destructive); full gRPC over HTTP/2; non-HTTP broker transports;
+evolutionary API/schema operation discovery (GA ↔ recovery loop); secret-in-JS-bundle static
+scan; v11.x Firm-witness tier (readback persistence behind `--allow-destructive` + cleanup);
+multi-identity userC-triad mass-assignment witness; non-Linux release engineering.
+
 
 ## Product Constraints (locked)
 
@@ -187,16 +194,13 @@ money/quantity (CWE-681), enum/role-gated (CWE-20), cross-field consistency (CWE
 shipped HTTP + v6/v10-recovered protocol surface, through the one gated Harness. Invariants sourced
 from user declarations (`--invariants`) or spec-derived (OpenAPI/SOAP facets); trace-inferred
 constraints are an explicit anti-feature (type-level guard). Acceptance-only ⇒ Tentative/Degraded
-(Firm deferred to v11.x). **Zero new crates in any graph** (bizlogic = feature-composition only;
-default `-e no-dev` sha256 byte-identical to v10); default 363/0 (+3 over v10's 360), `bizlogic`
-590/0, combined 590/0; `bizlogic_cfg_coverage` 2/2; send-monopoly fires under `test-bypass` (grandchild
-control); CWE-20/1284/681 (never CWE-840); every §9.3 status renders; independent security review
-**PASSED** (0 findings); MILESTONE-AUDIT = **PASS**. Autonomous run (0 escalations). See
-MILESTONES.md / MILESTONE-AUDIT-v11.md.
+(Firm deferred to v11.x); honest §9.3 coverage; CWE-20/1284/681 (never CWE-840); every §9.3 status
+renders; independent security review **PASSED** (0 findings); MILESTONE-AUDIT = **PASS**. Autonomous
+run (0 escalations). See MILESTONES.md / MILESTONE-AUDIT-v11.md.
 
-### Out of Scope for v11.0 (deferred to later milestones)
+### Out of Scope for v12.0 (deferred to later milestones)
 
-- **Workflow bypass / source-to-sink chains / race-TOCTOU** — the rest of the business-logic cluster; v11.0 ships typed invariants only (co-driver scope call).
+- **Race / TOCTOU** (concurrent-request double-spend, coupon reuse, balance TOCTOU) — the hardest oracle in the business-logic cluster; FP-prone, timing-sensitive; deferred to a later milestone with bounded-concurrency + statistical discipline (mirrors v8 time-based blind). v12.0 ships workflow bypass + source-to-sink only (co-driver scope call).
 - **Full gRPC over HTTP/2** — needs the banned `h2`/`aws-lc` transport class (+ reqwest has no http2 compiled); gRPC-**Web** over HTTP/1.1 is the v10 scope.
 - **Protocol mutation / fuzzing campaigns** (SOAP envelope, protobuf field, AsyncAPI message) — destructive; `PolicyBlocked` in v10, a future family behind `allow_destructive` + cleanup.
 - **Non-HTTP broker transports** (Kafka / MQTT / AMQP / NATS for AsyncAPI channels) — no broker transport in a black-box HTTP/WS crawler; first-class `Unavailable`, never faked.
@@ -248,4 +252,4 @@ invalidated → Out of Scope with reason; new ones → Active; decisions → Key
 **After each milestone:** full review; Core Value still right?; audit Out of Scope; update Context.
 
 ---
-*Last updated: 2026-07-20 — v11.0 (Typed-invariant business-logic detection) SHIPPED+CLOSED: phases 65–69, 12/12 reqs, security review PASSED (0 findings), MILESTONE-AUDIT = PASS, debt=0. Default 363/0 (byte-unchanged), bizlogic 590/0.*
+*Last updated: 2026-07-20 — v12.0 (Multi-step business-logic: workflow bypass + source-to-sink chains) STARTED: PROJECT.md + STATE.md updated; requirements + roadmap next. v11.0 SHIPPED+CLOSED same day (phases 65–69, 12/12 reqs, security review PASSED 0 findings, MILESTONE-AUDIT = PASS, debt=0; default 363/0 byte-unchanged, bizlogic 590/0).*

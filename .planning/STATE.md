@@ -1,9 +1,9 @@
 ---
 gsd_state_version: 1.0
-status: v11.0 CLOSED — Typed-invariant business-logic detection SHIPPED (phases 65-69, 12/12 reqs, security review PASSED 0 findings, MILESTONE-AUDIT PASS, debt=0). default 363/0 (byte-unchanged), bizlogic 590/0.
-stopped_at: "v11.0 CLOSED. All 5 phases + security review + audit + rotation done. NEXT: /anvil-new-milestone (candidates: workflow bypass / source-to-sink / race-TOCTOU business-logic cluster; evolutionary API/schema discovery)."
-last_updated: "2026-07-20T20:00:00.000Z"
-last_activity: 2026-07-20 - v11.0 SHIPPED+CLOSED (P65-P69, 12/12 reqs; security review PASS 0 findings; MILESTONE-AUDIT PASS; default 363/0 byte-unchanged, bizlogic 590/0).
+status: v12.0 STARTED — defining requirements (multi-step business-logic: workflow bypass + source-to-sink chains; co-driver scoped, race/TOCTOU OUT; read-safe decided per family). debt=0.
+stopped_at: "v12.0 kickoff: PROJECT.md + STATE.md updated. Next: research → REQUIREMENTS → ROADMAP → red-team gate → autonomous phase loop."
+last_updated: "2026-07-20T20:30:00.000Z"
+last_activity: 2026-07-20 - Milestone v12.0 started (workflow bypass + source-to-sink chains).
 progress:
   total_phases: 5
   completed_phases: 5
@@ -23,14 +23,14 @@ See: .planning/PROJECT.md (updated 2026-07-18)
 
 ## Current Position
 
-Phase: **v11.0 CLOSED**
-Plan: v11.0 complete — phases 65–69 all shipped (Foundation → Sourcing → Numeric → Enum/cross-field → Close). 12/12 reqs validated.
-Milestone: **v11.0 Typed-invariant business-logic detection — SHIPPED+CLOSED** — four black-box typed-invariant oracles (numeric-bounds / non-negative / enum-role / cross-field) over the shipped HTTP + v6/v10 protocol surface, through the one gated `Harness`; feature-composition only (zero new crate), default byte-unchanged; honest coverage + firing negative controls; CWE-20/1284/681 (never CWE-840). Security review PASS (0 findings); MILESTONE-AUDIT PASS.
-Status: v11.0 CLOSED
-Last activity: 2026-07-20 - v11.0 SHIPPED+CLOSED
+Phase: **Not started (defining requirements)**
+Plan: -
+Milestone: **v12.0 Multi-step business-logic** — workflow bypass (step skip/replay/reorder via a bounded login-replay door + v5 ControlState) + source-to-sink chains (v2 stored-XSS taint discipline extended to non-XSS sinks) over the shipped HTTP + v6/v10/v11 surface, through the one gated `Harness`; feature-gated, zero new default-graph crates, default byte-unchanged; honest coverage + firing negative control. Race/TOCTOU explicitly OUT (co-driver).
+Status: Defining requirements
+Last activity: 2026-07-20 - Milestone v12.0 started
 
-Total Phases: v1.0=8 (1-8), v2.0=5 (9-13), v3.0=7 (14-20), v4.0=6 (21-26), v5.0=6 (27-32), v6.0=7 (33-39), v7.0=6 (40-45), v8.0=7 (46-52), v9.0=7 (53-59), v10.0=5 (60-64), v11.0=5 (65-69).
-Completed Phases (all milestones): 1-69. NEXT: /anvil-new-milestone.
+Total Phases: v1.0=8 (1-8), v2.0=5 (9-13), v3.0=7 (14-20), v4.0=6 (21-26), v5.0=6 (27-32), v6.0=7 (33-39), v7.0=6 (40-45), v8.0=7 (46-52), v9.0=7 (53-59), v10.0=5 (60-64), v11.0=5 (65-69), v12.0=TBD (70-).
+Completed Phases (all milestones): 1-69. NEXT: v12.0 requirements + roadmap.
 
 Progress (v11.0): [##########] 100% — CLOSED (5/5 phases + security review + audit + docs)
 
