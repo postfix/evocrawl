@@ -62,6 +62,14 @@ cheap HTML parsing up to a bounded QuickJS logic engine only when a page justifi
   CWE-601 / flow-integrity CWE-1275), **JWT abuse** (CWE-347), and **mass-assignment** (CWE-915). OFF by
   default (the default musl binary is byte-unchanged; zero new crate in any graph); read-safe +
   credential-clean (SEC-02). See [Auth & session-integrity families](#auth--session-integrity-families-v9-authvuln).
+- **Typed-invariant business-logic families (v11, opt-in `bizlogic` feature)** — four black-box
+  typed-invariant oracles over the shipped + recovered protocol surface: **numeric-bounds**
+  (CWE-1284), **non-negative money/quantity** (CWE-681), **enum/role-gated** (CWE-20), and
+  **cross-field consistency** (CWE-20). Invariants sourced from user declarations (`--invariants`)
+  or spec-derived (OpenAPI/SOAP facets) — trace-inferred constraints are an explicit anti-feature.
+  Acceptance-only ⇒ Tentative/Degraded (Firm deferred); read-safe; OFF by default (byte-unchanged;
+  feature-composition only, zero new crate). See
+  [Typed-invariant business-logic families](#typed-invariant-business-logic-families-v11-bizlogic).
 - **Analysis ladder (Tiers 1–4)** — see [The analysis ladder](#the-analysis-ladder).
 - **Structured output** — a machine-readable JSON (or NDJSON) surface report plus a terminal
   summary; scan findings additionally export as **SARIF 2.1.0** for code-scanning tools.
@@ -448,6 +456,67 @@ Mutation/message-fuzzing stays `policy_blocked` in every adapter.
 > POST / WS sends are destructive-gated. Only scan systems you are explicitly authorized to test, and
 > only point the document flags at services within that authorization; a defined RoE is mandatory.
 
+## Typed-invariant business-logic families (v11, `bizlogic`)
+
+The **v11 typed-invariant suite** adds four **black-box** oracles for the business-logic
+class — per-endpoint **typed invariants** (a value the API's own contract forbids was accepted) —
+behind ONE off-by-default cargo feature, `bizlogic = ["inject","proto","proto-openapi","proto-soap"]`
+(feature-composition only, **zero new crates** — oas3/quick-xml already optional). They run over the
+same frozen surface through the same one gated send `Harness` (scope → method → destructive → budget →
+rate), reuse the v2 detect engine + the v5 relational identities, and add **no new crate, no new
+`Locus`, no new Harness door** — probes are value substitutions through the existing
+`inject`/`inject_json`/`inject_proto` doors. The default single-static-musl binary stays
+byte-unchanged (nm cfg-coverage gate). Build with `--features bizlogic`.
+
+| `--scan` name | Finding `kind` | CWE | Oracle (what confirms it) |
+|---|---|---|---|
+| `numeric-bounds` | `numeric-bounds-violation` | CWE-1284 | an out-of-bounds value (`> max` / `< min`) is ACCEPTED (2xx) while the in-bounds baseline behaves — a DISTINCT second breach also accepted + produces a DISTINCT response (sentinel-asymmetry ⇒ the field is effective, not coerced/clamped). Acceptance-only ⇒ Tentative |
+| `non-negative` | `non-negative-violation` | CWE-681 | a NEGATIVE value (`-1` / `-0.01`, exact-decimal via the hand-rolled `dec` module — never f64) is ACCEPTED on a declared/spec-derived non-negative field while the `0` baseline behaves. GET ⇒ Tentative; POST + observe-readback persistence ⇒ Degraded |
+| `enum-role` | `enum-or-role-violation` | CWE-20 | (enum) an out-of-enum value ACCEPTED while the in-enum baseline behaves; (role-gated) a field gated to roles accepted when set by an UNAUTHORIZED identity (the v5 identity differential — single-identity ⇒ Degraded). Tentative |
+| `cross-field` | `cross-field-violation` | CWE-20 | a declared inter-field relation (`quantity * unitPrice == totalPrice`, `endDate >= startDate`) VIOLATED — a request body with the output field set to an invalid value ACCEPTED while the valid baseline behaves (solver-free declaration-driven typed-AST eval, i128-exact). Tentative |
+
+`--scan` narrows the set (e.g. `--scan numeric-bounds,non-negative`); with no `--scan`, compiling
+`bizlogic` runs all four alongside XSS/IDOR (and any inject/oast/authvuln families built in). Every
+finding rides the same JSON/NDJSON/SARIF output — the SARIF rule is auto-derived from `kind` + CWE
+(CWE-20/1284/681 — **never CWE-840**, which is mapping-prohibited for black-box). Each family always
+appears in the per-family `family_coverage` table with an honest status (`unavailable` /
+`degraded` / `policy_blocked` / `not_observed` / `supported` / `unassessed` / `discovery_only`),
+never omitted, never "clean".
+
+**Sourcing honesty (Declared | SpecDerived ONLY).** Probe targets come exclusively from
+user-declared invariants (`--invariants <path>`, a JSON file keyed by endpoint) or spec-derived
+constraints (OpenAPI `minimum`/`maximum`/`exclusiveMinimum`/`exclusiveMaximum`/`multipleOf`/`enum`/
+`required`/`pattern`; SOAP/WSDL XSD `xs:restriction` facets via the XXE-safe `quick-xml` reader).
+**Trace-inferred / Daikon-style invariants are an explicit anti-feature** — a type-level guard makes
+them non-constructible as probe targets (a black-box crawler cannot gather normal-behavior traces
+without an unacceptably large FP rate). When neither a declaration nor a recoverable spec exists, the
+family reports honest `unavailable`, never a false clean.
+
+**Acceptance-only witness ladder.** No Firm finding without a witness: the sentinel-asymmetry guard
+(two distinct breach values echoing identically ⇒ coerced, suppress) + the 4-way acceptance matrix
+(accepted-both/rejected-both/error-both ⇒ silence) kill the classic business-logic FPs. The v11
+default ships **acceptance-only** (Tentative / Degraded); Firm findings need the destructive-gated
+persistence readback (`--allow-destructive`), deferred to v11.x.
+
+**Money-moving endpoints stay `policy_blocked`.** `/checkout`/`/payment`/`/transfer`/`/refund` and
+write-confirming probe classes targeting a `SpecDerived` non-negative invariant stay
+`policy_blocked` unless the user **declares** the invariant (declaration = opt-in consent); blocked
+classes appear in the coverage rows (never silently omitted).
+
+**Determinism + value hygiene.** Probe sentinels are deterministic self-identifying boundary markers
+(fixed exact values + an `AtomicUsize` counter — never RNG-derived, never captured secrets/PII).
+No captured token/secret/PII value leaks into findings/logs (SEC-02). The per-family budget lives in
+a separate `bizlogic::FamilyBudgets` (the v7/v9 budget lists are untouched); witness readbacks are
+rate-limited through a reserved per-family partition.
+
+> **Scope / consent / Rules of Engagement.** The typed-invariant probes send boundary values
+> (out-of-bounds integers, negative money, out-of-enum strings, relation-violating bodies) against
+> the target through the one gated send chokepoint (extended, never bypassed). GET query-param probes
+> are read-safe; POST/PUT body probes are destructive-gated (`policy_blocked` without
+> `--allow-destructive`). Money-moving endpoints are blocked unless you declare the invariant
+> (declaration-as-consent). Only scan systems you are explicitly authorized to test; a defined RoE
+> is mandatory.
+
 ## The analysis ladder
 
 Every fetched response flows through an ordered set of analysis **tiers**, cheapest first. A higher
@@ -582,6 +651,7 @@ authvuln     = ["inject","proto","dep:base64","dep:cookie","dep:sha2","dep:ring"
 proto-soap     = ["proto","dep:quick-xml"]       # v10 SOAP/WSDL adapter — OFF; adds quick-xml (pure Rust, XXE-safe)
 proto-grpcweb  = ["proto","dep:base64"]          # v10 gRPC-Web adapter — OFF; ZERO new crate (hand-rolled codec)
 proto-asyncapi = ["proto","proto-ws","dep:serde_norway"]  # v10 AsyncAPI adapter — OFF; adds serde_norway (never serde_yaml)
+bizlogic     = ["inject","proto","proto-openapi","proto-soap"]  # v11 typed-invariant bizlogic families — OFF; feature-composition only, ZERO new crate
 ```
 
 `jstier4_qjs` and `perf-alloc` and `jstier2_ts` all keep the binary fully static (their C deps link
@@ -619,6 +689,14 @@ default** over the internal `proto` umbrella: `proto-soap` adds `quick-xml` (pur
 door (`proto-ws`). The whole milestone adds exactly two crates to the workspace; the default musl binary
 stays byte-unchanged (nm cfg-coverage gate). See
 [New protocol families](#new-protocol-families-v10-proto-soap--proto-grpcweb--proto-asyncapi).
+
+`bizlogic` (the v11 typed-invariant business-logic families) is also **off by default** and is
+**feature-composition only** — `bizlogic = ["inject","proto","proto-openapi","proto-soap"]` pulls
+already-optional crates (`oas3`/`quick-xml` via proto-openapi/proto-soap) plus the `inject`+`proto`
+substrate, so `--features bizlogic` adds **zero new crates** and the default musl binary stays
+byte-unchanged (nm cfg-coverage gate). It hosts the four typed-invariant oracles under
+`src/detect/bizlogic/`, inside the existing `detect::` send-monopoly scope. See
+[Typed-invariant business-logic families](#typed-invariant-business-logic-families-v11-bizlogic).
 
 ## Resumable crawls (`--persist` / `--resume`)
 

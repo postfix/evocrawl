@@ -584,6 +584,65 @@ honest coverage, not new deep-injection loci (`mutate` → `PolicyBlocked`, a fu
 reflection (bidirectional-streaming) is honestly `Degraded`. Broker bindings are unreachable by
 construction. The musl static-link/ldd/reproducible-byte-hash legs remain CI-only.
 
+## v11.0 — Typed-invariant business-logic families
+
+Four **black-box** typed-invariant oracles under ONE off-by-default feature —
+`bizlogic = ["inject","proto","proto-openapi","proto-soap"]` (feature-composition only, **zero new
+crates** — `oas3`/`quick-xml` already optional under proto-openapi/proto-soap). Every v11 line in an
+always-compiled file is wholly `#[cfg(feature="bizlogic")]`-gated, so the default single-static-musl
+binary compiles/links NONE of it — proven locally by the `nm` cfg-coverage gate
+(`tests/bizlogic_cfg_coverage.rs`) + `cargo tree -e no-dev` (the default graph is byte-identical to
+v10). The whole `src/detect/bizlogic/**` tree lives inside the `detect::` send-monopoly scope.
+
+- **Shared substrate (`detect/bizlogic/`)** — `budget.rs` (a SEPARATE `FamilyBudgets` struct with
+  four per-family `EnumBudget` probe partitions + a reserved `witnesses` partition each, so the v7/v9
+  budget lists stay byte-unchanged + bizlogic witness readbacks can never starve the shipped
+  XSS/IDOR/injection/authvuln oracles — [RT:observe-budget-free] option-2 call-site rate-limiting
+  through the EXISTING `Harness::observe`, no new door); `coverage.rs` (re-exports the shipped
+  `FamilyCoverage` row + delegates `honest_status` to the ONE shared impl at `capability.rs`);
+  `reserved.rs` (the family-name constants; after P68 `reserved_detectors()` returns EMPTY — all four
+  families are real oracles).
+- **The probe engine (`probe.rs`, P67)** — `differential_probe`: the 4-way acceptance matrix
+  (accepted-both/rejected-both/error-both ⇒ Silence) + the sentinel-asymmetry guard (two DISTINCT
+  breach values echoing identically ⇒ coerced/clamped, suppress), composed over the EXISTING
+  `Harness::inject` door + the shipped v7 stability discipline. No new `Locus`, no new Harness door.
+- **Sourcing (`invariants.rs`, P66, BIZLOGIC-01/02/03/08)** — `--invariants <path>` JSON declarations
+  + OpenAPI facet threading (`minimum`/`maximum`/`exclusive_minimum`/`exclusive_maximum`/
+  `multiple_of`/`enum_values`/`required`/`pattern` via the `oas3` Rust field names) + SOAP/WSDL XSD
+  `xs:restriction` extraction (the 4-level operation→message→part→element join for WSDL 1.1 + 2.0 via
+  the XXE-safe `quick-xml` reader). **Anti-inference type-level guard**: trace-inferred/Daikon-style
+  constraints are non-constructible as probe targets (a firing test proves it); neither source ⇒
+  `Unavailable`, never a false clean.
+- **`dec.rs` (P67, BIZLOGIC-05)** — the hand-rolled exact-decimal comparator (sign/digits/scale
+  compare+add, ~150–250 lines; never f64; `arbitrary_precision` ABSENT and stays out). Integer
+  boundary probes are textual i128-exact.
+- **Four real oracles (P67/P68)** — `numeric_bounds.rs` (BIZLOGIC-04, CWE-1284: out-of-bounds value
+  accepted); `non_negative.rs` (BIZLOGIC-05, CWE-681: negative accepted where non-negative required —
+  sign-conversion; exact-decimal); `enum_role.rs` (BIZLOGIC-06, CWE-20: out-of-enum accepted + the v5
+  identity differential for role-gated, single-identity ⇒ Degraded); `cross_field.rs` (BIZLOGIC-07,
+  CWE-20: solver-free declaration-driven typed-AST eval over the request body skeleton, i128-exact;
+  unparseable ⇒ Unavailable).
+- **Honest output (OUT-14)** — the four finding kinds (`numeric-bounds-violation`/
+  `non-negative-violation`/`enum-or-role-violation`/`cross-field-violation`) + per-family coverage
+  render across JSON/NDJSON/SARIF; CWE-20/1284/681 (**never CWE-840**); acceptance-only ⇒
+  Tentative/Degraded (no Firm without the destructive-gated readback — v11.x). The coverage table
+  renders every §9.3 status incl. `PolicyBlocked` (money-moving) + `Unassessed` (budget cap), never
+  silently omitted. SARIF derives generically from `Finding.kind`+`cwe` (shipped `rule_for`, zero
+  edits).
+- **Safety + determinism (SEC-13, BUILD-22)** — deterministic self-identifying sentinels (fixed
+  exact values + `AtomicUsize` counter; never RNG-derived, never captured secrets/PII); no
+  captured token/secret/PII leaks into findings/logs (SEC-02 hygiene tests); money-moving endpoints
+  stay `PolicyBlocked` unless user-declared (declaration-as-consent); the path-aware
+  `sec_regression.rs` tripwire covers `bizlogic/**` by relative path + the per-module
+  `_bizlogic_bypass_direct_send` control FIRES under `--features test-bypass` (dedicated
+  `tests/bizlogic_send_monopoly.rs` grandchild proof). Net-free in-process fixture tests throughout.
+
+**Honest fidelity + limits (v11).** Acceptance-only is the shipped default (Tentative/Degraded); the
+Firm persistence-readback witness is deferred to v11.x behind `--allow-destructive` + cleanup.
+Workflow bypass / source-to-sink chains / race-TOCTOU are explicitly OUT (co-driver scope lock). The
+musl static-link/ldd/reproducible-byte-hash legs remain CI-only.
+
+
 ## Data / control flow (one crawl)
 
 ```mermaid
@@ -617,6 +676,7 @@ flowchart TD
 | `oast-interactsh` (v8) | off | External interactsh/Burp-compatible collaborator client (`--oast-server`/`--oast-token`), origin-locked outbound polling. Adds `rsa`/`aes`/`ctr`/`sha2`/`base64` — gated OFF the default graph. | yes |
 | `oast-listener` (v8) | off | Self-hosted capture-only DNS/HTTP listener (`--oast-listen`). Hand-rolled — adds ZERO new default-graph crate. | yes |
 | `authvuln` (v9) | off | Six auth/session oracles (CORS/CSRF/session-fixation/OAuth/JWT/mass-assignment) + shared substrate + the `retain_headers` CORS additive + the JWT baseline-token accessor. Activates already-resolved optional crates (`base64`/`cookie`/`sha2`/`ring`) + `inject`+`proto` — **zero new crate in any graph**. | yes |
+| `bizlogic` (v11) | off | Four typed-invariant oracles (numeric-bounds/non-negative/enum-role/cross-field) + shared substrate + the probe engine (4-way acceptance matrix + sentinel-asymmetry) + the exact-decimal `dec` module + `--invariants` sourcing. Feature-composition only (= `inject`+`proto`+`proto-openapi`+`proto-soap`) — **zero new crate in any graph**. | yes |
 
 The **Tier-5 browser sidecar** ships as a **separate workspace member** (`evocrawl-sidecar`, a
 GNU-target binary carrying `chromiumoxide`), NOT a feature of the core — so the default `evocrawl`
