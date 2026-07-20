@@ -60,8 +60,7 @@ zero new default-graph crates).
   reached the sink), mirroring the v9 mass-assignment + v11 invariant honesty contracts;
   reflection-only ships `Degraded`.
 - **Honest output:** new finding kinds across JSON/NDJSON/SARIF with CWE bindings
-  (CWE-840 business-logic for workflow bypass is the ONE exception where black-box CAN map it —
-  the violation IS the business logic; CWE-89/78/79/918 sink-typed for source-to-sink chains),
+  (CWE-841 Improper Enforcement of Behavioral Workflow + CWE-837 Single Unique Action for workflow bypass — MITRE-verified: CWE-840 is a CATEGORY with PROHIBITED mapping status, so v11's anti-CWE-840 stance is made PRECISE, not relaxed; CWE-89/78/918/79/601/639 sink-typed for source-to-sink chains),
   per-family coverage table, per-family firing negative control.
 - **Held invariants:** single-static-musl default byte-unchanged (off-by-default feature, zero
   new default-graph crates) + one gated send chokepoint (extend-never-bypass) + black-box only +
