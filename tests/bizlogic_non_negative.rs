@@ -210,10 +210,10 @@ async fn get_violating_fires_tentative() {
     let det = NonNegativeDetector::new();
     let findings = run_all(&det, &get_surface(&base, "/cart", InvariantSource::Declared), &harness_for(&server, false)).await;
 
-    // A negative value accepted on a non-negative field + sentinel-asymmetry ⇒ Tentative (CWE-1284).
+    // A negative value accepted on a non-negative field + sentinel-asymmetry ⇒ Tentative (CWE-681).
     assert_eq!(findings.len(), 1, "one non-negative violation: {findings:?}");
     assert_eq!(findings[0].kind, "non-negative-violation");
-    assert_eq!(findings[0].cwe, Some(1284));
+    assert_eq!(findings[0].cwe, Some(681));
     assert_eq!(findings[0].severity, Severity::Medium);
     // Firing negative control: the 4-way matrix was exercised (4 probes).
     assert_eq!(hits.load(Ordering::Relaxed), 4, "2 baselines + 2 distinct negative breaches");

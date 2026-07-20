@@ -4,7 +4,10 @@
 //! hand-rolled exact-decimal [`super::dec`] module (**never f64**). The boundary corpus is
 //! dec-verified (`-1` + a DISTINCT `-0.01` sentinel for the asymmetry guard; both exact-negative).
 //! A violation ships **Tentative** (acceptance-only, GET) or **Degraded** (POST + observe readback
-//! showing the breach persisted — Firm promotion deferred to v11.x). CWE-1284.
+//! showing the breach persisted — Firm promotion deferred to v11.x). CWE-681 (improper conversion
+//! between numeric types — a negative value accepted where non-negative is required is the textbook
+//! sign-conversion / signed↔unsigned wraparound failure; the oracle sends exact-negative sentinels
+//! `-1`/`-0.01`, the sign boundary IS CWE-681's domain).
 //!
 //! **[FLAG:money-blocked-by-default]:** money-moving endpoints (`/checkout`/`/payment`/`/transfer`/
 //! `/refund`) targeting a `SpecDerived` non-negative invariant stay **PolicyBlocked** (a declaration
@@ -233,7 +236,7 @@ impl Detector for NonNegativeDetector {
                         kind: "non-negative-violation".to_string(),
                         severity,
                         confidence,
-                        cwe: Some(1284),
+                        cwe: Some(681),
                         endpoint: candidate.endpoint_template.clone(),
                         param: format!("non-negative:{}", spec.field),
                         payload: format!(
@@ -245,7 +248,7 @@ impl Detector for NonNegativeDetector {
                              declared/spec-derived non-negative field while the non-negative baseline \
                              behaved; a DISTINCT negative `{}` was also accepted and produced a \
                              DISTINCT response (sentinel-asymmetry — exact-decimal compared via `dec`, \
-                             never f64). {witness_note}. CWE-1284. [probe#{id:x}]",
+                             never f64). {witness_note}. CWE-681. [probe#{id:x}]",
                             spec.breach_a, spec.breach_b
                         ),
                         request: breach_a.request,
