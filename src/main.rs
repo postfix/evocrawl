@@ -950,12 +950,39 @@ async fn main() -> Result<()> {
             }
             // v12.0 multi-step business-logic families (BUILD-23): P71 ships the real
             // `workflow-bypass` oracle (MULTISTEP-01/03/04/07 — step skip/replay/reorder,
-            // CWE-841/837, effect-witnessed). The 5 `chain-*` families are still reserved
-            // (P72 ships them). Default-on-`multistep`; `--scan` narrows.
+            // CWE-841/837, effect-witnessed). P72 ships the 5 `chain-*` source-to-sink oracles
+            // (MULTISTEP-05/06 — CWE-89/78/918/601/639, plant→observe→correlate via
+            // TaintChainRegistry, per-sink execution witness). The reserved set is now empty.
+            // Default-on-`multistep`; `--scan` narrows.
             #[cfg(feature = "multistep")]
             {
                 registry.register(Box::new(
                     crate::detect::multistep::WorkflowBypassDetector::new(),
+                ));
+                registry.register(Box::new(
+                    crate::detect::multistep::ChainDetector::new(
+                        crate::detect::multistep::ChainClass::Sqli,
+                    ),
+                ));
+                registry.register(Box::new(
+                    crate::detect::multistep::ChainDetector::new(
+                        crate::detect::multistep::ChainClass::Cmdi,
+                    ),
+                ));
+                registry.register(Box::new(
+                    crate::detect::multistep::ChainDetector::new(
+                        crate::detect::multistep::ChainClass::Ssrf,
+                    ),
+                ));
+                registry.register(Box::new(
+                    crate::detect::multistep::ChainDetector::new(
+                        crate::detect::multistep::ChainClass::Redirect,
+                    ),
+                ));
+                registry.register(Box::new(
+                    crate::detect::multistep::ChainDetector::new(
+                        crate::detect::multistep::ChainClass::Authz,
+                    ),
                 ));
                 for d in crate::detect::multistep::reserved::reserved_detectors() {
                     registry.register(d);

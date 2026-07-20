@@ -313,6 +313,8 @@ fn review03_send_monopoly_no_direct_reqwest_in_detect() {
         // v12.0 P71: the real workflow-bypass oracle + the flow parser are new grandchild files.
         "multistep/flows.rs",
         "multistep/workflow.rs",
+        // v12.0 P72: the real source-to-sink chain oracle (5 sink classes).
+        "multistep/chain.rs",
     ] {
         assert!(
             scanned.contains(required),

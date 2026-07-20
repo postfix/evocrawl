@@ -31,11 +31,13 @@
 //! construction; the [`_multistep_bypass_direct_send`] control below proves it empirically.
 
 pub mod budget;
+pub mod chain;
 pub mod coverage;
 pub mod flows;
 pub mod reserved;
 pub mod workflow;
 
+pub use chain::{ChainClass, ChainDetector};
 pub use flows::parse_flows;
 pub use reserved::{reserved_detectors, ReservedMultistepDetector, TaintChainRegistry, ChainToken};
 pub use workflow::WorkflowBypassDetector;

@@ -225,28 +225,18 @@ async fn replay_flow_spends_witness_budget_not_shared() {
 // ── Reserved detectors + FamilyBudgets ────────────────────────────────────────
 
 #[test]
-fn five_chain_reserved_detectors_all_unavailable() {
-    // P71 shipped the real workflow-bypass oracle; only 5 chain-* reserved remain.
+fn zero_reserved_detectors_after_p72() {
+    // P72 shipped all 5 chain-* oracles; the reserved set is now EMPTY (every family is a real
+    // oracle: WorkflowBypassDetector + 5 ChainDetectors). Mirrors bizlogic P68's empty set.
     let dets = evocrawl::detect::multistep::reserved_detectors();
-    assert_eq!(dets.len(), 5);
-    for det in &dets {
-        for row in det.family_coverage() {
-            assert_eq!(row.status, CapabilityStatus::Unavailable);
-        }
-        // Reserved detectors extract no candidates + emit no findings.
-        assert!(det.candidates(&empty_surface("http://ex.com/")).is_empty());
-    }
+    assert!(dets.is_empty(), "reserved set must be empty after P72");
 }
 
 #[test]
-fn reserved_detectors_names_match_cwes() {
-    let names: Vec<&str> = RESERVED_FAMILY_CWES.iter().map(|(n, _)| *n).collect();
-    let dets = evocrawl::detect::multistep::reserved_detectors();
-    let det_names: Vec<&str> = dets.iter().map(|d| d.name()).collect();
-    assert_eq!(names, det_names);
-    // workflow-bypass is NOT in the reserved set (P71 shipped it as a real oracle).
-    assert!(!det_names.contains(&"workflow-bypass"));
-    // CWE-840 NEVER appears.
+fn reserved_family_cwes_empty_after_p72() {
+    // RESERVED_FAMILY_CWES is now empty (all families have real oracles).
+    assert!(RESERVED_FAMILY_CWES.is_empty());
+    // CWE-840 NEVER appears (MITRE PROHIBITED).
     for &(_, cwe) in RESERVED_FAMILY_CWES {
         assert_ne!(cwe, 840);
     }

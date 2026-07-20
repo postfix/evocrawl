@@ -31,6 +31,9 @@ const MULTISTEP_MARKERS: &[&str] = &[
     // v12.0 P71: the real workflow-bypass oracle + the flow parser are new multistep-only symbols.
     "WorkflowBypassDetector",
     "parse_flows",
+    // v12.0 P72: the real source-to-sink chain oracle (5 sink classes).
+    "ChainDetector",
+    "ChainClass",
 ];
 
 /// Build the `evocrawl` lib rlib for the given features into `target_subdir` and return its path.

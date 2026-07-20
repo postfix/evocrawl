@@ -124,6 +124,7 @@ fn surface_with_flow(seed: &str) -> AttackSurface {
                 auth_transition: false,
                 witness: Some(WitnessSpec {
                     readback_url: "/orders".to_string(),
+                    sink_class: None,
                 }),
             },
             Step {
@@ -138,6 +139,7 @@ fn surface_with_flow(seed: &str) -> AttackSurface {
                 auth_transition: false,
                 witness: Some(WitnessSpec {
                     readback_url: "/orders".to_string(),
+                    sink_class: None,
                 }),
             },
         ],

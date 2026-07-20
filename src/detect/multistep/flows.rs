@@ -276,7 +276,27 @@ fn parse_witness(entry: &Value, ctx: &impl Fn(&str) -> String) -> Result<Witness
     if readback_url.is_empty() {
         return Err(ParseError(ctx("witness: `readbackUrl` is empty")));
     }
-    Ok(WitnessSpec { readback_url })
+    // P72 MULTISTEP-06: optional sinkClass — tells the chain-* detector which execution witness
+    // to check at the sink. Validated against the 5 known classes; unknown ⇒ ParseError (never
+    // a silent drop, mirroring the provenance-honesty spine).
+    let sink_class = entry
+        .get("sinkClass")
+        .and_then(Value::as_str)
+        .map(|s| s.to_string());
+    if let Some(ref sc) = sink_class
+        && !matches!(
+            sc.as_str(),
+            "sqli" | "cmdi" | "ssrf" | "redirect" | "authz"
+        )
+    {
+        return Err(ParseError(ctx(&format!(
+            "witness: `sinkClass` must be one of sqli|cmdi|ssrf|redirect|authz (got `{sc}`)"
+        ))));
+    }
+    Ok(WitnessSpec {
+        readback_url,
+        sink_class,
+    })
 }
 
 /// Parse a `variants` entry: requires `id` + `steps` array.

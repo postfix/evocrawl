@@ -481,16 +481,26 @@ pub struct Step {
     pub witness: Option<WitnessSpec>,
 }
 
-/// The effect-witness specification for a privileged [`Step`] (MULTISTEP-03/04/07). After
-/// attempting the step, the oracle reads `readback_url` via `Harness::observe` (rate-limited by
-/// `witness_budget`) and checks whether the probe marker surfaced — confirming the privileged
-/// action's side-effect (Firm, CWE-841 emitted). Generalizes the mass_assignment
-/// inject-canary-then-readback ladder.
+/// The effect-witness specification for a privileged [`Step`] (MULTISTEP-03/04/07) OR a source-to-sink
+/// chain (MULTISTEP-05/06). For workflow-bypass, the oracle reads `readback_url` via `Harness::observe`
+/// (rate-limited by `witness_budget`) and checks whether the probe marker surfaced — confirming the
+/// privileged action's side-effect (Firm, CWE-841 emitted). Generalizes the mass_assignment
+/// inject-canary-then-readback ladder. For source-to-sink chains (P72), `readback_url` is the SINK
+/// endpoint observed on a LATER request; `sink_class` (when present) tells the corresponding `chain-*`
+/// detector which execution witness to check (SQLi/cmdi/SSRF/redirect/authz). When `sink_class` is
+/// absent, only marker reflection is checked (Degraded).
 #[cfg(feature = "multistep")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WitnessSpec {
-    /// The state-bearing endpoint to read back (e.g. `/orders` — a GET confirming the side-effect).
+    /// The state-bearing endpoint to read back (e.g. `/orders` — a GET confirming the side-effect),
+    /// or for chains, the SINK endpoint to observe for marker surfacing.
     pub readback_url: String,
+    /// The sink class to check for at the readback URL (MULTISTEP-06, P72). When present, the
+    /// corresponding `chain-*` detector checks its per-class execution witness for Firm. Values:
+    /// `"sqli"` | `"cmdi"` | `"ssrf"` | `"redirect"` | `"authz"`. When absent, only marker
+    /// reflection is checked (Degraded). Owned `String` (RT:B1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sink_class: Option<String>,
 }
 
 /// A declared alternative ordering of steps (MULTISTEP-01). A legitimate re-ordering the
