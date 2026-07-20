@@ -320,10 +320,19 @@ impl SoapAdapter {
         }
 
         for url in &fetch_urls {
-            if let Ok(res) = harness.observe(url).await
-                && looks_like_wsdl(&res.body)
-            {
-                ops.extend(Self::import_wsdl(&res.body));
+            let parsed = match harness.observe(url).await {
+                Ok(res) if looks_like_wsdl(&res.body) => {
+                    ops.extend(Self::import_wsdl(&res.body));
+                    true
+                }
+                _ => false,
+            };
+            // Operator-facing honesty (v10 close, Info-2): an EXPLICIT `--soap-wsdl` that fails
+            // to fetch/parse gets a warning — otherwise indistinguishable from "doc had no ops".
+            if !parsed && wsdl_url == Some(url.as_str()) {
+                tracing::warn!(
+                    "--soap-wsdl {url}: not recovered (off-scope, fetch failed, or not a WSDL doc)"
+                );
             }
         }
 

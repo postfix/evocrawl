@@ -267,18 +267,32 @@ impl AsyncApiAdapter {
             }
         }
         for url in &fetch {
-            if let Ok(res) = harness.observe(url).await
-                && looks_like_asyncapi(&res.body)
-            {
-                channels.extend(Self::import(&res.body));
+            let parsed = match harness.observe(url).await {
+                Ok(res) if looks_like_asyncapi(&res.body) => {
+                    channels.extend(Self::import(&res.body));
+                    true
+                }
+                _ => false,
+            };
+            // Operator-facing honesty (v10 close, Info-2): an EXPLICIT `--asyncapi-doc` that fails
+            // to fetch/parse gets a warning — otherwise indistinguishable from "doc had no channels".
+            if !parsed && doc_url == Some(url.as_str()) {
+                tracing::warn!(
+                    "--asyncapi-doc {url}: not recovered (off-scope, fetch failed, or not an AsyncAPI doc)"
+                );
             }
         }
 
         // Fold ws/wss channels into ws_endpoints (deduped) so the shipped WS surface covers them; http
-        // channels into discovered_endpoints for visibility.
+        // channels into discovered_endpoints for visibility. Only ABSOLUTE URLs fold (v10 close,
+        // Info-1): a relative channel address (e.g. "user/signedup") stays honest on
+        // `asyncapi_channels` but is never folded as a non-URL surface row.
         for ch in &channels {
             match ch.protocol.as_str() {
-                "ws" | "wss" if !surface.ws_endpoints.iter().any(|w| w.url == ch.address) => {
+                "ws" | "wss"
+                    if is_absolute_url(&ch.address, &["ws", "wss"])
+                        && !surface.ws_endpoints.iter().any(|w| w.url == ch.address) =>
+                {
                     surface.ws_endpoints.push(WsEndpoint {
                         url: ch.address.clone(),
                         discovery: "asyncapi".to_string(),
@@ -287,10 +301,11 @@ impl AsyncApiAdapter {
                     });
                 }
                 "http" | "https"
-                    if !surface
-                        .discovered_endpoints
-                        .iter()
-                        .any(|d| d.url == ch.address && d.method == "POST") =>
+                    if is_absolute_url(&ch.address, &["http", "https"])
+                        && !surface
+                            .discovered_endpoints
+                            .iter()
+                            .any(|d| d.url == ch.address && d.method == "POST") =>
                 {
                     surface.discovered_endpoints.push(crate::surface::DiscoveredEndpoint {
                         url: ch.address.clone(),
@@ -382,6 +397,15 @@ impl ProtocolAdapter for AsyncApiAdapter {
 }
 
 /// The leaf of a `$ref` (`#/servers/mqtt` → `mqtt`, `#/channels/userSignedup` → `userSignedup`).
+/// True when `addr` parses as an absolute URL with one of `schemes`. Relative AsyncAPI channel
+/// addresses (the common case — the doc's server host is not joined here) stay on
+/// `asyncapi_channels` but never fold into URL-typed surface rows (v10 close, Info-1).
+fn is_absolute_url(addr: &str, schemes: &[&str]) -> bool {
+    url::Url::parse(addr)
+        .map(|u| schemes.contains(&u.scheme()))
+        .unwrap_or(false)
+}
+
 fn ref_leaf(r: &str) -> String {
     r.rsplit('/').next().unwrap_or(r).to_string()
 }

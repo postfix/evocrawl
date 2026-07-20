@@ -5,6 +5,8 @@
 //!   cargo test --features proto-asyncapi --test asyncapi_integration
 #![cfg(feature = "proto-asyncapi")]
 
+mod common;
+
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 
@@ -210,6 +212,41 @@ async fn exercise_ws_channel_via_ws_send() {
     assert!(
         obs.iter().any(|o| o.body == "hello-async"),
         "the reused ws_send door round-trips the message (got {obs:?})"
+    );
+}
+
+/// v10-close Info-1: a RELATIVE channel address is recovered honestly on `asyncapi_channels` but
+/// NEVER folded into `ws_endpoints` as a non-URL row (unreachable-row surface pollution).
+#[tokio::test]
+async fn relative_channel_address_not_folded_as_url() {
+    let server = common::FixtureServer::new().await;
+    let doc = r##"{
+      "asyncapi": "3.0.0",
+      "servers": { "live": { "host": "127.0.0.1:9", "protocol": "ws" } },
+      "channels": { "chat": { "address": "user/signedup", "servers": [{"$ref":"#/servers/live"}] } },
+      "operations": { "sendChat": { "action": "send", "channel": {"$ref":"#/channels/chat"} } }
+    }"##;
+    let doc_url = format!("{}/asyncapi.json", server.base_url());
+    let body = doc.to_string();
+    server.register(
+        "/asyncapi.json",
+        Arc::new(move |_| (200, "application/json".to_string(), body.clone())),
+    );
+
+    let mut surface = empty_surface(&server.base_url());
+    let harness = harness_for(true);
+    AsyncApiAdapter::enrich_surface(&mut surface, Some(&doc_url), &harness, true).await;
+
+    assert_eq!(
+        surface.asyncapi_channels.len(),
+        1,
+        "the relative channel is still recovered honestly"
+    );
+    assert_eq!(surface.asyncapi_channels[0].address, "user/signedup");
+    assert!(
+        surface.ws_endpoints.is_empty(),
+        "a relative address never folds as a non-URL ws_endpoints row (got {:?})",
+        surface.ws_endpoints
     );
 }
 
