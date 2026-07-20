@@ -414,10 +414,9 @@ pub enum FlowSource {
 }
 
 /// One sourced multi-step workflow flow, carried on [`crate::report::AttackSurface`] as the additive
-/// `declared_flows` field (P70 carrier). P71 (MULTISTEP-01) POPULATES this carrier — the full
-/// `WorkflowFlow`/`Step`/`FlowVariant` model, declaration parse, and spec-derived threading. P70
-/// ships the empty carrier + the provenance spine only. Owned `String` only (RT:B1) so
-/// `AttackSurface` keeps `Eq`. Gated on `multistep` (byte-unchanged default).
+/// `declared_flows` field. P70 shipped the empty carrier (id + source only); P71 (MULTISTEP-01)
+/// POPULATES it with the full `Step`/`FlowVariant` model + the `--flows` JSON parser. Owned `String`
+/// only (RT:B1) so `AttackSurface` keeps `Eq`. Gated on `multistep` (byte-unchanged default).
 #[cfg(feature = "multistep")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeclaredFlow {
@@ -426,6 +425,84 @@ pub struct DeclaredFlow {
     /// Provenance — the honesty spine. NEVER trace-inferred (no such variant exists on
     /// [`FlowSource`]).
     pub source: FlowSource,
+    /// Ordered steps in the declared flow (MULTISTEP-01). Each step has an `order` index;
+    /// the oracle probes out-of-order transitions against this sequence.
+    #[serde(default)]
+    pub steps: Vec<Step>,
+    /// Declared alternative orderings (variants) — a legitimate re-ordering the application
+    /// supports (e.g. guest checkout skips login). The oracle does NOT probe against a variant's
+    /// ordering (it IS a valid path); variants are documentation + future spec-derived input.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variants: Vec<FlowVariant>,
+}
+
+/// One ordered step in a declared [`DeclaredFlow`] (MULTISTEP-01). The step's `order` gives its
+/// declared position; `prerequisites` lists step IDs that MUST precede it. A `privileged` step is
+/// a state-changing action whose execution without prerequisites is the workflow-bypass signal.
+/// The oracle probes each privileged step via the EXISTING `Harness::inject` doors (NOT
+/// `replay_flow` — auth-transition-only per [RT:replay-flow-not-generalizable]).
+#[cfg(feature = "multistep")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Step {
+    /// Stable step identifier (e.g. `"checkout"`), referenced by `prerequisites`.
+    pub id: String,
+    /// Declared position in the flow (0-based). Steps are probed in this order.
+    pub order: usize,
+    /// HTTP method (GET/POST/PUT/PATCH/DELETE), upper-cased by the parser.
+    pub method: String,
+    /// The step's endpoint URL (absolute or path; joined against the surface seed by the oracle).
+    pub url: String,
+    /// The injectable field name (the parameter the oracle substitutes its probe marker into).
+    /// For a form step, this is a form field name; for a JSON-body step, a body key path
+    /// (single segment unless `json` is set, in which case this is the leaf key in `body`).
+    pub field: String,
+    /// Optional JSON base body (when present, the locus is `JsonBody` with `path: [field]`;
+    /// when absent, the locus is `FormField`). Enables both form-based and JSON-based steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    /// Whether this step is a privileged/state-changing action (the workflow-bypass target).
+    /// Non-privileged steps are context only (not probed for skip/replay/reorder).
+    #[serde(default)]
+    pub privileged: bool,
+    /// Step IDs that MUST precede this step (the prerequisites the oracle skips for the SKIP
+    /// probe and re-orders for the REORDER probe).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prerequisites: Vec<String>,
+    /// Whether this step is an auth transition (login/session-establishment). Recorded for
+    /// documentation + future `replay_flow` integration; the oracle does NOT call `replay_flow`
+    /// (session state is assumed established by the baseline identity).
+    #[serde(default)]
+    pub auth_transition: bool,
+    /// Optional effect-witness spec: the read-back URL + whether to check for the probe marker.
+    /// When present, the oracle reads `readback_url` after the step and checks for the marker ⇒
+    /// Firm (CWE-841 emitted ONLY when the effect witness fires). When absent, acceptance-only
+    /// ships Tentative (cwe: None).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub witness: Option<WitnessSpec>,
+}
+
+/// The effect-witness specification for a privileged [`Step`] (MULTISTEP-03/04/07). After
+/// attempting the step, the oracle reads `readback_url` via `Harness::observe` (rate-limited by
+/// `witness_budget`) and checks whether the probe marker surfaced — confirming the privileged
+/// action's side-effect (Firm, CWE-841 emitted). Generalizes the mass_assignment
+/// inject-canary-then-readback ladder.
+#[cfg(feature = "multistep")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WitnessSpec {
+    /// The state-bearing endpoint to read back (e.g. `/orders` — a GET confirming the side-effect).
+    pub readback_url: String,
+}
+
+/// A declared alternative ordering of steps (MULTISTEP-01). A legitimate re-ordering the
+/// application supports (e.g. guest checkout). The oracle does NOT probe against a variant's
+/// ordering; variants are documentation. Each variant lists step IDs in its order.
+#[cfg(feature = "multistep")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlowVariant {
+    /// Stable variant identifier (e.g. `"guest"`).
+    pub id: String,
+    /// Step IDs in this variant's order.
+    pub steps: Vec<String>,
 }
 
 /// Accumulates observed URLs into a deduplicated endpoint inventory (EXTRACT-03).

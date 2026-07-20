@@ -28,6 +28,9 @@ const MULTISTEP_MARKERS: &[&str] = &[
     "TaintChainRegistry",
     "PendingChain",
     "replay_flow",
+    // v12.0 P71: the real workflow-bypass oracle + the flow parser are new multistep-only symbols.
+    "WorkflowBypassDetector",
+    "parse_flows",
 ];
 
 /// Build the `evocrawl` lib rlib for the given features into `target_subdir` and return its path.

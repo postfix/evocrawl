@@ -361,6 +361,15 @@ pub enum Command {
         #[arg(long = "invariants")]
         invariants: Option<PathBuf>,
 
+        /// Declare multi-step workflow flows (ordered steps, auth transitions, privileged-action
+        /// marker) from a JSON file (v12.0 MULTISTEP-01, requires the `multistep` build). The
+        /// workflow-bypass oracle probes each declared privileged step for skip/replay/reorder
+        /// violations (CWE-841/837). Flow-inferred state machines are NEVER auto-probed
+        /// (MULTISTEP-08 sourcing honesty — Declared only in v12; SpecDerived deferred to v12.x).
+        #[cfg(feature = "multistep")]
+        #[arg(long = "flows")]
+        flows: Option<PathBuf>,
+
         /// Recover an AsyncAPI 2.6/3.0 event-driven API from this document URL (fetched read-only
         /// through the harness) before scanning (P63, requires the `proto-asyncapi` build). ws/wss
         /// channels are folded into the WS surface; http channels into discovered endpoints; broker

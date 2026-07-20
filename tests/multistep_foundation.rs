@@ -225,9 +225,10 @@ async fn replay_flow_spends_witness_budget_not_shared() {
 // ── Reserved detectors + FamilyBudgets ────────────────────────────────────────
 
 #[test]
-fn six_reserved_detectors_all_unavailable() {
+fn five_chain_reserved_detectors_all_unavailable() {
+    // P71 shipped the real workflow-bypass oracle; only 5 chain-* reserved remain.
     let dets = evocrawl::detect::multistep::reserved_detectors();
-    assert_eq!(dets.len(), 6);
+    assert_eq!(dets.len(), 5);
     for det in &dets {
         for row in det.family_coverage() {
             assert_eq!(row.status, CapabilityStatus::Unavailable);
@@ -243,6 +244,8 @@ fn reserved_detectors_names_match_cwes() {
     let dets = evocrawl::detect::multistep::reserved_detectors();
     let det_names: Vec<&str> = dets.iter().map(|d| d.name()).collect();
     assert_eq!(names, det_names);
+    // workflow-bypass is NOT in the reserved set (P71 shipped it as a real oracle).
+    assert!(!det_names.contains(&"workflow-bypass"));
     // CWE-840 NEVER appears.
     for &(_, cwe) in RESERVED_FAMILY_CWES {
         assert_ne!(cwe, 840);

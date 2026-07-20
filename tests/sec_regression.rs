@@ -310,6 +310,9 @@ fn review03_send_monopoly_no_direct_reqwest_in_detect() {
         "multistep/budget.rs",
         "multistep/coverage.rs",
         "multistep/reserved.rs",
+        // v12.0 P71: the real workflow-bypass oracle + the flow parser are new grandchild files.
+        "multistep/flows.rs",
+        "multistep/workflow.rs",
     ] {
         assert!(
             scanned.contains(required),

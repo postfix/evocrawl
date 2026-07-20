@@ -1,13 +1,14 @@
-//! Reserved multi-step family detectors + the taint-chain registry (BUILD-23, v12.0 P70).
+//! Reserved multi-step family detectors + the taint-chain registry (BUILD-23, v12.0 P70/P71).
 //!
-//! P70 reserves ALL 6 family `name()`s (pre-registration per [RT:p71-p72-not-fully-disjoint]):
-//! - `workflow-bypass` (CWE-841) — P71 lands the step skip/replay/reorder oracle.
+//! P70 reserved ALL 6 family `name()`s; P71 replaced `workflow-bypass` with a REAL oracle
+//! ([`crate::detect::multistep::WorkflowBypassDetector`]). The 5 remaining reserved `chain-*`
+//! families are still honest `Unavailable` until P72:
 //! - `chain-sqli` (CWE-89), `chain-cmdi` (CWE-78), `chain-ssrf` (CWE-918),
 //!   `chain-redirect` (CWE-601), `chain-authz` (CWE-639) — P72 lands the source-to-sink oracles.
 //!
 //! **`chain-xss` is DROPPED** per [RT:storedxss-double-report-real] — the v2 `xss.rs` detector owns
 //! stored-XSS plant→observe; the chain registry's XSS-class correlation is an internal delegation,
-//! never a separate finding. 6 detectors, not 7.
+//! never a separate finding. 6 family names total; 5 still reserved.
 //!
 //! Each reserved detector honestly reports its family `Unavailable` until the family phase replaces
 //! it with a real oracle (no sourced flows ⇒ precondition absent ⇒ `Unavailable`, never clean).
@@ -47,10 +48,11 @@ pub const FAMILY_CHAIN_REDIRECT: &str = "chain-redirect";
 /// The `chain-authz` family name (P72 oracle). CWE-639.
 pub const FAMILY_CHAIN_AUTHZ: &str = "chain-authz";
 
-/// The CWE record for each family. **NEVER CWE-840** (MITRE PROHIBITED mapping — a CATEGORY, not a
-/// Base/Class weakness). v12 binds CWE-841/837 (workflow) + 89/78/918/601/639 (chains) ONLY.
+/// The CWE record for each STILL-RESERVED family. After P71 `workflow-bypass` is a real oracle,
+/// so this holds only the 5 `chain-*` families (P72 ships them). **NEVER CWE-840** (MITRE
+/// PROHIBITED mapping — a CATEGORY, not a Base/Class weakness). v12 binds CWE-841/837 (workflow,
+/// on the real detector) + 89/78/918/601/639 (chains) ONLY.
 pub const RESERVED_FAMILY_CWES: &[(&str, u32)] = &[
-    (FAMILY_WORKFLOW_BYPASS, 841),
     (FAMILY_CHAIN_SQLI, 89),
     (FAMILY_CHAIN_CMDI, 78),
     (FAMILY_CHAIN_SSRF, 918),
@@ -116,9 +118,11 @@ impl Detector for ReservedMultistepDetector {
     }
 }
 
-/// Build the reserved family detectors for every family. P70 registers ALL 6; P71 replaces
-/// `workflow-bypass` with a real oracle, P72 replaces the five `chain-*` detectors. Until then each
-/// reports honest `Unavailable`. `main.rs` registers this set under `#[cfg(feature="multistep")]`.
+/// Build the reserved family detectors for every family whose real oracle has NOT yet landed.
+/// After P71 `workflow-bypass` is a real oracle ([`crate::detect::multistep::WorkflowBypassDetector`]),
+/// so this returns only the 5 `chain-*` reserved detectors. P72 will replace those with real
+/// oracles too. `main.rs` registers the real `WorkflowBypassDetector` + this (5-entry) set under
+/// `#[cfg(feature="multistep")]`.
 pub fn reserved_detectors() -> Vec<Box<dyn Detector>> {
     RESERVED_FAMILY_CWES
         .iter()
@@ -272,14 +276,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn six_reserved_detectors_in_order() {
+    fn five_chain_reserved_detectors_after_p71() {
+        // P71 shipped the real workflow-bypass oracle; only 5 chain-* reserved remain.
         let dets = reserved_detectors();
-        assert_eq!(dets.len(), 6);
+        assert_eq!(dets.len(), 5);
         let names: Vec<&str> = dets.iter().map(|d| d.name()).collect();
         assert_eq!(
             names,
             &[
-                "workflow-bypass",
                 "chain-sqli",
                 "chain-cmdi",
                 "chain-ssrf",
@@ -287,6 +291,8 @@ mod tests {
                 "chain-authz",
             ]
         );
+        // workflow-bypass must NOT be in the reserved set (it's a real oracle now).
+        assert!(!names.contains(&"workflow-bypass"));
     }
 
     #[test]

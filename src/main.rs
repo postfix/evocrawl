@@ -251,6 +251,8 @@ async fn main() -> Result<()> {
             soap_wsdl,
             #[cfg(feature = "bizlogic")]
             invariants,
+            #[cfg(feature = "multistep")]
+            flows,
             #[cfg(feature = "proto-asyncapi")]
             asyncapi_doc,
             evo_submit_forms,
@@ -502,6 +504,18 @@ async fn main() -> Result<()> {
                 let parsed = crate::detect::bizlogic::parse_declarations(&src)
                     .map_err(|e| anyhow::anyhow!("--invariants {path:?}: {e}"))?;
                 attack_surface.declared_invariants.extend(parsed);
+            }
+
+            // 3h. v12.0 P71 MULTISTEP-01 — user `--flows <path>` JSON declarations. Pure
+            //     parse (no I/O beyond reading the file), extends `surface.declared_flows`
+            //     with `source: Declared` records. Invalid declarations fail-fast with a clear
+            //     error (never a silent drop). Gated ⇒ default build does not compile this path.
+            #[cfg(feature = "multistep")]
+            if let Some(path) = flows.as_deref() {
+                let src = std::fs::read_to_string(path)?;
+                let parsed = crate::detect::multistep::parse_flows(&src)
+                    .map_err(|e| anyhow::anyhow!("--flows {path:?}: {e}"))?;
+                attack_surface.declared_flows.extend(parsed);
             }
 
             // 4. Build the optional IDOR second identity from the `--idor-*` flags. Only present
@@ -934,13 +948,15 @@ async fn main() -> Result<()> {
                     registry.register(d);
                 }
             }
-            // v12.0 multi-step business-logic families (BUILD-23, P70): register ALL 6 reserved
-            // family detectors (`workflow-bypass` + five `chain-*`) so their `name()`s are
-            // `--scan`-selectable + each family appears in the honest coverage table (`Unavailable` —
-            // no sourced flows yet). P71 replaces `workflow-bypass` with a real oracle; P72 replaces
-            // the five `chain-*` detectors. Default-on-`multistep`; `--scan` narrows.
+            // v12.0 multi-step business-logic families (BUILD-23): P71 ships the real
+            // `workflow-bypass` oracle (MULTISTEP-01/03/04/07 — step skip/replay/reorder,
+            // CWE-841/837, effect-witnessed). The 5 `chain-*` families are still reserved
+            // (P72 ships them). Default-on-`multistep`; `--scan` narrows.
             #[cfg(feature = "multistep")]
             {
+                registry.register(Box::new(
+                    crate::detect::multistep::WorkflowBypassDetector::new(),
+                ));
                 for d in crate::detect::multistep::reserved::reserved_detectors() {
                     registry.register(d);
                 }
