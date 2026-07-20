@@ -1,16 +1,23 @@
-//! Reserved typed-invariant family detectors (BUILD-21, v11.0 P65).
+//! Reserved typed-invariant family detectors (BUILD-21, v11.0 P65; P67 lands numeric-bounds +
+//! non-negative).
 //!
 //! P65 RESERVES the four family `name()`s so they are `--scan`-selectable and each family appears in
-//! the honest coverage table immediately (`Unavailable` — never omitted, never "clean"). These are
-//! **not** stubs presented as finished oracles: they carry no detection logic because the oracle for
-//! each family lands in its own phase (P67 numeric-bounds/non-negative; P68 enum-role/cross-field).
-//! Each family phase REPLACES its reserved registration with the real `Detector` (real
-//! `candidates()`/`run()` + a fired-or-honest `family_coverage()` status). Until then, a reserved
-//! detector honestly reports its family as `Unavailable` — there are no sourced invariants yet (no
-//! user `--invariants` declarations, no spec-derived threading), so the precondition is absent and the
-//! family is `Unavailable`, **never a false clean** (REQUIREMENTS constraint 4). Mirrors
-//! `authvuln::reserved::ReservedAuthvulnDetector` (which reports `NotObserved`; bizlogic reports the
-//! stronger `Unavailable` because its precondition — a sourced invariant — is provably absent in P65).
+//! the honest coverage table immediately (`Unavailable` — never omitted, never "clean"). Each family
+//! phase REPLACES its reserved registration with the real `Detector` (real `candidates()`/`run()` +
+//! a fired-or-honest `family_coverage()` status). P67 landed the `numeric-bounds` + `non-negative`
+//! oracles (`numeric_bounds.rs`/`non_negative.rs`); `enum-role` + `cross-field` remain reserved here
+//! until P68. A reserved detector honestly reports its family as `Unavailable` — there are no sourced
+//! invariants yet (no user `--invariants` declarations, no spec-derived threading), so the
+//! precondition is absent and the family is `Unavailable`, **never a false clean** (REQUIREMENTS
+//! constraint 4). Mirrors `authvuln::reserved::ReservedAuthvulnDetector`.
+
+/// The four v11 family `name()`s (their `--scan` selectors), as stable constants the real oracles
+/// AND the reserved detectors both reference. P67 lands [`FAMILY_NUMERIC_BOUNDS`] +
+/// [`FAMILY_NON_NEGATIVE`]; P68 lands the other two.
+pub const FAMILY_NUMERIC_BOUNDS: &str = "numeric-bounds";
+pub const FAMILY_NON_NEGATIVE: &str = "non-negative";
+pub const FAMILY_ENUM_ROLE: &str = "enum-role";
+pub const FAMILY_CROSS_FIELD: &str = "cross-field";
 
 use std::pin::Pin;
 
@@ -21,10 +28,9 @@ use crate::detect::findings::Finding;
 use crate::detect::harness::Harness;
 use crate::detect::Detector;
 
-/// Future-implantation phase for each reserved bizlogic family (used in the honest-coverage note).
+/// Future-implantation phase for each still-reserved bizlogic family (used in the coverage note).
+/// P67 landed `numeric-bounds` + `non-negative`; only `enum-role` + `cross-field` remain reserved.
 const FAMILY_PHASE_NOTES: &[(&str, &str)] = &[
-    ("numeric-bounds", "P67"),
-    ("non-negative", "P67"),
     ("enum-role", "P68"),
     ("cross-field", "P68"),
 ];
@@ -94,23 +100,19 @@ impl Detector for ReservedBizlogicDetector {
     }
 }
 
-/// The CWE + reservation record for each of the four families. CWEs are bound to CWE-20/1284/681 ONLY
-/// (REQUIREMENTS: **never CWE-840** — mapping-prohibited for black-box). All four are reserved in P65
-/// (none implemented); each family phase removes its entry as its real oracle lands.
-///
-/// - `numeric-bounds` → CWE-1284 (improper validation of specified quantity)
-/// - `non-negative`   → CWE-1284 (money/quantity)
-/// - `enum-role`      → CWE-20   (improper input validation)
-/// - `cross-field`    → CWE-20   (improper input validation)
+/// The CWE + reservation record for each STILL-RESERVED family. P67 landed `numeric-bounds` +
+/// `non-negative` (CWE-1284, in `numeric_bounds.rs`/`non_negative.rs`); only `enum-role` +
+/// `cross-field` (CWE-20) remain reserved here until P68. CWEs are bound to CWE-20/1284/681 ONLY
+/// (REQUIREMENTS: **never CWE-840** — mapping-prohibited for black-box).
 pub const RESERVED_FAMILY_CWES: &[(&str, u32)] = &[
-    ("numeric-bounds", 1284),
-    ("non-negative", 1284),
     ("enum-role", 20),
     ("cross-field", 20),
 ];
 
-/// Build the reserved family detectors for every family whose real oracle has NOT yet landed (all four
-/// in P65). `main.rs` registers these under `#[cfg(feature="bizlogic")]`.
+/// Build the reserved family detectors for every family whose real oracle has NOT yet landed
+/// (`enum-role` + `cross-field` after P67). `main.rs` registers the P67 real oracles
+/// (`NumericBoundsDetector` + `NonNegativeDetector`) PLUS these reserved ones under
+/// `#[cfg(feature="bizlogic")]`.
 pub fn reserved_detectors() -> Vec<Box<dyn Detector>> {
     RESERVED_FAMILY_CWES
         .iter()
@@ -122,16 +124,14 @@ pub fn reserved_detectors() -> Vec<Box<dyn Detector>> {
 mod tests {
     use super::*;
 
-    /// All four families are reserved in P65 (none implemented yet).
+    /// After P67, only TWO families remain reserved (enum-role + cross-field); numeric-bounds +
+    /// non-negative landed as real oracles in P67.
     #[test]
-    fn four_reserved_detectors_one_per_family() {
+    fn two_reserved_detectors_after_p67() {
         let dets = reserved_detectors();
-        assert_eq!(dets.len(), 4, "four reserved bizlogic families in P65");
+        assert_eq!(dets.len(), 2, "two reserved bizlogic families remain after P67");
         let names: Vec<&str> = dets.iter().map(|d| d.name()).collect();
-        assert_eq!(
-            names,
-            ["numeric-bounds", "non-negative", "enum-role", "cross-field"],
-        );
+        assert_eq!(names, ["enum-role", "cross-field"]);
     }
 
     /// A reserved detector honestly reports its family `Unavailable` (never clean, never omitted) and

@@ -904,13 +904,19 @@ async fn main() -> Result<()> {
                     registry.register(d);
                 }
             }
-            // v11.0 typed-invariant business-logic families (BUILD-21, P65): register the four
-            // reserved detectors so their `name()`s are `--scan`-selectable and each family appears in
-            // the honest coverage table (`Unavailable` — no sourced invariants yet, never clean).
-            // Default-on-`bizlogic`; `--scan numeric-bounds,…` narrows. Family oracles replace these in
-            // P67 (numeric-bounds/non-negative) and P68 (enum-role/cross-field).
+            // v11.0 typed-invariant business-logic families (BUILD-21): P67 lands the
+            // `numeric-bounds` + `non-negative` REAL oracles (differential probe through the existing
+            // inject door; exact-integer/decimal; 4-way acceptance matrix + sentinel-asymmetry). The
+            // remaining `enum-role` + `cross-field` families stay reserved (`Unavailable`) until P68.
+            // Default-on-`bizlogic`; `--scan numeric-bounds,…` narrows.
             #[cfg(feature = "bizlogic")]
             {
+                registry.register(Box::new(
+                    crate::detect::bizlogic::NumericBoundsDetector::new(),
+                ));
+                registry.register(Box::new(
+                    crate::detect::bizlogic::NonNegativeDetector::new(),
+                ));
                 for d in crate::detect::bizlogic::reserved::reserved_detectors() {
                     registry.register(d);
                 }

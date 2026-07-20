@@ -20,10 +20,16 @@
 
 pub mod budget;
 pub mod coverage;
+pub mod dec;
 pub mod invariants;
+pub mod non_negative;
+pub mod numeric_bounds;
+pub mod probe;
 pub mod reserved;
 
 pub use invariants::parse_declarations;
+pub use non_negative::NonNegativeDetector;
+pub use numeric_bounds::NumericBoundsDetector;
 pub use reserved::{reserved_detectors, ReservedBizlogicDetector};
 
 

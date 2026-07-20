@@ -17,16 +17,17 @@
 
 use std::process::Command;
 
-/// Distinctive identifiers that exist ONLY in the `bizlogic`-gated code AND emit an `nm` symbol. The
-/// reserved-detector type + the per-family budget-partition record are both defined in
-/// `src/detect/bizlogic/**` (compiled iff `bizlogic` is on) and carry impls ⇒ they emit symbols (a bare
-/// `const` like `BIZLOGIC_FAMILIES` is inlined and emits no symbol, so it is deliberately excluded; a
-/// field name like `declared_invariants` is likewise inlined and invisible to `nm`). If any marker
-/// appears in the DEFAULT rlib, a v11 hunk leaked past its `#[cfg(feature="bizlogic")]` gate.
-///
-/// Both names are UNIQUE to bizlogic (authvuln has `ReservedAuthvulnDetector` / its own
-/// `FamilyBudgets`, NOT these), so there is no substring collision with the v9 suite.
-const BIZLOGIC_MARKERS: &[&str] = &["ReservedBizlogicDetector", "FamilyPartition"];
+/// Distinctive identifiers that exist ONLY in the `bizlogic`-gated code AND emit an `nm` symbol. P67
+/// added the two real oracles + the `dec` module; the reserved detector + the per-family budget
+/// record remain from P65. All names are UNIQUE to bizlogic (authvuln has its own
+/// `ReservedAuthvulnDetector`/`FamilyBudgets`, NOT these). If any marker appears in the DEFAULT
+/// rlib, a v11 hunk leaked past its `#[cfg(feature="bizlogic")]` gate.
+const BIZLOGIC_MARKERS: &[&str] = &[
+    "ReservedBizlogicDetector",
+    "FamilyPartition",
+    "NumericBoundsDetector",
+    "NonNegativeDetector",
+];
 
 /// Build the `evocrawl` lib rlib for the given features into `target_subdir` and return its path.
 fn build_rlib(features: &[&str], target_subdir: &str) -> std::path::PathBuf {
