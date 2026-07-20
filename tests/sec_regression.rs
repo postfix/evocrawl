@@ -343,6 +343,26 @@ fn review03_send_monopoly_no_direct_reqwest_in_detect() {
          scanned src/detect/bizlogic/** file"
     );
 
+    // v12.0 P73 (SEC-14, [RT:sec-regression-tripwire-not-extended]): the multistep grandchild
+    // `_multistep_bypass_direct_send` control MUST be present in the scanned multistep tree. The
+    // global `_bypass_direct_send` and the bizlogic control above do not cover silent deletion of
+    // the multistep control. Reads SOURCE text (the cfg-gated control is always present on disk).
+    let multistep_control_present = files.iter().any(|p| {
+        let under_multistep = p
+            .strip_prefix(&detect_dir)
+            .map(|r| r.starts_with("multistep"))
+            .unwrap_or(false);
+        under_multistep
+            && std::fs::read_to_string(p)
+                .map(|src| src.contains("_multistep_bypass_direct_send"))
+                .unwrap_or(false)
+    });
+    assert!(
+        multistep_control_present,
+        "send-monopoly per-module control missing: `_multistep_bypass_direct_send` not found in any \
+         scanned src/detect/multistep/** file"
+    );
+
     let mut real: Vec<String> = Vec::new();
     let mut control: Vec<String> = Vec::new();
     for path in &files {

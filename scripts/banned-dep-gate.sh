@@ -153,6 +153,26 @@ if [ -n "$V10_BANNED" ]; then
 fi
 echo "  OK: v10 graphs carry neither serde_yaml/serde_yml nor libxml (quick-xml + serde_norway)."
 
+# v12 (P73, [RT:banned-dep-gate-not-extended]): the multistep feature is the union of bizlogic +
+# authvuln, but feature unification can change the resolved graph. Assert the `--features multistep`
+# graph carries NO banned class AND none of the v10/v11 forbidden pure-Rust crates.
+echo "== v12.0 multistep graph (${TARGET}, -e no-dev, --features multistep) =="
+MULTISTEP_HITS="$(cargo tree -p "$PKG" --target "$TARGET" -e no-dev --features multistep 2>/dev/null \
+  | grep -ioE "$BANNED" | sort -u || true)"
+if [ -n "$MULTISTEP_HITS" ]; then
+  echo "FAIL: banned class in the --features multistep graph:"
+  printf '  %s\n' $MULTISTEP_HITS
+  exit 1
+fi
+MULTISTEP_PURE_HITS="$(cargo tree -p "$PKG" --target "$TARGET" -e no-dev --features multistep 2>/dev/null \
+  | grep -ioE '\b(serde_yml|serde_yaml|libxml)\b' | sort -u || true)"
+if [ -n "$MULTISTEP_PURE_HITS" ]; then
+  echo "FAIL: banned pure-Rust crate in the --features multistep graph (serde_yml/serde_yaml/libxml):"
+  printf '  %s\n' $MULTISTEP_PURE_HITS
+  exit 1
+fi
+echo "  OK: --features multistep graph carries no banned class and no serde_yml/serde_yaml/libxml."
+
 # Always run the synthetic firing control inline so a routine gate run PROVES the detector still
 # fires on a bad TLS/*-sys adapter wiring (RT:M-A) — not only under the explicit control flag.
 synthetic_control
