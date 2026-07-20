@@ -7,7 +7,7 @@ consistency) declared by the user (`--invariants`) or derived from recovered Ope
 schemas, checked via differential probes over the shipped HTTP + v6/v10-recovered protocol
 surface, reusing the v2 detect engine, the one gated `Harness`, and the v5 relational
 identities. **Read-safe approach resolved per family at phase-discuss** (probe-only vs opt-in
-destructive tier, recorded in CONTEXT). Off-by-default `bizlogic = ["inject","proto"]` feature;
+destructive tier, recorded in CONTEXT). Off-by-default `bizlogic = ["inject","proto","proto-openapi","proto-soap"]` feature (feature-composition only — per [RT:bizlogic-proto-soap-dep], so spec-derived sourcing compiles);
 **zero new crates in any graph**; single-static-musl default byte-unchanged; honest §9.3 coverage
 + per-family firing negative control.
 
@@ -21,8 +21,7 @@ source-cited, code-verified at HEAD).
 ## Locked constraints (verified EVERY phase)
 
 1. **Single-static-musl default holds — byte-unchanged default binary.** All v11 code sits behind
-   ONE NEW OFF-by-default cargo feature — **`bizlogic = ["inject", "proto"]`** (dep-free; pulls
-   no new crate — `inject`/`proto` already shipped, base64/serde_json in-graph). The whole new
+   ONE NEW OFF-by-default cargo feature — **`bizlogic = ["inject", "proto", "proto-openapi", "proto-soap"]`** (feature-composition only — no new crate; `inject`/`proto` shipped, `oas3`/`quick-xml` already optional under proto-openapi/proto-soap, base64/serde_json/figment in-graph — per [RT:bizlogic-proto-soap-dep]). The whole new
    `src/detect/bizlogic/**` tree is `#[cfg(feature="bizlogic")]`-gated; nothing v11 adds compiles
    into `default = ["jstier2"]`. `cargo tree -e no-dev` default graph adds **no crate** and stays
    byte-unchanged; no C / OpenSSL / native-tls / `aws-lc*` / `*-sys` in any graph (TLS stays
@@ -36,9 +35,8 @@ source-cited, code-verified at HEAD).
    new `src/detect/bizlogic/**` tree constructs **no** HTTP/WS client and introduces **no** new
    `reqwest`/`.send(`/`.execute(`/`.upgrade(`/`into_websocket` token on a live line — probes are
    value substitutions through the EXISTING `inject`/`inject_json`/`inject_proto`/`ws_send` doors;
-   witness readbacks via `Harness::observe` (GET-only, budget-free). The shipped recursive
-   `tests/sec_regression.rs` source-scan covers the new module by construction (required-file set
-   extended to `src/detect/bizlogic/**`); the module ships a
+   witness readbacks via `Harness::observe` (GET-only — **spends the SHARED detect budget, NOT budget-free**; bizlogic rate-limits witness readbacks through a reserved per-family `witness_budget` inside `bizlogic::FamilyBudgets` — no new Harness door; per [RT:observe-budget-free]). The shipped recursive
+   `tests/sec_regression.rs` source-scan covers the new module by construction (tripwire made PATH-AWARE per [RT:send-monopoly-coverage-tripwire]; required-file set extended to `src/detect/bizlogic/**`); the module ships a
    `#[cfg(feature="test-bypass")] _bizlogic_bypass_direct_send` firing negative control.
 3. **Black-box only; read-safe by default; destructive is opt-in.** No target instrumentation.
    Probes use only externally observable signals (status, retained headers, response body).
@@ -135,7 +133,7 @@ BUILD (numbering continues from OUT-13 / SEC-12 / BUILD-20).
 
 ### BUILD — byte-unchanged, determinism, deps (2)
 
-- [ ] **BUILD-21**: Single-static-musl default byte-unchanged — `bizlogic = ["inject","proto"]` is
+- [ ] **BUILD-21**: Single-static-musl default byte-unchanged — `bizlogic = ["inject","proto","proto-openapi","proto-soap"]` (feature-composition only) is
   dep-free + OFF the default graph; `nm` cfg-coverage gate asserts the default rlib has no
   `bizlogic`-only symbols (2/2 form); `cargo tree -e no-dev` default graph adds no crate
   (before==after sha256); banned-dep-class gate clean (no new crate, no `*-sys`/openssl/aws-lc);
