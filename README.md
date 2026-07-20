@@ -406,6 +406,48 @@ SARIF, or log** (SEC-02) — a finding cites the *behavior*, never the secret.
 > bypassed), but they still exercise authentication and state-adjacent surfaces, so authorization and a
 > defined RoE are mandatory.
 
+## New protocol families (v10, `proto-soap` / `proto-grpcweb` / `proto-asyncapi`)
+
+The **v10 protocol families** add three adapters over the v6 §9.2 `ProtocolAdapter` contract —
+**SOAP/WSDL**, **gRPC-Web**, and **AsyncAPI** — each behind its own off-by-default cargo feature, each
+reaching the network ONLY through the same one gated send `Harness` (scope → method → destructive →
+budget → rate). The milestone adds exactly **two new crates** to the whole workspace (`quick-xml` for
+XXE-safe WSDL parsing under `proto-soap`; `serde_norway` for AsyncAPI YAML under `proto-asyncapi` —
+never `serde_yaml`/`serde_yml`); `proto-grpcweb` adds none (the frame codec is hand-rolled, `base64`
+already resolved). The default single-static-musl binary stays byte-unchanged (nm cfg-coverage gate).
+
+- **SOAP/WSDL (`proto-soap`)** — recovers operations from a WSDL 1.1/2.0 document (`--soap-wsdl <url>`,
+  fetched read-only through the harness) and from observed `?wsdl`/`.asmx`/`.svc` surface signals.
+  The XML parse is **XXE-safe by construction** (entities/DTDs never resolved; CWE-611/776). Recovered
+  endpoints fold into the surface for visibility; envelope execution is **destructive-gated** (POST),
+  never auto-fired.
+- **gRPC-Web (`proto-grpcweb`)** — schema-free discovery of `/pkg.Service/Method` endpoints + a
+  hand-rolled, bounds-checked, panic-free 5-byte frame codec (`application/grpc-web-text`). No
+  protobuf crate: message fields are NEVER decoded (a guessed field is an FP factory), so descriptor
+  `import`/reflection reports honest **`degraded`**; discovery and gated `execute` are `supported`.
+- **AsyncAPI (`proto-asyncapi`)** — imports 2.6 (`publish`/`subscribe`) and 3.0 (`operations`)
+  documents, JSON or YAML (`--asyncapi-doc <url>`, fetched read-only through the harness). `ws`/`wss`
+  channels exercise through the reused WS door; **Kafka/MQTT/AMQP/NATS bindings are first-class
+  `unavailable`** (no broker transport in a black-box HTTP/WS crawler — never a faked reach);
+  HTTP-streaming/SSE is `degraded`. A channel exercised in both directions correlates to a
+  producer→consumer edge.
+
+**Honest output ([FLAG:findings]).** The six-family adapter-capability table (deterministic order:
+openapi → graphql → websocket → soap → grpcweb → asyncapi) renders in JSON, NDJSON
+(`kind:"adapter_capability"`), and SARIF (`runs[0].properties["evocrawl/adapter_capabilities"]`),
+every §9.3 status (`supported` / `discovery_only` / `degraded` / `policy_blocked` / `unavailable` /
+`not_observed` / `unassessed`) present, never silently omitted. The adapters emit **no findings** —
+recovery is never itself an authz finding (an exposed WSDL, a reachable gRPC-Web method, or a
+discovered broker channel is *surface*, not a vulnerability), so **no new finding kinds/CWEs** ride
+the SARIF `rule_for` auto-derivation; authorization verdicts stay with the shipped detectors.
+Mutation/message-fuzzing stays `policy_blocked` in every adapter.
+
+> **Scope / consent / Rules of Engagement.** Protocol recovery fetches operator-supplied or observed
+> documents (`--soap-wsdl`, `--asyncapi-doc`) and exercises read-safe endpoints within the seed origin
+> only — every byte leaves through the one gated send chokepoint (extended, never bypassed), and SOAP
+> POST / WS sends are destructive-gated. Only scan systems you are explicitly authorized to test, and
+> only point the document flags at services within that authorization; a defined RoE is mandatory.
+
 ## The analysis ladder
 
 Every fetched response flows through an ordered set of analysis **tiers**, cheapest first. A higher
@@ -537,6 +579,9 @@ oast         = ["inject"]    # v8 OAST suite (blind time + OOB SQLi/cmdi/SSRF/XX
 oast-interactsh = […]        # + external interactsh/Burp collaborator client (rsa/aes/ctr — gated OFF the default graph)
 oast-listener   = []         # + self-hosted capture-only DNS/HTTP listener — OFF; ZERO new default-graph crate
 authvuln     = ["inject","proto","dep:base64","dep:cookie","dep:sha2","dep:ring"]  # v9 auth/session families — OFF; ZERO new crate in any graph
+proto-soap     = ["proto","dep:quick-xml"]       # v10 SOAP/WSDL adapter — OFF; adds quick-xml (pure Rust, XXE-safe)
+proto-grpcweb  = ["proto","dep:base64"]          # v10 gRPC-Web adapter — OFF; ZERO new crate (hand-rolled codec)
+proto-asyncapi = ["proto","proto-ws","dep:serde_norway"]  # v10 AsyncAPI adapter — OFF; adds serde_norway (never serde_yaml)
 ```
 
 `jstier4_qjs` and `perf-alloc` and `jstier2_ts` all keep the binary fully static (their C deps link
@@ -566,6 +611,14 @@ binary byte-unchanged. It hosts the six auth/session oracles under `src/detect/a
 existing `detect::` send-monopoly scope. The JWT weak-secret / alg-confusion path uses `ring::hmac` (the
 resolved design-fork default — `ring` is already in the graph via rustls, so no RustCrypto crate is
 added). See [Auth & session-integrity families](#auth--session-integrity-families-v9-authvuln).
+
+The **v10 protocol families** (`proto-soap` / `proto-grpcweb` / `proto-asyncapi`) are likewise **off by
+default** over the internal `proto` umbrella: `proto-soap` adds `quick-xml` (pure Rust, XXE-safe),
+`proto-grpcweb` adds **zero** crates (hand-rolled frame codec; `base64` already resolved), and
+`proto-asyncapi` adds `serde_norway` (YAML — never `serde_yaml`/`serde_yml`) and reuses the shipped WS
+door (`proto-ws`). The whole milestone adds exactly two crates to the workspace; the default musl binary
+stays byte-unchanged (nm cfg-coverage gate). See
+[New protocol families](#new-protocol-families-v10-proto-soap--proto-grpcweb--proto-asyncapi).
 
 ## Resumable crawls (`--persist` / `--resume`)
 

@@ -73,10 +73,18 @@ fn report_with_caps() -> ScanReport {
 
 /// SC1/§9.3: the capability table lists EVERY known adapter (never silently omitted); a compiled
 /// adapter reports its real status, a feature-disabled one reports `Unavailable` (present).
+/// v10 (OUT-13): the six-family set — openapi, graphql, websocket, soap, grpcweb, asyncapi.
 #[test]
 fn capability_table_lists_every_known_adapter_honestly() {
     let t = adapter_capability_table();
-    for a in ["openapi", "graphql", "websocket"] {
+    for a in [
+        "openapi",
+        "graphql",
+        "websocket",
+        "soap",
+        "grpcweb",
+        "asyncapi",
+    ] {
         assert!(
             t.iter().any(|c| c.adapter == a),
             "adapter {a} MUST have a row (never omitted)"
@@ -117,6 +125,123 @@ fn capability_table_lists_every_known_adapter_honestly() {
         t.iter()
             .any(|c| c.adapter == "websocket" && c.status == CapabilityStatus::Unavailable)
     );
+
+    // v10 families — same honest contract: compiled ⇒ real rows; feature-off ⇒ an `Unavailable`
+    // row that is PRESENT (never silently omitted).
+    #[cfg(feature = "proto-soap")]
+    assert!(
+        t.iter()
+            .filter(|c| c.adapter == "soap")
+            .all(|c| c.status != CapabilityStatus::Unavailable)
+    );
+    #[cfg(not(feature = "proto-soap"))]
+    assert!(
+        t.iter()
+            .any(|c| c.adapter == "soap" && c.status == CapabilityStatus::Unavailable)
+    );
+
+    #[cfg(feature = "proto-grpcweb")]
+    assert!(
+        t.iter()
+            .filter(|c| c.adapter == "grpcweb")
+            .all(|c| c.status != CapabilityStatus::Unavailable)
+    );
+    #[cfg(not(feature = "proto-grpcweb"))]
+    assert!(
+        t.iter()
+            .any(|c| c.adapter == "grpcweb" && c.status == CapabilityStatus::Unavailable)
+    );
+
+    #[cfg(feature = "proto-asyncapi")]
+    assert!(
+        t.iter()
+            .filter(|c| c.adapter == "asyncapi")
+            .all(|c| c.status != CapabilityStatus::Unavailable)
+    );
+    #[cfg(not(feature = "proto-asyncapi"))]
+    assert!(
+        t.iter()
+            .any(|c| c.adapter == "asyncapi" && c.status == CapabilityStatus::Unavailable)
+    );
+}
+
+/// OUT-13: the six-family table renders in DETERMINISTIC order — openapi → graphql → websocket →
+/// soap → grpcweb → asyncapi (the v6 three keep their golden order; v10 appends) — regardless of
+/// which adapter features are compiled.
+#[test]
+fn capability_table_order_is_deterministic() {
+    let t = adapter_capability_table();
+    let mut seen: Vec<&str> = Vec::new();
+    for c in &t {
+        if !seen.contains(&c.adapter.as_str()) {
+            seen.push(c.adapter.as_str());
+        }
+    }
+    assert_eq!(
+        seen,
+        ["openapi", "graphql", "websocket", "soap", "grpcweb", "asyncapi"],
+        "first-row-per-adapter order MUST be the canonical six-family sequence"
+    );
+}
+
+/// OUT-13 / [RT:unassessed]: EVERY §9.3 status variant — including `Unassessed` ("budget or
+/// reachability prevented assessment") — serializes under its snake_case wire label in EACH output
+/// format (JSON / NDJSON / SARIF 2.1.0) and is never silently omitted.
+#[test]
+fn every_capability_status_renders_in_every_format() {
+    use evocrawl::protocol::AdapterCapability;
+    let mut report = report_with_caps();
+    report.adapter_capabilities = [
+        (CapabilityStatus::Supported, "supported"),
+        (CapabilityStatus::DiscoveryOnly, "discovery_only"),
+        (CapabilityStatus::Degraded, "degraded"),
+        (CapabilityStatus::PolicyBlocked, "policy_blocked"),
+        (CapabilityStatus::Unavailable, "unavailable"),
+        (CapabilityStatus::NotObserved, "not_observed"),
+        (CapabilityStatus::Unassessed, "unassessed"),
+    ]
+    .iter()
+    .map(|(status, label)| {
+        AdapterCapability::new("probe", *label, *status, format!("{label} row"))
+    })
+    .collect();
+
+    let json = serde_json::to_string(&report).unwrap();
+    let mut ndjson_buf = Vec::new();
+    report.write_ndjson(&mut ndjson_buf).unwrap();
+    let ndjson = String::from_utf8(ndjson_buf).unwrap();
+    let sarif = serde_json::to_string(&to_sarif(&report)).unwrap();
+
+    for label in [
+        "supported",
+        "discovery_only",
+        "degraded",
+        "policy_blocked",
+        "unavailable",
+        "not_observed",
+        "unassessed",
+    ] {
+        let needle = format!("\"{label}\"");
+        assert!(json.contains(&needle), "JSON omitted status {label}");
+        assert!(ndjson.contains(&needle), "NDJSON omitted status {label}");
+        assert!(sarif.contains(&needle), "SARIF omitted status {label}");
+    }
+    // Round-trip: every rendered label parses back to its variant (no drift in the lattice).
+    for status in [
+        CapabilityStatus::Supported,
+        CapabilityStatus::DiscoveryOnly,
+        CapabilityStatus::Degraded,
+        CapabilityStatus::PolicyBlocked,
+        CapabilityStatus::Unavailable,
+        CapabilityStatus::NotObserved,
+        CapabilityStatus::Unassessed,
+    ] {
+        assert_eq!(
+            CapabilityStatus::from_wire(status.as_str()),
+            Some(status),
+            "wire label round-trips"
+        );
+    }
 }
 
 /// SC1/SC2: recovered REST/GraphQL operations + WS endpoints appear in JSON + NDJSON; the capability

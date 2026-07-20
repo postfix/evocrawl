@@ -388,7 +388,8 @@ and links NONE of it — default dep-graph + codegen + output byte-unchanged (RT
   (`Supported`/`DiscoveryOnly`/`Degraded`/`PolicyBlocked`/`Unavailable`/`NotObserved`/`Unassessed`)
   with deliberately NO `NotPresent` variant: absence-of-evidence is `NotObserved`, a first-class row,
   never a silent omission. `protocol::adapter_capability_table()` returns the COMPLETE table for all
-  three adapters regardless of feature combo — a feature-disabled adapter reports `Unavailable`
+  six adapters (the v6 three + the v10 three, appended in order) regardless of feature combo — a
+  feature-disabled adapter reports `Unavailable`
   (present). Rendered like the v5 coverage table: JSON (serde), NDJSON (`kind:"adapter_capability"`),
   SARIF (`runs[0].properties["evocrawl/adapter_capabilities"]`); recovered operations ride
   `kind:"rest_operation"`/`"graphql_operation"`/`"ws_endpoint"` NDJSON records.
@@ -518,6 +519,70 @@ records for `cookie`/`ring`).
   Degraded / PolicyBlocked / NotObserved / Supported) rendered in every format; the SARIF rule is
   auto-derived from `kind`+`cwe` (`sarif::rule_for`, no edits). **SEC-02 hard**: no baseline/forged token,
   session cookie, or cracked secret ever reaches a finding/log.
+
+## v10.0 — New protocol families
+
+Three new `ProtocolAdapter`s over the v6 §9.2 contract — **SOAP/WSDL**, **gRPC-Web**, **AsyncAPI** —
+each behind its own off-by-default feature (`proto-soap` / `proto-grpcweb` / `proto-asyncapi` ⊃ the
+internal `proto` umbrella). Every v10 line in an always-compiled file is wholly `#[cfg]`-gated, so the
+default single-static-musl binary compiles/links NONE of it — dep-graph + codegen byte-unchanged,
+proven locally by the `nm` cfg-coverage gate (`tests/v10_cfg_coverage.rs`) + `cargo tree -e no-dev`
+(the default graph carries neither `quick-xml` nor `serde_norway`). The milestone adds exactly two
+crates: `quick-xml` (proto-soap) and `serde_norway` (proto-asyncapi); the banned-dep-class matrix
+(`tests/banned_dep_gate.rs`) runs over each family graph + the combined graph with a firing negative
+control + the explicit `serde_yaml|serde_yml|libxml` name-grep.
+
+- **SOAP/WSDL (`protocol/soap.rs`, SOAP-01/02, SEC-11)** — `import_wsdl` (1.1 + 2.0 shapes, namespace-
+  agnostic on local names, deterministic name-sorted) over `quick-xml` configured **XXE-safe by
+  construction** (entities/DTDs never resolved — CWE-611/776); `recover_from_surface` for observed
+  `?wsdl`/`.asmx`/`.svc` signals (`DiscoveryOnly`); `enrich_surface` fetches the operator
+  `--soap-wsdl` doc + observed candidates through the gated `Harness::observe` read door; `exercise`
+  synthesizes a SOAP 1.1/1.2 envelope through the shared `Locus::ProtoBody` door (`Harness::
+  inject_proto`, destructive-gated POST); SOAP faults (HTTP 500 + `<soap:Fault>`) normalize honestly.
+- **gRPC-Web (`protocol/grpcweb.rs`, GRPCWEB-01/02)** — schema-free `/pkg.Service/Method` discovery
+  (dotted-service + leading-upper heuristic); a hand-rolled **bounds-checked, panic-free** 5-byte
+  frame codec (`encode_text_frame`/`parse_frames`, `-text` FORCED — [RT:grpcweb-binary]); grpc-status
+  from the trailer frame OR the retained `grpc-status`/`grpc-message` headers (whole-const
+  `retain_headers` cfg combos — [RT:grpcweb-status]). Design fork ([FORK:grpcweb-crate], co-driver):
+  **no protobuf crate** — fields never decoded, so descriptor `import`/reflection report honest
+  `Degraded`; `exercise` via `inject_proto` (`application/grpc-web-text` + `x-grpc-web`,
+  destructive-gated).
+- **AsyncAPI (`protocol/asyncapi.rs`, ASYNCAPI-01/02)** — imports 3.0 (`operations`/send-receive +
+  `$ref` resolution) AND 2.6 (`publish`/`subscribe`); JSON via `serde_json`, YAML via `serde_norway`
+  ([RT:asyncapi-yaml]). `enrich_surface` folds ws/wss channels into `ws_endpoints` (deduped against
+  the v6 WS adapter) + http channels into `discovered_endpoints`; `exercise` reuses the shipped
+  `Harness::ws_send` door (proto-asyncapi pulls proto-ws). **Honest per-binding coverage**: ws =
+  `DiscoveryOnly`, Kafka/MQTT/AMQP/NATS = first-class `Unavailable` (no broker transport in a
+  black-box crawler — never a faked reach), HTTP-streaming/SSE = `Degraded`. `correlate` emits a
+  producer→consumer `EffectLink` for a both-directions channel (DEPS-01). CLI: `--asyncapi-doc`.
+- **Generic `Locus::ProtoBody` door ([RT:door], P60)** — ONE cfg-gated locus arm + `Harness::
+  inject_proto` serving BOTH SOAP (`text/xml`|`application/soap+xml`) and gRPC-Web
+  (`application/grpc-web-text`), header allowlist enforced at construction (only `SOAPAction` /
+  `x-grpc-web`); the full gate chain (scope → method → destructive → budget → rate) is inherited.
+- **Honest output (OUT-13, [RT:unassessed], [FLAG:findings])** — `adapter_capability_table()` lists
+  ALL SIX families in deterministic order (openapi → graphql → websocket → soap → grpcweb → asyncapi),
+  a feature-disabled adapter reporting `Unavailable` (present, never silently omitted); the full
+  7-status lattice — including `Unassessed` ("budget/reachability prevented assessment") — renders
+  in JSON / NDJSON (`kind:"adapter_capability"`) / SARIF (`runs[0].properties["evocrawl/
+  adapter_capabilities"]`). **The adapters emit NO findings** ([FLAG:findings], confirmed at close):
+  recovery is never itself an authz finding (the GraphQL stance) — an exposed WSDL / reachable
+  gRPC-Web method / discovered broker channel is *surface*, not a vulnerability — so no new finding
+  kinds/CWEs ride the SARIF `rule_for` auto-derivation; authz verdicts stay with the shipped
+  detectors. Mutation/message-fuzzing stays `PolicyBlocked` in every adapter's `report_capability`.
+- **Send-monopoly + parse safety (SEC-12, [RT:scan-token])** — the `src/protocol/**` source-scan
+  covers the three new adapters by construction (required-file set) and the token set now ALSO bans
+  the bespoke-client shapes (`hyper` / ` h2` / `TcpStream` / `std::net`) a hand-rolled client would
+  need; each adapter ships a `#[cfg(feature="test-bypass")]` `_bypass_direct_send` control the scan
+  catches per-file (FIRES under `--features test-bypass`). A cross-family parse-safety suite
+  (`tests/v10_parse_safety.rs`) feeds hostile target-supplied bytes (entity-bomb/garbage WSDL,
+  oversized/truncated/garbage gRPC-Web frames, malformed/deep/huge AsyncAPI docs) to every import/
+  parse path: no panic, bounded output, and no egress (the parse paths are pure by construction).
+
+**Honest fidelity + limits (v10).** Body-level injection INTO a SOAP envelope / protobuf field is
+NOT wired into detection in v10 ([RT:detect-fold]) — the honest value is new reachable *surface* +
+honest coverage, not new deep-injection loci (`mutate` → `PolicyBlocked`, a future family). gRPC-Web
+reflection (bidirectional-streaming) is honestly `Degraded`. Broker bindings are unreachable by
+construction. The musl static-link/ldd/reproducible-byte-hash legs remain CI-only.
 
 ## Data / control flow (one crawl)
 

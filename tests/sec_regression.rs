@@ -495,12 +495,20 @@ fn scan_protocol_file(path: &std::path::Path) -> (Vec<String>, Vec<String>) {
         // `reqwest` (incl. `reqwest_websocket`) catches direct HTTP/WS clients; the WS-client-specific
         // tokens (P37, RT:M-C) catch a direct WebSocket connect/upgrade inside an adapter — every WS
         // egress MUST go through `Harness::ws_send`, never a socket opened in `src/protocol/**`.
+        // v10 [RT:scan-token] (SEC-12): the bespoke-client tokens (`hyper` / ` h2` / `TcpStream` /
+        // `std::net`) catch a hand-rolled HTTP/2 or raw-socket client — the temptation a reqwest-only
+        // token set misses (esp. the hand-rolled-codec gRPC-Web adapter). No file under
+        // `src/protocol/**` may open ANY client/socket; every send funnels through `Harness`.
         let has_token = t.contains("reqwest")
             || t.contains(".upgrade(")
             || t.contains("into_websocket")
             || t.contains("connect_async")
             || t.contains("tokio_tungstenite")
-            || t.contains("tungstenite");
+            || t.contains("tungstenite")
+            || t.contains("hyper")
+            || t.contains(" h2")
+            || t.contains("TcpStream")
+            || t.contains("std::net");
         if in_control {
             if has_token {
                 control.push(format!("{}:{}: `{t}`", path.display(), lineno + 1));
@@ -570,6 +578,24 @@ fn protocol_send_monopoly_no_direct_reqwest_in_protocol() {
         !control.is_empty(),
         "expected a `_bypass_direct_send` control under src/protocol/** (graphql/openapi/ws)"
     );
+
+    // SEC-12: PER-ADAPTER firing negative control — each of the six adapters MUST carry its own
+    // `#[cfg(feature = "test-bypass")]` `_bypass_direct_send` control that the scan catches, so a
+    // rogue direct send in ANY adapter provably fires (never a vacuous pass from a missing control).
+    for adapter in [
+        "graphql.rs",
+        "openapi.rs",
+        "ws.rs",
+        "soap.rs",
+        "grpcweb.rs",
+        "asyncapi.rs",
+    ] {
+        assert!(
+            control.iter().any(|c| c.contains(adapter)),
+            "send-monopoly negative control missing for src/protocol/{adapter} \
+             (each adapter ships a `_bypass_direct_send` that the scan MUST catch): {control:?}"
+        );
+    }
 
     // The monopoly check: real violations always fail; the control counts ONLY when compiled in
     // (`--features test-bypass`), making the check genuinely fireable on a deliberate bypass.

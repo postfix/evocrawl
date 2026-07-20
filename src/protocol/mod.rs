@@ -47,7 +47,7 @@ pub mod asyncapi;
 
 pub use capability::{AdapterCapability, CapabilityStatus};
 
-/// The complete §9.3 capability table for the three known protocol adapters (ADAPTER-02, OUT-09).
+/// The complete §9.3 capability table for the six known protocol adapters (ADAPTER-02/03, OUT-09/13).
 ///
 /// Honest + feature-complete: a compiled adapter contributes its real [`ProtocolAdapter::report_capability`];
 /// a feature-disabled adapter (this `proto` build with that adapter's own feature OFF) contributes a
