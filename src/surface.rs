@@ -139,6 +139,52 @@ pub struct RestOperation {
     /// Mutating (non-idempotent) operation — reported `POLICY_BLOCKED` and NEVER auto-fired without
     /// `allow_destructive` (SC6, read-only default). GET/HEAD/OPTIONS are non-mutating.
     pub mutating: bool,
+    /// v11.0 P66 BIZLOGIC-02 ([RT:cross-field-body-shape]): the recovered `application/json` body
+    /// shape (its properties + their facets), threaded so the P68 cross-field oracle can walk the
+    /// body skeleton without a separate carrier add. Additive + `#[serde(default,
+    /// skip_serializing_if="Option::is_none")]` so default output is byte-identical (skipped when
+    /// `None`: spec-only-no-body / observed-recovery / pre-P66 serialized output all stay unchanged).
+    /// `None` ⇒ the P68 cross-field family reports `Unavailable` for this op (body-absent ⇒ no
+    /// skeleton ⇒ no probe target). Owned `BodyFieldSchema` keeps `AttackSurface: Eq`.
+    #[cfg(feature = "proto")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_body_schema: Option<BodyFieldSchema>,
+}
+
+/// One field of a recovered body schema (v11.0 P66 BIZLOGIC-02). Captures a single property's type,
+/// its facets, and (for arrays/objects) its nested shape — enough for the P68 cross-field oracle to
+/// walk the body skeleton and for the P67 numeric/enum oracles to read body-field facets. Numeric
+/// bounds are stored as `String` (RT:dec-precision-bridge: declared exact to authoring text;
+/// spec-derived exact to f64 precision via `serde_json::Number::to_string()` — ryu
+/// shortest-round-trip, NOT the source literal; integer bounds are exact under both). Enum values
+/// are stringified for `Eq`. Gated on `proto` (byte-unchanged default) so both the OpenAPI adapter
+/// (BIZLOGIC-02) and the bizlogic detectors can name it.
+#[cfg(feature = "proto")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BodyFieldSchema {
+    /// JSON-Schema type tag (`"integer"`/`"number"`/`"string"`/`"boolean"`/`"object"`/`"array"`,
+    /// or empty when the spec gave none).
+    pub field_type: String,
+    /// Whether the field is in the schema's `required` list.
+    pub required: bool,
+    /// Inclusive minimum (`minimum`); stored as the source's textual form.
+    pub min: Option<String>,
+    /// Inclusive maximum (`maximum`).
+    pub max: Option<String>,
+    /// Exclusive minimum (`exclusiveMinimum`).
+    pub exclusive_min: Option<String>,
+    /// Exclusive maximum (`exclusiveMaximum`).
+    pub exclusive_max: Option<String>,
+    /// `multipleOf` (stored as text; the oracle divides textually).
+    pub multiple_of: Option<String>,
+    /// `pattern` (carried for completeness; v11 does NOT probe regex — out of scope, future work).
+    pub pattern: Option<String>,
+    /// `enum` allowlist (stringified; the enum/role oracle probes these).
+    pub enum_values: Vec<String>,
+    /// For `"array"`: the element schema. `None` when absent / unresolvable.
+    pub items: Option<Box<BodyFieldSchema>>,
+    /// For `"object"`: nested properties (deterministic `BTreeMap` ordering).
+    pub properties: BTreeMap<String, BodyFieldSchema>,
 }
 
 /// An argument of a recovered [`GraphQlOperation`] (P36, GRAPHQL-01). Owned data only (RT:B1).
@@ -326,14 +372,29 @@ pub enum InvariantKind {
 pub struct DeclaredInvariant {
     /// HTTP method of the endpoint the invariant constrains (uppercased).
     pub method: String,
-    /// Path template of the endpoint (e.g. `/items/{id}`).
+    /// Path template of the endpoint (e.g. `/items/{id}`); for SOAP, the operation name.
     pub path: String,
-    /// The field/parameter the invariant constrains (query/path/header/body field name).
+    /// The field/parameter the invariant constrains (query/path/header/body field name). For a body
+    /// property this is `body.<property>`; for SOAP it is the XSD element/field local name.
     pub field: String,
     /// The invariant family.
     pub kind: InvariantKind,
     /// Provenance — the honesty spine. NEVER trace-inferred (no such variant exists).
     pub source: InvariantSource,
+    /// v11.0 P66 — the constraint payload, family-specific. Carried as a JSON value (Eq-owned) so
+    /// P67/P68 oracles can parse what they need without reshaping the carrier per family:
+    /// - `NumericBounds`: `{"min","max","exclusiveMin","exclusiveMax","multipleOf"}` — any subset;
+    ///   values are strings (RT:dec-precision-bridge — declared exact, spec-derived f64-floor).
+    /// - `NonNegative`: `{}` (the kind itself is the constraint; the field is the non-negative one).
+    /// - `EnumOrRole`: `{"allowed":[…]}` for an enum allowlist OR `{"roles":[…]}` for role-gated.
+    /// - `CrossField`: `{"relation":"…"}` (the declared expression, e.g.
+    ///   `"quantity * unitPrice == totalPrice"`).
+    ///
+    /// `Null` when the carrier is identity-only (P65 shape). The `#[serde(default,
+    /// skip_serializing_if="Value::is_null")]` pair keeps serialized output byte-identical to the
+    /// P65 carrier (default-Null + skip-if-null); no test constructs a `DeclaredInvariant` at HEAD.
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    pub constraint: serde_json::Value,
 }
 
 /// Accumulates observed URLs into a deduplicated endpoint inventory (EXTRACT-03).

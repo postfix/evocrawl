@@ -20,10 +20,12 @@
 
 pub mod budget;
 pub mod coverage;
+pub mod invariants;
 pub mod reserved;
 
-pub use coverage::FamilyCoverage;
+pub use invariants::parse_declarations;
 pub use reserved::{reserved_detectors, ReservedBizlogicDetector};
+
 
 // ── Negative control (test-bypass feature only) ────────────────────────────────
 

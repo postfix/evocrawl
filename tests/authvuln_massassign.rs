@@ -57,6 +57,8 @@ fn surface_with_put(base: &str, path: &str) -> AttackSurface {
         provenance: vec!["observed".into()],
         reachable: true,
         mutating: true,
+        #[cfg(feature = "proto")]
+        request_body_schema: None,
     };
     AttackSurface {
         seed: base.to_string(),

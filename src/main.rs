@@ -249,6 +249,8 @@ async fn main() -> Result<()> {
             graphql_endpoint,
             #[cfg(feature = "proto-soap")]
             soap_wsdl,
+            #[cfg(feature = "bizlogic")]
+            invariants,
             #[cfg(feature = "proto-asyncapi")]
             asyncapi_doc,
             evo_submit_forms,
@@ -488,6 +490,18 @@ async fn main() -> Result<()> {
                     true,
                 )
                 .await;
+            }
+
+            // 3g. v11.0 P66 BIZLOGIC-01 — user `--invariants <path>` JSON declarations. Pure
+            //     parse (no I/O beyond reading the file), extends `surface.declared_invariants`
+            //     with `source: Declared` records. Invalid declarations fail-fast with a clear
+            //     error (never a silent drop). Gated ⇒ default build does not compile this path.
+            #[cfg(feature = "bizlogic")]
+            if let Some(path) = invariants.as_deref() {
+                let src = std::fs::read_to_string(path)?;
+                let parsed = crate::detect::bizlogic::parse_declarations(&src)
+                    .map_err(|e| anyhow::anyhow!("--invariants {path:?}: {e}"))?;
+                attack_surface.declared_invariants.extend(parsed);
             }
 
             // 4. Build the optional IDOR second identity from the `--idor-*` flags. Only present

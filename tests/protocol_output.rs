@@ -35,6 +35,8 @@ fn surface_with_v6() -> AttackSurface {
             provenance: vec!["openapi-spec".into()],
             reachable: false,
             mutating: false,
+            #[cfg(feature = "proto")]
+            request_body_schema: None,
         }],
         graphql_operations: vec![GraphQlOperation {
             name: "user".into(),

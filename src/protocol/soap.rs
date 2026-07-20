@@ -372,8 +372,545 @@ impl SoapAdapter {
 
         ops.sort_by(|a, b| a.endpoint.cmp(&b.endpoint).then(a.name.cmp(&b.name)));
         surface.soap_operations = ops;
+
+        // v11.0 P66 BIZLOGIC-03: derive typed invariants from the WSDL's XSD facets (a STRUCTURAL
+        // walk — nested cursor state + a 4-level operation→message→part→element join for BOTH WSDL
+        // 1.1 and 2.0; no XSD `ref=` resolution; no `<types>` ⇒ ∅ invariants ⇒ BIZLOGIC-08
+        // `Unavailable`). Reuse the already-fetched bodies (no extra `observe`, no new egress).
+        let mut invs: Vec<crate::surface::DeclaredInvariant> = Vec::new();
+        for url in &fetch_urls {
+            if let Ok(res) = harness.observe(url).await
+                && looks_like_wsdl(&res.body)
+            {
+                invs.extend(Self::import_invariants(&res.body));
+            }
+        }
+        surface.declared_invariants.extend(invs);
+    }
+
+    /// v11.0 P66 BIZLOGIC-03: structural XSD facet extraction from a WSDL 1.1/2.0 document. A
+    /// SIBLING to [`Self::import_wsdl`] — its OWN event loop with nested cursor state + a 4-level
+    /// operation→message→part→element JOIN for WSDL 1.1 (`message/part` indirection) AND a 3-level
+    /// operation→input-element join for WSDL 2.0 (inline `interface/operation/input element`).
+    ///
+    /// **No XSD `ref=` resolution** (per [RT:wsdl-xsd-walk]): a `type="tns:Foo"` reference IS resolved
+    /// single-level (look up `Foo` in named-simpleType facets); a `ref="tns:Other"` reference is NOT
+    /// followed (the field name is recovered, its type is `None`); a `type="tns:Complex"` reference
+    /// to a complexType is NOT walked (recover-and-degrade).
+    ///
+    /// XXE-safe by construction (inherits the existing parse discipline: entities/DTDs are never
+    /// resolved; bounded by [`MAX_WSDL_ELEMENTS`]). No `<types>` ⇒ ∅ invariants. Deterministic
+    /// (sorted). Net-free.
+    pub fn import_invariants(wsdl: &str) -> Vec<crate::surface::DeclaredInvariant> {
+        let mut walker = XsdWalker::new();
+        walker.walk(wsdl);
+        walker.join_emit()
     }
 }
+
+/// One facet set extracted from an XSD node (an element's inline `simpleType/restriction`, or a named
+/// `simpleType` referenced via `type=`). Numeric bounds stored as `String` (RT:dec-precision-bridge —
+/// XSD values are authoring-exact; we don't take on a decimal crate in P66).
+#[derive(Default, Clone)]
+struct XsdFacets {
+    min: Option<String>,        // minInclusive
+    max: Option<String>,        // maxInclusive
+    min_excl: Option<String>,   // minExclusive
+    max_excl: Option<String>,   // maxExclusive
+    pattern: Option<String>,
+    enumeration: Vec<String>,
+}
+
+impl XsdFacets {
+    fn is_empty(&self) -> bool {
+        self.min.is_none()
+            && self.max.is_none()
+            && self.min_excl.is_none()
+            && self.max_excl.is_none()
+            && self.pattern.is_none()
+            && self.enumeration.is_empty()
+    }
+}
+/// Nested-cursor frame for the XSD structural walk.
+#[derive(Clone)]
+enum XsdFrame {
+    Types,
+    Schema,
+    /// `<xs:complexType name="…">` — `name` is `Some` for a top-level named complexType; `None`
+    /// for an inline complexType nested inside an element (fields accumulate in `fields`).
+    ComplexType {
+        name: Option<String>,
+        fields: Vec<(String, Option<String>)>,
+    },
+    /// `<xs:simpleType name="…">` — `name` is `Some` for a top-level named simpleType (facets go
+    /// to `type_facets`); `None` for an inline simpleType nested inside an element (facets lift to
+    /// the enclosing Element frame).
+    SimpleType {
+        name: Option<String>,
+        facets: XsdFacets,
+    },
+    /// `<xs:element name="…" type="…">` — collects inline facets (from a nested simpleType) for the
+    /// element itself; inline complexType children's fields are collected by the nested
+    /// ComplexType frame and stored under the element's name on pop.
+    Element {
+        name: String,
+        #[allow(dead_code)]
+        ty: Option<String>,
+        facets: XsdFacets,
+    },
+    /// `<xs:restriction base="…">` — collects min/max/enum/pattern; lifts to the enclosing
+    /// SimpleType or Element on pop.
+    Restriction {
+        _base: Option<String>,
+        facets: XsdFacets,
+    },
+    Sequence,
+    Message { name: String },
+    PortOperation { name: String },
+}
+
+/// The structural XSD walker — single event loop with nested cursor state. Phase 1 collects the
+/// three XSD maps; phase 2 collects the operation→message→element join tables; phase 3
+/// ([`Self::join_emit`]) joins them into the emitted `DeclaredInvariant`s.
+struct XsdWalker {
+    stack: Vec<XsdFrame>,
+    /// Inline facets on an element (from its nested `<xs:simpleType><xs:restriction>`).
+    element_facets: BTreeMap<String, XsdFacets>,
+    /// Facets on a named `<xs:simpleType name="…">` (looked up via `element type="…"`).
+    type_facets: BTreeMap<String, XsdFacets>,
+    /// Fields of a named complexType OR an element's inline complexType wrapper. Keyed by the
+    /// complexType's name (named) or the wrapper element's name (inline). Each lookup tries BOTH
+    /// keys at join time (element-name and element-type-name).
+    type_fields: BTreeMap<String, Vec<(String, Option<String>)>>,
+    /// WSDL 1.1: operation name → input message local-name.
+    op_input_message: BTreeMap<String, String>,
+    /// WSDL 1.1: message name → first part's element/type local-name.
+    message_element: BTreeMap<String, String>,
+    /// WSDL 2.0: operation name → input element local-name (inline `interface/operation/input`).
+    op_input_element: BTreeMap<String, String>,
+    /// Saw any `<types>` (gates the BIZLOGIC-08 `Unavailable` path — no `<types>` ⇒ ∅ invariants).
+    saw_types: bool,
+}
+
+impl XsdWalker {
+    fn new() -> Self {
+        Self {
+            stack: Vec::new(),
+            element_facets: BTreeMap::new(),
+            type_facets: BTreeMap::new(),
+            type_fields: BTreeMap::new(),
+            op_input_message: BTreeMap::new(),
+            message_element: BTreeMap::new(),
+            op_input_element: BTreeMap::new(),
+            saw_types: false,
+        }
+    }
+
+    fn walk(&mut self, wsdl: &str) {
+        let mut reader = Reader::from_str(wsdl);
+        let mut count = 0usize;
+        loop {
+            match reader.read_event() {
+                Ok(Event::Eof) => break,
+                Ok(Event::Start(e)) => {
+                    count += 1;
+                    if count > MAX_WSDL_ELEMENTS {
+                        break;
+                    }
+                    let local = local_name(e.name().as_ref());
+                    self.on_start(&local, &e);
+                }
+                Ok(Event::Empty(e)) => {
+                    // Self-closing: process as Start then immediately End so frames pop + state
+                    // harvests (e.g. `<xs:element name="…" type="…"/>` with no children).
+                    count += 1;
+                    if count > MAX_WSDL_ELEMENTS {
+                        break;
+                    }
+                    let local = local_name(e.name().as_ref());
+                    self.on_start(&local, &e);
+                    self.on_end(&local);
+                }
+                Ok(Event::End(e)) => self.on_end(&local_name(e.name().as_ref())),
+                // Text / CData / Comment / Decl / PI / DocType / GeneralRef: ignored — XXE-safe.
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+    }
+
+    /// Phase 1 + 2 collection on a `Start` (or `Empty`) event.
+    fn on_start(&mut self, local: &str, e: &quick_xml::events::BytesStart) {
+        match local {
+            "types" => {
+                self.saw_types = true;
+                self.stack.push(XsdFrame::Types);
+            }
+            "schema" => self.stack.push(XsdFrame::Schema),
+            "complexType" => {
+                self.stack.push(XsdFrame::ComplexType {
+                    name: attr_value(e, "name"),
+                    fields: Vec::new(),
+                });
+            }
+            "simpleType" => {
+                self.stack.push(XsdFrame::SimpleType {
+                    name: attr_value(e, "name"),
+                    facets: XsdFacets::default(),
+                });
+            }
+            "element" => {
+                let name_attr = attr_value(e, "name");
+                let ty_attr = attr_value(e, "type");
+                let ref_attr = attr_value(e, "ref");
+                // `ref="tns:Other"` — recover the local-name as the field name; type stays None
+                // (no XSD ref= resolution per [RT:wsdl-xsd-walk]).
+                // `type="tns:Foo"` — store the LOCAL name (`Foo`) so the single-level named-
+                // simpleType lookup at join time matches `simpleType name="Foo"`.
+                let (name, ty) = match (name_attr, ref_attr) {
+                    (Some(n), _) => (n, ty_attr.map(|t| local_name(t.as_bytes()))),
+                    (None, Some(r)) => (local_name(r.as_bytes()), None),
+                    (None, None) => (String::new(), None),
+                };
+                // If we are inside a ComplexType frame (the nearest enclosing one, even across a
+                // Sequence/Choice/All intermediary), this element is one of its child fields:
+                // record (name, type) into the ComplexType's `fields` accumulator. This is the
+                // 4-level walk's child-collection step.
+                if !name.is_empty()
+                    && let Some(XsdFrame::ComplexType { fields, .. }) = self
+                        .stack
+                        .iter_mut()
+                        .rev()
+                        .find(|f| matches!(f, XsdFrame::ComplexType { .. }))
+                {
+                    fields.push((name.clone(), ty.clone()));
+                }
+                self.stack.push(XsdFrame::Element {
+                    name,
+                    ty,
+                    facets: XsdFacets::default(),
+                });
+            }
+            "restriction" => {
+                self.stack.push(XsdFrame::Restriction {
+                    _base: attr_value(e, "base"),
+                    facets: XsdFacets::default(),
+                });
+            }
+            "sequence" | "choice" | "all" => self.stack.push(XsdFrame::Sequence),
+            // XSD restriction children — attach to the in-progress Restriction frame.
+            "minInclusive" | "maxInclusive" | "minExclusive" | "maxExclusive" | "pattern"
+            | "enumeration" => {
+                if let Some(v) = attr_value(e, "value")
+                    && let Some(XsdFrame::Restriction { facets, .. }) = self.stack.last_mut()
+                {
+                    match local {
+                        "minInclusive" => facets.min = Some(v),
+                        "maxInclusive" => facets.max = Some(v),
+                        "minExclusive" => facets.min_excl = Some(v),
+                        "maxExclusive" => facets.max_excl = Some(v),
+                        "pattern" => facets.pattern = Some(v),
+                        "enumeration" => facets.enumeration.push(v),
+                        _ => {}
+                    }
+                }
+            }
+            // WSDL 1.1 message/part indirection.
+            "message" => {
+                if let Some(name) = attr_value(e, "name") {
+                    self.stack.push(XsdFrame::Message { name });
+                }
+            }
+            "part" => {
+                let element = attr_value(e, "element");
+                let part_type = attr_value(e, "type");
+                let resolved = element
+                    .map(|q| local_name(q.as_bytes()))
+                    .or(part_type.map(|q| local_name(q.as_bytes())));
+                if let Some(el) = resolved
+                    && let Some(XsdFrame::Message { name }) = self.stack.last()
+                {
+                    // First part wins (the SOAP body conventionally carries one element).
+                    self.message_element.entry(name.clone()).or_insert(el);
+                }
+            }
+            "operation" => {
+                // Both portType/interface operations AND binding operations carry `name`. We push
+                // a PortOperation frame either way; the JOIN only records ops whose `<input>` child
+                // appears (binding operations have `<soap:operation>` instead of `<input>`).
+                let name = attr_value(e, "name").unwrap_or_default();
+                self.stack.push(XsdFrame::PortOperation { name });
+            }
+            "input" => {
+                // WSDL 1.1: `message="tns:MsgName"`. WSDL 2.0: `element="tns:EltName"`.
+                let message = attr_value(e, "message").map(|q| local_name(q.as_bytes()));
+                let element = attr_value(e, "element").map(|q| local_name(q.as_bytes()));
+                if let Some(XsdFrame::PortOperation { name }) = self.stack.last().cloned()
+                    && !name.is_empty()
+                {
+                    if let Some(m) = message {
+                        self.op_input_message.insert(name.clone(), m);
+                    }
+                    if let Some(el) = element {
+                        self.op_input_element.insert(name.clone(), el);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// On `End`, pop the matching frame and lift collected state into the global maps.
+    fn on_end(&mut self, local: &str) {
+        match local {
+            "element" => {
+                if let Some(XsdFrame::Element { name, facets, .. }) = self.stack.pop()
+                    && !name.is_empty()
+                    && !facets.is_empty()
+                {
+                    self.element_facets.insert(name, facets);
+                }
+            }
+            "simpleType" => {
+                let popped = self.stack.pop();
+                if let Some(XsdFrame::SimpleType { name, facets }) = popped {
+                    if let Some(n) = name
+                        && !facets.is_empty()
+                    {
+                        self.type_facets.insert(n, facets.clone());
+                    }
+                    // Inline (unnamed) simpleType nested inside an Element: lift facets to it.
+                    if let Some(XsdFrame::Element { facets: ef, .. }) = self.stack.last_mut()
+                        && !facets.is_empty()
+                    {
+                        *ef = facets;
+                    }
+                }
+            }
+            "restriction" => {
+                if let Some(XsdFrame::Restriction { facets, .. }) = self.stack.pop() {
+                    // Lift facets into the enclosing SimpleType or Element frame.
+                    if let Some(parent) = self.stack.last_mut() {
+                        match parent {
+                            XsdFrame::SimpleType { facets: f, .. } => *f = facets,
+                            XsdFrame::Element { facets: f, .. } => *f = facets,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            "complexType" => {
+                if let Some(XsdFrame::ComplexType { name, fields }) = self.stack.pop()
+                    && !fields.is_empty()
+                {
+                    let key = name.unwrap_or_else(|| {
+                        // Unnamed inline complexType — key by the enclosing Element's name.
+                        self.stack
+                            .iter()
+                            .rev()
+                            .find_map(|f| match f {
+                                XsdFrame::Element { name, .. } => Some(name.clone()),
+                                _ => None,
+                            })
+                            .unwrap_or_default()
+                    });
+                    if !key.is_empty() {
+                        self.type_fields.insert(key, fields);
+                    }
+                }
+            }
+            // Frames with no collected state — just pop IF the top frame matches the local name.
+            // `part` and `input` are typically Empty (self-closing) — for Empty, on_start already
+            // captured state and NO frame was pushed (so on_end has nothing to pop). For a
+            // non-Empty `<part>…</part>` we never push a frame either, so don't pop on these.
+            "types" | "schema" | "sequence" | "choice" | "all" | "message" | "operation" => {
+                let matches_top = match self.stack.last() {
+                    Some(XsdFrame::Types) => local == "types",
+                    Some(XsdFrame::Schema) => local == "schema",
+                    Some(XsdFrame::Sequence) => {
+                        local == "sequence" || local == "choice" || local == "all"
+                    }
+                    Some(XsdFrame::Message { .. }) => local == "message",
+                    Some(XsdFrame::PortOperation { .. }) => local == "operation",
+                    _ => false,
+                };
+                if matches_top {
+                    self.stack.pop();
+                }
+            }
+            // part/input: no frame ever pushed → no pop. (Defensive: malformed nested input/part
+            // with children is not a real WSDL shape.)
+            "part" | "input" => {}
+            _ => {}
+        }
+    }
+
+    /// Phase 3 — JOIN operations to elements and emit `DeclaredInvariant`s.
+    fn join_emit(self) -> Vec<crate::surface::DeclaredInvariant> {
+        use crate::surface::DeclaredInvariant;
+
+
+        // BIZLOGIC-08 `Unavailable` path: no `<types>` ⇒ zero sourced SOAP invariants.
+        if !self.saw_types {
+            return Vec::new();
+        }
+
+        // Resolve each operation to its input element local-name.
+        // WSDL 1.1: op → message → element (4-level via message/part indirection).
+        // WSDL 2.0: op → element directly (3-level).
+        let mut op_to_element: BTreeMap<String, String> = BTreeMap::new();
+        for (op, msg) in &self.op_input_message {
+            if let Some(el) = self.message_element.get(msg) {
+                op_to_element.insert(op.clone(), el.clone());
+            }
+        }
+        for (op, el) in &self.op_input_element {
+            op_to_element.entry(op.clone()).or_insert_with(|| el.clone());
+        }
+
+        let mut out: Vec<DeclaredInvariant> = Vec::new();
+        for (op, element) in &op_to_element {
+            // (a) The element itself may carry inline facets (leaf element with simpleType).
+            if let Some(facets) = self.element_facets.get(element) {
+                emit_soap_facets(&mut out, op, element, facets);
+            }
+            // (b) The element may have inline child fields (a complexType sequence wrapper) OR a
+            // named complexType referenced via the element's own name. For each named field, merge
+            // its inline element facets with its `type=`-referenced simpleType facets (single-level
+            // lookup — no chain following, per [RT:wsdl-xsd-walk]).
+            let fields = self.type_fields.get(element).cloned().unwrap_or_default();
+            for (field_name, field_ty) in &fields {
+                let mut merged = self
+                    .element_facets
+                    .get(field_name)
+                    .cloned()
+                    .unwrap_or_default();
+                if let Some(ty) = field_ty
+                    && let Some(typed) = self.type_facets.get(ty)
+                {
+                    if merged.min.is_none() && typed.min.is_some() {
+                        merged.min = typed.min.clone();
+                    }
+                    if merged.max.is_none() && typed.max.is_some() {
+                        merged.max = typed.max.clone();
+                    }
+                    if merged.min_excl.is_none() && typed.min_excl.is_some() {
+                        merged.min_excl = typed.min_excl.clone();
+                    }
+                    if merged.max_excl.is_none() && typed.max_excl.is_some() {
+                        merged.max_excl = typed.max_excl.clone();
+                    }
+                    if merged.enumeration.is_empty() && !typed.enumeration.is_empty() {
+                        merged.enumeration = typed.enumeration.clone();
+                    }
+                    if merged.pattern.is_none() && typed.pattern.is_some() {
+                        merged.pattern = typed.pattern.clone();
+                    }
+                }
+                if !merged.is_empty() {
+                    emit_soap_facets(&mut out, op, field_name, &merged);
+                }
+            }
+        }
+
+        // Deterministic ordering.
+        out.sort_by(|a, b| {
+            a.method
+                .cmp(&b.method)
+                .then(a.path.cmp(&b.path))
+                .then(a.field.cmp(&b.field))
+                .then(kind_rank(&a.kind).cmp(&kind_rank(&b.kind)))
+        });
+        out
+    }
+}
+
+/// Emit zero, one, or two `DeclaredInvariant`s from one XSD facet set: `NumericBounds` (any numeric
+/// facet), optionally `NonNegative` (`minInclusive="0"` with no exclusive floor below 0), and
+/// `EnumOrRole` (enumeration values present). `pattern` is NOT a probe target in v11 (regex is out
+/// of scope, future work). `source` is `SpecDerived` (SOAP/WSDL spec). `method` is `POST` (SOAP).
+fn emit_soap_facets(
+    out: &mut Vec<crate::surface::DeclaredInvariant>,
+    op: &str,
+    field: &str,
+    facets: &XsdFacets,
+) {
+    use crate::surface::{DeclaredInvariant, InvariantKind, InvariantSource};
+    use serde_json::{json, Map};
+    let has_num = facets.min.is_some()
+        || facets.max.is_some()
+        || facets.min_excl.is_some()
+        || facets.max_excl.is_some();
+    if has_num {
+        let mut c = Map::new();
+        if let Some(v) = &facets.min {
+            c.insert("min".to_string(), json!(v));
+        }
+        if let Some(v) = &facets.max {
+            c.insert("max".to_string(), json!(v));
+        }
+        if let Some(v) = &facets.min_excl {
+            c.insert("exclusiveMin".to_string(), json!(v));
+        }
+        if let Some(v) = &facets.max_excl {
+            c.insert("exclusiveMax".to_string(), json!(v));
+        }
+        out.push(DeclaredInvariant {
+            method: "POST".to_string(),
+            path: op.to_string(),
+            field: field.to_string(),
+            kind: InvariantKind::NumericBounds,
+            source: InvariantSource::SpecDerived,
+            constraint: serde_json::Value::Object(c),
+        });
+    }
+    if let Some(min) = &facets.min
+        && min.trim_start_matches('+').parse::<i64>().ok() == Some(0)
+        && facets
+            .min_excl
+            .as_ref()
+            .and_then(|v| v.trim_start_matches('+').parse::<i64>().ok())
+            .map(|x| x >= 0)
+            .unwrap_or(true)
+    {
+        out.push(DeclaredInvariant {
+            method: "POST".to_string(),
+            path: op.to_string(),
+            field: field.to_string(),
+            kind: InvariantKind::NonNegative,
+            source: InvariantSource::SpecDerived,
+            constraint: serde_json::Value::Object(Map::new()),
+        });
+    }
+    if !facets.enumeration.is_empty() {
+        let allowed: Vec<serde_json::Value> = facets.enumeration.iter().map(|v| json!(v)).collect();
+        let mut c = Map::new();
+        c.insert("allowed".to_string(), serde_json::Value::Array(allowed));
+        out.push(DeclaredInvariant {
+            method: "POST".to_string(),
+            path: op.to_string(),
+            field: field.to_string(),
+            kind: InvariantKind::EnumOrRole,
+            source: InvariantSource::SpecDerived,
+            constraint: serde_json::Value::Object(c),
+        });
+    }
+    // pattern: out of scope for v11.
+    let _ = &facets.pattern;
+    let _ = (InvariantKind::CrossField,); // CrossField is user-declared only (no spec signal).
+}
+
+/// Stable rank for [`crate::surface::InvariantKind`] for deterministic SOAP output ordering.
+fn kind_rank(k: &crate::surface::InvariantKind) -> u8 {
+    use crate::surface::InvariantKind;
+    match k {
+        InvariantKind::NumericBounds => 0,
+        InvariantKind::NonNegative => 1,
+        InvariantKind::EnumOrRole => 2,
+        InvariantKind::CrossField => 3,
+    }
+}
+
 
 impl ProtocolAdapter for SoapAdapter {
     fn capability_id(&self) -> &str {

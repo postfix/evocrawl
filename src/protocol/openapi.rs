@@ -80,15 +80,35 @@ impl OpenApiAdapter {
                 Err(_) => Vec::new(),
             };
 
-            let (has_request_body, request_body_media_types) = match op.request_body(&parsed) {
-                Ok(Some(rb)) => {
-                    let mut m: Vec<String> = rb.content.keys().cloned().collect();
-                    m.sort();
-                    m.dedup();
-                    (true, m)
-                }
-                _ => (false, Vec::new()),
-            };
+            let (has_request_body, request_body_media_types, request_body_schema) =
+                match op.request_body(&parsed) {
+                    Ok(Some(rb)) => {
+                        let mut m: Vec<String> = rb.content.keys().cloned().collect();
+                        m.sort();
+                        m.dedup();
+                        // v11.0 P66 BIZLOGIC-02 ([RT:cross-field-body-shape]): thread the body
+                        // ObjectSchema so the P68 cross-field oracle can walk the skeleton. Prefer
+                        // `application/json`; fall back to the first content key. Resolve `$ref`
+                        // through `MediaType::schema(&spec)` (oas3 follows it). None ⇒ no body /
+                        // non-object / unresolvable ⇒ P68 family `Unavailable` for this op.
+                        let body_schema = rb
+                            .content
+                            .get("application/json")
+                            .or_else(|| rb.content.iter().next().map(|(_, v)| v))
+                            .and_then(|mt| mt.schema(&parsed).ok().flatten())
+                            .and_then(|s| match s {
+                                oas3::spec::Schema::Object(obj) => match obj.as_ref() {
+                                    oas3::spec::ObjectOrReference::Object(os) => {
+                                        extract_body_schema(os, &parsed)
+                                    }
+                                    _ => None,
+                                },
+                                _ => None,
+                            });
+                        (true, m, body_schema)
+                    }
+                    _ => (false, Vec::new(), None),
+                };
 
             let mut security: Vec<String> = op
                 .security
@@ -109,6 +129,8 @@ impl OpenApiAdapter {
                 provenance: vec!["openapi-spec".to_string()],
                 reachable: false,
                 mutating,
+                #[cfg(feature = "proto")]
+                request_body_schema,
             });
         }
 
@@ -160,6 +182,8 @@ impl OpenApiAdapter {
                 provenance: vec!["observed".to_string()],
                 reachable: true,
                 mutating: false,
+                #[cfg(feature = "proto")]
+                request_body_schema: None,
             });
         }
 
@@ -189,6 +213,8 @@ impl OpenApiAdapter {
                 provenance,
                 reachable: false,
                 mutating,
+                #[cfg(feature = "proto")]
+                request_body_schema: None,
             });
         }
 
@@ -364,6 +390,222 @@ impl OpenApiAdapter {
             }
         }
         surface.rest_operations = ops;
+
+        // v11.0 P66 BIZLOGIC-02: thread spec-derived invariants (per-parameter + per-body-property
+        // facets) into the surface carrier. Pure parse — no probe, no I/O. Failure is silent
+        // (recover-and-degrade: a malformed spec yields no invariants, never a false clean).
+        if let Some(s) = spec
+            && let Ok(invs) = Self::import_invariants(s)
+        {
+            surface.declared_invariants.extend(invs);
+        }
+    }
+
+    /// v11.0 P66 BIZLOGIC-02: derive typed invariants from an OpenAPI 3.x spec's `minimum`/`maximum`/
+    /// `exclusiveMinimum`/`exclusiveMaximum`/`multipleOf`/`enum`/`required` facets and emit them as
+    /// [`crate::surface::DeclaredInvariant`]s with `source: SpecDerived`. Currently extracted as zero
+    /// constraints at HEAD — this fn is the threading. Sibling to [`Self::import_spec`] (same parse
+    /// and same `parsed.operations()` walk; emitted separately so `import_spec`'s
+    /// `Vec<RestOperation>` contract stays stable). Pure parse work — no probe, no network, no oracle.
+    ///
+    /// Facet → family mapping (RT:enum-values-rename — Rust field names):
+    /// - `minimum`/`maximum`/`exclusive_minimum`/`exclusive_maximum`/`multiple_of` ⇒ `NumericBounds`
+    ///   (any subset; constraint values are strings — RT:dec-precision-bridge).
+    /// - `minimum == 0` (no exclusive floor below 0) ⇒ also `NonNegative` (canonical spec signal).
+    /// - `enum_values` non-empty ⇒ `EnumOrRole` (`{"allowed":[…]}`).
+    /// - `required` ⇒ not a probe target (presence is enforced by the harness scope gate, not the
+    ///   bizlogic family); discarded silently.
+    /// - `pattern` ⇒ v11 does NOT probe regex (out of scope, future work); discarded silently.
+    ///
+    /// Deterministic (sorted by `(method, path, field, kind)`). Net-free.
+    pub fn import_invariants(spec: &str) -> Result<Vec<crate::surface::DeclaredInvariant>, String> {
+        use crate::surface::DeclaredInvariant;
+        use oas3::spec::{ObjectOrReference, Schema};
+        let parsed = match oas3::from_json(spec) {
+            Ok(s) => s,
+            Err(json_err) => oas3::from_yaml(spec).map_err(|yaml_err| {
+                format!("not valid OpenAPI JSON ({json_err}) or YAML ({yaml_err})")
+            })?,
+        };
+
+        let mut out: Vec<DeclaredInvariant> = Vec::new();
+        for (path, method, op) in parsed.operations() {
+            let method = method.as_str().to_uppercase();
+
+            // (a) Per-parameter facets.
+            if let Ok(params) = op.parameters(&parsed) {
+                for p in &params {
+                    let Some(schema) = p.schema.as_ref() else {
+                        continue;
+                    };
+                    let Ok(resolved) = schema.resolve(&parsed) else {
+                        continue;
+                    };
+                    let Schema::Object(obj) = resolved else {
+                        continue;
+                    };
+                    let ObjectOrReference::Object(os) = obj.as_ref() else {
+                        continue;
+                    };
+                    let field = p.name.clone();
+                    emit_schema_invariants(&mut out, &method, &path, &field, os);
+                }
+            }
+
+            // (b) Per-body-property facets (only when the body's application/json schema is an
+            // object with named properties — the cross-field oracle's domain).
+            if let Ok(Some(rb)) = op.request_body(&parsed) {
+                let Some(mt) = rb
+                    .content
+                    .get("application/json")
+                    .or_else(|| rb.content.iter().next().map(|(_, v)| v))
+                else {
+                    continue;
+                };
+                let Ok(Some(schema)) = mt.schema(&parsed) else {
+                    continue;
+                };
+                let Schema::Object(obj) = schema else {
+                    continue;
+                };
+                let ObjectOrReference::Object(os) = obj.as_ref() else {
+                    continue;
+                };
+                for (name, child) in &os.properties {
+                    let Ok(Some(child_os)) = resolve_object(child, &parsed) else {
+                        continue;
+                    };
+                    let field = format!("body.{name}");
+                    emit_schema_invariants(&mut out, &method, &path, &field, &child_os);
+                }
+            }
+        }
+
+        out.sort_by(|a, b| {
+            a.method
+                .cmp(&b.method)
+                .then(a.path.cmp(&b.path))
+                .then(a.field.cmp(&b.field))
+                .then(kind_rank(&a.kind).cmp(&kind_rank(&b.kind)))
+        });
+        Ok(out)
+    }
+}
+
+/// Resolve a `Schema` (following `$ref`) to its `ObjectSchema` if it is an object schema; else None.
+fn resolve_object(
+    schema: &oas3::spec::Schema,
+    spec: &oas3::Spec,
+) -> Result<Option<oas3::spec::ObjectSchema>, oas3::spec::RefError> {
+    use oas3::spec::{ObjectOrReference, Schema};
+    let resolved = schema.resolve(spec)?;
+    match resolved {
+        Schema::Object(obj) => match obj.as_ref() {
+            ObjectOrReference::Object(os) => Ok(Some(os.clone())),
+            _ => Ok(None),
+        },
+        _ => Ok(None),
+    }
+}
+
+/// Stable rank for [`crate::surface::InvariantKind`] so spec-derived output is deterministic across
+/// families on the same `(method, path, field)`.
+fn kind_rank(k: &crate::surface::InvariantKind) -> u8 {
+    use crate::surface::InvariantKind;
+    match k {
+        InvariantKind::NumericBounds => 0,
+        InvariantKind::NonNegative => 1,
+        InvariantKind::EnumOrRole => 2,
+        InvariantKind::CrossField => 3,
+    }
+}
+
+/// Emit zero, one, or two [`crate::surface::DeclaredInvariant`]s from a single resolved ObjectSchema
+/// node: `NumericBounds` (if any numeric facet present) + optionally `NonNegative` (if `minimum==0`
+/// with no exclusive floor below 0) + `EnumOrRole` (if `enum_values` non-empty). The `pattern` and
+/// `required` facets are NOT probe targets in v11 (regex out of scope; presence enforced by the
+/// scope gate). `source` is stamped by the caller.
+fn emit_schema_invariants(
+    out: &mut Vec<crate::surface::DeclaredInvariant>,
+    method: &str,
+    path: &str,
+    field: &str,
+    os: &oas3::spec::ObjectSchema,
+) {
+    use crate::surface::{DeclaredInvariant, InvariantKind};
+    use serde_json::json;
+    // (1) NumericBounds — any numeric facet present.
+    let has_numeric = os.minimum.is_some()
+        || os.maximum.is_some()
+        || os.exclusive_minimum.is_some()
+        || os.exclusive_maximum.is_some()
+        || os.multiple_of.is_some();
+    if has_numeric {
+        let mut c = serde_json::Map::new();
+        if let Some(v) = &os.minimum {
+            c.insert("min".to_string(), json!(number_to_string(v)));
+        }
+        if let Some(v) = &os.maximum {
+            c.insert("max".to_string(), json!(number_to_string(v)));
+        }
+        if let Some(v) = &os.exclusive_minimum {
+            c.insert("exclusiveMin".to_string(), json!(number_to_string(v)));
+        }
+        if let Some(v) = &os.exclusive_maximum {
+            c.insert("exclusiveMax".to_string(), json!(number_to_string(v)));
+        }
+        if let Some(v) = &os.multiple_of {
+            c.insert("multipleOf".to_string(), json!(number_to_string(v)));
+        }
+        out.push(DeclaredInvariant {
+            method: method.to_string(),
+            path: path.to_string(),
+            field: field.to_string(),
+            kind: InvariantKind::NumericBounds,
+            source: crate::surface::InvariantSource::SpecDerived,
+            constraint: serde_json::Value::Object(c),
+        });
+    }
+    // (2) NonNegative — the canonical spec signal `minimum: 0` with no exclusive floor below 0.
+    if let Some(min) = &os.minimum
+        && min.as_f64() == Some(0.0)
+        && os
+            .exclusive_minimum
+            .as_ref()
+            .and_then(|n| n.as_f64())
+            .map(|x| x >= 0.0)
+            .unwrap_or(true)
+    {
+        out.push(DeclaredInvariant {
+            method: method.to_string(),
+            path: path.to_string(),
+            field: field.to_string(),
+            kind: InvariantKind::NonNegative,
+            source: crate::surface::InvariantSource::SpecDerived,
+            constraint: serde_json::Value::Object(serde_json::Map::new()),
+        });
+    }
+    // (3) EnumOrRole — `enum_values` non-empty. Each value stringified: a JSON string value uses
+    // its inner text; a number/bool uses `to_string()`; null/object/array falls back to JSON text.
+    if !os.enum_values.is_empty() {
+        let allowed: Vec<serde_json::Value> = os
+            .enum_values
+            .iter()
+            .map(|v| match v {
+                serde_json::Value::String(s) => serde_json::Value::String(s.clone()),
+                other => serde_json::Value::String(other.to_string()),
+            })
+            .collect();
+        let mut c = serde_json::Map::new();
+        c.insert("allowed".to_string(), serde_json::Value::Array(allowed));
+        out.push(DeclaredInvariant {
+            method: method.to_string(),
+            path: path.to_string(),
+            field: field.to_string(),
+            kind: InvariantKind::EnumOrRole,
+            source: crate::surface::InvariantSource::SpecDerived,
+            constraint: serde_json::Value::Object(c),
+        });
     }
 }
 
@@ -555,6 +797,96 @@ fn param_location(loc: &oas3::spec::ParameterIn) -> String {
         ParameterIn::Cookie => "cookie",
     }
     .to_string()
+}
+/// Map an `oas3` [`oas3::spec::TypeSet`] to its lowercase JSON-Schema type string (best-effort;
+/// empty when the spec gave no type). Used by [`extract_body_schema`] + the spec-derived invariant
+/// emitter.
+fn schema_type_string(ts: Option<&oas3::spec::SchemaTypeSet>) -> String {
+    use oas3::spec::{SchemaType, SchemaTypeSet};
+    match ts {
+        Some(SchemaTypeSet::Single(t)) => match t {
+            SchemaType::Integer => "integer",
+            SchemaType::Number => "number",
+            SchemaType::String => "string",
+            SchemaType::Boolean => "boolean",
+            SchemaType::Null => "null",
+            SchemaType::Object => "object",
+            SchemaType::Array => "array",
+        }
+        .to_string(),
+        // Multi-type sets + absent type ⇒ empty (v11 oracles key off single-type fields only).
+        _ => String::new(),
+    }
+}
+
+/// Stringify a `serde_json::Number` for the body-shape carrier (RT:dec-precision-bridge: spec-derived
+/// bounds are exact to f64 precision via `Number::to_string()` — ryu shortest-round-trip, NOT the
+/// source literal; integer bounds are exact under both).
+fn number_to_string(n: &serde_json::Number) -> String {
+    n.to_string()
+}
+
+/// v11.0 P66 BIZLOGIC-02: extract a [`crate::surface::BodyFieldSchema`] from an `oas3` ObjectSchema,
+/// recursively walking `properties` (nested objects) + `items` (arrays). Resolves `$ref` through the
+/// spec (single-level per property; safe — the oas3 resolver follows chains). Returns `None` only
+/// when `oas3` handed back a `Boolean` schema at this node (a primitive schema is still useful — its
+/// facets + type tag are carried even when it has no `properties`). `required` is set by the PARENT
+/// walk (it knows the child's name + the parent's `required` list); the top-level body call passes
+/// `false` (the body's existence is gated by `has_request_body`, not this flag).
+fn extract_body_schema(
+    os: &oas3::spec::ObjectSchema,
+    spec: &oas3::Spec,
+) -> Option<crate::surface::BodyFieldSchema> {
+    use crate::surface::BodyFieldSchema;
+    use oas3::spec::{ObjectOrReference, Schema};
+    let field_type = schema_type_string(os.schema_type.as_ref());
+    // Walk child properties: each child's `required` flag is `parent.required.contains(name)`.
+    let mut properties: BTreeMap<String, BodyFieldSchema> = BTreeMap::new();
+    for (name, child) in &os.properties {
+        let Some(resolved) = child.resolve(spec).ok() else {
+            continue;
+        };
+        let child_required = os.required.iter().any(|r| r == name);
+        if let Schema::Object(obj) = resolved
+            && let oas3::spec::ObjectOrReference::Object(child_os) = obj.as_ref()
+            && let Some(mut bfs) = extract_body_schema(child_os, spec)
+        {
+            bfs.required = child_required;
+            properties.insert(name.clone(), bfs);
+        }
+    }
+    let items = os
+        .items
+        .as_ref()
+        .and_then(|b| b.resolve(spec).ok())
+        .and_then(|s| match s {
+            Schema::Object(obj) => match obj.as_ref() {
+                ObjectOrReference::Object(child_os) => extract_body_schema(child_os, spec),
+                _ => None,
+            },
+            _ => None,
+        })
+        .map(Box::new);
+    Some(BodyFieldSchema {
+        field_type,
+        required: false,
+        min: os.minimum.as_ref().map(number_to_string),
+        max: os.maximum.as_ref().map(number_to_string),
+        exclusive_min: os.exclusive_minimum.as_ref().map(number_to_string),
+        exclusive_max: os.exclusive_maximum.as_ref().map(number_to_string),
+        multiple_of: os.multiple_of.as_ref().map(number_to_string),
+        pattern: os.pattern.clone(),
+        enum_values: os
+            .enum_values
+            .iter()
+            .map(|v| match v {
+                serde_json::Value::String(s) => s.clone(),
+                other => other.to_string(),
+            })
+            .collect(),
+        items,
+        properties,
+    })
 }
 
 /// NEGATIVE CONTROL — see [`super::graphql::_bypass_direct_send`]. Compiled ONLY under

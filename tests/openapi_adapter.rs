@@ -94,6 +94,8 @@ fn base_op(method: &str, path: &str, reachable: bool, provenance: &[&str]) -> Re
         provenance: provenance.iter().map(|s| s.to_string()).collect(),
         reachable,
         mutating: !matches!(method, "GET" | "HEAD" | "OPTIONS" | "TRACE"),
+        #[cfg(feature = "proto")]
+        request_body_schema: None,
     }
 }
 

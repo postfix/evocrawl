@@ -353,6 +353,13 @@ pub enum Command {
         #[cfg(feature = "proto-soap")]
         #[arg(long = "soap-wsdl")]
         soap_wsdl: Option<String>,
+        /// Declare per-endpoint typed invariants (numeric bounds / non-negative / enum-allowlist
+        /// / role-gated / cross-field) from a JSON file (v11.0 BIZLOGIC-01, requires the `bizlogic`
+        /// build). Probes are issued ONLY against declared fields; trace-inferred constraints are
+        /// NEVER auto-probed (BIZLOGIC-08 sourcing honesty).
+        #[cfg(feature = "bizlogic")]
+        #[arg(long = "invariants")]
+        invariants: Option<PathBuf>,
 
         /// Recover an AsyncAPI 2.6/3.0 event-driven API from this document URL (fetched read-only
         /// through the harness) before scanning (P63, requires the `proto-asyncapi` build). ws/wss
