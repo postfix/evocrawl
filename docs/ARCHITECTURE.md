@@ -642,8 +642,72 @@ Firm persistence-readback witness is deferred to v11.x behind `--allow-destructi
 Workflow bypass / source-to-sink chains / race-TOCTOU are explicitly OUT (co-driver scope lock). The
 musl static-link/ldd/reproducible-byte-hash legs remain CI-only.
 
+## v12.0 — Multi-step business-logic families
+
+Two **state-aware** black-box families under ONE off-by-default feature —
+`multistep = ["bizlogic","authvuln"]` (feature-composition only, **zero new dep declarations** —
+the resolved graph is the union of the already-shipped `bizlogic` + `authvuln` graphs, which itself
+uses only optional crates already in `Cargo.lock`). Every v12 line in an always-compiled file is
+wholly `#[cfg(feature="multistep")]`-gated, so the default single-static-musl binary compiles/links
+NONE of it — proven locally by the `nm` cfg-coverage gate (`tests/multistep_cfg_coverage.rs`) +
+`cargo tree -e no-dev` (the default graph is byte-identical to v11). The whole
+`src/detect/multistep/**` tree lives inside the `detect::` send-monopoly scope.
+
+- **Shared substrate (`detect/multistep/`)** — `budget.rs` (a SEPARATE `FamilyBudgets` struct with
+  six per-family `EnumBudget` probe partitions + a reserved `witnesses` partition each, so the v7/v9/v11
+  budget lists stay byte-unchanged + multistep witness readbacks can never starve the shipped
+  XSS/IDOR/injection/authvuln/bizlogic oracles — call-site rate-limiting through the EXISTING
+  `Harness::observe`, no new door); `coverage.rs` (re-exports the shipped `FamilyCoverage` row + delegates
+  `honest_status` to the ONE shared impl at `capability.rs`); `reserved.rs` (the family-name constants +
+  the `TaintChainRegistry` + `drain_and_correlate_chains`; after P72 `reserved_detectors()` returns
+  EMPTY — all six families are real oracles); `flows.rs` (the `--flows <path>` JSON parser, validating
+  `sink_class` against the 5 known chain classes and `FlowSource` against Declared|SpecDerived).
+- **`Harness::replay_flow` (P70, MULTISTEP-02)** — a NEW ORCHESTRATOR METHOD (auth-transition-only)
+  that routes a GET-login-page read followed by a POST-credential submission through the EXISTING
+  `inject_as_gated` gate chain (scope → method → destructive → budget → rate). It is NOT a new
+  send-class, NOT a widening of `inject_json_read`, and NOT a general privileged-step driver; it
+  establishes the pre-probe session state so the workflow-bypass oracle can use the baseline
+  authenticated identity through the existing `inject`/`inject_json`/`inject_proto` doors.
+- **`TaintChainRegistry` (P70, MULTISTEP-05)** — a SYNCHRONOUS sibling to `oast/pending.rs`:
+  `DashMap<String, PendingChain>` + `take`-on-correlate dedup. It does NOT reuse `MintedToken` (which
+  carries a callback host for OOB) nor `drain_and_correlate` (which is async + Collaborator-polled).
+  The `ChainToken` carries ONLY a marker; the later sink observation is a synchronous
+  `Harness::observe` supplied by the caller.
+- **Workflow-bypass oracle (`workflow.rs`, P71, MULTISTEP-03/04/07)** — effect-witnessed detection of
+  step-SKIP (CWE-841), step-REPLAY (CWE-837 Single Unique Action), and step-REORDER (CWE-841) over
+  user-declared `--flows` step orderings. Acceptance-only ⇒ Tentative; readback-without-effect ⇒
+  Degraded; readback-with-effect (marker surfaces in the witness URL) ⇒ Firm. Mutating probes are
+  method-gated ⇒ `PolicyBlocked` without `--allow-destructive`.
+- **Source-to-sink chain oracle (`chain.rs`, P72, MULTISTEP-05/06)** — `ChainDetector` parameterized
+  by `ChainClass` (SQLi/cmdi/SSRF/redirect/authz). Plants a run-scoped unguessable `TaintGen` sentinel
+  at a source endpoint via the EXISTING `Harness::inject`, records it in the registry, observes the
+  sink via `Harness::observe`, and correlates. Reflection-only ⇒ Degraded; per-sink execution witness
+  (DBMS error / arithmetic canary / HTTP callback / off-origin Location / privilege boundary) ⇒ Firm.
+  Mutating-source plants are method-gated ⇒ `PolicyBlocked` without `--allow-destructive`. `chain-xss`
+  is NOT a finding kind — the v2 `xss.rs` detector owns stored-XSS (CWE-79); the chain registry's
+  XSS-class correlation is an internal delegation only.
+- **Honest output (OUT-15)** — the 8 finding kinds (`workflow-step-skip`/`workflow-step-replay`/
+  `workflow-step-reorder` + `chain-sqli`/`chain-cmdi`/`chain-ssrf`/`chain-redirect`/`chain-authz`) +
+  per-family coverage render across JSON/NDJSON/SARIF; CWE-841/837/89/78/918/601/639 (**never
+  CWE-840**); acceptance-only / reflection-only ⇒ Tentative/Degraded; the coverage table renders
+  every §9.3 status incl. `PolicyBlocked` (mutating-source chain plant) + `Unassessed` (budget cap), never
+  silently omitted. SARIF derives generically from `Finding.kind`+`cwe` (shipped `rule_for`, zero edits).
+- **Safety + determinism (SEC-14, BUILD-24)** — deterministic self-identifying sentinels (`TaintGen`
+  seeded `ChaCha8Rng` + `AtomicUsize` per-detector counter; run-scoped unguessable, never captured
+  secrets/PII); no captured token/secret/PII leaks into findings/logs (dedicated hygiene tests);
+  state-changing probe classes stay `PolicyBlocked` unless user-declared (declaration-as-consent); the
+  path-aware `sec_regression.rs` tripwire covers `multistep/**` by relative path + the per-module
+  `_multistep_bypass_direct_send` control FIRES under `--features test-bypass` (dedicated
+  `tests/multistep_send_monopoly.rs` grandchild proof); `banned-dep-gate.sh` now asserts the
+  `--features multistep` graph is also banned-class-clean. Net-free in-process fixture tests throughout.
+
+**Honest fidelity + limits (v12).** The Firm bar requires a destructive-gated effect/sink-execution
+witness; the default posture is acceptance-only / reflection-only (Tentative/Degraded). Race/TOCTOU
+remains explicitly OUT (co-driver scope lock). SpecDerived workflow sourcing is deferred to v12.x.
+The musl static-link/ldd/reproducible-byte-hash legs remain CI-only.
 
 ## Data / control flow (one crawl)
+
 
 ```mermaid
 flowchart TD
@@ -677,6 +741,7 @@ flowchart TD
 | `oast-listener` (v8) | off | Self-hosted capture-only DNS/HTTP listener (`--oast-listen`). Hand-rolled — adds ZERO new default-graph crate. | yes |
 | `authvuln` (v9) | off | Six auth/session oracles (CORS/CSRF/session-fixation/OAuth/JWT/mass-assignment) + shared substrate + the `retain_headers` CORS additive + the JWT baseline-token accessor. Activates already-resolved optional crates (`base64`/`cookie`/`sha2`/`ring`) + `inject`+`proto` — **zero new crate in any graph**. | yes |
 | `bizlogic` (v11) | off | Four typed-invariant oracles (numeric-bounds/non-negative/enum-role/cross-field) + shared substrate + the probe engine (4-way acceptance matrix + sentinel-asymmetry) + the exact-decimal `dec` module + `--invariants` sourcing. Feature-composition only (= `inject`+`proto`+`proto-openapi`+`proto-soap`) — **zero new crate in any graph**. | yes |
+| `multistep` (v12) | off | Two state-aware business-logic families: **workflow bypass** (step skip/replay/reorder via `--flows`) and **source-to-sink chains** (plant→observe→correlate over non-XSS sinks: SQLi/cmdi/SSRF/redirect/authz). Includes the `Harness::replay_flow` orchestrator method (auth-transition-only) and the `TaintChainRegistry` (synchronous sibling to `oast/pending.rs`). Feature-composition only (= `bizlogic`+`authvuln`) — **zero new crate in any graph**. | yes |
 
 The **Tier-5 browser sidecar** ships as a **separate workspace member** (`evocrawl-sidecar`, a
 GNU-target binary carrying `chromiumoxide`), NOT a feature of the core — so the default `evocrawl`

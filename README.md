@@ -517,7 +517,78 @@ rate-limited through a reserved per-family partition.
 > (declaration-as-consent). Only scan systems you are explicitly authorized to test; a defined RoE
 > is mandatory.
 
+## Multi-step business-logic families (v12, `multistep`)
+
+The **v12 multi-step suite** adds two **state-aware** business-logic families behind ONE
+off-by-default cargo feature, `multistep = ["bizlogic","authvuln"]` (feature-composition only,
+**zero new dep declarations** — the resolved graph is the union of the already-shipped `bizlogic` +
+`authvuln` graphs; the default single-static-musl binary stays byte-unchanged). They run over the
+same frozen HTTP + v6/v10/v11 protocol surface through the same one gated `Harness` (scope → method →
+destructive → budget → rate), reuse the v2 detect engine + the v5 `ControlState` model + the v8
+`MintedToken`/`PendingRegistry` correlation discipline, and add **no new crate, no new `Locus`, no
+new send-class door** — probes are value substitutions through the existing `inject`/`inject_json`/
+`inject_proto` doors, and witness readbacks ride the existing `Harness::observe`. `Harness::replay_flow`
+is a NEW ORCHESTRATOR METHOD (auth-transition-only) that routes two existing-door calls through the
+inherited gate chain; it is NOT a widening of `inject_json_read`. Build with `--features multistep`.
+
+| `--scan` name | Finding `kind` | CWE | Oracle (what confirms it) |
+|---|---|---|---|
+| `workflow-bypass` | `workflow-step-skip` | CWE-841 | A privileged step is accepted WITHOUT its declared prerequisite being completed, AND the effect witness readback confirms the side-effect (e.g., marker surfaces in `/orders`). Firm on effect; Tentative/Degraded on acceptance-only. |
+| `workflow-bypass` | `workflow-step-replay` | CWE-837 | A completed step is re-submitted and accepted AGAIN (Single Unique Action violated). Firm on effect witness; Tentative/Degraded otherwise. |
+| `workflow-bypass` | `workflow-step-reorder` | CWE-841 | Steps are accepted out-of-declared-order. Firm on effect witness; Tentative/Degraded otherwise. |
+| `chain-sqli` | `chain-sqli` | CWE-89 | A stored input from a source endpoint reaches a SQL sink and elicits a DBMS error. Reflection-only ⇒ Degraded. |
+| `chain-cmdi` | `chain-cmdi` | CWE-78 | A stored input reaches a command-execution sink and a seeded arithmetic canary executes. Reflection-only ⇒ Degraded. |
+| `chain-ssrf` | `chain-ssrf` | CWE-918 | A stored input reaches an SSRF sink and an HTTP callback records the marker. Reflection-only ⇒ Degraded. |
+| `chain-redirect` | `chain-redirect` | CWE-601 | A stored input reaches an open-redirect sink and an off-origin `Location` header surfaces. Reflection-only ⇒ Degraded. |
+| `chain-authz` | `chain-authz` | CWE-639 | A stored input crosses a privilege boundary (IDOR) and surfaces in a privileged context. Reflection-only ⇒ Degraded. |
+
+`--scan` narrows the set (e.g. `--scan workflow-bypass,chain-sqli`); with no `--scan`, compiling
+`multistep` runs all six families alongside the `bizlogic`/`authvuln`/XSS/IDOR/inject/oast families
+built in. Every finding rides the same JSON/NDJSON/SARIF output — the SARIF rule is auto-derived from
+`kind` + CWE (CWE-841/837/89/78/918/601/639 — **never CWE-840**, which is MITRE-mapping-prohibited for
+black-box). `chain-xss` is **not** a finding kind — the v2 stored-XSS detector already owns
+plant→observe XSS (CWE-79); the chain registry's XSS-class correlation is an internal delegation.
+
+Workflows are declared with `--flows <path>` (a JSON file of ordered steps with `prerequisites`,
+`privileged`, and `witness` fields). Chain topologies are declared the same way, with
+`witness.sinkClass` set to one of `sqli`/`cmdi`/`ssrf`/`redirect`/`authz`.
+
+**Sourcing honesty (Declared | SpecDerived ONLY).** Flows and chain topologies come exclusively from
+user declarations (`--flows`) or spec-derived structure (deferred to v12.x). **Trace-inferred /
+Daikon-style state machines are an explicit anti-feature** — a type-level guard makes them
+non-constructible as probe targets (a black-box crawler cannot gather normal-behavior traces without
+an unacceptably large FP rate). When neither a declaration nor a recoverable spec exists, the family
+reports honest `unavailable`, never a false clean.
+
+**Effect-witness / sink-execution witness ladder.** No Firm workflow finding without a confirmed side-
+effect readback; no Firm chain finding without a per-sink-class execution witness. The default v12
+posture ships **acceptance-only / reflection-only** findings as Tentative/Degraded; Firm findings need
+a destructive-gated witness (`--allow-destructive` for mutating sources), honestly deferred when not
+available.
+
+**State-changing / mutating-source probes stay `policy_blocked`.** Login-replay, privileged-step
+confirmation, and chain plant at a mutating source (POST/PUT/PATCH/DELETE) are method-gated and stay
+`policy_blocked` without `--allow-destructive` (blocked classes appear in the coverage rows, never
+silently omitted). GET/read-only chain sources fire regardless.
+
+**State-pollution + credential hygiene.** Chain sentinels and workflow probe markers are deterministic
+self-identifying boundary markers: `TaintGen::next_marker(family)` (seeded `ChaCha8Rng`) + `AtomicUsize`
+per-detector counter, run-scoped and unguessable. The `TaintChainRegistry` records a pending probe and
+`take()`s it on correlation, so a stale prior-run marker never matches and no marker is double-counted.
+One-baseline-account discipline; idempotent self-identifying probes. No captured token/secret/PII value
+leaks into findings/logs (SEC-02). The per-family budget lives in a separate `multistep::FamilyBudgets`
+(the v7/v9/v11 budget lists are untouched); witness readbacks are rate-limited through a reserved
+per-family `witness_budget` partition.
+
+> **Scope / consent / Rules of Engagement.** The multi-step probes deliberately plant state-bearing
+> values into the target (workflow markers, chain sentinels) and observe them later. Mutating probes
+> are destructive-gated (`policy_blocked` without `--allow-destructive`). Only scan systems you are
+> explicitly authorized to test; declare flows only for workflows you have consent to disrupt; and
+> define a clear rollback / cleanup plan if you enable `--allow-destructive`. A defined RoE is
+> mandatory.
+
 ## The analysis ladder
+
 
 Every fetched response flows through an ordered set of analysis **tiers**, cheapest first. A higher
 tier runs **only when the accumulated signals justify it** (scripts present, SPA markers, unresolved
