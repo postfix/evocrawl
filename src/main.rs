@@ -748,6 +748,12 @@ async fn main() -> Result<()> {
             };
             let mut registry = DetectorRegistry::new();
             registry.register(Box::new(crate::detect::xss::XssDetector::new()));
+            // P68 BIZLOGIC-06: clone the IDOR second identity (Arc — cheap) for the role-gated
+            // differential BEFORE it is consumed below. Empty ⇒ single-identity ⇒ Degraded
+            // ([FLAG:role-degraded]); present (--idor-*) ⇒ full differential via inject_as.
+            #[cfg(feature = "bizlogic")]
+            let bizlogic_others: Vec<std::sync::Arc<Identity>> =
+                idor_second.clone().into_iter().collect();
             let others = idor_second.into_iter().collect::<Vec<_>>();
             registry.register(Box::new(
                 crate::detect::idor::IdorDetector::new(others, Arc::new(Identity::anonymous()?))
@@ -904,11 +910,12 @@ async fn main() -> Result<()> {
                     registry.register(d);
                 }
             }
-            // v11.0 typed-invariant business-logic families (BUILD-21): P67 lands the
-            // `numeric-bounds` + `non-negative` REAL oracles (differential probe through the existing
-            // inject door; exact-integer/decimal; 4-way acceptance matrix + sentinel-asymmetry). The
-            // remaining `enum-role` + `cross-field` families stay reserved (`Unavailable`) until P68.
-            // Default-on-`bizlogic`; `--scan numeric-bounds,…` narrows.
+            // v11.0 typed-invariant business-logic families (BUILD-21): P67 landed
+            // `numeric-bounds` + `non-negative`; P68 lands `enum-role` + `cross-field` — ALL
+            // four are now REAL oracles (differential probe through the existing inject/inject_as
+            // doors; exact-integer/decimal; 4-way acceptance matrix + sentinel-asymmetry). The
+            // reserved loop is now empty (all four shipped). Default-on-`bizlogic`; `--scan
+            // numeric-bounds,…` narrows.
             #[cfg(feature = "bizlogic")]
             {
                 registry.register(Box::new(
@@ -916,6 +923,12 @@ async fn main() -> Result<()> {
                 ));
                 registry.register(Box::new(
                     crate::detect::bizlogic::NonNegativeDetector::new(),
+                ));
+                registry.register(Box::new(
+                    crate::detect::bizlogic::EnumRoleDetector::new(bizlogic_others.clone()),
+                ));
+                registry.register(Box::new(
+                    crate::detect::bizlogic::CrossFieldDetector::new(),
                 ));
                 for d in crate::detect::bizlogic::reserved::reserved_detectors() {
                     registry.register(d);

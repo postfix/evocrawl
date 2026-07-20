@@ -20,13 +20,17 @@
 
 pub mod budget;
 pub mod coverage;
+pub mod cross_field;
 pub mod dec;
+pub mod enum_role;
 pub mod invariants;
 pub mod non_negative;
 pub mod numeric_bounds;
 pub mod probe;
 pub mod reserved;
 
+pub use cross_field::CrossFieldDetector;
+pub use enum_role::EnumRoleDetector;
 pub use invariants::parse_declarations;
 pub use non_negative::NonNegativeDetector;
 pub use numeric_bounds::NumericBoundsDetector;

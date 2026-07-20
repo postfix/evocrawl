@@ -18,15 +18,17 @@
 use std::process::Command;
 
 /// Distinctive identifiers that exist ONLY in the `bizlogic`-gated code AND emit an `nm` symbol. P67
-/// added the two real oracles + the `dec` module; the reserved detector + the per-family budget
-/// record remain from P65. All names are UNIQUE to bizlogic (authvuln has its own
-/// `ReservedAuthvulnDetector`/`FamilyBudgets`, NOT these). If any marker appears in the DEFAULT
-/// rlib, a v11 hunk leaked past its `#[cfg(feature="bizlogic")]` gate.
+/// added the two numeric oracles + the `dec` module; P68 adds the enum-role + cross-field oracles.
+/// The reserved detector + the per-family budget record remain from P65. All names are UNIQUE to
+/// bizlogic (authvuln has its own `ReservedAuthvulnDetector`/`FamilyBudgets`, NOT these). If any
+/// marker appears in the DEFAULT rlib, a v11 hunk leaked past its `#[cfg(feature="bizlogic")]` gate.
 const BIZLOGIC_MARKERS: &[&str] = &[
     "ReservedBizlogicDetector",
     "FamilyPartition",
     "NumericBoundsDetector",
     "NonNegativeDetector",
+    "EnumRoleDetector",
+    "CrossFieldDetector",
 ];
 
 /// Build the `evocrawl` lib rlib for the given features into `target_subdir` and return its path.
