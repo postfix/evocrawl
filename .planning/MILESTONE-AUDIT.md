@@ -2,80 +2,74 @@
 author: architect
 responsible: architect
 kind: milestone-audit
-milestone: v9.0 — Auth & session-integrity vulnerability families
-verdict: PASS — v9.0 SHIPPED (phases 53-59; all 15 requirements met; independent security review PASSED, no High/Critical/Medium, 2 Info accepted; default binary byte-unchanged, driver-verified). Milestone-close gate presented to the co-driver.
-date: 2026-07-18
-grounding: HIGH — system re-read from HEAD (v9 commits 9eeb9d7..9cfa65d): the six oracle files under src/detect/authvuln/{cors,csrf,session_fixation,oauth,jwt,mass_assignment}.rs, the shared substrate (budget/coverage/reserved/mod), the retain_headers additive + baseline_bearer_token accessor + login::session_fixation_probe seam, and all main.rs registrations — NOT the phase SUMMARYs. Driver-verified at HEAD: default `cargo test` == 357/0 (byte-unchanged by v9, was 352 pre-v9 + 5 new default-running gates); `--features authvuln` == 490/0. Byte-unchanged default: authvuln_cfg_coverage 2/2 (default rlib has no authvuln-only symbols) + default `-e no-dev` graph == 267 (unchanged) + Cargo.lock gains only cookie/ring direct-edge lines (zero new package). Send-monopoly: review03 green + FIRES under --features test-bypass incl. the authvuln/ grandchild control. Banned-dep matrix 8/8 (incl. BUILD-17 authvuln graph adds no crate). Design fork resolved to ring::hmac (no new crate).
+milestone: v10.0 — New protocol families (SOAP/WSDL + gRPC-Web + AsyncAPI)
+verdict: PASS — v10.0 SHIPPED (phases 60-64; all 13 requirements met; independent security review PASSED, no Critical/High/Medium, 2 Info fixed at close cc19e1e; default binary byte-unchanged, driver-verified). Milestone-close gate presented to the co-driver.
+date: 2026-07-20
+grounding: HIGH — system re-read from HEAD (v10 commits c8225c3..cc19e1e): the three adapters src/protocol/{soap,grpcweb,asyncapi}.rs (502/344/467 lines at HEAD), the generic Locus::ProtoBody door + inject_proto in src/detect/harness.rs, the Cargo.toml feature graph (quick-xml >=0.41 pinned past RUSTSEC-2026-0194, serde_norway 0.9, both optional + OFF by default), the output/scan gates — NOT the phase SUMMARYs. Driver-verified at HEAD: default `cargo test` == 360/0 (byte-unchanged by v10 — 357 at v9 close + 3 v10 default-running gates); `--features proto-asyncapi` == 391/0; soap_integration 8/8 + asyncapi_integration 9/9 re-run after the close fix; protocol send-monopoly clean by default + FIRES under test-bypass (all six per-adapter controls named); banned-dep 9/9; nm cfg-coverage 2/2; clippy == sarif.rs:171 baseline only.
 ---
 
-# Milestone Audit — EvoCrawl (Rust) v9.0 "Auth & session-integrity vulnerability families"
+# Milestone Audit — EvoCrawl (Rust) v10.0 "New protocol families"
 
 ## Milestone intent (from PROJECT.md / REQUIREMENTS.md / ROADMAP.md)
-Add the authentication / session-integrity vulnerability family v8 deferred by name — **JWT abuse**,
-**OAuth2-flow abuse**, **session fixation**, **CSRF**, **CORS misconfiguration**, and
-**mass-assignment** — as black-box `Detector`s over the shipped HTTP + v6-recovered protocol surface,
-reusing the v2 detect engine, the one gated send `Harness`, the v5 relational identity model, the shipped
-login flows, and the `capability.rs` honesty lattice. Under the locked constraints (single-static-musl
-default byte-unchanged; ONE gated send chokepoint extended-never-bypassed; black-box; read-safe;
-honest coverage; credential-clean). Risk-first order: foundation + honesty spine (P53) → CORS+CSRF (P54)
-→ session fixation (P55) → OAuth (P56) → JWT + the HMAC design fork (P57) → mass-assignment (P58) →
-honest output + safety + determinism + close (P59).
+Reach the enterprise/modern/event-driven API surface the crawler was blind to — **SOAP/WSDL**,
+**gRPC-Web**, **AsyncAPI** — as feature-gated `ProtocolAdapter`s over the v6 §9.2 contract, each behind
+its own off-by-default `proto-*` feature with at most one new optional pure-Rust banned-class-clean
+crate, all I/O through the one gated Harness (no parallel client), honest per-binding coverage
+(protobuf-without-descriptor + broker transports Degraded/Unavailable, never faked), the
+single-static-musl default byte-unchanged. Risk-first order: foundation + gates (P60) → SOAP/WSDL with
+XXE-safe parse (P61) → gRPC-Web with hand-rolled framing (P62, design fork: NO protobuf crate —
+co-driver) → AsyncAPI with WS-door reuse + honest broker coverage (P63) → honest output + safety +
+determinism + close (P64).
 
 ## Refinement check — does the concrete system satisfy the abstract intent?
 **Yes.** Verified by a re-read of the shipped code from HEAD + driver-run suites + an independent
 source-grounded security pass (not by trusting the phase SUMMARYs):
 
-- **The foundation is real + byte-neutral (P53).** `authvuln = ["inject","proto","dep:base64",
-  "dep:cookie","dep:sha2","dep:ring"]` (all optional crates already resolved ⇒ zero new crate in any
-  graph); `src/detect/authvuln/` mirrors `inject/` (per-family `EnumBudget` partitions, the canonical
-  `honest_status` mapping over the reused `FamilyCoverage`, the reserved pattern). The one plumbing change
-  — the `retain_headers` WHOLE-const cfg swap ([RT:hdr]) — keeps the default retained set byte-unchanged
-  (behavior-tested both ways) and adds the CORS headers only under `authvuln`. The cfg-gated
-  `baseline_bearer_token()` accessor is in-process only. No cfg widening was needed ([RT:locus]:
-  `authvuln` pulls `proto`).
-- **All six oracles are real, FP-guarded, honest.** CORS (reflected-Origin, ACAC-gated severity,
-  random-label guard); CSRF (structural missing-token + observed-cookie SameSite/Secure, active replay
-  PolicyBlocked); session-fixation (pre/post-auth cookie rotation diff via the `login` seam — no new
-  replay door); OAuth (off-origin redirect_uri Firm without completing a grant + observational
-  flow-integrity Degraded); JWT (zero-crypto alg:none/unverified-sig differential FP-guarded by a no-auth
-  probe + `ring::hmac` offline weak-secret crack + Degraded alg-confusion); mass-assignment (method-gated
-  extra-field write + persistence-readback effect witness — reflection-only is Degraded, the FP-killer).
-  Each family ships a firing negative control (all green).
-- **The send monopoly holds, extended never bypassed.** All egress rides the harness; `review03`
-  recursively covers `authvuln/**` (zero scan edits, [RT:sec-verified]) and FIRES under `test-bypass`
-  including the `_authvuln_bypass_direct_send` grandchild control. The one off-harness send
-  (`login::session_fixation_probe`) is auth infrastructure reusing the shipped login, not probe egress
-  (security Info-1, accepted).
-- **Credential-clean (SEC-02).** No baseline/forged token, session cookie, or cracked secret reaches any
-  finding/NDJSON/SARIF/log — verified by dedicated hygiene tests (distinctive secrets absent from all
-  three formats) + the redacted `ReproducibleRequest`.
-- **Honest output (OUT-12).** The eight v9 kinds serialize with auto-derived SARIF rules (shipped
-  `rule_for`, no edits); the per-family coverage table renders in JSON/NDJSON/SARIF with the full lattice
-  (Unavailable/Degraded/PolicyBlocked/NotObserved/Supported), never omitted, never "clean".
-- **Design fork resolved (P57).** `ring::hmac` (zero new crate — already in-graph via rustls); no
-  `authvuln-jwt` sub-feature needed. Recorded as a typed gate_result.
+- **The foundation is real + byte-neutral (P60).** `proto-soap = ["proto","dep:quick-xml"]`,
+  `proto-grpcweb = ["proto"]` (base64 already resolved ⇒ NO new crate), `proto-asyncapi =
+  ["proto","proto-ws","dep:serde_norway"]` — the milestone adds exactly the 2 declared crates, both
+  optional, pure-Rust, musl-clean, OFF by default. The generic `Locus::ProtoBody` door
+  (`Harness::inject_proto`) is the one send extension both SOAP and gRPC-Web share; AsyncAPI reuses the
+  shipped `ws_send`/`inject_json` doors (zero new door).
+- **All three adapters are real, honest, and panic-safe.** SOAP (502 ln): WSDL 1.1/2.0 import via
+  quick-xml events only — DTDs/entities inert by construction (SEC-11 firing negative control),
+  `MAX_WSDL_ELEMENTS` bound; synthesize+execute destructive-gated. gRPC-Web (344 ln): hand-rolled
+  bounds-checked frame codec (`parse_frames` `checked_add`, bail-on-overrun), `grpc-web-text` forced,
+  trailers-only `grpc-status` via the `retain_headers` additive (4 cfg-materialized combos, default
+  byte-identical), import honestly Degraded (no descriptor decode). AsyncAPI (467 ln): 2.6 + 3.0 import
+  (JSON + YAML via serde_norway — never serde_yaml/yml), broker bindings first-class Unavailable with a
+  broker-never-sent firing control, ws exercised through the reused `ws_send` door.
+- **The send monopoly holds, extended never bypassed.** The `src/protocol/**` recursive scan covers all
+  six adapters by construction; each ships a `_bypass_direct_send` control and the scan FIRES under
+  `test-bypass` naming all six. v10 added bespoke-client tokens (hyper / h2 / TcpStream / std::net,
+  [RT:scan-token]). Security review: no real bypass; no out-of-scope fetch (gate-1 scope is the target
+  scope, never derived; no WSDL import/schemaLocation or AsyncAPI $ref chasing).
+- **Honest output (OUT-13).** The six-family capability table renders in deterministic order
+  (openapi→graphql→websocket→soap→grpcweb→asyncapi) across JSON/NDJSON/SARIF relying only on `rule_for`
+  auto-derivation; all 7 statuses incl. `Unassessed` render and are never silently omitted
+  (test-enforced). [FLAG:findings] resolved: adapters emit ZERO findings — recovery is never itself an
+  authz finding (grep-verified). Parse-safety suite (`tests/v10_parse_safety.rs`): hostile WSDL /
+  frames / docs → no panic, bounded output, no egress.
+- **Determinism + docs (BUILD-20).** Per-feature + combined suites green (proto-soap 384/0, proto-grpcweb
+  385/0, proto-asyncapi 391/0, trio 409/0 at the P64 runner's run; asyncapi +1 since, close fix);
+  README + ARCHITECTURE refreshed (families, flags, per-binding honesty, no-new-findings stance,
+  scope/consent/RoE).
 
-## Coverage of requirements
-15/15 v9 requirements met: AUTHVULN-01/02/03 (P53), CORS-01/CSRF-01 (P54), SESSFIX-01 (P55),
-OAUTH-01/02 (P56), JWT-01/02 (P57), MASSASGN-01 (P58), OUT-12/SEC-10/BUILD-18 (P59); BUILD-17
-established P53 + re-verified P59.
+## Requirements (13/13)
+ADAPTER-03/04 (P60) · SOAP-01/02 + SEC-11 (P61) · GRPCWEB-01/02 (P62) · ASYNCAPI-01/02 (P63) ·
+OUT-13 + SEC-12 + BUILD-20 (P64) · BUILD-19 established P60, re-verified P64. All met with firing
+negative controls.
 
-## Honest deviations (recorded, not defects)
-1. **Cargo.lock is not byte-identical** — adding the `cookie`/`ring` direct optional-dep edges records
-   one line each in evocrawl's dependency list. Zero new packages; the load-bearing invariant (default
-   `-e no-dev` graph unchanged at 267, banned-class-clean, byte-unchanged default BINARY via the nm
-   cfg-coverage gate) holds. The ROADMAP prose "Cargo.lock byte-unchanged" is imprecise for a direct
-   optional dep.
-2. **jwt-alg-confusion ships Degraded (not Supported)** when a JWKS is reachable — a confirmed RS→HS
-   forge needs the server's exact key encoding (deferred). More conservative than ROADMAP SC-3, correct
-   per [RT:sev]. Security Info-2, accepted.
-3. **mass-assignment / session-fixation privilege-effect** ships the single-identity persistence /
-   rotation witness; the stronger v5 userC-triad multi-identity privilege-effect witness is available and
-   deferred. Satisfies [RT:sev] (no High without an enforcement witness).
+## Security review
+`SECURITY-REVIEW-v10.md` — independent pass, **PASS** (0 Critical/High/Medium; 2 Info, both fixed at
+close `cc19e1e`: absolute-only AsyncAPI fold; operator-doc fetch/parse warnings). Carried notes:
+heuristic scan compensated by nm/banned-dep/byte-unchanged gates; mutate=PolicyBlocked scope boundary
+coherent (`Locus::ProtoBody` explicit in every detect-family arm).
 
-## Verdict
-**PASS — v9.0 SHIPPED.** The concrete system refines the milestone intent; all 15 requirements met; the
-single-static-musl default is byte-unchanged; the one gated send chokepoint is extended never bypassed;
-coverage is honest; credentials are clean; the independent security review PASSED (no High/Critical/
-Medium; 2 Info accepted). CI-only legs (binary-hash / ldd / reproducible-release / musl static-link)
-remain the carried v4-v8 caveat.
+## Measurability
+`debt query` = 0. `measure refusal-rate`: 38 gates, 0 material findings, 0 refusals. `self-audit`: n/a
+(not a substrate target).
+
+## Close decision
+Presented to the co-driver at the milestone-close gate (autonomous run: P64 + close; security review
+approved and run).

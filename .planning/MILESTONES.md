@@ -314,3 +314,56 @@ required no pause). The design fork is recorded as a typed gate_result.
 mass-assignment/session-fixation (single-identity persistence/rotation shipped); a confirmed RS→HS JWT
 alg-confusion forge (surface ships Degraded); `jku`/`jwk`/`x5u` OOB JWT (needs `oast`); `kid`-traversal;
 the session-fixation privilege-elevation / attacker-set-id variants (need a login-replay door).
+## ✅ v10.0 — New protocol families (SHIPPED 2026-07-20)
+
+**Goal:** reach the enterprise/modern/event-driven API surface the crawler was blind to — SOAP/WSDL +
+gRPC-Web + AsyncAPI — as feature-gated `ProtocolAdapter`s over the v6 §9.2 contract, through the one
+gated Harness, single-static-musl default byte-unchanged (each family off-by-default `proto-*`, ≤1 new
+optional pure-Rust banned-class-clean crate each), honest per-binding coverage.
+
+**Shipped (Phases 60–64):**
+- P60 Foundation (`c8225c3`) — `proto-soap`/`proto-grpcweb`/`proto-asyncapi` features + adapter
+  scaffolds + the generic `Locus::ProtoBody` door (`Harness::inject_proto`) + the nm cfg-coverage /
+  banned-dep / send-monopoly gate extensions (3 new default-running gates: 357→360).
+- P61 SOAP/WSDL (`a8954a8`) — WSDL 1.1/2.0 import via quick-xml events only (XXE-safe by construction,
+  SEC-11 firing control, `MAX_WSDL_ELEMENTS` bound) + synthesize/execute destructive-gated via
+  `inject_proto` + honest coverage.
+- P62 gRPC-Web (`db7f77b`) — hand-rolled bounds-checked frame codec (NO protobuf crate — co-driver
+  design fork), `grpc-web-text` forced, trailers-only `grpc-status` via the 4-combo cfg-materialized
+  `retain_headers` additive, import honestly Degraded.
+- P63 AsyncAPI (`fac926a`) — 2.6 + 3.0 import (JSON + YAML via serde_norway, never serde_yaml/yml),
+  ws exercised via the reused `ws_send` door, broker bindings first-class Unavailable with a
+  broker-never-sent firing control.
+- P64 Honest output, safety, determinism & close (`d0baeb4`) — OUT-13 (deterministic six-family
+  capability table across JSON/NDJSON/SARIF, all 7 statuses incl. `Unassessed` never silently omitted),
+  SEC-12 (scan token extension [RT:scan-token] + `tests/v10_parse_safety.rs` hostile-bytes suite),
+  BUILD-19 re-verified, BUILD-20 determinism + README/ARCHITECTURE refresh + scope/consent/RoE;
+  [RT:unassessed]/[FLAG:findings]/[RT:scan-token] resolved.
+- Close fix (`cc19e1e`) — security-review Info-1 (absolute-only AsyncAPI channel fold) + Info-2
+  (operator-doc fetch/parse `tracing::warn!`).
+
+**Requirement roster (13):** ADAPTER-03/04 · SOAP-01/02 · SEC-11 · GRPCWEB-01/02 · ASYNCAPI-01/02 ·
+OUT-13 · SEC-12 · BUILD-19/20.
+
+**Evidence:** 13/13 requirements met; exactly 2 new crates (quick-xml, serde_norway — both optional,
+pure-Rust, OFF the default graph; default `-e no-dev` carries neither); default `cargo test` **360/0**
+(byte-unchanged; +3 v10 default-running gates over v9's 357); `--features proto-asyncapi` **391/0**;
+trio combined 409/0; `v10_cfg_coverage` 2/2 (default rlib has no v10-only symbols); banned-dep matrix
+9/9 (incl. the `serde_yaml|serde_yml|libxml` name-grep); protocol send-monopoly clean + FIRES under
+`test-bypass` naming all six per-adapter controls; per-family firing negative controls (XXE entity
+bomb, gRPC-Web import-Degraded, broker-never-sent). Honest coverage (import=Degraded /
+mutate=PolicyBlocked / broker=Unavailable / SSE=Degraded; recovery never itself a finding).
+Independent-pass **security review PASSED** (`SECURITY-REVIEW-v10.md`; 0 Critical/High/Medium; 2 Info
+fixed at close `cc19e1e`); **MILESTONE-AUDIT = PASS** (HIGH grounding, system re-read at HEAD).
+musl static-link/ldd/reproducible-release legs CI-only (carried v4–v9 caveat).
+
+**Close decision (co-driver):** security review approved at the milestone-close gate and run
+(autonomous run: P64 + close; the gRPC-Web protobuf-crate design fork was pre-resolved by the
+co-driver to hand-rolled framing at P62 — 0 mid-run escalations).
+
+**Deferred beyond v10 (honest):** body-level injection into SOAP envelopes / protobuf fields
+(mutate=PolicyBlocked, [RT:detect-fold] — `Locus::ProtoBody` is a named param locus only); gRPC-Web
+descriptor/reflection import (ships Degraded — no field decode without a descriptor); broker-transport
+exercise for kafka/mqtt/amqp/nats (Unavailable by construction — no broker transport in a black-box
+HTTP/WS crawler); HTTP-streaming/SSE AsyncAPI bindings (Degraded); bidirectional-streaming gRPC-Web
+(unreachable over HTTP/1.1 gRPC-Web).

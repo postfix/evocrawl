@@ -1,9 +1,9 @@
 ---
 gsd_state_version: 1.0
-status: v10.0 P60-P64 SHIPPED+COMMITTED (P64 code-side; milestone-close security review + MILESTONE-AUDIT next — driver step). debt=0.
-stopped_at: "P64 close shipped+committed d0baeb4 (all gates green: default 360/0, proto-soap 384/0, proto-grpcweb 385/0, proto-asyncapi 390/0, combined 409/0, cfg-coverage 2/2, banned-dep 9/9, test-bypass fires, clippy baseline-only). P60(c8225c3)/P61(a8954a8)/P62(db7f77b)/P63(fac926a)/P64(d0baeb4) committed+green. Next: milestone close — security review + MILESTONE-AUDIT (driver step)."
+status: v10.0 SHIPPED+CLOSED (phases 60-64; 13/13 reqs; security review PASSED, 2 Info fixed at close cc19e1e; MILESTONE-AUDIT PASS; default byte-unchanged). debt=0.
+stopped_at: "v10.0 CLOSED 2026-07-20. P60(c8225c3)/P61(a8954a8)/P62(db7f77b)/P63(fac926a)/P64(d0baeb4)/close-fix(cc19e1e) committed+green; MILESTONE-AUDIT.md + SECURITY-REVIEW-v10.md + MILESTONES.md + PROJECT.md rotated. Next: new milestone (anvil-new-milestone)."
 last_updated: "2026-07-20T00:00:00.000Z"
-last_activity: 2026-07-20 - v10.0 P64 close shipped (OUT-13/SEC-12/BUILD-20 + BUILD-19 re-verified; [RT:unassessed]/[FLAG:findings]/[RT:scan-token] resolved; committed d0baeb4).
+last_activity: 2026-07-20 - v10.0 milestone CLOSED: security review PASSED (2 Info fixed cc19e1e), MILESTONE-AUDIT PASS (HIGH grounding), MILESTONES.md + PROJECT.md rotated, debt=0.
 progress:
   total_phases: 5
   completed_phases: 5
@@ -23,16 +23,16 @@ See: .planning/PROJECT.md (updated 2026-07-18)
 
 ## Current Position
 
-Phase: **v10.0 P64 close SHIPPED (code-side)**; milestone close (security review + MILESTONE-AUDIT) next — driver step. P60/P61/P62/P63/P64 SHIPPED. v9.0 SHIPPED+CLOSED.
+Phase: **v10.0 SHIPPED+CLOSED** (phases 60–64; security review PASSED, 2 Info fixed at close cc19e1e; MILESTONE-AUDIT PASS). Next milestone TBD.
 Milestone: **v10.0 New protocol families** — SOAP/WSDL + gRPC-Web + AsyncAPI as feature-gated `ProtocolAdapter`s over the v6 §9.2 contract, through the one gated Harness, feeding the v2 detect engine; single-static-musl default byte-unchanged (each family off-by-default `proto-*`).
 Plan: v10.0 roadmap = phases 60–64 (Foundation ✓ → SOAP → gRPC-Web → AsyncAPI → close). REQUIREMENTS + ROADMAP + red-team folded (committed 1104c8c).
 Status: P64 complete (code-side). debt=0. Baseline: default 360/0, proto-asyncapi full 390/0 (was 387; +3 P64 tests), combined trio 409/0.
 Last activity: 2026-07-20 - v10.0 P64 close shipped (d0baeb4).
 
 Total Phases: v1.0=8 (1-8), v2.0=5 (9-13), v3.0=7 (14-20), v4.0=6 (21-26), v5.0=6 (27-32), v6.0=7 (33-39), v7.0=6 (40-45), v8.0=7 (46-52), v9.0=7 (53-59), v10.0=5 planned (60-64).
-Completed Phases (all milestones): 1-64. NEXT: v10.0 milestone close — security review + MILESTONE-AUDIT (driver step).
+Completed Phases (all milestones): 1-64. NEXT: new milestone (anvil-new-milestone).
 
-Progress (v10.0): [##########] 100% (5/5 phases' build work; P60-P64 shipped+committed; milestone-close gate pending)
+Progress (v10.0): [##########] 100% — CLOSED (5/5 phases + security review + audit + docs)
 
 ## Performance Metrics
 
@@ -70,7 +70,7 @@ Full log in PROJECT.md. v1.0–v3.0 as before. **v4.0:** redb resumable frontier
 
 **v10.0 P60-P64 shipped+committed+green.** P60 Foundation (`c8225c3`), P61 SOAP/WSDL (`a8954a8`), P62 gRPC-Web (`db7f77b`), P63 AsyncAPI (`fac926a`), P64 close (`d0baeb4`). Design fork resolved: gRPC-Web = hand-roll, NO protobuf crate (co-driver). Milestone adds exactly 2 crates: quick-xml (proto-soap), serde_norway (proto-asyncapi). P64 resolved the deferred roadmap items: [RT:unassessed] (Unassessed in the canonical mapping + every-status-renders test), [FLAG:findings] (recovered-surface finding set = EMPTY by design; recovery is never an authz finding; no new kinds/CWEs), [RT:scan-token] (bespoke-client tokens in the send-monopoly scan).
 
-**NEXT: v10.0 milestone close (driver steps)** — independent security review of the untrusted-wire-parsing surface (XXE, gRPC-Web frame codec, AsyncAPI YAML/JSON import), MILESTONE-AUDIT, MILESTONES.md update, archaeologist docs refresh, complete-milestone.
+**v10.0 CLOSED.** All close steps done: independent security review (`SECURITY-REVIEW-v10.md`, PASS, 2 Info fixed at close cc19e1e), MILESTONE-AUDIT.md (PASS, HIGH grounding), MILESTONES.md v10 entry, PROJECT.md rotated (v10 → Validated), STATE closed. NEXT: `/anvil-new-milestone` (candidates: business-logic / workflow families; evolutionary API/schema discovery).
 **Disk note:** `target/debug` had ballooned to 161G (filled the disk once); freeing `target/cfg-cov-*` + a rebuild consolidated it (170G free). The cfg-coverage tests each build isolated target subdirs (~1.3G each) — iterate with targeted `--test <name>` binaries; run the full/cfg-coverage gates only at phase close and `rm -rf target/cfg-cov-* target/inject-nm` after.
 
 **Env note:** `anvil-cc spawn` is NON-FUNCTIONAL here (OMP-native worker drive unbuilt — "Phase 111"); the milestone is being built by the architect acting as the whole team (OMP `task`/`sonic` subagents used only for mechanical sweeps like the ~30-site AttackSurface field additions). `anvil-cc`/`smtc` CLIs + cargo work normally.

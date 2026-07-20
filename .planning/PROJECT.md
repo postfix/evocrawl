@@ -31,7 +31,7 @@ structured attack-surface inventory of a target app, as a single static Rust bin
 evolutionary state-exploration and the active vuln detectors (XSS/IDOR) are the product
 vision built ON this foundation — later milestones.
 
-## Current Milestone: v10.0 New protocol families
+## Current Milestone: none — v10.0 SHIPPED+CLOSED 2026-07-20 (see Validated below). Next milestone TBD (candidates: business-logic / workflow families; evolutionary API/schema discovery).
 
 **Goal:** Extend the v6 protocol-reconstruction layer with three new black-box `ProtocolAdapter`
 families — **SOAP/WSDL**, **gRPC-Web**, and **AsyncAPI** — so the crawler reaches enterprise-SOAP,
@@ -159,6 +159,22 @@ default 357/0, `authvuln` 490/0; send-monopoly held (`authvuln/**` covered by co
 `test-bypass`); honest coverage + per-family firing negative controls; independent security review
 **PASSED**; MILESTONE-AUDIT = **PASS**. Autonomous run (0 escalations). See MILESTONES.md / MILESTONE-AUDIT.md.
 
+### Validated (v10.0 — New protocol families, SHIPPED 2026-07-20)
+
+**v10.0 (5 phases, 60–64; 13 requirements)** — all validated (ADAPTER-03/04 / SOAP-01/02 / SEC-11 /
+GRPCWEB-01/02 / ASYNCAPI-01/02 / OUT-13 / SEC-12 / BUILD-19/20): three new feature-gated
+`ProtocolAdapter` families — SOAP/WSDL (XXE-safe quick-xml import + gated `inject_proto` execute),
+gRPC-Web (hand-rolled bounds-checked framing, NO protobuf crate — co-driver fork; import Degraded),
+AsyncAPI (2.6/3.0 JSON+YAML via serde_norway; ws via the reused `ws_send` door; broker bindings
+first-class Unavailable) — over the v6 §9.2 contract, through the one gated Harness. Exactly 2 new
+crates (quick-xml, serde_norway), both optional + OFF the default graph ⇒ default byte-unchanged
+(`nm` cfg-coverage 2/2). default 360/0 (+3 v10 gates), `proto-asyncapi` 391/0, trio 409/0; banned-dep
+9/9; send-monopoly fires under `test-bypass` (six per-adapter controls); honest coverage
+(import=Degraded / mutate=PolicyBlocked / broker=Unavailable); adapters emit ZERO findings (recovery
+is never itself an authz finding); independent security review **PASSED** (2 Info fixed at close
+`cc19e1e`); MILESTONE-AUDIT = **PASS**. Autonomous run (0 escalations). See MILESTONES.md /
+MILESTONE-AUDIT.md.
+
 ### Out of Scope for v10.0 (deferred to later milestones)
 
 - **Business-logic / workflow families** (typed invariants, workflow bypass, source-to-sink chains) — next milestone.
@@ -212,4 +228,4 @@ invalidated → Out of Scope with reason; new ones → Active; decisions → Key
 **After each milestone:** full review; Core Value still right?; audit Out of Scope; update Context.
 
 ---
-*Last updated: 2026-07-18 — v10.0 (New protocol families) kickoff: SOAP/WSDL + gRPC-Web + AsyncAPI as feature-gated `ProtocolAdapter`s over the v6 §9.2 contract, through the one gated Harness, feeding the v2 detect engine; single-static-musl default byte-unchanged (each family off-by-default `proto-*`, ≤1 new optional banned-class-clean crate each). v9.0 SHIPPED+CLOSED. NEXT: requirements → roadmap (red-team) → discuss-phase 60.*
+*Last updated: 2026-07-20 — v10.0 (New protocol families) SHIPPED+CLOSED: SOAP/WSDL + gRPC-Web + AsyncAPI adapters shipped (phases 60–64, 13/13 reqs, exactly 2 new crates, default byte-unchanged); security review PASSED (2 Info fixed at close); MILESTONE-AUDIT = PASS; debt=0. NEXT: new milestone (candidates: business-logic / workflow families; evolutionary API/schema discovery).*
