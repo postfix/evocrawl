@@ -165,6 +165,37 @@ pub enum DiscoveryProvenance {
     // NO `TraceInferred` variant — anti-inference hard rule (RT-07).
 }
 
+/// The EVIDENCE-STATUS axis (DISCOVER-06) — HOW STRONG the evidence is for a recovered fact.
+///
+/// Orthogonal to SOURCING (`DiscoveryProvenance`, WHERE the fact came from). These two axes
+/// are the honesty matrix; do NOT conflate them. `Confirmed` requires the ≥2-of-3
+/// discriminator-probe witness (DISCOVER-03); anything weaker is honestly labeled.
+///
+/// Closed enum with **NO `TraceInferred` variant** (anti-inference guard, RT-07 — mirrors
+/// `DiscoveryProvenance`). `#[default] Unconfirmed` so every default/`..Default::default()`
+/// construction site is a ghost-op until a probe confirms it (single-observation never
+/// confirms). Carried as a typed field alongside `provenance` + `evidence` (the free-form bag).
+#[cfg(feature = "discover")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DiscoveryEvidence {
+    /// ≥2-of-3 discriminator-probe echo of the run-scoped token (DISCOVER-03) — the witness.
+    Confirmed,
+    /// Probed but <2-of-3 echoes (partial evidence; NOT a confirmation).
+    Probed,
+    /// Schema/edge inferred from observation (P75 normalize/correlate output).
+    Inferred,
+    /// Ghost-op / single-observation / probe-failed / passive-only (no probe issued). The
+    /// default — absence is a status, never silently dropped (§9.3).
+    #[default]
+    Unconfirmed,
+    /// Non-idempotent/mutating/budget-exhausted ⇒ never probed (DISCOVER-07 / SEC-15). The
+    /// destructive-gate for the repeated-trial discriminator.
+    PolicyBlocked,
+    /// No discovery source exists for this op/capability (§9.3 absence-is-a-status).
+    Unavailable,
+    // NO `TraceInferred` variant — anti-inference hard rule (RT-07).
+}
+
 /// A recovered protocol operation fact (`discover`/`import`/`normalize` output).
 ///
 /// Owned `String` only (RT:B1) so any `AttackSurface` field carrying these keeps `derive(Eq)`.
@@ -199,6 +230,15 @@ pub struct RecoveredOperation {
     #[cfg(feature = "discover")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inferred_schema: Option<String>,
+    /// The typed EVIDENCE-STATUS axis (DISCOVER-06, P76) — orthogonal to `provenance`
+    /// (SOURCING). `Confirmed` requires the ≥2-of-3 discriminator-probe witness (DISCOVER-03).
+    /// `#[serde(default)]` so a `discover`-written record is tolerable by a `proto`-only reader
+    /// (RT-03 cross-feature compat); default `Unconfirmed` serializes as a present field (the
+    /// status IS the signal — absence is `Unavailable`, never a missing field). Absent under
+    /// `default` (no `discover` feature) — byte-unchanged.
+    #[cfg(feature = "discover")]
+    #[serde(default)]
+    pub evidence_status: DiscoveryEvidence,
 }
 
 /// A synthesized, executable protocol message (`synthesize`/`mutate` output; `execute` input).

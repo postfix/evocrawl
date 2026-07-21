@@ -29,6 +29,8 @@ use super::{
 };
 #[cfg(feature = "discover")]
 use super::ProtocolObservation;
+#[cfg(feature = "discover")]
+use std::pin::Pin;
 use crate::detect::candidate::{Candidate, Locus};
 use crate::detect::harness::Harness;
 use crate::report::{AttackSurface, PageEntry};
@@ -702,6 +704,52 @@ impl ProtocolAdapter for OpenApiAdapter {
     ) -> Option<ExecutableMessage> {
         openapi_synthesize(operation, bindings)
     }
+
+    /// DISCOVER-03 (P76): execute a synthesized REST message through the sanctioned
+    /// [`Harness::replay_as`] GET door (the same door `confirm_reachable` uses) + observe the
+    /// response body (the discriminator reads its echo from the body). The `_disc` binding
+    /// minted by `probe_with_token` is threaded onto the URL as a query param for GET-class
+    /// methods (so a reflecting endpoint echoes it back in the body). Mutating methods never
+    /// reach here — `discover_active` PolicyBlocks them before synthesizing. A gate-denied /
+    /// failed send ⇒ empty (honest — no fabricated observation, never a false confirm).
+    #[cfg(feature = "discover")]
+    fn execute<'a>(
+        &'a self,
+        message: &'a ExecutableMessage,
+        harness: &'a Harness,
+    ) -> Pin<Box<dyn Future<Output = Vec<ProtocolObservation>> + Send + 'a>> {
+        Box::pin(async move {
+            // For a read method, append the discriminator binding (if present in the body) as a
+            // query param so a reflecting GET endpoint echoes it. The body is otherwise ignored
+            // for GET (HTTP has no GET body).
+            let mut url = message.endpoint.clone();
+            let method_upper = message.method.to_ascii_uppercase();
+            let is_read = matches!(method_upper.as_str(), "GET" | "HEAD" | "OPTIONS" | "TRACE");
+            if is_read
+                && let Some(body) = message.body.as_deref()
+                && let Some(disc) = extract_disc(body)
+            {
+                let sep = if url.contains('?') { '&' } else { '?' };
+                url.push(sep);
+                url.push_str("_disc=");
+                url.push_str(&disc);
+            }
+            let candidate = Candidate {
+                method: method_upper,
+                url,
+                locus: Locus::PathSegment(0),
+                endpoint_template: message.endpoint.clone(),
+            };
+            match harness.replay_as(harness.owner(), &candidate).await {
+                Ok(res) => vec![ProtocolObservation {
+                    endpoint: message.endpoint.clone(),
+                    status: res.status,
+                    body: res.body,
+                }],
+                Err(_) => Vec::new(),
+            }
+        })
+    }
 }
 
 /// OpenAPI `normalize` body (pure; `#[cfg(feature="discover")]`). Parses `"METHOD path"`,
@@ -734,6 +782,7 @@ fn openapi_normalize(
         reachable: false, // P76 confirms via active probe
         provenance: DiscoveryProvenance::Observed,
         inferred_schema: Some(schema.to_json()),
+        evidence_status: super::DiscoveryEvidence::Inferred,
     };
     vec![op]
 }
@@ -777,6 +826,16 @@ fn split_method_path(endpoint: &str) -> (&str, &str) {
         }
         _ => ("GET", endpoint),
     }
+}
+
+/// Extract the `_disc` discriminator binding value from a synthesized JSON body (the
+/// discriminator token `probe_with_token` mints). Hand-rolled parse (the body is a flat JSON
+/// object of string bindings from `openapi_synthesize`). `None` on any parse failure or absent
+/// field — the caller treats None as "no discriminator to thread onto the URL".
+#[cfg(feature = "discover")]
+fn extract_disc(body: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(body).ok()?;
+    v.get("_disc")?.as_str().map(|s| s.to_string())
 }
 
 /// Map a recovered [`RestOperation`] into the uniform [`RecoveredOperation`] fact.

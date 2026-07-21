@@ -15,7 +15,7 @@ use evocrawl::evo::{
 };
 use evocrawl::evo::gene::{Action, ElementRef, Gene};
 use evocrawl::protocol::{
-    DiscoveryProvenance, EffectLink, ExecutableMessage, ProtocolAdapter, ProtocolObservation,
+    DiscoveryEvidence, DiscoveryProvenance, EffectLink, ExecutableMessage, ProtocolAdapter, ProtocolObservation,
     RecoveredOperation,
 };
 use evocrawl::protocol::{graphql::GraphQlAdapter, openapi::OpenApiAdapter, ws::WsAdapter};
@@ -385,6 +385,7 @@ fn openapi_synthesize_schema_blind_when_no_schema() {
         evidence: vec![],
         reachable: false,
         provenance: DiscoveryProvenance::Observed,
+        evidence_status: DiscoveryEvidence::Unconfirmed,
         inferred_schema: None,
     };
     let msg = adapter
@@ -459,6 +460,7 @@ fn recovered_operation_inferred_schema_round_trips() {
         evidence: vec![],
         reachable: false,
         provenance: DiscoveryProvenance::Observed,
+        evidence_status: DiscoveryEvidence::Inferred,
         inferred_schema: Some(InferredSchema::default().to_json()),
     };
     let json = serde_json::to_string(&op).unwrap();

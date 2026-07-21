@@ -48,11 +48,13 @@ pub use deps::{NoReveal, ObservedRevealMap, RevealMap, StaticRevealMap};
 pub use execute::{EchoExecutor, Executor, SequenceOutcome, SubmitSignals};
 #[cfg(feature = "discover")]
 pub use discover::{
-    FieldAcc, InferredParam, InferredSchema, InferredType, NoOpRevealMap, OpReveal, OpRevealMap,
-    SchemaAccumulator, StaticOpRevealMap, correlate_observations, dependency_ordered_op,
-    detect_type, extract_fields, freeze_schema, merge_observation, parse_op_ref, parse_schema,
-    placeholder_for, producer_before_consumer_holds, realize_invoke, resolve_conflict,
-    schema_derived_bindings,
+    CONFIRM_THRESHOLD, DiscoveryBudget, DiscoveryBudgetExhausted, FieldAcc, InferredParam,
+    InferredSchema, InferredType, K_TRIALS, NoOpRevealMap, OpReveal, OpRevealMap, ProbeClass,
+    SchemaAccumulator, StaticOpRevealMap, ReachabilityVerdict, classify_probe,
+    correlate_observations, dependency_ordered_op, detect_type, discover_active, extract_fields,
+    freeze_schema, merge_observation, mint_discriminator_token, parse_op_ref, parse_schema,
+    placeholder_for, probe_with_token, producer_before_consumer_holds, reachability_verdict,
+    realize_invoke, resolve_conflict, schema_derived_bindings,
 };
 pub use fitness::{Fitness, WeightedFitness, Weights};
 pub use gene::{Action, ElementRef, Gene, Population, Scored, Sequence};

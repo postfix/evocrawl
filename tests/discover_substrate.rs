@@ -27,7 +27,7 @@ use evocrawl::evo::{
     producer_before_consumer_holds, realize_invoke, StaticOpRevealMap,
 };
 use evocrawl::protocol::{
-    AdapterCapability, DiscoveryProvenance, EffectLink, ExecutableMessage, ProtocolAdapter,
+    AdapterCapability, DiscoveryEvidence, DiscoveryProvenance, EffectLink, ExecutableMessage, ProtocolAdapter,
     ProtocolObservation, RecoveredOperation,
 };
 use evocrawl::scope::Scope;
@@ -348,6 +348,7 @@ fn recovered_operation_provenance_round_trip() {
         evidence: vec!["observed".into()],
         reachable: false,
         provenance: DiscoveryProvenance::SpecDerived,
+        evidence_status: DiscoveryEvidence::Unconfirmed,
         inferred_schema: None,
     };
     let json = serde_json::to_string(&op).unwrap();

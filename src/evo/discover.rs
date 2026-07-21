@@ -358,6 +358,8 @@ pub async fn realize_invoke(
         #[cfg(feature = "discover")]
         provenance: crate::protocol::DiscoveryProvenance::Observed,
         #[cfg(feature = "discover")]
+        evidence_status: crate::protocol::DiscoveryEvidence::Unconfirmed,
+        #[cfg(feature = "discover")]
         inferred_schema: None,
     };
     let msg: ExecutableMessage = adapter.synthesize(&op, &bindings)?;
@@ -717,6 +719,289 @@ fn is_ipv4(s: &str) -> bool {
             && p.parse::<u32>().map(|n| n <= 255).unwrap_or(false)
     })
 }
+// ── Active-probe reachability (DISCOVER-03/06/07, SEC-15; P76) ─────────────────
+//
+// The honesty spine for reachability. `discover_active` consumes a pure `adapter.discover`
+// candidate list + issues K=3 controlled discriminator probes (riding `adapter.synthesize` →
+// `adapter.execute` → `Harness` — the v6 sanctioned path, NO new send-class). `reachable=true`
+// requires ≥2-of-3 identical non-empty echoes of a run-scoped unguessable token (ghost-op
+// prevention, FP mode #1). Non-idempotent confirmation probes are `PolicyBlocked`
+// (idempotency-FP prevention, FP mode #4). The `DiscoveryBudget` is a reserved partition
+// (RT-13) that NEVER draws from the shared detect budget.
+
+use crate::evo::default_executor::TaintGen;
+use crate::protocol::{DiscoveryEvidence, DiscoveryPolicy, DiscoveryProvenance};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+/// The number of discriminator trials per candidate op (DISCOVER-03; the pre-registered
+/// statistical bar — fixed, not tunable, so the bar is falsifiable not vacuous).
+pub const K_TRIALS: usize = 3;
+/// The confirmation threshold: ≥ this many of `K_TRIALS` must echo the exact token
+/// (DISCOVER-03). 2-of-3 kills transient noise + spoofing/coincidence (the token is a 32-hex
+/// high-entropy `TaintGen` marker — a containment match cannot be a coincidence).
+pub const CONFIRM_THRESHOLD: usize = 2;
+
+/// A **reserved discovery-budget partition** (RT-13) — the run-time counterpart of
+/// [`DiscoveryPolicy::enum_budget`]. Mirrors [`crate::detect::harness::EnumBudget`]: an
+/// `Arc<AtomicUsize>` counter + ceiling. `discover_active` spends one unit per discriminator
+/// trial from THIS counter, NEVER from the shared detect budget (the non-starving guarantee is
+/// a mechanism — XSS/IDOR/BOLA detection can never be starved by discovery probing). An
+/// exhausted partition yields [`DiscoveryBudgetExhausted`] ⇒ the caller marks the op
+/// `PolicyBlocked` + stops probing (neutral: no further send). `max == 0` ⇒ unlimited.
+///
+/// Built fresh per `discover_active` call (no cross-sequence carry — state-pollution
+/// isolation, SEC-15).
+#[derive(Debug, Clone)]
+pub struct DiscoveryBudget {
+    budget: Arc<AtomicUsize>,
+    budget_max: usize,
+}
+
+/// The overdraw signal from [`DiscoveryBudget::try_spend_one`] (a unit error — the caller
+/// treats it as "budget exhausted, stop", never a fatal error).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiscoveryBudgetExhausted;
+
+impl DiscoveryBudget {
+    /// Build a reserved partition with ceiling `max` (`0` ⇒ unlimited, never decremented).
+    pub fn new(max: usize) -> Self {
+        let initial = if max == 0 { usize::MAX } else { max };
+        Self {
+            budget: Arc::new(AtomicUsize::new(initial)),
+            budget_max: max,
+        }
+    }
+
+    /// Remaining reserved trials (observability; NOT the detect budget).
+    pub fn remaining(&self) -> usize {
+        self.budget.load(Ordering::Acquire)
+    }
+
+    /// Spend one unit of THIS reserved partition. `Err` ⇔ the partition is exhausted (overdraw
+    /// ⇒ the caller marks the op `PolicyBlocked` + stops probing). Mirrors `EnumBudget::try_spend_one`.
+    pub fn try_spend_one(&self) -> Result<(), DiscoveryBudgetExhausted> {
+        if self.budget_max == 0 {
+            return Ok(());
+        }
+        let spent = self
+            .budget
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                if n == 0 { None } else { Some(n - 1) }
+            });
+        if spent.is_ok() {
+            Ok(())
+        } else {
+            Err(DiscoveryBudgetExhausted)
+        }
+    }
+}
+
+/// The idempotency class of a confirmation probe (DISCOVER-07, FP mode #4). Controls whether
+/// the K=3 repeated-trial discriminator may safely fire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeClass {
+    /// A read-only idempotent op safe to re-issue K=3 times (GET/HEAD/OPTIONS/TRACE; GraphQL
+    /// `query`). The discriminator may fire.
+    Idempotent,
+    /// A mutating op (POST/PUT/PATCH/DELETE; GraphQL `mutation`/`subscription`; WS egress).
+    /// Re-issuing K=3 times would mutate state 3× ⇒ a one-time-state endpoint would corrupt ⇒
+    /// `PolicyBlocked`, never probed (DISCOVER-07).
+    Mutating,
+    /// The method could not be classified ⇒ conservative ⇒ treated as `Mutating` ⇒
+    /// `PolicyBlocked` (never a false `Confirmed`).
+    Unknown,
+}
+
+/// Classify a recovered op's confirmation-probe safety (DISCOVER-07; RFC 7231 §4.2.2).
+///
+/// The gate is **read-only safe method**, NOT "HTTP-idempotent": PUT/DELETE are HTTP-idempotent
+/// but MUTATING (re-issuing changes state), so the discriminator must NOT fire against them.
+/// Per RFC 7231 §4.2.2 the safe methods are GET/HEAD/OPTIONS/TRACE. GraphQL: `query` is a read
+/// overloaded onto POST (safe); `mutation`/`subscription` mutate. A WS frame send is write-ish
+/// egress (per the ws adapter capability report) ⇒ mutating. An unrecognized method ⇒
+/// `Unknown` ⇒ conservative ⇒ `PolicyBlocked`. A spec-declared-idempotent marker in `evidence`
+/// (`"idempotent"`) overrides mutating ⇒ `Idempotent` (the operator's declaration).
+pub fn classify_probe(op: &RecoveredOperation) -> ProbeClass {
+    // Operator spec-declared idempotent (an evidence tag) overrides the method classification —
+    // the operator asserts re-issuing is safe (e.g. a DELETE that is in fact a soft-toggle).
+    if op.evidence.iter().any(|t| t == "idempotent") {
+        return ProbeClass::Idempotent;
+    }
+    match op.method.to_ascii_lowercase().as_str() {
+        "get" | "head" | "options" | "trace" => ProbeClass::Idempotent,
+        "post" | "put" | "patch" | "delete" => ProbeClass::Mutating,
+        // GraphQL: `query` is a read; `mutation`/`subscription` mutate.
+        "query" => ProbeClass::Idempotent,
+        "mutation" | "subscription" => ProbeClass::Mutating,
+        // WS egress (the ws adapter stamps method "WS") is write-ish ⇒ mutating.
+        "ws" => ProbeClass::Mutating,
+        _ => ProbeClass::Unknown,
+    }
+}
+
+/// The ≥2-of-3 verdict from a run-scoped discriminator token + the per-trial response bodies
+/// (DISCOVER-03). Pure — a function of `(token, echoes)`, so it is deterministic given canned
+/// responses and unit-testable without I/O.
+///
+/// - `Confirmed`: ≥`CONFIRM_THRESHOLD` (2) of the echoes are `Some(non-empty)` AND contain the
+///   exact `token` (a full high-entropy `TaintGen` marker containment — no coincidence match).
+/// - `Probed`: ≥1 but `< CONFIRM_THRESHOLD` echoes hit (partial evidence; NOT a confirmation).
+/// - `Unconfirmed`: 0 echoes hit (ghost-op / all probes failed).
+///
+/// A single observation NEVER confirms: 1-of-1 < 2 ⇒ `Probed`, never `Confirmed`.
+pub fn reachability_verdict(token: &str, echoes: &[Option<String>]) -> ReachabilityVerdict {
+    let hits = echoes
+        .iter()
+        .filter(|e| match e {
+            Some(body) if !body.is_empty() => body.contains(token),
+            _ => false,
+        })
+        .count();
+    if hits >= CONFIRM_THRESHOLD {
+        ReachabilityVerdict::Confirmed
+    } else if hits >= 1 {
+        ReachabilityVerdict::Probed
+    } else {
+        ReachabilityVerdict::Unconfirmed
+    }
+}
+
+/// The reachability verdict returned by [`reachability_verdict`] / stamped by `discover_active`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReachabilityVerdict {
+    /// ≥2-of-3 echoes ⇒ `reachable=true` + `DiscoveryEvidence::Confirmed`.
+    Confirmed,
+    /// ≥1 but <2 echoes ⇒ `reachable=false` + `DiscoveryEvidence::Probed` (partial).
+    Probed,
+    /// 0 echoes ⇒ `reachable=false` + `DiscoveryEvidence::Unconfirmed` (ghost-op, retained).
+    Unconfirmed,
+}
+
+/// Mint a run-scoped unguessable discriminator token for op at `op_index` (DISCOVER-03). Pure
+/// function of `(seed, op_index)` via the shipped [`TaintGen`] — byte-identical across runs at
+/// a fixed seed. The token is a 32-hex-tail high-entropy marker (`esmtaintdisc{idx}{hex}`)
+/// carried in a `_disc` binding on the synthesized probe; the response "echoes" it iff the
+/// endpoint reflects the discriminator (a stale/different-seed token cannot match ⇒ kills
+/// spoofing/coincidence + cross-sequence contamination, SEC-15).
+pub fn mint_discriminator_token(seed: u64, op_index: usize) -> String {
+    // Mix the op_index into the seed (the splitmix64 mixing constant from TaintGen) so each op
+    // in a sequence gets a distinct token at the same run seed (deterministic + unique).
+    let mixed = seed.wrapping_add(
+        (op_index as u64)
+            .wrapping_add(1)
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15),
+    );
+    let mut tg = TaintGen::new(mixed);
+    tg.next_marker("disc")
+}
+
+/// Issue ONE discriminator probe for `op` carrying `token`, riding the sanctioned
+/// synthesize → execute → harness path (DISCOVER-04; NO new send-class — the same path
+/// [`realize_invoke`] rides). Returns the first observation (the discriminator response body)
+/// or `None` if `synthesize` declined or `execute` returned nothing (a gate-denied/failed send
+/// ⇒ honest `None` ⇒ the trial counts as a miss, never a false confirm).
+pub async fn probe_with_token(
+    op: &RecoveredOperation,
+    token: &str,
+    adapter: &dyn ProtocolAdapter,
+    harness: &Harness,
+) -> Option<ProtocolObservation> {
+    let bindings = vec![("_disc".to_string(), token.to_string())];
+    let msg: ExecutableMessage = adapter.synthesize(op, &bindings)?;
+    let observations = adapter.execute(&msg, harness).await;
+    observations.into_iter().next()
+}
+
+/// **DISCOVER-03 active-probe orchestration.** Consumes a pure `adapter.discover` candidate
+/// list, then for each candidate:
+/// 1. `policy.allow_active_probe == false` ⇒ leave `reachable=false`, `Unconfirmed` (passive-
+///    only — DISCOVER-06 "Unavailable when no source" does not apply; the op WAS recovered,
+///    just not probe-confirmed).
+/// 2. [`classify_probe`] `!= Idempotent` ⇒ `PolicyBlocked`, `reachable=false` (DISCOVER-07 —
+///    the destructive-gate for the repeated-trial discriminator; never probed, never a false
+///    `Confirmed`).
+/// 3. Idempotent + allow_active_probe ⇒ mint a run-scoped token; run K=3 trials, each spending
+///    one [`DiscoveryBudget`] unit (overdraw ⇒ `PolicyBlocked` + stop) + issuing
+///    [`probe_with_token`]. Apply [`reachability_verdict`]: `Confirmed` ⇒ `reachable=true` +
+///    `Provenance::Probed`; `Probed`/`Unconfirmed` ⇒ `reachable=false`.
+///
+/// All ops are RETAINED (ghost-ops stay `Unconfirmed`, never dropped — §9.3 absence-is-a-
+/// status). The discriminator token is TRANSIENT (minted, sent, checked, discarded — never
+/// stored on the op, so no token leaks into findings; SEC-15 hygiene).
+///
+/// Does NOT touch `Engine::run` (the loop closure is P77). Independently verifiable.
+pub async fn discover_active(
+    adapter: &dyn ProtocolAdapter,
+    surface: &crate::report::AttackSurface,
+    policy: &DiscoveryPolicy,
+    budget: &DiscoveryBudget,
+    harness: &Harness,
+    seed: u64,
+) -> Vec<RecoveredOperation> {
+    let candidates = adapter.discover(surface, policy);
+    let mut out: Vec<RecoveredOperation> = Vec::with_capacity(candidates.len());
+    for (i, mut op) in candidates.into_iter().enumerate() {
+        // (P75 normalize already set evidence_status = Inferred for inferred-schema ops; the
+        // active-probe path below overwrites it with the probe verdict. Non-normalized ops
+        // carry their default/recovered status.)
+        if !policy.allow_active_probe {
+            // Passive-only: cannot confirm. Leave reachable=false; an inferred-schema op keeps
+            // `Inferred`, a recovered-only op is `Unconfirmed`. Never PolicyBlocked (the
+            // operator did not opt into active-probe — this is the read-only default).
+            if op.evidence_status == DiscoveryEvidence::Inferred {
+                // keep Inferred
+            } else {
+                op.evidence_status = DiscoveryEvidence::Unconfirmed;
+            }
+            out.push(op);
+            continue;
+        }
+        match classify_probe(&op) {
+            ProbeClass::Mutating | ProbeClass::Unknown => {
+                op.reachable = false;
+                op.evidence_status = DiscoveryEvidence::PolicyBlocked;
+                out.push(op);
+            }
+            ProbeClass::Idempotent => {
+                let token = mint_discriminator_token(seed, i);
+                let mut echoes: Vec<Option<String>> = Vec::with_capacity(K_TRIALS);
+                let mut budget_exhausted = false;
+                for _ in 0..K_TRIALS {
+                    if budget.try_spend_one().is_err() {
+                        budget_exhausted = true;
+                        break;
+                    }
+                    let obs = probe_with_token(&op, &token, adapter, harness).await;
+                    echoes.push(obs.map(|o| o.body));
+                }
+                if budget_exhausted {
+                    op.reachable = false;
+                    op.evidence_status = DiscoveryEvidence::PolicyBlocked;
+                } else {
+                    match reachability_verdict(&token, &echoes) {
+                        ReachabilityVerdict::Confirmed => {
+                            op.reachable = true;
+                            op.evidence_status = DiscoveryEvidence::Confirmed;
+                            op.provenance = DiscoveryProvenance::Probed;
+                        }
+                        ReachabilityVerdict::Probed => {
+                            op.reachable = false;
+                            op.evidence_status = DiscoveryEvidence::Probed;
+                        }
+                        ReachabilityVerdict::Unconfirmed => {
+                            op.reachable = false;
+                            op.evidence_status = DiscoveryEvidence::Unconfirmed;
+                        }
+                    }
+                }
+                out.push(op);
+            }
+        }
+    }
+    out
+}
+
 // ── Negative control (test-bypass feature only) ───────────────────────────────
 
 /// NEGATIVE CONTROL — exists only to prove the send-monopoly spec/scan fires on a discover

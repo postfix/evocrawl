@@ -20,6 +20,8 @@ use std::collections::BTreeSet;
 use super::capability::{AdapterCapability, CapabilityStatus};
 #[cfg(feature = "discover")]
 use super::{EffectLink, ExecutableMessage, ProtocolObservation};
+#[cfg(feature = "discover")]
+use std::pin::Pin;
 use super::{DiscoveryPolicy, ProtocolAdapter, RecoveredOperation};
 use crate::detect::harness::Harness;
 use crate::report::AttackSurface;
@@ -173,6 +175,37 @@ impl ProtocolAdapter for WsAdapter {
     ) -> Option<ExecutableMessage> {
         ws_synthesize(operation, bindings)
     }
+
+    /// DISCOVER-03 (P76): execute a synthesized WS frame through the sanctioned
+    /// [`Harness::ws_send`] door (the SOLE gated WS egress — the same door `exercise` uses) +
+    /// observe the received frames. A WS send is write-ish egress, so `discover_active`
+    /// classifies WS ops as `Mutating` ⇒ `PolicyBlocked` by default; this override exists for
+    /// completeness (an operator-declared-idempotent WS echo endpoint could opt in). A gate-
+    /// denied / failed send ⇒ empty (honest — no fabricated observation, never a false confirm).
+    #[cfg(feature = "discover")]
+    fn execute<'a>(
+        &'a self,
+        message: &'a ExecutableMessage,
+        harness: &'a Harness,
+    ) -> Pin<Box<dyn Future<Output = Vec<ProtocolObservation>> + Send + 'a>> {
+        Box::pin(async move {
+            let body = message.body.as_deref().unwrap_or("");
+            match harness
+                .ws_send(harness.owner(), &message.endpoint, body)
+                .await
+            {
+                Ok(frames) => frames
+                    .into_iter()
+                    .map(|f| ProtocolObservation {
+                        endpoint: message.endpoint.clone(),
+                        status: 0,
+                        body: f,
+                    })
+                    .collect(),
+                Err(_) => Vec::new(),
+            }
+        })
+    }
 }
 
 /// WS `normalize` body (pure; `#[cfg(feature="discover")]`). Infers a schema from the observed
@@ -202,6 +235,7 @@ fn ws_normalize(
         reachable: false,
         provenance: DiscoveryProvenance::Observed,
         inferred_schema: Some(schema.to_json()),
+        evidence_status: super::DiscoveryEvidence::Inferred,
     };
     vec![op]
 }

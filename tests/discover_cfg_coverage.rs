@@ -30,6 +30,15 @@ const DISCOVER_MARKERS: &[&str] = &[
     "correlate_observations",
     "detect_type",
     "schema_derived_bindings",
+    // P76 active-probe symbols (functions + impl-bearing types that emit nm symbols; consts
+    // and bare enums without impls are inlined/not symbolized, so they aren't useful markers).
+    "DiscoveryBudget",
+    "classify_probe",
+    "discover_active",
+    "mint_discriminator_token",
+    "probe_with_token",
+    "reachability_verdict",
+    "DiscoveryEvidence",
 ];
 
 /// Build the `evocrawl` lib rlib for the given features into `target_subdir` and return its path.

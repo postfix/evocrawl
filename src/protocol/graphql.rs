@@ -33,6 +33,8 @@ use super::capability::{AdapterCapability, CapabilityStatus};
 use super::{ProtocolAdapter, RecoveredOperation};
 #[cfg(feature = "discover")]
 use super::{EffectLink, ExecutableMessage, ProtocolObservation};
+#[cfg(feature = "discover")]
+use std::pin::Pin;
 use crate::detect::harness::{EnumBudget, Harness, HarnessError, HarnessResult};
 use crate::report::AttackSurface;
 use crate::surface::{GraphQlArg, GraphQlOperation};
@@ -594,6 +596,52 @@ impl ProtocolAdapter for GraphQlAdapter {
     ) -> Option<ExecutableMessage> {
         graphql_synthesize(operation, bindings)
     }
+
+    /// DISCOVER-03 (P76): execute a synthesized GraphQL request through the sanctioned
+    /// read-classified [`Harness::inject_json_read`] door (POST, read-classified — a GraphQL
+    /// query is a read overloaded onto POST; mutations never reach here, `discover_active`
+    /// PolicyBlocks them). Extracts the `query` document from the message body + re-injects it
+    /// at the `query` key into `{}` (the door's payload-at-path model) so the sent body is the
+    /// verbatim GraphQL request. A gate-denied / failed / unparseable send ⇒ empty (honest — no
+    /// fabricated observation, never a false confirm).
+    #[cfg(feature = "discover")]
+    fn execute<'a>(
+        &'a self,
+        message: &'a ExecutableMessage,
+        harness: &'a Harness,
+    ) -> Pin<Box<dyn Future<Output = Vec<ProtocolObservation>> + Send + 'a>> {
+        Box::pin(async move {
+            let Some(body) = message.body.as_deref() else {
+                return Vec::new();
+            };
+            // The synthesized body is `{"query": "<doc>"}`; extract the doc + re-inject at the
+            // `query` key so the door sends `{"query": "<doc>"}` verbatim.
+            let query = serde_json::from_str::<serde_json::Value>(body)
+                .ok()
+                .and_then(|v| v.get("query")?.as_str().map(|s| s.to_string()));
+            let query = match query {
+                Some(q) => q,
+                None => return Vec::new(),
+            };
+            match harness
+                .inject_json_read(
+                    harness.owner(),
+                    &message.endpoint,
+                    "{}",
+                    &["query".to_string()],
+                    &query,
+                )
+                .await
+            {
+                Ok(res) => vec![ProtocolObservation {
+                    endpoint: message.endpoint.clone(),
+                    status: res.status,
+                    body: res.body,
+                }],
+                Err(_) => Vec::new(),
+            }
+        })
+    }
 }
 
 /// GraphQL `normalize` body (pure; `#[cfg(feature="discover")]`). The observed body is a
@@ -638,6 +686,7 @@ fn graphql_normalize(
         reachable: false,
         provenance: DiscoveryProvenance::Observed,
         inferred_schema: Some(schema.to_json()),
+        evidence_status: super::DiscoveryEvidence::Inferred,
     };
     vec![op]
 }
