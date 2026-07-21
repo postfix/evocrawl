@@ -46,10 +46,14 @@ disabled probe per `[RT:M5]` (shipped WS-oracle precedent).
 ## Records
 ```yaml
 gate_result:
-  gate: phase-52-context
+  record_author: architect
+  accountable_owner: architect
+  id: G52-context
+  kind: design_gate
+  gates_subject: phase-52
   evaluator: architect
   verdict: pass
-  detail: "CONTEXT locked. Close phase: verify OUT-11 (generic serialization + canonical mapping), SEC-09 (carve-out + send-monopoly fire), BUILD-16 (banned-dep matrix + determinism), refresh docs, security review + MILESTONE-AUDIT. One code refinement: method-gated XXE ⇒ honest PolicyBlocked."
-  phase: 52
-  date: 2026-07-18
+  status: accepted
+  method:
+    - "CONTEXT locked. Close phase: verify OUT-11 (generic serialization + canonical mapping), SEC-09 (carve-out + send-monopoly fire), BUILD-16 (banned-dep matrix + determinism), refresh docs, security review + MILESTONE-AUDIT. One code refinement: method-gated XXE ⇒ honest PolicyBlocked."
 ```

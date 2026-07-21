@@ -48,10 +48,14 @@ daemon up but cargo is the load-bearing gate per the v4-close resolution).
 
 ```yaml
 gate_result:
-  gate: phase-46-verify
+  record_author: architect
+  accountable_owner: qa
+  id: G46-verify
+  kind: phase_verification
+  gates_subject: phase-46
   evaluator: architect
   verdict: pass
-  detail: "8/8 SCs met. Default 351/0 (was 346 +5 gates), oast 445/0. run_scan byte-identical (untouched). src/oast/ carve-out gate fires under test-bypass. cfg-coverage + banned-dep matrix + lifecycle 3 legs + stale/dedup + budget no-starvation all green. Pre-existing sarif.rs manual_contains clippy warning noted, out of scope."
-  phase: 46
-  date: 2026-07-18
+  status: accepted
+  method:
+    - "8/8 SCs met. Default 351/0 (was 346 +5 gates), oast 445/0. run_scan byte-identical (untouched). src/oast/ carve-out gate fires under test-bypass. cfg-coverage + banned-dep matrix + lifecycle 3 legs + stale/dedup + budget no-starvation all green. Pre-existing sarif.rs manual_contains clippy warning noted, out of scope."
 ```

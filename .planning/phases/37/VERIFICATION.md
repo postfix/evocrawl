@@ -51,7 +51,7 @@ gate_result:
   record_author: architect
   accountable_owner: architect
   id: G-p37-verify
-  kind: verification_gate
+  kind: phase_verification
   gates_subject: .planning/phases/37/SUMMARY.md
   evaluator: architect
   verdict: pass
@@ -64,6 +64,5 @@ gate_result:
     - "Honest discover: jstier2 (new WebSocket + ws:// literals) + qjs recorder wired to surface.ws_endpoints — real live feed, not a dead filter."
     - "Latent scope-gate bug (ws:// always OutOfScope) found + fixed; SC2 is its regression test."
     - "Delegated engine independently built + verified (not rubber-stamped)."
-  obligations:
-    - "P39 security review: confirm Harness::ws_send cannot egress a frame without allow_destructive, and wss:// origin-scoping (SEC-07)."
+    - "Deferred obligation → P39 security review: confirm Harness::ws_send cannot egress a frame without allow_destructive, and wss:// origin-scoping (SEC-07)."
 ```

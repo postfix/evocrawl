@@ -36,10 +36,14 @@ chokepoint was extended, not bypassed — matching the ratified `decision: v8-xx
 ## Records
 ```yaml
 gate_result:
-  gate: phase-51-verify
+  record_author: qa
+  accountable_owner: qa
+  id: G51-verify
+  kind: phase_verification
+  gates_subject: phase-51
   evaluator: architect
   verdict: pass
-  detail: "5/5 SCs + method-gate control. XXE (xxe-oob/611) fires under allow_destructive, method-gated (no bypass) without it; RFI (rfi/98) fires by default via include-param GET; both ByProtocol at correlation; 3 negative controls green. Default 352/0, oast 473/0, combo 481/0; all cfg-coverage + send-monopoly gates green (carve-out control fires)."
-  phase: 51
-  date: 2026-07-18
+  status: accepted
+  method:
+    - "5/5 SCs + method-gate control. XXE (xxe-oob/611) fires under allow_destructive, method-gated (no bypass) without it; RFI (rfi/98) fires by default via include-param GET; both ByProtocol at correlation; 3 negative controls green. Default 352/0, oast 473/0, combo 481/0; all cfg-coverage + send-monopoly gates green (carve-out control fires)."
 ```

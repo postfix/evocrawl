@@ -48,10 +48,14 @@ host — only the collaborator observes it.
 ## Records
 ```yaml
 gate_result:
-  gate: phase-50-context
+  record_author: architect
+  accountable_owner: architect
+  id: G50-context
+  kind: design_gate
+  gates_subject: phase-50
   evaluator: architect
   verdict: pass
-  detail: "CONTEXT locked; no fork; SSRF is a thin OobDetector::ssrf() over the P49 spine + the P46 ByProtocol confidence-at-correlation mechanism; out-of-scope vectors omitted from the corpus."
-  phase: 50
-  date: 2026-07-18
+  status: accepted
+  method:
+    - "CONTEXT locked; no fork; SSRF is a thin OobDetector::ssrf() over the P49 spine + the P46 ByProtocol confidence-at-correlation mechanism; out-of-scope vectors omitted from the corpus."
 ```

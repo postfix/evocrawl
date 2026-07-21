@@ -38,9 +38,12 @@ parent_artifacts:
 
 ```yaml
 handoff:
+  record_author: engineer
+  accountable_owner: engineer
   id: p47-to-qa
   from: architect
   to: qa
-  summary: "P47 time-based blind SQLi+cmdi complete. Contract pinned as pure functions (timing.rs, 8 units). Detector fires on scripted dose-response, not on uniform latency (net-free MockClock). Default 351/0 unchanged; oast 457/0."
-  artifacts: [.planning/phases/47/SUMMARY.md]
+  artifact: .planning/phases/47/SUMMARY.md
+  intent: "P47 time-based blind SQLi+cmdi complete. Contract pinned as pure functions (timing.rs, 8 units). Detector fires on scripted dose-response, not on uniform latency (net-free MockClock). Default 351/0 unchanged; oast 457/0."
+  status: completed
 ```

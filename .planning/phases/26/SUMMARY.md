@@ -82,20 +82,54 @@
 
 ## Records
 ```yaml
-- type: gate_result
-  gate: build_test_default
-  result: pass
-  detail: "cargo test -> 276 passed / 0 failed (baseline 269 + 7)"
-- type: gate_result
-  gate: build_test_persist
-  result: pass
-  detail: "cargo test --features persist -> 282 passed / 0 failed (baseline 275 + 7)"
-- type: gate_result
-  gate: banned_dep_class_gate
-  result: pass
-  detail: "scripts/banned-dep-gate.sh PASS; --negative-control FIRES on redb (exit 0); cargo tree default graph carries no banned class"
-- type: gate_result
-  gate: clippy_no_new_findings
-  result: pass
-  detail: "cargo clippy --all-targets (+persist): only pre-existing sarif.rs manual_contains (HEAD line 108), zero new"
+gate_result:
+  record_author: engineer
+  accountable_owner: engineer
+  id: G26-build-test-default
+  kind: phase_verification
+  gates_subject: phase-26
+  evaluator: engineer
+  verdict: pass
+  status: accepted
+  method:
+    - "cargo test -> 276 passed / 0 failed (baseline 269 + 7)"
+```
+```yaml
+gate_result:
+  record_author: engineer
+  accountable_owner: engineer
+  id: G26-build-test-persist
+  kind: phase_verification
+  gates_subject: phase-26
+  evaluator: engineer
+  verdict: pass
+  status: accepted
+  method:
+    - "cargo test --features persist -> 282 passed / 0 failed (baseline 275 + 7)"
+```
+```yaml
+gate_result:
+  record_author: engineer
+  accountable_owner: engineer
+  id: G26-banned-dep-class
+  kind: phase_verification
+  gates_subject: phase-26
+  evaluator: engineer
+  verdict: pass
+  status: accepted
+  method:
+    - "scripts/banned-dep-gate.sh PASS; --negative-control FIRES on redb (exit 0); cargo tree default graph carries no banned class"
+```
+```yaml
+gate_result:
+  record_author: engineer
+  accountable_owner: engineer
+  id: G26-clippy-no-new-findings
+  kind: phase_verification
+  gates_subject: phase-26
+  evaluator: engineer
+  verdict: pass
+  status: accepted
+  method:
+    - "cargo clippy --all-targets (+persist): only pre-existing sarif.rs manual_contains (HEAD line 108), zero new"
 ```

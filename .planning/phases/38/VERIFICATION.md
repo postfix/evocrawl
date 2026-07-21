@@ -41,7 +41,7 @@ gate_result:
   record_author: architect
   accountable_owner: architect
   id: G-p38-verify
-  kind: verification_gate
+  kind: phase_verification
   gates_subject: .planning/phases/38/SUMMARY.md
   evaluator: architect
   verdict: pass

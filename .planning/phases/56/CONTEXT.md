@@ -47,10 +47,14 @@ Authorize-endpoint request/response analysis (no crypto, redirects off, no grant
 ## Records
 ```yaml
 gate_result:
-  gate: phase-56-context
+  record_author: architect
+  accountable_owner: architect
+  id: G56-context
+  kind: design_gate
+  gates_subject: phase-56
   evaluator: architect
   verdict: pass
-  detail: "CONTEXT locked. redirect_uri off-origin oracle (open_redirect model, random canary, redirects off, Firm/High/601, no grant completion) + flow-integrity observational Degraded (implicit/state/PKCE, oauth-flow/1275, SEC-02 no token). Authorize recognition via url query params (no dep change, [RT:MINOR-3]). Strict-endpoint negative control. No design fork."
-  phase: 56
-  date: 2026-07-18
+  status: accepted
+  method:
+    - "CONTEXT locked. redirect_uri off-origin oracle (open_redirect model, random canary, redirects off, Firm/High/601, no grant completion) + flow-integrity observational Degraded (implicit/state/PKCE, oauth-flow/1275, SEC-02 no token). Authorize recognition via url query params (no dep change, [RT:MINOR-3]). Strict-endpoint negative control. No design fork."
 ```

@@ -160,10 +160,14 @@ source-scan carve-out gate + firing negative control.
 
 ```yaml
 gate_result:
-  gate: phase-46-context
+  record_author: architect
+  accountable_owner: architect
+  id: G46-context
+  kind: design_gate
+  gates_subject: phase-46
   evaluator: architect
   verdict: pass
-  detail: "CONTEXT locked; risk-peak foundation, no design fork (module layout ratified [RT:m2]); 8 SCs restated as verifiable checks; run_scan-byte-identical design confirmed (post-scan-attach, detector holds Arc<PendingRegistry>)."
-  phase: 46
-  date: 2026-07-18
+  status: accepted
+  method:
+    - "CONTEXT locked; risk-peak foundation, no design fork (module layout ratified [RT:m2]); 8 SCs restated as verifiable checks; run_scan-byte-identical design confirmed (post-scan-attach, detector holds Arc<PendingRegistry>)."
 ```

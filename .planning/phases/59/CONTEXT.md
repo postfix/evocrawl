@@ -45,10 +45,14 @@ re-runs of the already-green gates. Docs + close are new authored artifacts.
 ## Records
 ```yaml
 gate_result:
-  gate: phase-59-context
+  record_author: architect
+  accountable_owner: architect
+  id: G59-context
+  kind: design_gate
+  gates_subject: phase-59
   evaluator: architect
   verdict: pass
-  detail: "CONTEXT locked. OUT-12 rides the shipped rule_for + FamilyCoverage path (test proves 8 v9 kinds + coverage in JSON/NDJSON/SARIF). SEC-10 = grandchild send-monopoly control (P53) + credential-hygiene tests (real detectors, distinctive secrets absent from all formats) + destructive-gate control (P58). BUILD-17/18 re-verify green gates. Docs refreshed (README + ARCHITECTURE). Close = security review + MILESTONE-AUDIT."
-  phase: 59
-  date: 2026-07-18
+  status: accepted
+  method:
+    - "CONTEXT locked. OUT-12 rides the shipped rule_for + FamilyCoverage path (test proves 8 v9 kinds + coverage in JSON/NDJSON/SARIF). SEC-10 = grandchild send-monopoly control (P53) + credential-hygiene tests (real detectors, distinctive secrets absent from all formats) + destructive-gate control (P58). BUILD-17/18 re-verify green gates. Docs refreshed (README + ARCHITECTURE). Close = security review + MILESTONE-AUDIT."
 ```

@@ -45,10 +45,14 @@ Replace the `session-fixation` reserved detector with a real oracle. (SESSFIX-01
 ## Records
 ```yaml
 gate_result:
-  gate: phase-55-context
+  record_author: architect
+  accountable_owner: architect
+  id: G55-context
+  kind: design_gate
+  gates_subject: phase-55
   evaluator: architect
   verdict: pass
-  detail: "CONTEXT locked. Seam = cfg(authvuln) login::session_fixation_probe (fresh jar, reuse shipped login GET+POST, snapshot pre/post cookies) — no new login-replay door ([RT:plan] confirmed). Detector delegates (no reqwest in detect). Firm on non-rotated session id; SEC-02 no value in output; Unavailable without login config. New authvuln Scan CLI flags. No design fork."
-  phase: 55
-  date: 2026-07-18
+  status: accepted
+  method:
+    - "CONTEXT locked. Seam = cfg(authvuln) login::session_fixation_probe (fresh jar, reuse shipped login GET+POST, snapshot pre/post cookies) — no new login-replay door ([RT:plan] confirmed). Detector delegates (no reqwest in detect). Firm on non-rotated session id; SEC-02 no value in output; Unavailable without login config. New authvuln Scan CLI flags. No design fork."
 ```

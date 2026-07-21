@@ -76,10 +76,14 @@ firing; default rlib byte-neutral; Cargo.lock byte-unchanged.
 ## Records
 ```yaml
 gate_result:
-  gate: phase-53-context
+  record_author: architect
+  accountable_owner: architect
+  id: G53-context
+  kind: design_gate
+  gates_subject: phase-53
   evaluator: architect
   verdict: pass
-  detail: "CONTEXT locked at HEAD. authvuln=[inject,proto,dep:base64,dep:cookie,dep:sha2] (+cookie optional dep; zero new crate); no cfg widening (authvuln pulls proto); src/detect/authvuln/ mirrors inject/ (6 reserved detectors jwt/oauth/session-fixation/csrf/cors/mass-assignment); retain_headers whole-const cfg swap (behavior test load-bearing); cfg(authvuln) JWT baseline-token accessor (SEC-02, output-free); per-family EnumBudget partitions; canonical FamilyCoverage mapping; three local gates (nm cfg-coverage, banned-dep BUILD-17, send-monopoly grandchild control) with firing controls. No design fork (JWT-HMAC fork is P57)."
-  phase: 53
-  date: 2026-07-18
+  status: accepted
+  method:
+    - "CONTEXT locked at HEAD. authvuln=[inject,proto,dep:base64,dep:cookie,dep:sha2] (+cookie optional dep; zero new crate); no cfg widening (authvuln pulls proto); src/detect/authvuln/ mirrors inject/ (6 reserved detectors jwt/oauth/session-fixation/csrf/cors/mass-assignment); retain_headers whole-const cfg swap (behavior test load-bearing); cfg(authvuln) JWT baseline-token accessor (SEC-02, output-free); per-family EnumBudget partitions; canonical FamilyCoverage mapping; three local gates (nm cfg-coverage, banned-dep BUILD-17, send-monopoly grandchild control) with firing controls. No design fork (JWT-HMAC fork is P57)."
 ```

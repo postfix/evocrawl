@@ -30,10 +30,14 @@ Verdict: **passed** (6/6 SCs). Verified goal-backward against code reality + car
 ## Records
 ```yaml
 gate_result:
-  gate: phase-52-verify
+  record_author: qa
+  accountable_owner: qa
+  id: G52-verify
+  kind: phase_verification
+  gates_subject: phase-52
   evaluator: architect
   verdict: pass
-  detail: "6/6 SCs. OUT-11 generic serialization + canonical [RT:M5] mapping incl. PolicyBlocked (test-enforced); SEC-09 carve-out + send-monopoly fire; BUILD-16 banned-dep matrix + determinism green; byte-unchanged default; docs refreshed; security review PASSED + MILESTONE-AUDIT PASS. default 352/0, oast 475/0, combo 483/0."
-  phase: 52
-  date: 2026-07-18
+  status: accepted
+  method:
+    - "6/6 SCs. OUT-11 generic serialization + canonical [RT:M5] mapping incl. PolicyBlocked (test-enforced); SEC-09 carve-out + send-monopoly fire; BUILD-16 banned-dep matrix + determinism green; byte-unchanged default; docs refreshed; security review PASSED + MILESTONE-AUDIT PASS. default 352/0, oast 475/0, combo 483/0."
 ```

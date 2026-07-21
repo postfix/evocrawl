@@ -47,9 +47,12 @@ crypto deps present.
 
 ```yaml
 handoff:
+  record_author: engineer
+  accountable_owner: engineer
   id: p48-to-qa
   from: architect
   to: qa
-  summary: "P48 collaborator clients complete. interactsh CTR/OAEP proven by pinned round-trip (net-free); listener DNS+HTTP capture e2e green. Carve-out gate confirms exactly-one origin-locked client. Default 352/0; oast-interactsh,oast-listener 466/0. Live-server leg = deferred obligation."
-  artifacts: [.planning/phases/48/SUMMARY.md]
+  artifact: .planning/phases/48/SUMMARY.md
+  intent: "P48 collaborator clients complete. interactsh CTR/OAEP proven by pinned round-trip (net-free); listener DNS+HTTP capture e2e green. Carve-out gate confirms exactly-one origin-locked client. Default 352/0; oast-interactsh,oast-listener 466/0. Live-server leg = deferred obligation."
+  status: completed
 ```

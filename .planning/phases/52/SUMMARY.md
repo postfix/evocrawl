@@ -47,9 +47,12 @@ parent_artifacts:
 ## Records
 ```yaml
 handoff:
+  record_author: engineer
+  accountable_owner: engineer
   id: p52-close
   from: architect
   to: co-driver
-  summary: "v8.0 CLOSED. 16/16 reqs; 7 blind/OOB families over an opt-in collaborator; default byte-unchanged; one gated chokepoint + one fireable carve-out; read-safe; honest coverage (PolicyBlocked for method-gated XXE). Security review PASSED (no High/Critical/Medium); MILESTONE-AUDIT PASS. default 352/0, oast 475/0, combo 483/0."
-  artifacts: [.planning/MILESTONE-AUDIT.md, .planning/SECURITY-REVIEW-v8.md, .planning/phases/52/VERIFICATION.md]
+  artifact: .planning/MILESTONE-AUDIT.md
+  intent: "v8.0 CLOSED. 16/16 reqs; 7 blind/OOB families over an opt-in collaborator; default byte-unchanged; one gated chokepoint + one fireable carve-out; read-safe; honest coverage (PolicyBlocked for method-gated XXE). Security review PASSED (no High/Critical/Medium); MILESTONE-AUDIT PASS. default 352/0, oast 475/0, combo 483/0."
+  status: completed
 ```

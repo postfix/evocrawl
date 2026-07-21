@@ -35,10 +35,14 @@ instead by a net-free pinned round-trip).
 ## Records
 ```yaml
 gate_result:
-  gate: phase-48-verify
+  record_author: architect
+  accountable_owner: qa
+  id: G48-verify
+  kind: phase_verification
+  gates_subject: phase-48
   evaluator: architect
   verdict: pass
-  detail: "7/7 SCs. interactsh CTR/OAEP proven net-free by pinned round-trip; carve-out gate confirms exactly-one origin-locked client + fires under test-bypass; listener capture e2e + plant-harvest-correlate green. Default 352/0, oast-interactsh,oast-listener 466/0. Live-server byte-compat = honest deferred obligation."
-  phase: 48
-  date: 2026-07-18
+  status: accepted
+  method:
+    - "7/7 SCs. interactsh CTR/OAEP proven net-free by pinned round-trip; carve-out gate confirms exactly-one origin-locked client + fires under test-bypass; listener capture e2e + plant-harvest-correlate green. Default 352/0, oast-interactsh,oast-listener 466/0. Live-server byte-compat = honest deferred obligation."
 ```

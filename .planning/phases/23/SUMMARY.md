@@ -102,15 +102,22 @@ lints are untouched.
 ## Records
 ```yaml
 gate_result:
-  phase: 23
+  record_author: engineer
+  accountable_owner: engineer
+  id: G23-verify
+  kind: phase_verification
+  gates_subject: phase-23
+  evaluator: engineer
   verdict: pass
-  build_default: clean
-  build_persist: clean
-  tests_default: 258 passed / 0 failed
-  tests_persist: 264 passed / 0 failed (258 baseline + 6 new)
-  clippy_new_findings: 0 (default and --features persist)
-  dep_graph_default: redb ABSENT; banned classes ABSENT
-  dep_graph_persist: redb v4.1.0 present (only crate added)
-  send_monopoly: pass (both builds)
-  ldd_musl: N/A (x86_64-linux-musl-gcc unavailable on substrate; verified via cargo tree instead)
+  status: accepted
+  method:
+    - "build_default: clean"
+    - "build_persist: clean"
+    - "tests_default: 258 passed / 0 failed"
+    - "tests_persist: 264 passed / 0 failed (258 baseline + 6 new)"
+    - "clippy_new_findings: 0 (default and --features persist)"
+    - "dep_graph_default: redb ABSENT; banned classes ABSENT"
+    - "dep_graph_persist: redb v4.1.0 present (only crate added)"
+    - "send_monopoly: pass (both builds)"
+    - "ldd_musl: N/A (x86_64-linux-musl-gcc unavailable on substrate; verified via cargo tree instead)"
 ```

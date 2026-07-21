@@ -66,10 +66,16 @@ verdict: passed
 ## Records
 ```yaml
 gate_result:
-  gate: verify
-  phase: 24
+  record_author: engineer
+  accountable_owner: engineer
+  id: G24-verify
+  kind: phase_verification
+  gates_subject: phase-24
+  evaluator: engineer
   verdict: pass
-  tests: "proto 3; default 263 (258 baseline + 5 new); acceptance 3 (real Chrome, serial); persist 6; sec_regression 7"
-  invariants: "ldd static OK; default graph banned-class NONE; proto serde-only; send-monopoly OK; sec_regression+isolation-gate unmodified"
-  clippy: "zero new findings in touched files (baseline toolchain-drift warnings only)"
+  status: accepted
+  method:
+    - "tests: proto 3; default 263 (258 baseline + 5 new); acceptance 3 (real Chrome, serial); persist 6; sec_regression 7"
+    - "invariants: ldd static OK; default graph banned-class NONE; proto serde-only; send-monopoly OK; sec_regression+isolation-gate unmodified"
+    - "clippy: zero new findings in touched files (baseline toolchain-drift warnings only)"
 ```

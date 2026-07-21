@@ -30,10 +30,14 @@ Verdict: **passed** (5/5 SCs, cargo-grounded).
 ## Records
 ```yaml
 gate_result:
-  gate: phase-49-verify
+  record_author: architect
+  accountable_owner: qa
+  id: G49-verify
+  kind: phase_verification
+  gates_subject: phase-49
   evaluator: architect
   verdict: pass
-  detail: "5/5 SCs. Generic OobDetector plant->correlate lifecycle (sqli+cmdi), read-safe corpus unit-enforced, 3 coverage legs green. Default 352/0, oast 463/0."
-  phase: 49
-  date: 2026-07-18
+  status: accepted
+  method:
+    - "5/5 SCs. Generic OobDetector plant->correlate lifecycle (sqli+cmdi), read-safe corpus unit-enforced, 3 coverage legs green. Default 352/0, oast 463/0."
 ```

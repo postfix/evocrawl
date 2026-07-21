@@ -238,38 +238,60 @@ No Critical findings. One High finding, remediated with regression test.
 
 ```yaml
 finding:
+  record_author: security-engineer
+  accountable_owner: security-engineer
   id: F09-01
+  subject_ref: phase-09
+  finder: security-engineer
+  kind: security_finding
   severity: high
-  target: parser_exhaustion
-  statement: "resp.text().await at crawl.rs:787 and resp.bytes().await at robots.rs:66 had no body-size limit; hostile server returning 100MB body forces unbounded allocation (OOM of crawler process)"
-  evidence_tier: Manual-read
-  evidence_ref: "src/crawl.rs:787 (pre-fix), src/robots.rs:66 (pre-fix)"
-  status: remediated
-  fix_ref: "tests/sec_regression.rs::f09_01_content_length_guard_rejects_oversized_declaration, f09_01_actual_bytes_guard_rejects_oversized_body, f09_01_normal_body_still_parsed"
+  statement: "Target parser_exhaustion: resp.text().await at crawl.rs:787 and resp.bytes().await at robots.rs:66 had no body-size limit; hostile server returning 100MB body forces unbounded allocation (OOM of crawler process). Remediated with regression test. Evidence tier: Manual-read."
+  disposition: resolved
+  evidence_refs:
+    - "src/crawl.rs:787 (pre-fix), src/robots.rs:66 (pre-fix)"
+    - "tests/sec_regression.rs::f09_01_content_length_guard_rejects_oversized_declaration, f09_01_actual_bytes_guard_rejects_oversized_body, f09_01_normal_body_still_parsed"
 ```
 
 ```yaml
 gate_result:
-  gate: REVIEW-01
-  verdict: pass
+  record_author: security-engineer
+  accountable_owner: security-engineer
+  id: G09-REVIEW-01
+  kind: security_review
+  gates_subject: phase-09
   evaluator: architect
-  evidence_summary: "5 targets audited (SEC-02, SEC-01/SSRF, QuickJS Tier-4, Secret non-leak, Parser exhaustion). 1 High finding (F09-01) remediated. 4 targets PASS, 1 gaps_found→fixed. Evidence tier: Manual-read + Structural (LSP cold)."
+  verdict: pass
+  status: accepted
+  method:
+    - "5 targets audited (SEC-02, SEC-01/SSRF, QuickJS Tier-4, Secret non-leak, Parser exhaustion). 1 High finding (F09-01) remediated. 4 targets PASS, 1 gaps_found→fixed. Evidence tier: Manual-read + Structural (LSP cold)."
 ```
 
 ```yaml
 gate_result:
-  gate: REVIEW-02
-  verdict: pass
+  record_author: security-engineer
+  accountable_owner: security-engineer
+  id: G09-REVIEW-02
+  kind: security_review
+  gates_subject: phase-09
   evaluator: architect
-  evidence_summary: "All Critical/High findings resolved before phase close. 0 Critical findings. 1 High finding (F09-01) remediated with regression test. No risk-acceptance required."
+  verdict: pass
+  status: accepted
+  method:
+    - "All Critical/High findings resolved before phase close. 0 Critical findings. 1 High finding (F09-01) remediated with regression test. No risk-acceptance required."
 ```
 
 ```yaml
 gate_result:
-  gate: REVIEW-03
-  verdict: pass
+  record_author: security-engineer
+  accountable_owner: security-engineer
+  id: G09-REVIEW-03
+  kind: security_review
+  gates_subject: phase-09
   evaluator: architect
-  evidence_summary: "sec02-credential-origin spec (taint_query, PASS) + send-monopoly spec (taint_query, PASS) authored at .smtc/analyzers/. Fireable send-monopoly enforcement via cargo test (review03_send_monopoly_no_direct_reqwest_in_detect): PASS baseline, FAIL on bypass proven. SMTC spec is architectural contract; cargo test is fireable enforcement."
+  verdict: pass
+  status: accepted
+  method:
+    - "sec02-credential-origin spec (taint_query, PASS) + send-monopoly spec (taint_query, PASS) authored at .smtc/analyzers/. Fireable send-monopoly enforcement via cargo test (review03_send_monopoly_no_direct_reqwest_in_detect): PASS baseline, FAIL on bypass proven. SMTC spec is architectural contract; cargo test is fireable enforcement."
 ```
 
 ---

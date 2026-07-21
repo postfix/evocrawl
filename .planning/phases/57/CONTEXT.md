@@ -57,10 +57,14 @@ alg:none/unverified is zero-crypto, weak-secret uses ring).
 ## Records
 ```yaml
 gate_result:
-  gate: phase-57-design-fork
+  record_author: architect
+  accountable_owner: architect
+  id: G57-design-fork
+  kind: design_gate
+  gates_subject: phase-57
   evaluator: architect
   verdict: pass
-  detail: "HMAC-crate design fork RESOLVED to ring::hmac (the ROADMAP default): zero new crate (ring 0.17.14 already in the default -e no-dev graph via rustls; dep:ring under authvuln adds nothing — verified 267==267 graph, Cargo.lock +1 edge line only). RustCrypto hmac alternative NOT taken (would add a crate). No authvuln-jwt sub-feature needed (ring always available under authvuln). BUILD-17 re-verified green."
-  phase: 57
-  date: 2026-07-18
+  status: accepted
+  method:
+    - "HMAC-crate design fork RESOLVED to ring::hmac (the ROADMAP default): zero new crate (ring 0.17.14 already in the default -e no-dev graph via rustls; dep:ring under authvuln adds nothing — verified 267==267 graph, Cargo.lock +1 edge line only). RustCrypto hmac alternative NOT taken (would add a crate). No authvuln-jwt sub-feature needed (ring always available under authvuln). BUILD-17 re-verified green."
 ```

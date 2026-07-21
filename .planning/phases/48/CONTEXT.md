@@ -86,18 +86,28 @@ send-monopoly carve-out gate [RT:B1].
 ## Records
 ```yaml
 gate_result:
-  gate: phase-48-context
+  record_author: architect
+  accountable_owner: architect
+  id: G48-context
+  kind: design_gate
+  gates_subject: phase-48
   evaluator: architect
   verdict: pass
-  detail: "CONTEXT locked; DESIGN-FORK resolved (CTR source-verified; live-server leg deferred as honest net-free-untestable obligation, proven instead by pinned round-trip); two sub-plans (client/listener)."
-  phase: 48
-  date: 2026-07-18
+  status: accepted
+  method:
+    - "CONTEXT locked; DESIGN-FORK resolved (CTR source-verified; live-server leg deferred as honest net-free-untestable obligation, proven instead by pinned round-trip); two sub-plans (client/listener)."
 ```
 ```yaml
 obligation:
+  record_author: architect
+  accountable_owner: architect
   id: v8-design-fork-p48
+  subject_ref: phase-48
+  statement: "AES mode = CTR (source-verified projectdiscovery/interactsh decryptMessage). Crypto proven by pinned-keypair round-trip (net-free, test = server side). Live-byte-compat against a hosted/self-hosted PD server deferred to operator/CI (no reachable server in sandbox; net-free discipline). rsa/Marvin: documented allowlist-with-rationale (we hold the private key)."
   owner: architect
-  status: resolved
-  resolution: "AES mode = CTR (source-verified projectdiscovery/interactsh decryptMessage). Crypto proven by pinned-keypair round-trip (net-free, test = server side). Live-byte-compat against a hosted/self-hosted PD server deferred to operator/CI (no reachable server in sandbox; net-free discipline). rsa/Marvin: documented allowlist-with-rationale (we hold the private key)."
-  date: 2026-07-18
+  created_by: architect
+  kind: verification
+  severity: medium
+  authority_basis: "v8.0 phase-48 design-fork gate"
+  status: discharged
 ```

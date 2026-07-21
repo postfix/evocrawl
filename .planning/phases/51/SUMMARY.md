@@ -54,9 +54,12 @@ never reports `Supported`/clean. The one gated chokepoint was extended (a `Locus
 ## Records
 ```yaml
 handoff:
+  record_author: engineer
+  accountable_owner: engineer
   id: p51-to-qa
   from: architect
   to: qa
-  summary: "P51 OOB XXE + RFI complete. XXE (xxe-oob/611) via read-safe Locus::XmlBody POST, method-gated behind allow_destructive (no read-classified bypass, per locked research); RFI (rfi/98) via include-param GET, fires by default. Both correlate ByProtocol. Default 352/0; oast 473/0; combo 481/0; gates green; carve-out control fires."
-  artifacts: [.planning/phases/51/SUMMARY.md, tests/xxe_rfi.rs]
+  artifact: .planning/phases/51/SUMMARY.md
+  intent: "P51 OOB XXE + RFI complete. XXE (xxe-oob/611) via read-safe Locus::XmlBody POST, method-gated behind allow_destructive (no read-classified bypass, per locked research); RFI (rfi/98) via include-param GET, fires by default. Both correlate ByProtocol. Default 352/0; oast 473/0; combo 481/0; gates green; carve-out control fires."
+  status: completed
 ```

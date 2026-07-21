@@ -97,25 +97,31 @@ banned class.) idor.rs adds no `reqwest`/`.send()` token; the cross-object pass 
 ## Records
 ```yaml
 gate_result:
-  gate: verify
-  phase: 21
-  verdict: pass
+  record_author: engineer
+  accountable_owner: engineer
+  id: G21-verify
+  kind: phase_verification
+  gates_subject: phase-21
   evaluator: Phase21BOLA
-  evidence_summary: >
-    cargo build + --all-features clean; cargo test 241 passed / 0 failed (baseline 221 + 20 new);
-    review03_send_monopoly_no_direct_reqwest_in_detect + bola_pass_holds_send_monopoly ok;
-    cargo tree default graph shows no banned dep class and no new dependency; every BOLA-01..04
-    success criterion mapped to a passing test in VERIFICATION.md incl. SC3 (no-High-without-userC)
-    and SC4 (reserved-budget non-starving + inject-still-succeeds).
-  caveats: >
-    (1) `cargo clippy --all-targets -- -D warnings` reports 3 PRE-EXISTING baseline lints under the
-    current toolchain (Rust 1.96.0): `field_reassign_with_default` in src/config.rs (test helper),
-    `manual_contains` in src/detect/sarif.rs, and `large_size_difference_between_variants` on the
-    cli::Command enum (dominated by the pre-existing Crawl variant). All THREE fire on the untouched
-    baseline (verified by stashing this phase's diff) and lie outside the phase blast radius; the
-    cli enum-size lint is unfixable without boxing Command variants (an unrelated refactor the task
-    forbids). This phase's touched code adds ZERO new clippy findings.
-    (2) The musl static-link `ldd` check could not run: `x86_64-linux-musl-gcc` (needed by `ring`) is
-    absent from this environment. The dependency-class invariant is instead verified via `cargo tree`
-    (no banned deps added); this phase adds no dependency affecting static linkage.
+  verdict: pass
+  status: accepted
+  method:
+    - >
+      cargo build + --all-features clean; cargo test 241 passed / 0 failed (baseline 221 + 20 new);
+      review03_send_monopoly_no_direct_reqwest_in_detect + bola_pass_holds_send_monopoly ok;
+      cargo tree default graph shows no banned dep class and no new dependency; every BOLA-01..04
+      success criterion mapped to a passing test in VERIFICATION.md incl. SC3 (no-High-without-userC)
+      and SC4 (reserved-budget non-starving + inject-still-succeeds).
+    - >
+      caveat (1): `cargo clippy --all-targets -- -D warnings` reports 3 PRE-EXISTING baseline lints under the
+      current toolchain (Rust 1.96.0): `field_reassign_with_default` in src/config.rs (test helper),
+      `manual_contains` in src/detect/sarif.rs, and `large_size_difference_between_variants` on the
+      cli::Command enum (dominated by the pre-existing Crawl variant). All THREE fire on the untouched
+      baseline (verified by stashing this phase's diff) and lie outside the phase blast radius; the
+      cli enum-size lint is unfixable without boxing Command variants (an unrelated refactor the task
+      forbids). This phase's touched code adds ZERO new clippy findings.
+    - >
+      caveat (2): The musl static-link `ldd` check could not run: `x86_64-linux-musl-gcc` (needed by `ring`) is
+      absent from this environment. The dependency-class invariant is instead verified via `cargo tree`
+      (no banned deps added); this phase adds no dependency affecting static linkage.
 ```

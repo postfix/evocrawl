@@ -70,15 +70,21 @@ tests added (one signature file + two gap-fillers). All gates proven fireable; n
 ## Records
 ```yaml
 gate_result:
-  gate: verify
-  phase: 25
+  record_author: engineer
+  accountable_owner: engineer
+  id: G25-verify
+  kind: phase_verification
+  gates_subject: phase-25
+  evaluator: engineer
   verdict: pass
-  tests_default: "269 passed / 0 failed"
-  tests_persist: "275 passed / 0 failed"
-  new_tests: 6
-  send_monopoly: "text-scan PASS on real code; negative control (--features test-bypass) FIRES"
-  smtc_spec: "0 findings but find_sinks matched:0 (cold LSP → vacuous, not authoritative)"
-  clippy: "18==18 both feature sets — zero new findings"
-  banned_dep_class: "cargo tree default graph clean; multipart crates allowlisted"
-  isolation_gate: "dep-graph leg PASS; ldd leg on stale binary NOT counted (musl-gcc missing)"
+  status: accepted
+  method:
+    - "tests_default: 269 passed / 0 failed"
+    - "tests_persist: 275 passed / 0 failed"
+    - "new_tests: 6"
+    - "send_monopoly: text-scan PASS on real code; negative control (--features test-bypass) FIRES"
+    - "smtc_spec: 0 findings but find_sinks matched:0 (cold LSP → vacuous, not authoritative)"
+    - "clippy: 18==18 both feature sets — zero new findings"
+    - "banned_dep_class: cargo tree default graph clean; multipart crates allowlisted"
+    - "isolation_gate: dep-graph leg PASS; ldd leg on stale binary NOT counted (musl-gcc missing)"
 ```

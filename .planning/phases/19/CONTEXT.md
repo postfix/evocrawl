@@ -91,20 +91,21 @@ final docs sweep + MILESTONE-AUDIT + security review (P20).
 
 ```yaml
 gate_result:
-  kind: design_gate
+  record_author: architect
+  accountable_owner: architect
   id: gate/p19-sidecar-engine
+  kind: design_gate
   gates_subject: .planning/phases/19/CONTEXT.md
   evaluator: co-driver
   verdict: pass
   status: accepted
-  method: [architect-recommendation, co-driver-decision]
-  decision: "Sidecar engine = chromiumoxide 0.9.1 (CDP, no fetcher), separate evocrawl-sidecar crate, JSON-over-stdio; ship this milestone."
-  rejected_alternatives:
-    - {alternative: "thirtyfour (WebDriver)", reason: "extra chromedriver process; WebDriver higher-level for execution-XSS/DOM-mutation"}
-    - {alternative: "fantoccini", reason: "default features pull OpenSSL"}
-    - {alternative: "headless_chrome", reason: "sync model mismatches tokio; thinner CDP"}
-    - {alternative: "WPE-WebKit / Servo", reason: "heavy external engines; no embeddable API; overkill"}
-    - {alternative: "defer P19 to v3.1", reason: "co-driver chose to ship; Chrome available so acceptance is provable now"}
-  record_author: architect
-  accountable_owner: architect
+  method:
+    - architect-recommendation
+    - co-driver-decision
+    - "Decision: Sidecar engine = chromiumoxide 0.9.1 (CDP, no fetcher), separate evocrawl-sidecar crate, JSON-over-stdio; ship this milestone."
+    - "Rejected thirtyfour (WebDriver): extra chromedriver process; WebDriver higher-level for execution-XSS/DOM-mutation"
+    - "Rejected fantoccini: default features pull OpenSSL"
+    - "Rejected headless_chrome: sync model mismatches tokio; thinner CDP"
+    - "Rejected WPE-WebKit / Servo: heavy external engines; no embeddable API; overkill"
+    - "Rejected defer P19 to v3.1: co-driver chose to ship; Chrome available so acceptance is provable now"
 ```

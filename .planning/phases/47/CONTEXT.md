@@ -73,10 +73,14 @@ FP + determinism contract on the **collaborator-free** path before the crypto/li
 
 ```yaml
 gate_result:
-  gate: phase-47-context
+  record_author: architect
+  accountable_owner: architect
+  id: G47-context
+  kind: design_gate
+  gates_subject: phase-47
   evaluator: architect
   verdict: pass
-  detail: "CONTEXT locked; no design fork; [RT:M6] contract pinned as pure functions in src/oast/timing.rs; one generic BlindTimeDetector (sqli/cmdi) over the P46 Clock seam."
-  phase: 47
-  date: 2026-07-18
+  status: accepted
+  method:
+    - "CONTEXT locked; no design fork; [RT:M6] contract pinned as pure functions in src/oast/timing.rs; one generic BlindTimeDetector (sqli/cmdi) over the P46 Clock seam."
 ```

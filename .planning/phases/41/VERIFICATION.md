@@ -96,9 +96,13 @@ gate_result:
   record_author: qa
   accountable_owner: qa
   id: G41-1
-  subject_ref: phase-41-reflection-oracles
-  statement: all 5 SC pass; default byte-unchanged (tree md5 473da4e3…, 601==601 crates, cfg-gate green); default 346 / inject 375 tests green; send-monopoly + clippy clean
-  status: passed
+  kind: phase_verification
+  gates_subject: phase-41-reflection-oracles
+  evaluator: qa
+  verdict: pass
+  status: accepted
+  method:
+    - "all 5 SC pass; default byte-unchanged (tree md5 473da4e3…, 601==601 crates, cfg-gate green); default 346 / inject 375 tests green; send-monopoly + clippy clean"
 ```
 
 ```yaml

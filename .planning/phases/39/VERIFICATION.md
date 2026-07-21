@@ -36,7 +36,7 @@ gate_result:
   record_author: architect
   accountable_owner: architect
   id: G-p39-verify
-  kind: verification_gate
+  kind: phase_verification
   gates_subject: .planning/phases/39/SUMMARY.md
   evaluator: architect
   verdict: pass
@@ -47,7 +47,6 @@ gate_result:
     - "Determinism pinned by protocol_output test (byte-identical recovery + table)."
     - "Security claims 1-5 CONFIRMED with line evidence; test-bypass firing empirically re-confirmed on ws.rs."
     - "MILESTONE-AUDIT re-read the system from HEAD (refinement PASS), not the SUMMARYs."
-  obligations: []
 ```
 
 ```yaml
@@ -55,7 +54,7 @@ gate_result:
   record_author: architect
   accountable_owner: architect
   id: G-v6-security-review
-  kind: security_gate
+  kind: security_review
   gates_subject: milestone v6.0 protocol attack surface
   evaluator: V6SecReview (independent scout)
   verdict: pass

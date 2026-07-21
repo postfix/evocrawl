@@ -48,10 +48,14 @@ The effect-witnessed, destructive-gated differentiator — extra protected-field
 ## Records
 ```yaml
 gate_result:
-  gate: phase-58-context
+  record_author: architect
+  accountable_owner: architect
+  id: G58-context
+  kind: design_gate
+  gates_subject: phase-58
   evaluator: architect
   verdict: pass
-  detail: "CONTEXT locked. Extra-field injection via method-gated harness.inject (JsonBody, [RT:locus]); effect witnessed by a readback (observe) — persistence ⇒ Firm/High, reflection-only ⇒ Degraded (FP-killer), method-gated-off ⇒ PolicyBlocked. Candidate source = mutating JSON rest_operations (concrete paths). Unique-canary FP guard; ignoring-endpoint negative control. Persistence-readback is the enforcement witness ([RT:sev]); userC-triad multi-identity is the stronger deferred form. No design fork."
-  phase: 58
-  date: 2026-07-18
+  status: accepted
+  method:
+    - "CONTEXT locked. Extra-field injection via method-gated harness.inject (JsonBody, [RT:locus]); effect witnessed by a readback (observe) — persistence ⇒ Firm/High, reflection-only ⇒ Degraded (FP-killer), method-gated-off ⇒ PolicyBlocked. Candidate source = mutating JSON rest_operations (concrete paths). Unique-canary FP guard; ignoring-endpoint negative control. Persistence-readback is the enforcement witness ([RT:sev]); userC-triad multi-identity is the stronger deferred form. No design fork."
 ```

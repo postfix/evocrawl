@@ -28,9 +28,12 @@ parent_artifacts:
 ## Records
 ```yaml
 handoff:
+  record_author: engineer
+  accountable_owner: engineer
   id: p50-to-qa
   from: architect
   to: qa
-  summary: "P50 SSRF complete. HTTP=Firm / DNS-only=Tentative at correlation; forgery-prone param filter; negative control NotObserved. Default 352/0; oast 467/0."
-  artifacts: [.planning/phases/50/SUMMARY.md]
+  artifact: .planning/phases/50/SUMMARY.md
+  intent: "P50 SSRF complete. HTTP=Firm / DNS-only=Tentative at correlation; forgery-prone param filter; negative control NotObserved. Default 352/0; oast 467/0."
+  status: completed
 ```

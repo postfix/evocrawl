@@ -34,10 +34,14 @@ Verdict: **passed**. All 6 SCs met (cargo-grounded).
 
 ```yaml
 gate_result:
-  gate: phase-47-verify
+  record_author: architect
+  accountable_owner: qa
+  id: G47-verify
+  kind: phase_verification
+  gates_subject: phase-47
   evaluator: architect
   verdict: pass
-  detail: "6/6 SCs. Contract pinned+unit-tested (timing.rs 8). Detector fires on scripted dose-response (sqli+cmdi), not on uniform latency; Degraded on erratic baseline. Default 351/0 unchanged; oast 457/0. Send-monopoly green (harness.inject only)."
-  phase: 47
-  date: 2026-07-18
+  status: accepted
+  method:
+    - "6/6 SCs. Contract pinned+unit-tested (timing.rs 8). Detector fires on scripted dose-response (sqli+cmdi), not on uniform latency; Degraded on erratic baseline. Default 351/0 unchanged; oast 457/0. Send-monopoly green (harness.inject only)."
 ```

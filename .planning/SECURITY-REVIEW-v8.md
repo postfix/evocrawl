@@ -87,10 +87,14 @@ enters the default graph and the plaintext-collaborator + listener paths need no
 ## Records
 ```yaml
 gate_result:
-  gate: security-review-v8
+  record_author: architect
+  accountable_owner: security-engineer
+  id: G-security-review-v8
+  kind: security_review
+  gates_subject: v8.0
   evaluator: architect
   verdict: pass
-  detail: "0 High / 0 Critical / 0 Medium. Scanner-not-a-vector confirmed (origin-locked redirect-off client confined to interactsh.rs; capture-only listener). Send-monopoly + oast carve-out fire under test-bypass. Read-safe corpus; XXE method-gated (no bypass) with honest PolicyBlocked. Correlation stale-token-safe. Banned-dep matrix clean. SMTC Rust taint Structural-only (cargo gates authoritative). 1 Info carried (deferred live-server crypto interop)."
-  phase: 52
-  date: 2026-07-18
+  status: accepted
+  method:
+    - "0 High / 0 Critical / 0 Medium. Scanner-not-a-vector confirmed (origin-locked redirect-off client confined to interactsh.rs; capture-only listener). Send-monopoly + oast carve-out fire under test-bypass. Read-safe corpus; XXE method-gated (no bypass) with honest PolicyBlocked. Correlation stale-token-safe. Banned-dep matrix clean. SMTC Rust taint Structural-only (cargo gates authoritative). 1 Info carried (deferred live-server crypto interop)."
 ```

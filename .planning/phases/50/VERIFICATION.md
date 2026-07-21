@@ -28,10 +28,14 @@ Verdict: **passed** (5/5 SCs).
 ## Records
 ```yaml
 gate_result:
-  gate: phase-50-verify
+  record_author: qa
+  accountable_owner: qa
+  id: G50-verify
+  kind: phase_verification
+  gates_subject: phase-50
   evaluator: architect
   verdict: pass
-  detail: "5/5 SCs. SSRF HTTP=Firm/DNS-only=Tentative at correlation; forgery-prone param filter; two negative controls green. Default 352/0, oast 467/0."
-  phase: 50
-  date: 2026-07-18
+  status: accepted
+  method:
+    - "5/5 SCs. SSRF HTTP=Firm/DNS-only=Tentative at correlation; forgery-prone param filter; two negative controls green. Default 352/0, oast 467/0."
 ```

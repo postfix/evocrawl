@@ -45,7 +45,7 @@ gate_result:
   record_author: architect
   accountable_owner: architect
   id: G-p36-verify
-  kind: verification_gate
+  kind: phase_verification
   gates_subject: .planning/phases/36/SUMMARY.md
   evaluator: architect
   verdict: pass
@@ -57,6 +57,5 @@ gate_result:
     - "Read-only: exercise returns None for mutations (never sent); inject_json_read skips ONLY the method gate, keeps scope/destructive-URL/budget/rate."
     - "Byte-unchanged default: 342/0 + cargo tree == a7753795… (no new crate)."
     - "Delegated engine independently verified (build+tests+send-monopoly+honesty audit)."
-  obligations:
-    - "P39 security review: confirm no mutation path reaches Harness::inject_json_read (method-gate exemption)."
+    - "Deferred obligation → P39 security review: confirm no mutation path reaches Harness::inject_json_read (method-gate exemption)."
 ```

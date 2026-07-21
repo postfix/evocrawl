@@ -49,10 +49,14 @@ plants it THROUGH the harness, records a `PendingProbe`, returns `Ok(vec![])`; t
 ## Records
 ```yaml
 gate_result:
-  gate: phase-49-context
+  record_author: architect
+  accountable_owner: architect
+  id: G49-context
+  kind: design_gate
+  gates_subject: phase-49
   evaluator: architect
   verdict: pass
-  detail: "CONTEXT locked; no fork; generic OobDetector productionizes the P46 MockOobDetector pattern; read-safe corpus only, destructive deferred."
-  phase: 49
-  date: 2026-07-18
+  status: accepted
+  method:
+    - "CONTEXT locked; no fork; generic OobDetector productionizes the P46 MockOobDetector pattern; read-safe corpus only, destructive deferred."
 ```

@@ -74,9 +74,12 @@ logic, no crypto (the `MockCollaborator` double carries every test).
 
 ```yaml
 handoff:
+  record_author: engineer
+  accountable_owner: engineer
   id: p46-to-qa
   from: architect
   to: qa
-  summary: "P46 OAST foundation complete. Verify: default suite unchanged (351, was 346 +5 gates); oast suite green (445); run_scan byte-identical (untouched); src/oast/ carve-out gate fires under test-bypass; cfg-coverage + banned-dep matrix green."
-  artifacts: [.planning/phases/46/SUMMARY.md]
+  artifact: .planning/phases/46/SUMMARY.md
+  intent: "P46 OAST foundation complete. Verify: default suite unchanged (351, was 346 +5 gates); oast suite green (445); run_scan byte-identical (untouched); src/oast/ carve-out gate fires under test-bypass; cfg-coverage + banned-dep matrix green."
+  status: completed
 ```

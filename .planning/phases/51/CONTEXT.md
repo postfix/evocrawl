@@ -79,20 +79,28 @@ default. (Canonical PolicyBlocked vs NotObserved labelling for the method-gated 
 ## Records
 ```yaml
 gate_result:
-  gate: phase-51-context
+  record_author: architect
+  accountable_owner: architect
+  id: G51-context
+  kind: design_gate
+  gates_subject: phase-51
   evaluator: architect
   verdict: pass
-  detail: "CONTEXT locked. XXE+RFI are thin OobDetector families over the P49/P50 spine plus a candidate_source widening + a #[cfg(oast)] Locus::XmlBody arm inside harness.rs. Method-gate fork pre-resolved by ratified v8 research (no read-classified bypass; XXE behind allow_destructive)."
-  phase: 51
-  date: 2026-07-18
+  status: accepted
+  method:
+    - "CONTEXT locked. XXE+RFI are thin OobDetector families over the P49/P50 spine plus a candidate_source widening + a #[cfg(oast)] Locus::XmlBody arm inside harness.rs. Method-gate fork pre-resolved by ratified v8 research (no read-classified bypass; XXE behind allow_destructive)."
 ```
 
 ```yaml
 decision:
+  record_author: architect
+  accountable_owner: architect
   id: v8-xxe-method-gate
-  owner: architect
-  status: ratified
-  ratified_by: v8-research (PITFALLS.md HIGH, FAMILIES.md §6, ARCHITECTURE.md)
-  date: 2026-07-18
-  summary: "XXE (POST XML body) respects harness gate 2 and requires allow_destructive; NO read-classified bypass is added for OOB families. The one gated send chokepoint is extended (a Locus::XmlBody arm inside harness.rs), never bypassed. RFI (GET params) passes the method gate and fires by default."
+  subject_ref: phase-51
+  author: architect
+  statement: "XXE (POST XML body) respects harness gate 2 and requires allow_destructive; NO read-classified bypass is added for OOB families. The one gated send chokepoint is extended (a Locus::XmlBody arm inside harness.rs), never bypassed. RFI (GET params) passes the method gate and fires by default."
+  chosen: "XXE respects harness method gate 2 + allow_destructive; extend the one send chokepoint with a Locus::XmlBody arm, never bypass; RFI fires by default."
+  why: "Ratified by v8 research (PITFALLS.md HIGH, FAMILIES.md §6, ARCHITECTURE.md); no read-classified bypass for OOB families."
+  status: locked
+  dependency_scope: cross_role
 ```

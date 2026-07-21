@@ -83,10 +83,8 @@ gate_result:
   evaluator: anvil-design-options
   verdict: pass
   status: accepted
-  chosen: "reqwest-websocket 0.6 (upgrades the existing reqwest client; send-monopoly-clean, ring-reuse, no parallel plane)"
-  rejected_alternatives:
-    - alternative: "tokio-tungstenite 0.30 (standalone client)"
-      reason: "parallel send plane (§9.2 tension) + 2nd webpki-roots + needs scan-token/duplicate-roots handling; reqwest-websocket reuses the reqwest client and avoids all of it (C1/H1)."
   method:
+    - "Chosen: reqwest-websocket 0.6 (upgrades the existing reqwest client; send-monopoly-clean, ring-reuse, no parallel plane)."
+    - "Rejected: tokio-tungstenite 0.30 (standalone client) — parallel send plane (§9.2 tension) + 2nd webpki-roots + needs scan-token/duplicate-roots handling; reqwest-websocket reuses the reqwest client and avoids all of it (C1/H1)."
     - "STACK.md verified both musl-clean; reqwest-websocket avoids a 2nd TLS stack + parallel client. Finalized in the v6 ROADMAP decision record (co-driver-confirmed)."
 ```

@@ -64,10 +64,14 @@ detectors with real `Detector` impls. (CORS-01, CSRF-01)
 ## Records
 ```yaml
 gate_result:
-  gate: phase-54-context
+  record_author: architect
+  accountable_owner: architect
+  id: G54-context
+  kind: design_gate
+  gates_subject: phase-54
   evaluator: architect
   verdict: pass
-  detail: "CONTEXT locked. CORS = header-injected Origin reflection oracle (random/null/trusted-variant; ACAC-gated severity; FP guard = random-label match) modeled on open_redirect.rs. CSRF = structural missing-token over surface.forms[] + observed-cookie SameSite/Secure via the cookie crate; SameSite-defended ceilings at Degraded; active replay PolicyBlocked. Firing negative control (strict same-origin CORS + token+SameSite=Strict form). No design fork."
-  phase: 54
-  date: 2026-07-18
+  status: accepted
+  method:
+    - "CONTEXT locked. CORS = header-injected Origin reflection oracle (random/null/trusted-variant; ACAC-gated severity; FP guard = random-label match) modeled on open_redirect.rs. CSRF = structural missing-token over surface.forms[] + observed-cookie SameSite/Secure via the cookie crate; SameSite-defended ceilings at Degraded; active replay PolicyBlocked. Firing negative control (strict same-origin CORS + token+SameSite=Strict form). No design fork."
 ```

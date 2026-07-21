@@ -32,9 +32,12 @@ parent_artifacts:
 ## Records
 ```yaml
 handoff:
+  record_author: engineer
+  accountable_owner: engineer
   id: p49-to-qa
   from: architect
   to: qa
-  summary: "P49 OOB blind SQLi+cmdi complete. Generic OobDetector plant->correlate; read-safe corpus (unit-enforced); Mock lifecycle 3 legs green. Default 352/0; oast 463/0."
-  artifacts: [.planning/phases/49/SUMMARY.md]
+  artifact: .planning/phases/49/SUMMARY.md
+  intent: "P49 OOB blind SQLi+cmdi complete. Generic OobDetector plant->correlate; read-safe corpus (unit-enforced); Mock lifecycle 3 legs green. Default 352/0; oast 463/0."
+  status: completed
 ```
