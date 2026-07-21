@@ -285,6 +285,7 @@ pub struct ScanConfig {
 /// mirrors it for evo egress). The BOLA enumeration pass draws from its OWN counter, so its reads
 /// can never deduct from the shared detect budget XSS / same-object IDOR consume — the non-starving
 /// guarantee is a *mechanism*, not a naming convention (RT:MAJOR-1). `max == 0` means unlimited.
+#[derive(Debug, Clone)]
 pub struct EnumBudget {
     budget: Arc<AtomicUsize>,
     budget_max: usize,
@@ -305,13 +306,23 @@ impl EnumBudget {
         self.budget.load(Ordering::Acquire)
     }
 
-    /// Spend one unit of this reserved partition (v7.0, INJ-01). `inject`-gated: the injection
-    /// budget model draws per-family probes from OWN partitions via this, so one family can never
-    /// deduct another family's or the shared detect budget's counter. `BudgetExhausted` on an empty
-    /// partition (neutral: caller treats it as "stop", never an error).
-    #[cfg(feature = "inject")]
+    /// Spend one unit of this reserved partition (v7.0, INJ-01). Un-gated since v13.0 (P76): the
+    /// discovery active-probe budget also draws from a reserved `EnumBudget` partition under
+    /// `discover` (DISCOVER-03 / RT-13), and `discover` does NOT imply `inject`. The per-family
+    /// injection budget model (INJ-01) AND the discovery active-probe budget both draw per-probe
+    /// units from OWN partitions via this, so one consumer can never deduct another's or the shared
+    /// detect budget's counter. `BudgetExhausted` on an empty partition (neutral: caller treats it
+    /// as "stop", never an error).
     pub fn try_spend_one(&self) -> Result<(), HarnessError> {
         try_spend(&self.budget, self.budget_max)
+    }
+
+    /// Whether this partition is exhausted (v13.0, P76). A non-consuming check used by the
+    /// discovery active-probe loop to detect overdraw BEFORE issuing the next trial — the actual
+    /// spend happens inside the metered send door (`replay_as_metered` / `inject_json_read_metered`,
+    /// gate 4), NOT here. `max == 0` (unlimited) is never exhausted.
+    pub fn is_exhausted(&self) -> bool {
+        self.budget_max > 0 && self.remaining() == 0
     }
 }
 

@@ -750,6 +750,52 @@ impl ProtocolAdapter for OpenApiAdapter {
             }
         })
     }
+
+    /// DISCOVER-03 (P76 SC4 gap-closure): the metered variant of [`OpenApiAdapter::execute`] —
+    /// IDENTICAL candidate construction + `_disc` query-param threading, but the send routes
+    /// through [`Harness::replay_as_metered`] instead of [`Harness::replay_as`], so gate 4
+    /// spends from the RESERVED `budget` partition, NEVER the shared detect budget (RT-13 /
+    /// locked-constraint #7). Discovery K=3 probes can NEVER starve XSS/IDOR/BOLA detection.
+    /// Same sanctioned GET door — NO new send-class / NO new Harness door (extend-never-bypass).
+    #[cfg(feature = "discover")]
+    fn execute_for_discovery<'a>(
+        &'a self,
+        message: &'a ExecutableMessage,
+        harness: &'a Harness,
+        budget: &'a crate::detect::harness::EnumBudget,
+    ) -> Pin<Box<dyn Future<Output = Vec<ProtocolObservation>> + Send + 'a>> {
+        Box::pin(async move {
+            let mut url = message.endpoint.clone();
+            let method_upper = message.method.to_ascii_uppercase();
+            let is_read = matches!(method_upper.as_str(), "GET" | "HEAD" | "OPTIONS" | "TRACE");
+            if is_read
+                && let Some(body) = message.body.as_deref()
+                && let Some(disc) = extract_disc(body)
+            {
+                let sep = if url.contains('?') { '&' } else { '?' };
+                url.push(sep);
+                url.push_str("_disc=");
+                url.push_str(&disc);
+            }
+            let candidate = Candidate {
+                method: method_upper,
+                url,
+                locus: Locus::PathSegment(0),
+                endpoint_template: message.endpoint.clone(),
+            };
+            match harness
+                .replay_as_metered(harness.owner(), &candidate, budget)
+                .await
+            {
+                Ok(res) => vec![ProtocolObservation {
+                    endpoint: message.endpoint.clone(),
+                    status: res.status,
+                    body: res.body,
+                }],
+                Err(_) => Vec::new(),
+            }
+        })
+    }
 }
 
 /// OpenAPI `normalize` body (pure; `#[cfg(feature="discover")]`). Parses `"METHOD path"`,

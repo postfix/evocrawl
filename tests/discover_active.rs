@@ -14,8 +14,11 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::future::Future;
+use std::pin::Pin;
 
-use evocrawl::detect::harness::{Harness, Identity, ScanConfig};
+use evocrawl::detect::candidate::{Candidate, Locus};
+use evocrawl::detect::harness::{EnumBudget, Harness, Identity, ScanConfig};
 use evocrawl::evo::{
     CONFIRM_THRESHOLD, DiscoveryBudget, K_TRIALS, ProbeClass, ReachabilityVerdict,
     classify_probe, discover_active, mint_discriminator_token, reachability_verdict,
@@ -190,6 +193,113 @@ impl ProtocolAdapter for StubAdapter {
                 status: 200,
                 body: format!("echo:{token}"),
             }]
+        })
+    }
+}
+
+// ── MeteredTrackingAdapter: mimics the REAL openapi execute_for_discovery path ──
+
+/// A test adapter whose `execute_for_discovery` calls `harness.replay_as_metered` with the
+/// supplied reserved `EnumBudget` partition — mimicking the REAL openapi adapter's metered send
+/// path. Unlike `StubAdapter` (whose `execute` returns canned echoes + never touches the
+/// harness), THIS adapter drives the actual metered GET door, so the RESERVED partition IS
+/// decremented (gate 4 of `replay_as_metered`) while the shared detect budget stays untouched.
+/// The send targets `localhost:1` (nothing listening) ⇒ connection refused ⇒ honest `None`
+/// (the trial counts as a miss). Used to prove the REAL-path budget-isolation invariant
+/// (SC4 / RT-13 / locked-constraint #7) — NOT the verdict logic (that's the stub's job).
+struct MeteredTrackingAdapter {
+    candidates: Vec<RecoveredOperation>,
+    exec_calls: AtomicUsize,
+}
+
+impl MeteredTrackingAdapter {
+    fn new(candidates: Vec<RecoveredOperation>) -> Self {
+        Self {
+            candidates,
+            exec_calls: AtomicUsize::new(0),
+        }
+    }
+    fn exec_calls(&self) -> usize {
+        self.exec_calls.load(Ordering::Acquire)
+    }
+}
+
+/// A GET op with a valid in-scope URL (required for `replay_as_metered` — the URL must parse +
+/// pass the scope gate; `StubAdapter`'s `"GET /u"` id-as-endpoint would fail URL parse).
+fn metered_get_op(path: &str) -> RecoveredOperation {
+    RecoveredOperation {
+        adapter: "metered-test".to_string(),
+        id: format!("GET {path}"),
+        method: "GET".to_string(),
+        endpoint: format!("http://localhost:1{path}"),
+        evidence: vec![],
+        reachable: false,
+        provenance: DiscoveryProvenance::Observed,
+        evidence_status: DiscoveryEvidence::Inferred,
+        inferred_schema: None,
+    }
+}
+
+impl ProtocolAdapter for MeteredTrackingAdapter {
+    fn capability_id(&self) -> &str {
+        "metered-test"
+    }
+    fn report_capability(&self) -> Vec<evocrawl::capability::AdapterCapability> {
+        Vec::new()
+    }
+    fn discover(
+        &self,
+        _surface: &AttackSurface,
+        _policy: &DiscoveryPolicy,
+    ) -> Vec<RecoveredOperation> {
+        self.candidates.clone()
+    }
+    fn synthesize(
+        &self,
+        operation: &RecoveredOperation,
+        bindings: &[(String, String)],
+    ) -> Option<ExecutableMessage> {
+        let mut map = serde_json::Map::new();
+        for (k, v) in bindings {
+            map.insert(k.clone(), serde_json::Value::String(v.clone()));
+        }
+        let body = serde_json::to_string(&serde_json::Value::Object(map)).ok()?;
+        Some(ExecutableMessage {
+            adapter: operation.adapter.clone(),
+            endpoint: operation.endpoint.clone(),
+            method: operation.method.clone(),
+            body: Some(body),
+        })
+    }
+    // The load-bearing override: routes through the REAL metered GET door, NOT `execute`.
+    // Gate 4 of replay_as_metered spends from `budget` (the reserved partition); the shared
+    // detect budget is NEVER touched. This is the path the shipped openapi adapter uses.
+    fn execute_for_discovery<'a>(
+        &'a self,
+        message: &'a ExecutableMessage,
+        harness: &'a Harness,
+        budget: &'a EnumBudget,
+    ) -> Pin<Box<dyn Future<Output = Vec<ProtocolObservation>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            self.exec_calls.fetch_add(1, Ordering::AcqRel);
+            let candidate = Candidate {
+                method: message.method.to_ascii_uppercase(),
+                url: message.endpoint.clone(),
+                locus: Locus::PathSegment(0),
+                endpoint_template: message.endpoint.clone(),
+            };
+            match harness
+                .replay_as_metered(harness.owner(), &candidate, budget)
+                .await
+            {
+                Ok(res) => vec![ProtocolObservation {
+                    endpoint: message.endpoint.clone(),
+                    status: res.status,
+                    body: res.body,
+                }],
+                Err(_) => Vec::new(),
+            }
         })
     }
 }
@@ -502,9 +612,12 @@ async fn active_ws_and_graphql_mutation_are_policy_blocked() {
 
 #[tokio::test]
 async fn active_budget_overdraw_is_policy_blocked() {
-    // Budget exhausted mid-K (only 1 trial fits) ⇒ PolicyBlocked + stop. Even though that 1
-    // trial would have echoed, the op is NOT Confirmed (the bar needs K=3 trials).
-    let adapter = StubAdapter::new(vec![get_op("GET /u")], always_echo);
+    // Budget exhausted mid-K (only 1 trial fits) ⇒ PolicyBlocked + stop. Uses the
+    // MeteredTrackingAdapter (the REAL adapter path) so the budget IS actually spent per probe
+    // via replay_as_metered's gate 4. With budget=1: trial 0 spends 1 (remaining 0); trial 1
+    // sees is_exhausted ⇒ PolicyBlocked + stop. Even though that 1 trial's send failed
+    // (localhost:1 nothing listening), the op is NOT Confirmed (the bar needs K=3 trials).
+    let adapter = MeteredTrackingAdapter::new(vec![metered_get_op("/u")]);
     let budget = DiscoveryBudget::new(1); // only 1 trial fits
     let harness = test_harness(1000);
     let ops = discover_active(
@@ -518,7 +631,11 @@ async fn active_budget_overdraw_is_policy_blocked() {
     .await;
     assert!(!ops[0].reachable);
     assert_eq!(ops[0].evidence_status, DiscoveryEvidence::PolicyBlocked);
-    assert_eq!(adapter.exec_calls(), 1, "ran 1 trial before budget exhausted");
+    assert_eq!(
+        adapter.exec_calls(),
+        1,
+        "ran 1 metered trial before budget exhausted"
+    );
 }
 
 #[tokio::test]
@@ -543,8 +660,12 @@ async fn active_passive_only_keeps_unconfirmed_no_probe() {
 
 #[tokio::test]
 async fn detect_budget_untouched_by_discovery_probing() {
-    // RT-13 / SEC-15: discovery probing draws from the RESERVED DiscoveryBudget, NEVER the
-    // shared detect budget. After K=3 probes, the detect budget is unchanged.
+    // RT-13 / SEC-15: discovery probing NEVER draws from the shared detect budget. This test
+    // uses the StubAdapter (whose execute_for_discovery delegates to execute — canned echoes,
+    // NO real send). The stub does NOT spend the reserved partition (no real metered send), so
+    // only the detect-budget-untouched assertion is load-bearing here. The REAL-path invariant
+    // (reserved partition IS spent K_TRIALS by the metered send + detect budget still untouched)
+    // is proven by `discover_active_never_charges_detect_budget` below (MeteredTrackingAdapter).
     let adapter = StubAdapter::new(vec![get_op("GET /u")], always_echo);
     let budget = DiscoveryBudget::new(100);
     let harness = test_harness(1000);
@@ -554,10 +675,55 @@ async fn detect_budget_untouched_by_discovery_probing() {
     let detect_after = harness.config.budget.load(Ordering::Acquire);
     assert_eq!(
         detect_before, detect_after,
-        "detect budget MUST be untouched (reserved partition spent {}/100 instead)",
-        100 - budget.remaining()
+        "detect budget MUST be untouched by discovery probing"
     );
-    assert_eq!(budget.remaining(), 100 - K_TRIALS, "reserved budget spent K=3 units");
+}
+
+/// **THE REAL-PATH BUDGET-ISOLATION INVARIANT (SC4 / RT-13 / locked-constraint #7).**
+///
+/// Uses a `MeteredTrackingAdapter` whose `execute_for_discovery` calls
+/// `harness.replay_as_metered` — the SAME metered GET door the shipped openapi adapter uses.
+/// After `discover_active` runs K=3 probes:
+/// - the RESERVED `DiscoveryBudget` is decremented by exactly K_TRIALS (3) — one unit per
+///   metered send (gate 4 of `replay_as_metered`); AND
+/// - the SHARED detect budget (`harness.config.budget`) is UNTOUCHED — the non-starving
+///   guarantee, tested at the REAL metered send path, NOT the stub.
+///
+/// This test MUST fail if `probe_with_token` is reverted to `adapter.execute` (which calls
+/// `replay_as`, charging the shared detect budget). The sends target `localhost:1` (nothing
+/// listening) ⇒ connection refused ⇒ honest `None` (the trial counts as a miss); gate 4 has
+/// ALREADY spent the budget before the send fails, so the partition decrement is real.
+#[tokio::test]
+async fn discover_active_never_charges_detect_budget() {
+    let adapter = MeteredTrackingAdapter::new(vec![metered_get_op("/u")]);
+    let budget = DiscoveryBudget::new(100);
+    let harness = test_harness(1000);
+
+    let detect_before = harness.config.budget.load(Ordering::Acquire);
+    let reserved_before = budget.remaining();
+
+    let _ = discover_active(&adapter, &empty_surface(), &policy_active(), &budget, &harness, 42)
+        .await;
+
+    let detect_after = harness.config.budget.load(Ordering::Acquire);
+    let reserved_after = budget.remaining();
+
+    assert_eq!(
+        detect_before, detect_after,
+        "detect budget MUST be untouched — replay_as_metered spent from the RESERVED partition, \
+         not the shared detect budget (SC4 / RT-13)"
+    );
+    assert_eq!(
+        reserved_before - reserved_after,
+        K_TRIALS,
+        "reserved DiscoveryBudget spent exactly K_TRIALS ({}) units via the metered door",
+        K_TRIALS
+    );
+    assert_eq!(
+        adapter.exec_calls(),
+        K_TRIALS,
+        "issued K=3 metered probes through execute_for_discovery"
+    );
 }
 
 #[tokio::test]

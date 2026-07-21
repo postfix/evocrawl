@@ -341,6 +341,30 @@ pub trait ProtocolAdapter: Send + Sync {
         Box::pin(async { Vec::new() })
     }
 
+    /// §9.2 discovery execute (DISCOVER-03 / RT-13 / locked-constraint #7) — like
+    /// [`ProtocolAdapter::execute`] but gate 4 spends from the supplied RESERVED
+    /// [`EnumBudget`](crate::detect::harness::EnumBudget) partition instead of the shared detect
+    /// budget, so the K=3 repeated discriminator probes can NEVER starve XSS/IDOR/BOLA detection.
+    /// The discovery active-probe path ([`probe_with_token`](crate::evo::probe_with_token)) calls
+    /// THIS method (not `execute`), passing the reserved [`DiscoveryBudget`](crate::evo::
+    /// DiscoveryBudget) partition. Same sanctioned send doors as `execute` (extend-never-bypass;
+    /// NO new send-class / NO new Harness door) — the ONLY difference is gate 4's budget source.
+    ///
+    /// **Default:** delegates to [`ProtocolAdapter::execute`] — for adapters without a metered
+    /// override (e.g. ws, which is `PolicyBlocked` upstream and never reaches the discovery probe
+    /// path; stub adapters in tests). NB: the default does NOT charge the reserved partition;
+    /// adapters that CAN probe (openapi GET via [`Harness::replay_as_metered`], graphql query via
+    /// [`Harness::inject_json_read_metered`]) override this to route through the metered door.
+    #[cfg(feature = "discover")]
+    fn execute_for_discovery<'a>(
+        &'a self,
+        message: &'a ExecutableMessage,
+        harness: &'a Harness,
+        _budget: &'a crate::detect::harness::EnumBudget,
+    ) -> Pin<Box<dyn Future<Output = Vec<ProtocolObservation>> + Send + 'a>> {
+        self.execute(message, harness)
+    }
+
     /// §9.2 `mutate(seed, campaign) -> candidate messages`: derive candidate messages from a seed
     /// (read-only variants by default; mutating variants stay behind the destructive gate).
     fn mutate(&self, _seed: &ExecutableMessage) -> Vec<ExecutableMessage> {

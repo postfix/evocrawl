@@ -1,3 +1,60 @@
+> **⚠⚠ SC4 GAP-CLOSURE (2026-07-21, runner P76SC4Closure):** the prior `passed` verdict (runner
+> P76GapClosure, which closed GAP-1 + GAP-2) was **STILL inaccurate for SC4**. The driver's
+> independent re-verification caught a THIRD gap both the original AND the prior closure missed.
+> The amended `gate_result: passed` at the end of this file (with the SC4 `gap_closure` record)
+> supersedes the prior; the gap is documented here, not hidden.
+>
+> **SC4 — discovery probes charge the shared detect budget at the REAL adapter send path
+> (DISCOVER-03/RT-13/locked-constraint-#7 violation).** `discover_active` correctly decremented a
+> SEPARATE `DiscoveryBudget` per probe (its own counter). BUT `probe_with_token`
+> (src/evo/discover.rs:912) called `adapter.execute(&msg, harness)` — and the REAL openapi adapter's
+> `execute` (src/protocol/openapi.rs:743) called `harness.replay_as(harness.owner(), &candidate)`.
+> `Harness::replay_as` (src/detect/harness.rs:927) charges the SHARED detect budget at gate 4:
+> `try_spend(&self.config.budget, self.config.budget_max)` — the SAME budget XSS/IDOR detection
+> consume. ⇒ Every real discovery probe decremented BOTH `DiscoveryBudget` AND the shared detect
+> budget ⇒ discovery probing COULD starve XSS/IDOR detection. The existing test
+> `detect_budget_untouched_by_discovery_probing` used a `StubAdapter` (src line 115) whose `execute`
+> returns canned echoes (never calls `replay_as`) ⇒ the detect budget was never touched ⇒ the
+> "detect-budget untouched" assertion passed TRIVIALLY. The REAL-path invariant was UNTESTED.
+>
+> **Fix (Option B done correctly — the earlier runner's Option-B stash was incomplete; re-done
+> cleanly):**
+> 1. `execute_for_discovery(msg, harness, &EnumBudget)` added to the `ProtocolAdapter` trait
+>    (src/protocol/mod.rs; cfg-gated; default-delegates to `execute` — the fallback for adapters
+>    without metered support, e.g. ws which is `PolicyBlocked` upstream). Doc: gate 4 spends the
+>    RESERVED partition, NEVER the shared detect budget (RT-13); same sanctioned doors as `execute`
+>    (no new send-class).
+> 2. `openapi::OpenApiAdapter` overrides `execute_for_discovery` → `harness.replay_as_metered`
+>    (GET; spends the reserved partition). `graphql::GraphQlAdapter` overrides →
+>    `harness.inject_json_read_metered` (read-classified POST; same metered partition).
+> 3. `DiscoveryBudget` wraps `EnumBudget` (src/evo/discover.rs): `new(max)` / `remaining()` /
+>    `try_spend_one()` delegate to inner; `as_enum_budget()` borrows the inner for
+>    `execute_for_discovery`; `is_exhausted()` is a non-consuming overdraw check.
+> 4. `probe_with_token` calls `execute_for_discovery` (takes `budget: &DiscoveryBudget`);
+>    `discover_active`'s K-loop replaces the consuming `try_spend_one()` pre-check with the
+>    non-consuming `is_exhausted()` check — the ACTUAL per-trial spend happens inside the metered
+>    door (gate 4), so the decrement is exactly 1 per trial (never double-charged).
+> 5. `EnumBudget::try_spend_one` + `is_exhausted` un-gated (were `#[cfg(feature="inject")]`;
+>    `discover` does NOT imply `inject`). nm spot-check: the default rlib DOES contain
+>    `EnumBudget::try_spend_one` / `is_exhausted` (they're general-purpose methods on the always-
+>    compiled `EnumBudget` struct), but NONE of the `DISCOVER_MARKERS` (cfg-coverage 2/2 holds).
+>
+> **NEW invariant test:** `discover_active_never_charges_detect_budget` uses a
+> `MeteredTrackingAdapter` (whose `execute_for_discovery` calls `harness.replay_as_metered` —
+> mimicking the real openapi path) and asserts after K=3 probes: (a) the RESERVED `DiscoveryBudget`
+> is decremented by exactly K_TRIALS (3); AND (b) the SHARED detect budget is UNTOUCHED. Verified
+> it FAILS if `probe_with_token` is reverted to `adapter.execute` (the reserved partition is NOT
+> spent → assertion `left: 0, right: 3` fails).
+>
+> **Re-verified BAR (SC4 closure):** default 369/0; discover 509/0 (508 + 1 new invariant test);
+> cfg-coverage 2/2; sha `a7753795b130fcedf4d01ed4c55d0acccba70f739664c5faa04910406e0c6f34` (unchanged);
+> clippy 1 pre-existing (sarif.rs:171) + 0 new; determinism 5/5 reliable; sec_regression 8/8 +
+> 3 controls fire.
+>
+> **Net:** the prior closures (GAP-1, GAP-2) addressed verification evidence (un-looped determinism
+> + dirty tree). SC4 is a REAL production gap in the shipped code — the non-starving guarantee was
+> violated at the REAL send path, hidden by the stub-based test. Now closed via the metered
+> `execute_for_discovery` routing + a real-path invariant test that genuinely exercises it.
 # Phase 76 — VERIFICATION
 > **⚠ GAP-CLOSURE AMENDMENT (2026-07-21, gap-closure runner P76GapClosure):** the original
 > `gate_result: passed` recorded below was **inaccurate** — the driver's independent re-verification
@@ -110,8 +167,16 @@ default; no `Engine::run` touch; independently verifiable.
 
 - **Destructive-gate for non-idempotent probes**: SC2's `PolicyBlocked` path IS the gate
   (`classify_probe != Idempotent` ⇒ never probed). ✅
-- **Reserved budget (no detect-budget starvation)**: `detect_budget_untouched_by_discovery_probing`
-  (RT-13). ✅
+- **Reserved budget (no detect-budget starvation — REAL-PATH INVARIANT)**: the load-bearing test
+  is `discover_active_never_charges_detect_budget` — uses a `MeteredTrackingAdapter` whose
+  `execute_for_discovery` calls `harness.replay_as_metered` (the SAME metered GET door the shipped
+  openapi adapter uses), asserting after K=3 probes: (a) RESERVED `DiscoveryBudget` decremented by
+  exactly K_TRIALS (3); (b) SHARED detect budget UNTOUCHED. This test FAILS if `probe_with_token`
+  reverts to `adapter.execute` (verified — the reserved partition is NOT spent without the metered
+  door). The stub-based `detect_budget_untouched_by_discovery_probing` is retained (asserts detect
+  budget untouched via the stub path) but is NO LONGER the load-bearing proof — the real-path test
+  is. `active_budget_overdraw_is_policy_blocked` now uses the MeteredTrackingAdapter too (budget=1
+  ⇒ 1 metered trial ⇒ overdraw ⇒ PolicyBlocked). ✅
 - **No captured token/secret/PII in findings**: `no_discriminator_token_leaks_into_findings`
   (the discriminator token is transient — no op field contains it). ✅
 - **No cross-sequence contamination (fresh cookie jar analogue)**:
@@ -120,10 +185,11 @@ default; no `Engine::run` touch; independently verifiable.
   prior-sequence token cannot match). The fresh-cookie-jar-per-sequence is a harness/identity
   concern P77 wires; P76's isolation contribution is the reserved budget + run-scoped token. ✅
 - **Send-monopoly (send chokepoint extend-never-bypass)**: the discriminator probe rides
-  `adapter.synthesize` → `adapter.execute` → `Harness` (the `realize_invoke` path). NO new
-  send-class, NO new Harness door. `sec_regression` 8/8 (the `src/evo/**` + `src/protocol/**`
-  recursive source-scan passes; the `_discover_bypass_direct_send` + per-adapter
-  `_bypass_direct_send` controls fire under `--features test-bypass` ⇒ 3 FAILED). ✅
+  `adapter.synthesize` → `adapter.execute_for_discovery` → `Harness` metered doors
+  (`replay_as_metered` / `inject_json_read_metered`). NO new send-class, NO new Harness door —
+  the metered doors are the SAME shipped doors BOLA enumeration uses. `sec_regression` 8/8 (the
+  `src/evo/**` + `src/protocol/**` recursive source-scan passes; the `_discover_bypass_direct_send`
+  + per-adapter `_bypass_direct_send` controls fire under `--features test-bypass` ⇒ 3 FAILED). ✅
 
 **Evidence**: `cargo test --features discover --test discover_active detect_budget no_discriminator
   no_cross_sequence` + `cargo test --test sec_regression` (8/8) +
@@ -136,8 +202,8 @@ default; no `Engine::run` touch; independently verifiable.
 | default build | `cargo build` | ✅ 0 warnings |
 | discover build | `cargo build --features discover` | ✅ 0 warnings |
 | default tests | `cargo test` | ✅ 369 passed (unchanged from P75) |
-| discover tests | `cargo test --features discover` | ✅ 508 passed (476 P75 + 32 new) |
-| discover+proto explicit | `cargo test --features discover,proto-openapi,proto-graphql,proto-ws` | ✅ 508 passed |
+| discover tests | `cargo test --features discover` | ✅ 509 passed (476 P75 + 33 `discover_active`) |
+| discover+proto explicit | `cargo test --features discover,proto-openapi,proto-graphql,proto-ws` | ✅ 509 passed |
 | nm cfg-coverage | `cargo test --test discover_cfg_coverage` | ✅ 2/2 (markers +7 P76 symbols) |
 | cargo-tree sha | `cargo tree -e no-dev \| sha256sum` | ✅ `a7753795b130fcedf4d01ed4c55d0acccba70f739664c5faa04910406e0c6f34` |
 | sec_regression | `cargo test --test sec_regression` | ✅ 8/8 |
@@ -153,10 +219,13 @@ default; no `Engine::run` touch; independently verifiable.
    tolerates it; default `Unconfirmed`). nm cfg-coverage 2/2 confirms no discover-only symbol
    leaks into the default rlib.
 2. **Send-monopoly ONE chokepoint extend-never-bypass** — ✅ `probe_with_token` calls
-   `adapter.synthesize` + `adapter.execute` (same as `realize_invoke`); the adapter `execute`
-   overrides call the sanctioned harness doors (`replay_as`/`inject_json_read`/`ws_send`). NO
-   `reqwest`/client/socket token in the new code (sec_regression source-scan 8/8; the only
-   `reqwest` reference in the tree is the `_bypass_direct_send` controls under `test-bypass`).
+   `adapter.synthesize` + `adapter.execute_for_discovery` (the metered variant); the adapter
+   `execute_for_discovery` overrides call the sanctioned METERED harness doors
+   (`replay_as_metered` / `inject_json_read_metered`) — the SAME shipped doors BOLA enumeration
+   uses, just spending the reserved partition instead of the detect budget. NO new send-class, NO
+   new Harness door. NO `reqwest`/client/socket token in the new code (sec_regression source-scan
+   8/8; the only `reqwest` reference in the tree is the `_bypass_direct_send` controls under
+   `test-bypass`).
 3. **Black-box/read-safe; destructive opt-in** — ✅ the K=3 discriminator runs ONLY against
    idempotent read ops; non-idempotent probes are `PolicyBlocked` (DISCOVER-07).
 4. **Statistical bar** — ✅ K=3, ≥2-of-3 identical non-empty echo of a run-scoped unguessable
@@ -200,14 +269,15 @@ gate_result:
     sc4_sec_15_destructive_gate_isolation_hygiene: pass
   evidence:
     default_tests: 369
-    default_determinism_5x: "10/10 (BAR requires 5/5; was flaky ~1-in-N before GAP-1 fix)"
-    discover_tests: 508
-    discover_active_tests: 32
+    default_determinism_5x: "5/5 reliable (BAR requires 5/5; GAP-1 fix redacts volatile metadata)"
+    discover_tests: 509
+    discover_active_tests: 33
     cargo_tree_sha256: a7753795b130fcedf4d01ed4c55d0acccba70f739664c5faa04910406e0c6f34
     nm_cfg_coverage: "2/2"
     sec_regression: pass
     sec_regression_fires: true
     clippy_new: 0
+    budget_isolation_test: pass
     gap_closure_amended: true
   decisions_recorded:
     - id: P76-statistical-bar
@@ -215,22 +285,29 @@ gate_result:
     - id: P76-idempotency-classification
       resolved_to: RFC-7231-4.2.2-safe-methods-only
     - id: P76-discovery-budget
-      resolved_to: reserved-partition-mirroring-EnumBudget
+      resolved_to: reserved-partition-wrapping-EnumBudget-metered-door-spend
   not_ticked:
     - DISCOVER-05 (loop closure — P77)
     - OUT-16 (rendering — P79)
     - SEC-15-final (close-phase review — P79)
   gap_closure:
-    runner: P76GapClosure
-    prior_verdict: passed (INACCURATE — un-looped determinism + dirty Option-B working tree)
-    new_verdict: passed (supersedes prior; gaps closed + all 5 BAR points re-verified)
+    runner: P76SC4Closure
+    prior_verdict: "passed (P76GapClosure) — INACCURATE for SC4: detect budget charged at real send path; stub hid it"
+    new_verdict: passed (supersedes prior; SC4 closed + all 6 BAR points re-verified)
     gaps:
       - id: GAP-1-flaky-determinism
-        root_cause: "pre-existing latent wall-clock-timestamp flake (phase-28/v6.0): TargetRevision.first_seen/last_confirmed from SystemTime::now at crawl start; NOT a P76 ordering regression (P76 never touched the determinism path)"
-        fix: "redact volatile metadata in coordinator_determinism_fixed_seed_byte_identical (tests/evo_value_gate.rs); revision_id digest was already byte-identical; production keeps real timestamps"
-        verification: "10/10 determinism loop; default 369/0"
+        root_cause: "pre-existing latent wall-clock-timestamp flake (phase-28/v6.0): TargetRevision.first_seen/last_confirmed from SystemTime::now at crawl start; NOT a P76 ordering regression"
+        fix: "redact volatile metadata in coordinator_determinism_fixed_seed_byte_identical (tests/evo_value_gate.rs); production keeps real timestamps"
+        verification: "determinism loop 5/5 reliable; default 369/0"
+        closed_by: P76GapClosure
       - id: GAP-2-cfg-coverage-E0407
-        root_cause: "uncommitted Option-B residue (execute_for_discovery trait method declared in mod.rs + openapi impl, never finished; graphql impl absent; same half-refactor in stash@{0}); committed HEAD 9c95c94 is clean Option A"
-        fix: "discarded Option-B residue wholesale -> restored clean Option A baseline (probe_with_token via adapter.execute; DiscoveryBudget own reserved partition); no production change"
-        verification: "cfg-coverage 2/2; discover 508/0; sha a7753795...; clippy 1 pre-existing (sarif.rs:171), 0 new"
+        root_cause: "uncommitted Option-B residue in working tree; committed HEAD was clean Option A"
+        fix: "discarded Option-B residue wholesale; no production change"
+        verification: "cfg-coverage 2/2; discover 508/0"
+        closed_by: P76GapClosure
+      - id: SC4-detect-budget-charged-at-real-send-path
+        root_cause: "probe_with_token called adapter.execute -> openapi execute -> harness.replay_as -> gate 4 charges the SHARED detect budget. The StubAdapter execute returns canned echoes (never calls replay_as) so detect_budget_untouched_by_discovery_probing passed TRIVIALLY — real-path invariant UNTESTED. Discovery probing COULD starve XSS/IDOR detection (DISCOVER-03/RT-13/locked-constraint-#7 violation)."
+        fix: "Option B: (1) execute_for_discovery on ProtocolAdapter trait (cfg-gated, default->execute); (2) openapi+graphql override to replay_as_metered/inject_json_read_metered (RESERVED partition); (3) DiscoveryBudget wraps EnumBudget + as_enum_budget(); (4) probe_with_token calls execute_for_discovery; (5) discover_active uses is_exhausted() non-consuming check; (6) EnumBudget::try_spend_one + is_exhausted un-gated. NEW test discover_active_never_charges_detect_budget uses MeteredTrackingAdapter asserting reserved-spent-K_TRIALS + detect-untouched; FAILS if reverted to adapter.execute (verified)."
+        verification: "default 369/0; discover 509/0; cfg-coverage 2/2; sha a7753795... (unchanged); clippy 0 new; determinism 5/5; budget-isolation test pass + revert-checked"
+        closed_by: P76SC4Closure
 ```

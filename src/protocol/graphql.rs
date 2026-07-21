@@ -642,6 +642,52 @@ impl ProtocolAdapter for GraphQlAdapter {
             }
         })
     }
+
+    /// DISCOVER-03 (P76 SC4 gap-closure): the metered variant of [`GraphQlAdapter::execute`] —
+    /// IDENTICAL query extraction + re-injection, but the send routes through
+    /// [`Harness::inject_json_read_metered`] instead of [`Harness::inject_json_read`], so gate 4
+    /// spends from the RESERVED `budget` partition, NEVER the shared detect budget (RT-13 /
+    /// locked-constraint #7). A GraphQL `query` is a read overloaded onto POST; mutations are
+    /// `PolicyBlocked` upstream and never reach here. Same sanctioned read-classified door —
+    /// NO new send-class / NO new Harness door.
+    #[cfg(feature = "discover")]
+    fn execute_for_discovery<'a>(
+        &'a self,
+        message: &'a ExecutableMessage,
+        harness: &'a Harness,
+        budget: &'a crate::detect::harness::EnumBudget,
+    ) -> Pin<Box<dyn Future<Output = Vec<ProtocolObservation>> + Send + 'a>> {
+        Box::pin(async move {
+            let Some(body) = message.body.as_deref() else {
+                return Vec::new();
+            };
+            let query = serde_json::from_str::<serde_json::Value>(body)
+                .ok()
+                .and_then(|v| v.get("query")?.as_str().map(|s| s.to_string()));
+            let query = match query {
+                Some(q) => q,
+                None => return Vec::new(),
+            };
+            match harness
+                .inject_json_read_metered(
+                    harness.owner(),
+                    &message.endpoint,
+                    "{}",
+                    &["query".to_string()],
+                    &query,
+                    budget,
+                )
+                .await
+            {
+                Ok(res) => vec![ProtocolObservation {
+                    endpoint: message.endpoint.clone(),
+                    status: res.status,
+                    body: res.body,
+                }],
+                Err(_) => Vec::new(),
+            }
+        })
+    }
 }
 
 /// GraphQL `normalize` body (pure; `#[cfg(feature="discover")]`). The observed body is a

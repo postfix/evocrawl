@@ -1,3 +1,33 @@
+> **⚠⚠ SC4 GAP-CLOSURE (2026-07-21, runner P76SC4Closure):** the prior `passed` verdict (runner
+> P76GapClosure) was **still inaccurate for SC4** — the driver caught a THIRD gap both prior closures
+> missed. Full root-ause/fix/verification detail is in `VERIFICATION.md` (SC4 GAP-CLOSURE +
+> `gate_result.gap_closure`). Summary:
+>
+> - **SC4 (DISCOVER-03/RT-13/locked-constraint-#7 violation at the REAL adapter send path):**
+>   `discover_active` correctly decremented a SEPARATE `DiscoveryBudget` per probe — BUT
+>   `probe_with_token` called `adapter.execute`, and the REAL openapi adapter's `execute` called
+>   `harness.replay_as`, whose gate 4 charges the SHARED detect budget (the SAME budget XSS/IDOR
+>   detection consume). ⇒ Every real discovery probe decremented BOTH DiscoveryBudget AND the
+>   shared detect budget ⇒ discovery probing COULD starve XSS/IDOR detection. The existing test
+>   `detect_budget_untouched_by_discovery_probing` used a `StubAdapter` whose `execute` returns
+>   canned echoes (never calls `replay_as`) ⇒ the detect budget was never touched ⇒ any
+>   "detect-budget untouched" assertion passed TRIVIALLY. The real-path invariant was UNTESTED.
+>   (This is why two prior runners missed it: the stub hid the gap.)
+> - **Fix (Option B done correctly):** (1) `execute_for_discovery` added to the `ProtocolAdapter`
+>   trait (cfg-gated, default-delegates to `execute`); (2) openapi + graphql override it to call
+>   `replay_as_metered` / `inject_json_read_metered` (spends the RESERVED partition, not detect
+>   budget); (3) `DiscoveryBudget` wraps `EnumBudget` + exposes `as_enum_budget()`; (4)
+>   `probe_with_token` calls `execute_for_discovery`; (5) `discover_active` uses `is_exhausted()`
+>   (non-consuming check) — the actual spend happens inside the metered door (gate 4); (6)
+>   `EnumBudget::try_spend_one` + `is_exhausted` un-gated (discover does NOT imply inject). A NEW
+>   test `discover_active_never_charges_detect_budget` uses a `MeteredTrackingAdapter` (calls
+>   `replay_as_metered`) and asserts BOTH reserved-spent-K_TRIALS AND detect-untouched — it FAILS
+>   if `probe_with_token` is reverted to `adapter.execute` (verified).
+>
+> **Re-verified BAR (SC4 closure):** default 369/0, discover 509/0 (508 + 1 new invariant test),
+> cfg-coverage 2/2, sha `a7753795…` (unchanged), clippy 1 pre-existing (sarif.rs:171) + 0 new,
+> determinism 5/5 reliable. The shipped P76 behavior (SC1–SC4) is now genuinely sound — SC4's
+> non-starving guarantee is a *mechanism* (metered door), not a stub-passing test.
 # Phase 76 — SUMMARY
 > **⚠ GAP-CLOSURE AMENDMENT (2026-07-21, runner P76GapClosure):** the original "Verdict: PASSED"
 > below was **inaccurate in its verification evidence** — the driver's independent re-verification
@@ -107,8 +137,8 @@ no `Engine::run` touch (independently verifiable, unblocks P77).
 | default `cargo build` | `cargo build` | ✅ clean |
 | discover `cargo build` | `cargo build --features discover` | ✅ clean |
 | default `cargo test` | `cargo test` | ✅ 369 passed (unchanged from P75) |
-| discover `cargo test` | `cargo test --features discover` | ✅ 508 passed (476 P75 + 32 new `discover_active`) |
-| discover+proto explicit | `cargo test --features discover,proto-openapi,proto-graphql,proto-ws` | ✅ 508 passed |
+| discover `cargo test` | `cargo test --features discover` | ✅ 509 passed (476 P75 + 33 `discover_active`) |
+| discover+proto explicit | `cargo test --features discover,proto-openapi,proto-graphql,proto-ws` | ✅ 509 passed |
 | nm cfg-coverage | `cargo test --test discover_cfg_coverage` | ✅ 2/2 (markers +7 P76 symbols) |
 | cargo-tree sha | `cargo tree -e no-dev \| sha256sum` | ✅ `a7753795b130fcedf4d01ed4c55d0acccba70f739664c5faa04910406e0c6f34` |
 | sec_regression | `cargo test --test sec_regression` | ✅ 8/8 |
@@ -123,8 +153,11 @@ no `Engine::run` touch (independently verifiable, unblocks P77).
 - **P76-idempotency-classification** — RFC 7231 §4.2.2 safe-methods-only (GET/HEAD/OPTIONS/
   TRACE); PUT/DELETE are HTTP-idempotent but MUTATING ⇒ PolicyBlocked; GraphQL query safe,
   mutation/subscription mutating; WS mutating.
-- **P76-discovery-budget** — reserved `Arc<AtomicUsize>` partition mirroring `EnumBudget`;
-  overdraw ⇒ PolicyBlocked; max==0 unlimited; fresh per call.
+- **P76-discovery-budget** — reserved partition wrapping `EnumBudget`; the per-probe spend happens
+  at the REAL metered send door (`replay_as_metered` / `inject_json_read_metered`, gate 4), NOT at
+  the orchestration layer; overdraw ⇒ PolicyBlocked; max==0 unlimited; fresh per call. (SC4
+  gap-closure: `execute_for_discovery` routes through the metered door, so the shared detect budget
+  is NEVER charged.)
 
 ## Seam-tension resolution (no fork)
 

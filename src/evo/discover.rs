@@ -731,8 +731,6 @@ fn is_ipv4(s: &str) -> bool {
 
 use crate::evo::default_executor::TaintGen;
 use crate::protocol::{DiscoveryEvidence, DiscoveryPolicy, DiscoveryProvenance};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
 
 /// The number of discriminator trials per candidate op (DISCOVER-03; the pre-registered
 /// statistical bar — fixed, not tunable, so the bar is falsifiable not vacuous).
@@ -743,19 +741,21 @@ pub const K_TRIALS: usize = 3;
 pub const CONFIRM_THRESHOLD: usize = 2;
 
 /// A **reserved discovery-budget partition** (RT-13) — the run-time counterpart of
-/// [`DiscoveryPolicy::enum_budget`]. Mirrors [`crate::detect::harness::EnumBudget`]: an
-/// `Arc<AtomicUsize>` counter + ceiling. `discover_active` spends one unit per discriminator
-/// trial from THIS counter, NEVER from the shared detect budget (the non-starving guarantee is
-/// a mechanism — XSS/IDOR/BOLA detection can never be starved by discovery probing). An
-/// exhausted partition yields [`DiscoveryBudgetExhausted`] ⇒ the caller marks the op
-/// `PolicyBlocked` + stops probing (neutral: no further send). `max == 0` ⇒ unlimited.
-///
-/// Built fresh per `discover_active` call (no cross-sequence carry — state-pollution
-/// isolation, SEC-15).
+/// [`DiscoveryPolicy::enum_budget`]. Wraps a [`crate::detect::harness::EnumBudget`] (v13.0, P76
+/// gap-closure Option B) so the SAME reserved partition is shared between the discovery-loop
+/// overdraw check ([`Self::is_exhausted`]) and the metered send doors
+/// ([`crate::detect::harness::Harness::replay_as_metered`] /
+/// [`crate::detect::harness::Harness::inject_json_read_metered`]): gate 4 of the metered door
+/// spends from THIS partition, so the actual per-probe decrement happens at the REAL send path,
+/// not at the orchestration layer. This is the non-starving guarantee as a *mechanism* (RT-13 /
+/// locked-constraint #7): discovery probing can NEVER deduct from the shared detect budget that
+/// XSS / same-object IDOR detection consume. An exhausted partition yields
+/// [`DiscoveryBudgetExhausted`] ⇒ the caller marks the op `PolicyBlocked` + stops probing
+/// (neutral: no further send). `max == 0` ⇒ unlimited. Built fresh per `discover_active` call
+/// (no cross-sequence carry — state-pollution isolation, SEC-15).
 #[derive(Debug, Clone)]
 pub struct DiscoveryBudget {
-    budget: Arc<AtomicUsize>,
-    budget_max: usize,
+    inner: crate::detect::harness::EnumBudget,
 }
 
 /// The overdraw signal from [`DiscoveryBudget::try_spend_one`] (a unit error — the caller
@@ -766,34 +766,38 @@ pub struct DiscoveryBudgetExhausted;
 impl DiscoveryBudget {
     /// Build a reserved partition with ceiling `max` (`0` ⇒ unlimited, never decremented).
     pub fn new(max: usize) -> Self {
-        let initial = if max == 0 { usize::MAX } else { max };
         Self {
-            budget: Arc::new(AtomicUsize::new(initial)),
-            budget_max: max,
+            inner: crate::detect::harness::EnumBudget::new(max),
         }
     }
 
     /// Remaining reserved trials (observability; NOT the detect budget).
     pub fn remaining(&self) -> usize {
-        self.budget.load(Ordering::Acquire)
+        self.inner.remaining()
     }
 
     /// Spend one unit of THIS reserved partition. `Err` ⇔ the partition is exhausted (overdraw
-    /// ⇒ the caller marks the op `PolicyBlocked` + stops probing). Mirrors `EnumBudget::try_spend_one`.
+    /// ⇒ the caller marks the op `PolicyBlocked` + stops probing). Delegates to
+    /// [`EnumBudget::try_spend_one`].
     pub fn try_spend_one(&self) -> Result<(), DiscoveryBudgetExhausted> {
-        if self.budget_max == 0 {
-            return Ok(());
-        }
-        let spent = self
-            .budget
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                if n == 0 { None } else { Some(n - 1) }
-            });
-        if spent.is_ok() {
-            Ok(())
-        } else {
-            Err(DiscoveryBudgetExhausted)
-        }
+        self.inner
+            .try_spend_one()
+            .map_err(|_| DiscoveryBudgetExhausted)
+    }
+
+    /// Whether the reserved partition is exhausted (`max > 0 && remaining == 0`). The
+    /// discovery active-probe loop uses this non-consuming check to detect overdraw BEFORE
+    /// issuing the next trial; the actual spend happens inside the metered send door (gate 4).
+    pub fn is_exhausted(&self) -> bool {
+        self.inner.is_exhausted()
+    }
+
+    /// Borrow the underlying [`EnumBudget`] partition — passed to
+    /// [`ProtocolAdapter::execute_for_discovery`] so the adapter's metered send door spends
+    /// from THIS reserved partition (not the shared detect budget). The SAME partition the
+    /// overdraw check reads.
+    pub fn as_enum_budget(&self) -> &crate::detect::harness::EnumBudget {
+        &self.inner
     }
 }
 
@@ -897,19 +901,26 @@ pub fn mint_discriminator_token(seed: u64, op_index: usize) -> String {
 }
 
 /// Issue ONE discriminator probe for `op` carrying `token`, riding the sanctioned
-/// synthesize → execute → harness path (DISCOVER-04; NO new send-class — the same path
-/// [`realize_invoke`] rides). Returns the first observation (the discriminator response body)
-/// or `None` if `synthesize` declined or `execute` returned nothing (a gate-denied/failed send
+/// synthesize → `execute_for_discovery` → metered-harness path (DISCOVER-04; NO new send-class —
+/// the same sanctioned doors [`realize_invoke`] rides). The `budget` is the RESERVED
+/// [`DiscoveryBudget`] partition; [`ProtocolAdapter::execute_for_discovery`] routes the send
+/// through the metered door ([`Harness::replay_as_metered`] / [`Harness::inject_json_read_metered`])
+/// so gate 4 spends from THIS partition, NEVER the shared detect budget (RT-13 / locked-constraint
+/// #7). Returns the first observation (the discriminator response body) or `None` if `synthesize`
+/// declined or the metered send returned nothing (a gate-denied / budget-exhausted / failed send
 /// ⇒ honest `None` ⇒ the trial counts as a miss, never a false confirm).
 pub async fn probe_with_token(
     op: &RecoveredOperation,
     token: &str,
     adapter: &dyn ProtocolAdapter,
     harness: &Harness,
+    budget: &DiscoveryBudget,
 ) -> Option<ProtocolObservation> {
     let bindings = vec![("_disc".to_string(), token.to_string())];
     let msg: ExecutableMessage = adapter.synthesize(op, &bindings)?;
-    let observations = adapter.execute(&msg, harness).await;
+    let observations = adapter
+        .execute_for_discovery(&msg, harness, budget.as_enum_budget())
+        .await;
     observations.into_iter().next()
 }
 
@@ -921,9 +932,12 @@ pub async fn probe_with_token(
 /// 2. [`classify_probe`] `!= Idempotent` ⇒ `PolicyBlocked`, `reachable=false` (DISCOVER-07 —
 ///    the destructive-gate for the repeated-trial discriminator; never probed, never a false
 ///    `Confirmed`).
-/// 3. Idempotent + allow_active_probe ⇒ mint a run-scoped token; run K=3 trials, each spending
-///    one [`DiscoveryBudget`] unit (overdraw ⇒ `PolicyBlocked` + stop) + issuing
-///    [`probe_with_token`]. Apply [`reachability_verdict`]: `Confirmed` ⇒ `reachable=true` +
+/// 3. Idempotent + allow_active_probe ⇒ mint a run-scoped token; run K=3 trials via
+///    [`probe_with_token`], which routes through the metered send door
+///    ([`ProtocolAdapter::execute_for_discovery`]). Gate 4 of the metered door spends one
+///    [`DiscoveryBudget`] unit per trial from the RESERVED partition (NEVER the shared detect
+///    budget — RT-13 / locked-constraint #7). Overdraw (partition exhausted before K=3 complete)
+///    ⇒ `PolicyBlocked` + stop. Apply [`reachability_verdict`]: `Confirmed` ⇒ `reachable=true` +
 ///    `Provenance::Probed`; `Probed`/`Unconfirmed` ⇒ `reachable=false`.
 ///
 /// All ops are RETAINED (ghost-ops stay `Unconfirmed`, never dropped — §9.3 absence-is-a-
@@ -968,11 +982,14 @@ pub async fn discover_active(
                 let mut echoes: Vec<Option<String>> = Vec::with_capacity(K_TRIALS);
                 let mut budget_exhausted = false;
                 for _ in 0..K_TRIALS {
-                    if budget.try_spend_one().is_err() {
+                    // Overdraw pre-check (non-consuming): the actual spend happens inside the
+                    // metered send door (gate 4 of replay_as_metered / inject_json_read_metered),
+                    // NOT here — so the per-trial decrement is exactly 1, never double-charged.
+                    if budget.is_exhausted() {
                         budget_exhausted = true;
                         break;
                     }
-                    let obs = probe_with_token(&op, &token, adapter, harness).await;
+                    let obs = probe_with_token(&op, &token, adapter, harness, budget).await;
                     echoes.push(obs.map(|o| o.body));
                 }
                 if budget_exhausted {
