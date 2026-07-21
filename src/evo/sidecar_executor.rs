@@ -323,6 +323,8 @@ impl SidecarExecutor {
             inferred_schemas: 0,
             #[cfg(feature = "discover")]
             correlated_links: Vec::new(),
+            #[cfg(feature = "discover")]
+            calibrated_ops: 0,
         }
     }
 }

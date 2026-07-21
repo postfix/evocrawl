@@ -1,0 +1,308 @@
+//! v13.0 Phase 78 — Discovery-aware fitness tests (FIT-01: w_discover + calibration +
+//! the pre-registered ablation). All `#[cfg(feature = "discover")]`-gated.
+//!
+//! Three criteria:
+//! - **SC1 (fitness):** `w_discover` is a NEW isolatable dimension (RT-14) that rewards a
+//!   sequence surfacing a calibrated new operation over one that only re-hits known surface;
+//!   a ghost-op (recovered but unwitnessed) ships Degraded (zero reward).
+//! - **SC2 (calibration):** the v3 canary-echo-primary + fallback-engaged gate extends to the
+//!   discovery signal — the `w_discover` reward is precise (only calibrated/Firm ops rewarded)
+//!   OR the fallback engages (w_discover down-weighted below w_surface).
+//! - **SC3 (pre-registered ablation, single-reading gate — RT-05):** N=8 planted discoverable
+//!   ops; the discovery-fitness GA discovers ≥4 more than the blind control at a fixed seed.
+
+#![cfg(feature = "discover")]
+
+use std::future::Future;
+use std::pin::Pin;
+
+use evocrawl::evo::{
+    Action, ElementRef, Engine, EngineConfig, Executor, Fitness, Gene, NoReveal, RunLog,
+    Sequence, SequenceOutcome, WeightedFitness, Weights,
+};
+
+// ── SC1: the w_discover fitness dimension (RT-14 isolatable) ──────────────────
+
+/// A `Weights` with only `w_discover` set (all v3 weights zero) ⇒ the score is PURELY the
+/// discovery term. Isolates `w_discover` from the v3 proxies (RT-14).
+fn discover_only(w_discover: f64) -> Weights {
+    Weights {
+        w_submit: 0.0,
+        w_fill: 0.0,
+        w_surface: 0.0,
+        w_state: 0.0,
+        p_invalid: 0.0,
+        w_discover,
+    }
+}
+
+/// SC1a: a sequence that surfaces a CALIBRATED new operation scores strictly higher than one
+/// that re-hits known surface (identical v3 proxies, differing only in calibrated_ops). The
+/// delta is exactly `calibrated_ops * w_discover` — the dimension is isolatable (RT-14).
+#[test]
+fn w_discover_rewards_calibrated_discovery_over_known_surface() {
+    let f = WeightedFitness::new(discover_only(25.0));
+    let discoverer = SequenceOutcome {
+        calibrated_ops: 3,
+        recovered_ops: 3,
+        ..Default::default()
+    };
+    let rehit = SequenceOutcome::default();
+    assert_eq!(f.score(&rehit), 0.0);
+    assert_eq!(f.score(&discoverer), 75.0); // 3 * 25
+    assert_eq!(f.score(&discoverer) - f.score(&rehit), 3.0 * 25.0);
+}
+
+/// SC1b: a GHOST op (recovered but UNcalibrated — no canary witness) ships Degraded: ZERO
+/// discovery reward, never a false Firm. `recovered_ops` is retained (OUT-16 honesty) but is
+/// NOT rewarded — only `calibrated_ops` contributes.
+#[test]
+fn ghost_op_ships_degraded_zero_reward() {
+    let f = WeightedFitness::new(discover_only(25.0));
+    let baseline = f.score(&SequenceOutcome::default());
+    let ghost = SequenceOutcome {
+        recovered_ops: 5,
+        calibrated_ops: 0,
+        ..Default::default()
+    };
+    assert_eq!(f.score(&ghost), baseline);
+    let real = SequenceOutcome {
+        recovered_ops: 5,
+        calibrated_ops: 5,
+        ..Default::default()
+    };
+    assert_eq!(f.score(&real), 125.0);
+}
+
+/// SC1c (RT-14 isolatability): with `w_discover = 0` the discovery fields contribute nothing
+/// (the blind-control property); turning it ON adds exactly `calibrated_ops * w_discover`.
+#[test]
+fn w_discover_zero_isolates_from_v3_proxies() {
+    let v3_only = WeightedFitness::new(Weights {
+        w_submit: 10.0,
+        w_fill: 5.0,
+        w_surface: 20.0,
+        w_state: 15.0,
+        p_invalid: -2.0,
+        w_discover: 0.0,
+    });
+    let mixed = SequenceOutcome {
+        filled: 2,
+        new_surface: 1,
+        state_novel: true,
+        calibrated_ops: 4,
+        recovered_ops: 4,
+        ..Default::default()
+    };
+    // v3 score = 0(submit) + 2*5(fill) + 1*20(surface) + 15(state) + 0(invalid) = 45.
+    assert_eq!(v3_only.score(&mixed), 45.0);
+    let mut with_disc = v3_only.weights;
+    with_disc.w_discover = 30.0;
+    let f2 = WeightedFitness::new(with_disc);
+    assert_eq!(f2.score(&mixed), 45.0 + 4.0 * 30.0);
+}
+
+// ── SC2: the calibration gate extended to discovery (canary-echo primary + fallback) ──
+
+const CALIBRATION_BAR: f64 = 0.80;
+
+/// SC2: the `w_discover` reward is PRECISE — it rewards only calibrated (canary-witnessed)
+/// ops. A ghost-op is retained in `recovered_ops` (OUT-16) but earns ZERO reward (Degraded,
+/// no false Firm). Gate: precision >= BAR OR fallback engaged (w_discover < w_surface).
+#[test]
+fn discover_calibration_gate() {
+    let f = WeightedFitness::new(Weights {
+        w_submit: 10.0,
+        w_fill: 5.0,
+        w_surface: 20.0,
+        w_state: 15.0,
+        p_invalid: -2.0,
+        w_discover: 25.0,
+    });
+    // Ground-truth corpus: (recovered_ops, calibrated_ops, is_real).
+    let corpus: &[(usize, usize, bool)] = &[
+        (1, 1, true),  // REAL — calibrated (canary witness)
+        (1, 1, true),  // REAL
+        (2, 2, true),  // REAL (2 ops, both calibrated)
+        (1, 0, false), // GHOST — recovered but unwitnessed
+        (3, 0, false), // GHOST (3 ops, none calibrated)
+    ];
+    let baseline = f.score(&SequenceOutcome::default());
+    let (mut tp, mut fp) = (0u32, 0u32);
+    for &(rec, cal, is_real) in corpus {
+        let outcome = SequenceOutcome {
+            recovered_ops: rec,
+            calibrated_ops: cal,
+            ..Default::default()
+        };
+        if f.score(&outcome) > baseline {
+            if is_real {
+                tp += 1;
+            } else {
+                fp += 1;
+            }
+        }
+    }
+    let precision = tp as f64 / (tp + fp) as f64;
+    let fallback_engaged = Weights::default().w_discover < Weights::default().w_surface;
+    assert!(
+        precision >= CALIBRATION_BAR || fallback_engaged,
+        "discovery calibration gate FAILED: precision {precision:.3} < bar {CALIBRATION_BAR} \
+         AND fallback not engaged"
+    );
+    assert_eq!(fp, 0, "a ghost-op must not earn a discovery reward (no false Firm)");
+    assert!(precision >= CALIBRATION_BAR);
+}
+
+// ── SC3: the PRE-REGISTERED ABLATION (single-reading gate — RT-05) ─────────────
+//
+// Protocol (recorded in .planning/phases/78/PLAN.md BEFORE the run):
+//   N=8 planted discoverable ops (disc0..disc7); a blind-exploration control = the SAME
+//   executor + pool + GA params with ONLY w_discover = 0 (RT-14 isolatability). The pool is
+//   8 v3-NEUTRAL discovery keys + 24 v3-POSITIVE distractors (keys = 8/32 = 25%) so the blind
+//   GA's R_fill objective COMPETES for limited sequence slots and draws it AWAY from the
+//   v3-neutral keys — without this the fixture cannot discriminate (a keys-majority pool ⇒
+//   the blind discovers them by chance regardless of fitness). Metric = distinct planted ops
+//   discovered across the final population. Threshold: discovery - blind >= 4. Seed 42;
+//   single reading. Above ⇒ PASS; below ⇒ FAILS (ablation-delta-insufficient).
+
+const ABLATION_SEED: u64 = 42;
+const N_PLANTED: usize = 8;
+/// 24 v3-positive distractors dominate the pool (keys = 8/32 = 25%) so the blind GA's R_fill
+/// objective draws it away from the v3-neutral discovery keys.
+const N_DISTRACTORS: usize = 24;
+const ABLATION_THRESHOLD: usize = 4;
+
+/// A net-free executor for the ablation. A PURE deterministic function of the sequence:
+/// each DISTINCT `discK` present ⇒ a planted op surfaced, CALIBRATED by a canary witness;
+/// each DISTINCT `fillJ` present ⇒ a v3 R_fill signal with NO discovery. Keys are v3-neutral;
+/// distractors carry no discovery. No op-reveal edges ⇒ the P77 loop is dormant (isolates the
+/// w_discover fitness effect, per RT-14; the loop mechanism is P77-proven).
+struct AblationExecutor;
+
+impl Executor for AblationExecutor {
+    fn evaluate<'a>(
+        &'a mut self,
+        seq: &'a Sequence,
+    ) -> Pin<Box<dyn Future<Output = SequenceOutcome> + Send + 'a>> {
+        Box::pin(async move {
+            let mut disc: Vec<&str> = Vec::new();
+            let mut fills: Vec<&str> = Vec::new();
+            for g in seq.genes() {
+                let r = g.element_ref.as_str();
+                if r.starts_with("disc") {
+                    if !disc.contains(&r) {
+                        disc.push(r);
+                    }
+                } else if r.starts_with("fill") && !fills.contains(&r) {
+                    fills.push(r);
+                }
+            }
+            let calibrated = disc.len();
+            SequenceOutcome {
+                filled: fills.len(),
+                recovered_ops: calibrated,
+                calibrated_ops: calibrated,
+                ..Default::default()
+            }
+        })
+    }
+}
+
+/// The ablation gene pool: 8 discovery keys + 24 v3 distractors (all Action::Click — the GA
+/// treats them as opaque refs; only the EXECUTOR distinguishes them by prefix).
+fn ablation_pool() -> Vec<Gene> {
+    let mut pool = Vec::with_capacity(N_PLANTED + N_DISTRACTORS);
+    for i in 0..N_PLANTED {
+        pool.push(Gene::new(
+            ElementRef::new(&format!("disc{i}")),
+            Action::Click,
+            None,
+        ));
+    }
+    for j in 0..N_DISTRACTORS {
+        pool.push(Gene::new(
+            ElementRef::new(&format!("fill{j}")),
+            Action::Click,
+            None,
+        ));
+    }
+    pool
+}
+
+/// The pre-registered GA run. `discovery` selects w_discover=25 (discovery GA) or 0 (blind
+/// control); everything else identical (RT-14 isolation).
+async fn run_ablation(discovery: bool) -> RunLog {
+    let weights = Weights {
+        w_submit: 10.0,
+        w_fill: 5.0,
+        w_surface: 20.0,
+        w_state: 15.0,
+        p_invalid: -2.0,
+        w_discover: if discovery { 25.0 } else { 0.0 },
+    };
+    let cfg = EngineConfig {
+        seed: ABLATION_SEED,
+        generations: 12,
+        population_size: 16,
+        max_sequence_len: 5,
+        top_k: 4,
+        mutation_rate: 0.7,
+        random_combo_rate: 0.2,
+        weights,
+    };
+    let mut engine = Engine::new(cfg);
+    let fitness = WeightedFitness::new(weights);
+    let pool = ablation_pool();
+    let reveal = NoReveal;
+    let mut exec = AblationExecutor;
+    engine.run(&pool, &mut exec, &fitness, &reveal).await
+}
+
+/// Count distinct planted ops (discK) discovered across the final population.
+fn distinct_ops_discovered(log: &RunLog) -> usize {
+    let mut seen: Vec<&str> = Vec::new();
+    for s in &log.final_population {
+        for g in s.item.genes() {
+            let r = g.element_ref.as_str();
+            if r.starts_with("disc") && !seen.contains(&r) {
+                seen.push(r);
+            }
+        }
+    }
+    seen.len()
+}
+
+/// SC3 (THE PROOF, single-reading gate): the discovery-fitness GA discovers ≥4 more planted
+/// ops than the blind-exploration control at seed 42. The actual counts are printed (the
+/// single reading) and the delta is asserted against the pre-registered threshold.
+#[tokio::test]
+async fn ablation_discovery_vs_blind_single_reading() {
+    let disc_log = run_ablation(true).await;
+    let blind_log = run_ablation(false).await;
+    let disc_count = distinct_ops_discovered(&disc_log);
+    let blind_count = distinct_ops_discovered(&blind_log);
+    let delta = disc_count.saturating_sub(blind_count);
+    eprintln!(
+        "FIT-01 ABLATION (single reading, seed {ABLATION_SEED}): \
+         discovery={disc_count}/{N_PLANTED}, blind={blind_count}/{N_PLANTED}, \
+         delta={delta}, threshold={ABLATION_THRESHOLD}"
+    );
+    assert!(
+        delta >= ABLATION_THRESHOLD,
+        "ablation-delta-insufficient: delta={delta} < {ABLATION_THRESHOLD} \
+         (discovery={disc_count}, blind={blind_count}) — FIT-01 FAILS: the discovery fitness \
+         did not earn its keep over blind exploration"
+    );
+}
+
+/// SC4: the ablation is DETERMINISTIC — fixed seed ⇒ byte-identical RunLog across runs.
+#[tokio::test]
+async fn ablation_determinism_fixed_seed_byte_identical() {
+    let a = run_ablation(true).await;
+    let b = run_ablation(true).await;
+    assert_eq!(a, b, "discovery ablation must be byte-identical at a fixed seed");
+    let c = run_ablation(false).await;
+    let d = run_ablation(false).await;
+    assert_eq!(c, d, "blind ablation must be byte-identical at a fixed seed");
+}

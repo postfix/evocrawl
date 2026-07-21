@@ -64,6 +64,13 @@ pub struct SequenceOutcome {
     #[cfg(feature = "discover")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub correlated_links: Vec<EffectLink>,
+    /// Count of discovery claims CALIBRATED by a canary-echo witness (FIT-01 calibration
+    /// primary; the Firm subset of `recovered_ops`). A ghost-op is counted in `recovered_ops`
+    /// (retained `Unconfirmed` for OUT-16 honesty) but NOT here ⇒ zero `w_discover` reward
+    /// (Degraded — no false Firm). The fitness term reads ONLY this calibrated count.
+    #[cfg(feature = "discover")]
+    #[serde(default, skip_serializing_if = "usize_is_default")]
+    pub calibrated_ops: usize,
 }
 
 /// Serde helper: true when a `usize` is its `Default` (0) — for `skip_serializing_if` (RT-03).
@@ -230,6 +237,8 @@ impl Executor for EchoExecutor {
                 inferred_schemas: 0,
                 #[cfg(feature = "discover")]
                 correlated_links: Vec::new(),
+                #[cfg(feature = "discover")]
+                calibrated_ops: 0,
             }
         })
     }

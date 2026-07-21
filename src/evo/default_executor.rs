@@ -701,6 +701,8 @@ impl Executor for DefaultExecutor {
                         inferred_schemas: 0,
                         #[cfg(feature = "discover")]
                         correlated_links: Vec::new(),
+                        #[cfg(feature = "discover")]
+                        calibrated_ops: 0,
                     }
                 }
                 // ANY gate denial (scope/method/destructive/budget) → fully NEUTRAL (RT:BLOCKER-3).

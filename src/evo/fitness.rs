@@ -32,6 +32,12 @@ pub struct Weights {
     pub w_state: f64,
     /// Penalty per invalid interaction (P_invalid, negative).
     pub p_invalid: f64,
+    /// Reward per CALIBRATED discovery — a NEW isolatable dimension (FIT-01, RT-14; NOT a
+    /// tightening of `w_surface`/`w_state`). Rewards only canary-echo-witnessed discovery
+    /// (the calibration primary); a discovery claim without a witness ships Degraded (zero
+    /// reward). Absent under `default` ⇒ the default `Weights` is byte-identical (5 fields).
+    #[cfg(feature = "discover")]
+    pub w_discover: f64,
 }
 
 impl Default for Weights {
@@ -45,6 +51,12 @@ impl Default for Weights {
             w_surface: 20.0,
             w_state: 15.0,
             p_invalid: -2.0,
+            // FIT-01 / RT-14: w_discover rewards calibrated discovery. Default 12.0 is BELOW
+            // w_surface(20) — the calibration fallback: if discovery is uncalibrated/noisy,
+            // surface exploration still leads (mirrors the v3 R_submit down-weighting). It is
+            // ABOVE w_submit(10) since a calibrated new operation is a high-value signal.
+            #[cfg(feature = "discover")]
+            w_discover: 12.0,
         }
     }
 }
@@ -76,7 +88,9 @@ impl Fitness for WeightedFitness {
     /// w_state·[state_novel?1] + p_invalid·invalid`, where `R_submit` is INFERRED from the
     /// submit-signal bag (canary-echo primary). The `R_fill` term folds the paper's w2 (filled)
     /// and w3 (uploaded files) under a single `w_fill` (paper w2≈w3; UPLOAD-03). `p_invalid` is
-    /// negative, so its term subtracts.
+    /// negative, so its term subtracts. Under `discover`, a sixth term `w_discover·calibrated_ops`
+    /// rewards CALIBRATED discovery (FIT-01, RT-14 — a canary-echo-witnessed new operation);
+    /// a ghost-op (recovered but unwitnessed) ships Degraded: zero reward, no false Firm.
     fn score(&self, o: &SequenceOutcome) -> f64 {
         let w = &self.weights;
         let r_submit = if o.submit_signals.any() {
@@ -85,11 +99,19 @@ impl Fitness for WeightedFitness {
             0.0
         };
         let r_state = if o.state_novel { w.w_state } else { 0.0 };
-        r_submit
+        let f = r_submit
             + ((o.filled + o.uploaded) as f64) * w.w_fill
             + (o.new_surface as f64) * w.w_surface
             + r_state
-            + (o.invalid as f64) * w.p_invalid
+            + (o.invalid as f64) * w.p_invalid;
+        // FIT-01 / RT-14: the isolatable discovery dimension. Rewards ONLY calibrated
+        // discovery (calibrated_ops — the canary-echo-witnessed Firm subset of recovered_ops).
+        // A ghost-op (recovered but unwitnessed) ships Degraded: calibrated_ops=0 ⇒ no reward.
+        // The shadow line compiles to nothing under `default` ⇒ the v3 score is byte-identical
+        // (no `mut`, no extra op — `let f = expr; f` is a trivial binding under `default`).
+        #[cfg(feature = "discover")]
+        let f = f + (o.calibrated_ops as f64) * w.w_discover;
+        f
     }
 }
 
@@ -121,6 +143,8 @@ mod tests {
             inferred_schemas: 0,
             #[cfg(feature = "discover")]
             correlated_links: Vec::new(),
+            #[cfg(feature = "discover")]
+            calibrated_ops: 0,
         }
     }
 
@@ -132,6 +156,8 @@ mod tests {
             w_surface: 20.0,
             w_state: 15.0,
             p_invalid: -2.0,
+            #[cfg(feature = "discover")]
+            w_discover: 0.0,
         });
         let out = outcome(
             3,
@@ -168,6 +194,8 @@ mod tests {
             w_surface: 0.0,
             w_state: 0.0,
             p_invalid: 0.0,
+            #[cfg(feature = "discover")]
+            w_discover: 0.0,
         });
         // Only the PRIMARY signal set → R_submit fires → exactly w_submit.
         let out = outcome(
@@ -201,6 +229,8 @@ mod tests {
             w_surface: 0.0,
             w_state: 0.0,
             p_invalid: 0.0,
+            #[cfg(feature = "discover")]
+            w_discover: 0.0,
         });
         let both = SequenceOutcome {
             filled: 2,
