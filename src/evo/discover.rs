@@ -1122,6 +1122,87 @@ pub async fn discover_active(
     out
 }
 
+// ── Discovery capability coverage table (OUT-16, §9.3) ─────────────────────────
+
+/// The STATIC per-family §9.3 discovery-capability table (OUT-16) — the discovery-tree analog of
+/// [`crate::protocol::adapter_capability_table`]. Reports what THIS build's `discover` feature can
+/// do per adapter family + per discovery capability, honestly, with every §9.3
+/// [`crate::capability::CapabilityStatus`] represented (never a false clean, never a silent
+/// omission — §9.3 absence-is-a-status). Attached to the [`crate::detect::ScanReport`] after
+/// `run_scan` (mirrors the `adapter_capabilities` attach) and rendered across JSON/NDJSON/SARIF.
+///
+/// Rows are honest facts about the build, not a specific run:
+/// - openapi/graphql/websocket × {normalize, correlate} ⇒ `Supported` (pure inference implemented,
+///   DISCOVER-01/02).
+/// - openapi/graphql/websocket × discover ⇒ `DiscoveryOnly` (ops recovered; Firm reachability
+///   needs a live ≥2-of-3 discriminator probe + `allow_active_probe`, DISCOVER-03).
+/// - the passive default (no active probe) ⇒ `NotObserved` (ops retained `Unconfirmed`).
+/// - non-idempotent confirmation probes ⇒ `PolicyBlocked` (DISCOVER-07 destructive-gate).
+/// - a reachability assessment bounded by the reserved `enum_budget` ⇒ `Unassessed` (never draws
+///   from the shared detect budget, RT-13).
+/// - a resolved type-conflict ⇒ `Degraded` (stricter-confidence wins + `conflicted`, RT-06).
+/// - soap/grpcweb/asyncapi × discover ⇒ `Unavailable` (not implemented in v13.0 — present, not
+///   omitted).
+#[allow(clippy::vec_init_then_push)]
+pub fn discovery_coverage_table() -> Vec<crate::capability::AdapterCapability> {
+    use crate::capability::AdapterCapability as Cap;
+    use crate::capability::CapabilityStatus::*;
+    let mut caps: Vec<Cap> = Vec::new();
+    for fam in ["openapi", "graphql", "websocket"] {
+        caps.push(Cap::new(
+            fam,
+            "normalize",
+            Supported,
+            "schema inference (diff/merge + type-conflict policy) implemented (DISCOVER-01)",
+        ));
+        caps.push(Cap::new(
+            fam,
+            "correlate",
+            Supported,
+            "producer-consumer EffectLink inference implemented (DISCOVER-02)",
+        ));
+        caps.push(Cap::new(
+            fam,
+            "discover",
+            DiscoveryOnly,
+            "operations recovered; Firm reachability needs a live >=2-of-3 discriminator probe + allow_active_probe (DISCOVER-03)",
+        ));
+    }
+    caps.push(Cap::new(
+        "discover",
+        "active-probe",
+        NotObserved,
+        "no active probe issued under the default passive policy; recovered ops retained Unconfirmed (never a false clean)",
+    ));
+    caps.push(Cap::new(
+        "discover",
+        "destructive-probe",
+        PolicyBlocked,
+        "non-idempotent confirmation probes (POST/PUT/PATCH/DELETE, mutation, WS send) blocked without --allow-destructive (DISCOVER-07/SEC-15)",
+    ));
+    caps.push(Cap::new(
+        "discover",
+        "reachability-budget",
+        Unassessed,
+        "reachability assessment is bounded by the reserved discovery enum_budget (never draws from the shared detect budget, RT-13)",
+    ));
+    caps.push(Cap::new(
+        "discover",
+        "schema-conflict",
+        Degraded,
+        "type conflict resolved by the stricter-confidence policy; the field is marked conflicted (DISCOVER-01/RT-06)",
+    ));
+    for fam in ["soap", "grpcweb", "asyncapi"] {
+        caps.push(Cap::new(
+            fam,
+            "discover",
+            Unavailable,
+            "discovery not implemented for this family in v13.0 (default-empty stub)",
+        ));
+    }
+    caps
+}
+
 // ── Negative control (test-bypass feature only) ───────────────────────────────
 
 /// NEGATIVE CONTROL — exists only to prove the send-monopoly spec/scan fires on a discover
@@ -1132,6 +1213,7 @@ pub async fn discover_active(
 /// substrate. Every real discover request goes through `ProtocolAdapter::execute` → `Harness`.
 #[cfg(feature = "test-bypass")]
 pub async fn _discover_bypass_direct_send(url: &str) -> anyhow::Result<reqwest::Response> {
-    reqwest::get(url).await
+    let client = reqwest::Client::new();
+    Ok(client.get(url).send().await?)
 }
 

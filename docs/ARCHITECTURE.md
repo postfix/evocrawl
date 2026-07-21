@@ -706,6 +706,63 @@ witness; the default posture is acceptance-only / reflection-only (Tentative/Deg
 remains explicitly OUT (co-driver scope lock). SpecDerived workflow sourcing is deferred to v12.x.
 The musl static-link/ldd/reproducible-byte-hash legs remain CI-only.
 
+## v13.0 — Evolutionary API/schema operation discovery
+
+The GA ↔ recovery loop: the v3 evolutionary search (interaction-sequence GA) discovers **new
+operations + their parameter schemas** by evolving against the v6-recovered protocol surface, and
+feeds those discoveries back into the frontier. Behind ONE off-by-default feature —
+`discover = ["proto-openapi","proto-graphql","proto-ws"]` (feature-composition only, **zero new
+crate** — it activates already-shipped `proto-*` + the evo graph). Every v13 line in an
+always-compiled file is wholly `#[cfg(feature="discover")]`-gated, so the default single-static-musl
+binary compiles/links NONE of it — proven locally by the `nm` cfg-coverage gate
+(`tests/discover_cfg_coverage.rs`) + `cargo tree -e no-dev` (the default graph is byte-identical to
+v12; sha256 `a7753795…`). The discovery tree lives inside the `src/evo/**` send-monopoly scope.
+
+- **Substrate (`evo/gene.rs`, `evo/execute.rs`, `evo/discover.rs`; P74)** — a new submit-class gene
+  `Action::Invoke` (`ElementRef` = `"op:<adapter>:<op-id>"`, `value` = serialized bindings) realized
+  by `ProtocolAdapter::synthesize` → `execute` through the **sanctioned Harness doors** (no new
+  send-class, no new door). `SequenceOutcome` gains cfg-gated discovery fields (recovered-ops count,
+  inferred-schema count, `Vec<EffectLink>`, calibrated-ops), all `#[serde(default,
+  skip_serializing_if)]` (RT-03 cross-feature compat). The closed `DiscoveryProvenance` enum has NO
+  `TraceInferred` variant (anti-inference type guard, the discovery analog of v12's `FlowSource`).
+- **Schema inference + correlation (`evo/discover.rs`; P75)** — `normalize` infers
+  `RecoveredOperation`s + parameter schemas via diff/merge (required vs optional/ghost-param
+  retained) + hand-rolled type detection (uuid/email/ipv4/int/string — **no grammar crate**), with
+  the RT-06 stricter-confidence type-conflict policy (`conflicted: true`). `correlate` infers
+  producer-consumer `EffectLink`s using run-scoped unguessable sentinels (a stale marker cannot
+  forge an edge). Both pure (no I/O — the §9.2 contract).
+- **Active-probe reachability (`evo/discover.rs::discover_active`; P76)** — K=3 discriminator probes
+  with a ≥2-of-3 identical unguessable-token echo decision rule (ghost-op prevention; single
+  observation never confirms). The reserved `DiscoveryBudget` partition wraps the metered Harness
+  door so per-probe spend NEVER draws from the shared detect budget (RT-13). Non-idempotent
+  confirmation probes are `PolicyBlocked` (DISCOVER-07 idempotency-FP) unless `--allow-destructive`.
+- **Op-level loop closure (`evo/discover.rs::ObservedOpRevealMap`, `evo/mod.rs::Engine::run`; P77)** —
+  a confirmed `EffectLink` becomes an identifier-scoped reveal edge; the cfg-gated op-level
+  dependency-ordered pass emits consumer `Invoke` genes whose bindings flow from the producer's
+  observed response. The v3 element-ref-level path stays byte-identical under `default`.
+- **Discovery-aware fitness (`evo/fitness.rs`; P78)** — a NEW isolatable `Weights` dimension
+  `w_discover` (RT-14) rewards calibrated (canary-witnessed) discovery only; a ghost-op ships
+  Degraded (zero reward, no false Firm). A pre-registered ablation proves the loop earns its keep.
+- **Honest output (`report.rs`/`detect/mod.rs`/`detect/sarif.rs`; OUT-16, P79)** — discovered
+  operations, inferred schemas, and `EffectLink`s render on the `ScanReport` across JSON, NDJSON
+  (`kind:"discovered_operation"`/`"discovery_link"`/`"discovery_coverage"`), and SARIF
+  (`runs[0].properties["evocrawl/discovered_operations"]` etc.) with the TWO honesty axes rendered
+  SEPARATELY — SOURCING (`provenance`) and EVIDENCE-STATUS (`evidence_status`), never conflated.
+  Ghost-ops are retained `Unconfirmed` (never dropped); `conflicted: true` rides the schema carrier;
+  `evo::discovery_coverage_table()` (attached post-`run_scan` like the adapter table) renders every
+  §9.3 status. Discovery recovers *surface*, not vulnerabilities — **no finding kinds/CWEs**.
+- **Send-monopoly + determinism** — the path-aware `sec_regression.rs` scan covers `src/evo/**`
+  (incl. `discover.rs`) + the `_discover_bypass_direct_send` control FIRES under `--features
+  test-bypass`; `banned_dep_gate.rs` asserts the `--features discover` graph is banned-class-clean
+  (incl. the parser-generator block pest/lalrpop/peg) and adds zero crate over its proto
+  composition. Seeded ChaCha + `AtomicUsize` + order-preserving schema merge ⇒ byte-identical
+  discovery state at a fixed seed. Net-free in-process fixture tests throughout.
+
+**Honest fidelity + limits (v13).** Black-box + read-safe by default. Trace-inferred state machines
+as probe targets are an explicit anti-feature (operation/schema/dependency inference is allowed;
+learning a state machine and probing it is NOT). Race/TOCTOU remains OUT. The musl
+static-link/ldd/reproducible-byte-hash legs remain CI-only.
+
 ## Data / control flow (one crawl)
 
 
@@ -742,6 +799,7 @@ flowchart TD
 | `authvuln` (v9) | off | Six auth/session oracles (CORS/CSRF/session-fixation/OAuth/JWT/mass-assignment) + shared substrate + the `retain_headers` CORS additive + the JWT baseline-token accessor. Activates already-resolved optional crates (`base64`/`cookie`/`sha2`/`ring`) + `inject`+`proto` — **zero new crate in any graph**. | yes |
 | `bizlogic` (v11) | off | Four typed-invariant oracles (numeric-bounds/non-negative/enum-role/cross-field) + shared substrate + the probe engine (4-way acceptance matrix + sentinel-asymmetry) + the exact-decimal `dec` module + `--invariants` sourcing. Feature-composition only (= `inject`+`proto`+`proto-openapi`+`proto-soap`) — **zero new crate in any graph**. | yes |
 | `multistep` (v12) | off | Two state-aware business-logic families: **workflow bypass** (step skip/replay/reorder via `--flows`) and **source-to-sink chains** (plant→observe→correlate over non-XSS sinks: SQLi/cmdi/SSRF/redirect/authz). Includes the `Harness::replay_flow` orchestrator method (auth-transition-only) and the `TaintChainRegistry` (synchronous sibling to `oast/pending.rs`). Feature-composition only (= `bizlogic`+`authvuln`) — **zero new crate in any graph**. | yes |
+| `discover` (v13) | off | Evolutionary API/schema operation discovery: `Action::Invoke` gene + `normalize`/`correlate`/`discover` adapter impls (schema inference + producer-consumer `EffectLink`s + K=3 ≥2-of-3 active-probe reachability) + op-level loop closure + the `w_discover` fitness dimension + honest two-axis output (SOURCING + EVIDENCE-STATUS) + the per-family discovery-coverage table. Feature-composition only (= `proto-openapi`+`proto-graphql`+`proto-ws`) — **zero new crate in any graph**. | yes |
 
 The **Tier-5 browser sidecar** ships as a **separate workspace member** (`evocrawl-sidecar`, a
 GNU-target binary carrying `chromiumoxide`), NOT a feature of the core — so the default `evocrawl`

@@ -221,6 +221,31 @@ pub fn to_sarif(report: &ScanReport) -> Value {
             json!(report.family_coverage),
         );
     }
+    // v13.0 discovery inventory (OUT-16): discovered operations (two honesty axes: provenance +
+    // evidence_status), correlated EffectLinks, and the per-family §9.3 discovery-coverage table —
+    // each as a run-level PropertyBag, added only when non-empty ⇒ byte-identical SARIF when
+    // discovery is empty. Discovered ops are SURFACE facts, not findings (never a SARIF result).
+    #[cfg(feature = "discover")]
+    {
+        if !report.discovered_operations.is_empty() {
+            props.insert(
+                "evocrawl/discovered_operations".to_string(),
+                json!(report.discovered_operations),
+            );
+        }
+        if !report.discovery_links.is_empty() {
+            props.insert(
+                "evocrawl/discovery_links".to_string(),
+                json!(report.discovery_links),
+            );
+        }
+        if !report.discovery_coverage.is_empty() {
+            props.insert(
+                "evocrawl/discovery_coverage".to_string(),
+                json!(report.discovery_coverage),
+            );
+        }
+    }
     if !props.is_empty() {
         run["properties"] = Value::Object(props);
     }

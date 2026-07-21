@@ -73,6 +73,12 @@ fn report_with(findings: Vec<Finding>) -> ScanReport {
         adapter_capabilities: Vec::new(),
         #[cfg(feature = "inject")]
         family_coverage: Vec::new(),
+        #[cfg(feature = "discover")]
+        discovered_operations: Vec::new(),
+        #[cfg(feature = "discover")]
+        discovery_links: Vec::new(),
+        #[cfg(feature = "discover")]
+        discovery_coverage: Vec::new(),
     }
 }
 
@@ -287,6 +293,12 @@ fn report_with_taint(findings: Vec<Finding>, taint: Vec<TaintFlowRecord>) -> Sca
         adapter_capabilities: Vec::new(),
         #[cfg(feature = "inject")]
         family_coverage: Vec::new(),
+        #[cfg(feature = "discover")]
+        discovered_operations: Vec::new(),
+        #[cfg(feature = "discover")]
+        discovery_links: Vec::new(),
+        #[cfg(feature = "discover")]
+        discovery_coverage: Vec::new(),
     }
 }
 

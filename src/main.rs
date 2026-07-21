@@ -1002,6 +1002,13 @@ async fn main() -> Result<()> {
             {
                 report.adapter_capabilities = evocrawl::protocol::adapter_capability_table();
             }
+            // v13.0 (OUT-16): attach the static per-family discovery-capability table (every §9.3
+            // status present; feature-off families report `unavailable`). Gated ⇒ default output
+            // byte-identical. Mirrors the P38 adapter_capabilities post-scan attach.
+            #[cfg(feature = "discover")]
+            {
+                report.discovery_coverage = evocrawl::evo::discovery_coverage_table();
+            }
             // v8.0 (OAST-04): deferred confirmation drain — AFTER `run_scan` (P38 post-scan-attach
             // precedent; `run_scan` stays byte-identical). Polls the collaborator over the bounded,
             // operator-configurable window, exact-key-correlates out-of-band interactions into

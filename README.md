@@ -587,6 +587,66 @@ per-family `witness_budget` partition.
 > define a clear rollback / cleanup plan if you enable `--allow-destructive`. A defined RoE is
 > mandatory.
 
+## Evolutionary API/schema operation discovery (v13, `discover`)
+
+The **v13 discovery loop** closes the feedback loop between the evolutionary search module (the v3
+GA) and the v6 protocol-recovery adapters (OpenAPI/REST, GraphQL, WebSocket): the crawler
+**discovers new operations and their parameter schemas by evolving against the recovered protocol
+surface, and feeds those discoveries back into the frontier** — a GA ↔ recovery loop. It ships
+behind ONE off-by-default cargo feature, `discover = ["proto-openapi","proto-graphql","proto-ws"]`
+(feature-composition only, **zero new crates** — it activates already-shipped `proto-*` features +
+the evo graph). The whole discovery surface — the `Action::Invoke` submit-class gene, the
+`SequenceOutcome` discovery fields, the op-level reveal machinery, the adapter
+`normalize`/`correlate`/`discover` implementations, and the `w_discover` fitness dimension — is
+`#[cfg(feature="discover")]`-gated, so the default single-static-musl binary stays byte-unchanged
+(nm cfg-coverage gate + `cargo tree` before==after). Build with `--features discover`.
+
+The loop runs entirely through the shipped seams — no new send-class, no new Harness door:
+
+- **`normalize` (DISCOVER-01)** — infers `RecoveredOperation`s + parameter schemas from observed
+  responses via diff/merge (common keys = required; rare = optional, RETAINED not dropped) and
+  hand-rolled type detection (uuid/email/ipv4/int/string — **no grammar crate**). On a per-field
+  type conflict the STRICTER inference wins (uuid > email > ipv4 > int > string) and the field is
+  marked `conflicted: true`.
+- **`correlate` (DISCOVER-02)** — infers producer-consumer `EffectLink`s (`POST /users` → `GET
+  /users/{id}`) from a batch of observations, RESTler-style, using **run-scoped unguessable
+  sentinels** so a stale marker cannot manufacture a false edge.
+- **`discover` active-probe (DISCOVER-03)** — confirms reachability with **K=3** controlled
+  discriminator probes and a **≥2-of-3 identical unguessable-token echo** decision rule (ghost-op
+  prevention). A single observation NEVER confirms; the reserved discovery `enum_budget` never
+  draws from the shared detect budget.
+- **op-level loop closure (DISCOVER-05)** — a confirmed `EffectLink` becomes an identifier-scoped
+  reveal edge, and the dependency-ordered pass emits consumer `Invoke` genes whose bindings flow
+  from the producer's response; the discovery-aware `w_discover` fitness (FIT-01) rewards
+  sequences that surface new operations.
+
+**Two honesty axes, rendered separately (OUT-16).** Every discovered operation carries SOURCING
+(`Declared`/`SpecDerived`/`Observed`/`Inferred`/`Probed`) AND EVIDENCE-STATUS
+(`Confirmed`/`Probed`/`Inferred`/`Unconfirmed`/`PolicyBlocked`/`Unavailable`) as **orthogonal**
+fields — never conflated. Discovered operations, inferred schemas, and correlated `EffectLink`s
+render in the attack-surface inventory across JSON, NDJSON (`kind:"discovered_operation"` /
+`"discovery_link"` / `"discovery_coverage"`), and SARIF
+(`runs[0].properties["evocrawl/discovered_operations"]` etc.). A per-family discovery-coverage
+table renders every §9.3 status. Discovery recovers *surface*, not vulnerabilities — it emits **no
+finding kinds/CWEs**.
+
+> **Scope / consent / Rules of Engagement.** Discovery is **black-box + read-safe by default**.
+> - **Ghost-op prevention:** an operation is `reachable=true` only after the ≥2-of-3
+>   discriminator-probe witness; unconfirmed/ghost ops are **retained as `Unconfirmed`**, never a
+>   false `Confirmed` and never silently dropped (§9.3 absence-is-a-status).
+> - **Destructive-gate + idempotency-FP (DISCOVER-07):** confirmation probes against non-idempotent
+>   ops (POST/PUT/PATCH/DELETE, mutations, WS sends) are `PolicyBlocked` unless
+>   `--allow-destructive`; only read-only idempotent ops (GET/HEAD/OPTIONS) use the K=3
+>   discriminator safely — so repeated trials never manufacture a false `Confirmed`/`EffectLink`.
+> - **State-pollution isolation:** each discovery sequence runs on a fresh run-scoped cookie jar
+>   (no cross-sequence contamination); schema-diff sentinels are run-scoped unguessable tokens.
+> - **Anti-inference (hard rule):** operation/schema/dependency inference is allowed (it is the
+>   point); learning a state machine and probing it is NOT — a closed `DiscoveryProvenance` type
+>   with no `TraceInferred` variant makes a trace-inferred probe target non-constructible.
+> - No captured token/secret/PII value reaches findings/logs (the discriminator token is transient
+>   — minted, sent, checked, discarded). Only scan systems you are explicitly authorized to test; a
+>   defined RoE is mandatory before enabling `--allow-destructive`.
+
 ## The analysis ladder
 
 
@@ -723,6 +783,8 @@ proto-soap     = ["proto","dep:quick-xml"]       # v10 SOAP/WSDL adapter — OFF
 proto-grpcweb  = ["proto","dep:base64"]          # v10 gRPC-Web adapter — OFF; ZERO new crate (hand-rolled codec)
 proto-asyncapi = ["proto","proto-ws","dep:serde_norway"]  # v10 AsyncAPI adapter — OFF; adds serde_norway (never serde_yaml)
 bizlogic     = ["inject","proto","proto-openapi","proto-soap"]  # v11 typed-invariant bizlogic families — OFF; feature-composition only, ZERO new crate
+multistep    = ["bizlogic","authvuln"]  # v12 multi-step business-logic families — OFF; feature-composition only, ZERO new dep
+discover     = ["proto-openapi","proto-graphql","proto-ws"]  # v13 evolutionary API/schema operation discovery — OFF; feature-composition only, ZERO new crate
 ```
 
 `jstier4_qjs` and `perf-alloc` and `jstier2_ts` all keep the binary fully static (their C deps link

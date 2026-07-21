@@ -52,6 +52,7 @@ pub use discover::{
     InferredSchema, InferredType, K_TRIALS, NoOpRevealMap, ObservedOpRevealMap, OpReveal,
     OpRevealMap, ProbeClass, SchemaAccumulator, StaticOpRevealMap, ReachabilityVerdict,
     classify_probe, correlate_observations, dependency_ordered_op, detect_type, discover_active,
+    discovery_coverage_table,
     extract_fields, freeze_schema, merge_observation, mint_discriminator_token, parse_op_ref,
     parse_schema, placeholder_for, probe_with_token, producer_before_consumer_holds,
     reachability_verdict, realize_invoke, resolve_conflict, schema_derived_bindings,

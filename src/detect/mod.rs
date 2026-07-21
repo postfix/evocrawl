@@ -230,6 +230,27 @@ pub struct ScanReport {
     #[cfg(feature = "inject")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub family_coverage: Vec<FamilyCoverage>,
+    /// The v13.0 discovered protocol operations (OUT-16) — `RecoveredOperation`s surfaced by the
+    /// discovery loop, each carrying the TWO honesty axes separately: `provenance` (SOURCING) +
+    /// `evidence_status` (EVIDENCE-STATUS). Gated on `discover` + `skip_serializing_if` (default
+    /// output byte-identical; omitted when empty). Ghost-ops are RETAINED here as `Unconfirmed`,
+    /// never silently dropped (§9.3 absence-is-a-status). The `inferred_schema` carrier holds the
+    /// per-endpoint schema (with the RT-06 `conflicted` marker inside).
+    #[cfg(feature = "discover")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub discovered_operations: Vec<crate::protocol::RecoveredOperation>,
+    /// The v13.0 correlated producer-consumer `EffectLink`s (OUT-16, DISCOVER-02). Gated on
+    /// `discover` + `skip_serializing_if` (default output byte-identical; omitted when empty).
+    #[cfg(feature = "discover")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub discovery_links: Vec<crate::protocol::EffectLink>,
+    /// The v13.0 per-family §9.3 discovery-capability table (OUT-16). Gated on `discover` +
+    /// `skip_serializing_if` (default output byte-identical; omitted when empty). Set by `main`
+    /// from `evo::discovery_coverage_table()` after `run_scan` (mirrors `adapter_capabilities`).
+    /// Every §9.3 status is present, never silently omitted, never "clean".
+    #[cfg(feature = "discover")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub discovery_coverage: Vec<AdapterCapability>,
 }
 
 impl ScanReport {
@@ -321,6 +342,39 @@ impl ScanReport {
             }
             writeln!(w, "{}", serde_json::to_string(&v)?)?;
         }
+        #[cfg(feature = "discover")]
+        {
+            for op in &self.discovered_operations {
+                let mut v = serde_json::to_value(op)?;
+                if let serde_json::Value::Object(m) = &mut v {
+                    m.insert(
+                        "kind".to_string(),
+                        serde_json::Value::String("discovered_operation".to_string()),
+                    );
+                }
+                writeln!(w, "{}", serde_json::to_string(&v)?)?;
+            }
+            for link in &self.discovery_links {
+                let mut v = serde_json::to_value(link)?;
+                if let serde_json::Value::Object(m) = &mut v {
+                    m.insert(
+                        "kind".to_string(),
+                        serde_json::Value::String("discovery_link".to_string()),
+                    );
+                }
+                writeln!(w, "{}", serde_json::to_string(&v)?)?;
+            }
+            for cap in &self.discovery_coverage {
+                let mut v = serde_json::to_value(cap)?;
+                if let serde_json::Value::Object(m) = &mut v {
+                    m.insert(
+                        "kind".to_string(),
+                        serde_json::Value::String("discovery_coverage".to_string()),
+                    );
+                }
+                writeln!(w, "{}", serde_json::to_string(&v)?)?;
+            }
+        }
         Ok(())
     }
 }
@@ -409,5 +463,11 @@ pub async fn run_scan(
         adapter_capabilities: Vec::new(),
         #[cfg(feature = "inject")]
         family_coverage,
+        #[cfg(feature = "discover")]
+        discovered_operations: Vec::new(),
+        #[cfg(feature = "discover")]
+        discovery_links: Vec::new(),
+        #[cfg(feature = "discover")]
+        discovery_coverage: Vec::new(),
     })
 }

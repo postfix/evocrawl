@@ -55,11 +55,31 @@ fn banned_hits(names: &[String]) -> Vec<String> {
         "headless_chrome",
     ];
     const TLS_C: &[&str] = &["openssl-sys", "native-tls", "hyper-tls", "aws-lc-sys"];
+    // v13.0 (BUILD-25): parser-GENERATOR / grammar-codegen crates are banned in EVERY graph — the
+    // DISCOVER-01 schema/type inference is hand-rolled, never a RESTler-style grammar. This lists the
+    // codegen generators specifically. NOTE: `nom` (a parser-combinator LIBRARY, not a codegen tool)
+    // is a PRE-EXISTING legit transitive dep via `texting_robots` (robots.txt parsing — unrelated to
+    // discovery) and is part of the unchanged default sha `a7753795…`; it is NOT banned here. The v13
+    // "no grammar for discovery" discipline is enforced by the zero-crate-delta check in
+    // `build25_discover_graph_carries_no_banned_dependency_class` (discover adds NO crate over its
+    // proto composition ⇒ it cannot have added any grammar crate).
+    const GRAMMAR: &[&str] = &[
+        "pest",
+        "pest_derive",
+        "pest_generator",
+        "lalrpop",
+        "lalrpop-util",
+        "peg",
+    ];
     let mut hits: Vec<String> = names
         .iter()
         .filter(|n| {
             let n = n.as_str();
-            n == "redb" || BROWSER.contains(&n) || TLS_C.contains(&n) || n.ends_with("-sys") // any C-FFI *-sys crate (openssl-probe is NOT -sys → allowed)
+            n == "redb"
+                || BROWSER.contains(&n)
+                || TLS_C.contains(&n)
+                || GRAMMAR.contains(&n)
+                || n.ends_with("-sys") // any C-FFI *-sys crate (openssl-probe is NOT -sys → allowed)
         })
         .cloned()
         .collect();
@@ -306,5 +326,46 @@ fn build19_v10_family_graphs_carry_no_banned_dependency_class() {
     assert!(
         crate_names(&["--features", "proto-asyncapi"]).iter().any(|n| n == "serde_norway"),
         "BUILD-19: proto-asyncapi graph must carry serde_norway (the maintained YAML backend)"
+    );
+}
+
+// ── BUILD-25 (v13.0): the banned-dep-class gate extended to the discover feature graph ────────────
+//
+// `discover = ["proto-openapi","proto-graphql","proto-ws"]` is COMPOSITION-ONLY: it activates
+// already-shipped proto features + the evo graph and declares ZERO new crate. So the
+// `--features discover` `-e no-dev` graph must (1) carry NO banned dependency CLASS (incl. the
+// grammar-codegen block nom/pest/lalrpop — the schema inference is hand-rolled, never a grammar),
+// and (2) add ZERO crate over the `--features proto-openapi,proto-graphql,proto-ws` graph (the
+// composition is free). The default byte-unchanged guarantee is proven at the crate level here +
+// intra-crate by the nm cfg-coverage gate (tests/discover_cfg_coverage.rs).
+#[test]
+fn build25_discover_graph_carries_no_banned_dependency_class() {
+    let names = crate_names(&["--features", "discover"]);
+    assert!(names.iter().any(|n| n == "reqwest"), "discover graph resolved");
+
+    let hits = banned_hits(&names);
+    assert!(
+        hits.is_empty(),
+        "BUILD-25: banned dependency CLASS in the --features discover graph: {hits:?} \
+         (redb/browser/OpenSSL/native-tls/*-sys/grammar-codegen must be absent)"
+    );
+
+    // The parser-GENERATOR block, explicitly (the black-box-no-spec discipline: no RESTler-style
+    // grammar; the DISCOVER-01 type/schema inference is hand-rolled). `nom` is excluded — it is a
+    // pre-existing legit transitive dep (texting_robots, robots.txt) in the unchanged default sha,
+    // not a discovery grammar; the zero-crate-delta check below proves discover added no grammar.
+    for banned in ["pest", "pest_derive", "pest_generator", "lalrpop", "lalrpop-util", "peg"] {
+        assert!(
+            !names.iter().any(|n| n == banned),
+            "BUILD-25: banned grammar-codegen crate `{banned}` in the --features discover graph"
+        );
+    }
+
+    // Composition-only: discover adds NO crate over the union of the proto features it composes.
+    let proto = crate_names(&["--features", "proto-openapi,proto-graphql,proto-ws"]);
+    let discover_new: Vec<&String> = names.iter().filter(|n| !proto.contains(n)).collect();
+    assert!(
+        discover_new.is_empty(),
+        "BUILD-25: --features discover must add NO crate over its proto composition, but added: {discover_new:?}"
     );
 }

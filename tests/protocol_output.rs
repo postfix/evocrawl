@@ -74,6 +74,12 @@ fn report_with_caps() -> ScanReport {
         adapter_capabilities: adapter_capability_table(),
         #[cfg(feature = "inject")]
         family_coverage: vec![],
+        #[cfg(feature = "discover")]
+        discovered_operations: vec![],
+        #[cfg(feature = "discover")]
+        discovery_links: vec![],
+        #[cfg(feature = "discover")]
+        discovery_coverage: vec![],
     }
 }
 
