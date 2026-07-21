@@ -1,330 +1,288 @@
-# Requirements: EvoCrawl (Rust) — v13.0 Evolutionary API/schema operation discovery
+# Requirements: EvoCrawl (Rust) — v14.0 Race / TOCTOU business-logic detection
 
-Milestone type: **brownfield build** on the shipped v1.0–v12.0 foundation. Close the loop between
-the v3 evolutionary GA (interaction-sequence search) and the v6 protocol-recovery adapters
-(OpenAPI/REST, GraphQL, WebSocket) so the crawler **discovers new operations and their parameter
-schemas by evolving against the recovered protocol surface, and feeds those discoveries back into
-the frontier** — a GA ↔ recovery loop. Reuses — unchanged — the v3 GA core (`Gene`/`Sequence`/
-`Population`, the PM↔ESM reveal loop's *machinery shape* from P17), the v6 `ProtocolAdapter`
-contract (§9.2 `discover`/`import`/`normalize`/`synthesize`/`mutate`/`correlate` +
-`RecoveredOperation`/`EffectLink`/`DiscoveryPolicy`), the one gated `Harness`, the v3
-`SequenceOutcome` observation vector, the v3 `Weights` fitness table, and the §9.3 honest
-capability lattice. ONE new off-by-default feature; **zero new crates in any graph**;
-single-static-musl default byte-unchanged; honest §9.3 coverage + per-family firing negative
-control.
+Milestone type: **brownfield build** on the shipped v1.0–v13.0 foundation. Add the **last-remaining
+oracle in the business-logic cluster** — concurrent-request **race / TOCTOU** detection (limit-overrun:
+coupon/voucher/gift-card reuse, double-spend, rate-limit bypass; duplicate-resource TOCTOU) — over the
+shipped HTTP + v6/v10-recovered protocol surface, through the ONE gated `Harness`, reusing the v2
+detect engine, the v8 statistical-confidence discipline, and the v5 relational identities. Completes
+the cluster after v11 (typed-invariant) + v12 (workflow-bypass + source-to-sink). ONE new off-by-default
+feature — `race`; **zero new crates in any graph**; single-static-musl default byte-unchanged; honest
+§9.3 coverage + a firing negative control.
 
-**Corrected loop thesis (red-team fold, RT-01):** the PM↔ESM loop IS wired at P17 — but only at
-the **element-ref level**: `dependency_ordered` (`src/evo/mod.rs:133`) inserts a hardcoded
-`Action::TypeText` gene for each element a `RevealMap` (`src/evo/deps.rs`) names, where
-`RevealMap::revealed_by` returns `Vec<ElementRef>` (ONE dimension: trigger→revealed). v13 does
-NOT "only widen what it carries" — closing the loop at the **operation level** requires substrate
-work: (a) a reveal dimension that carries the producer→consumer **identifier** (`EffectLink` is
-3-dimensional: producer/consumer/identifier; the 1-D RevealMap drops it), and (b) an
-`Invoke`-emitting dependency-ordered pass (the shipped one emits `TypeText`, never `Invoke`).
-That substrate lands in P74 + P77 (see roadmap), not as a free reuse.
+**Structural scope ceiling (research-locked — the milestone's defining honesty constraint).** The
+modern SOTA race technique — the HTTP/2 **single-packet attack** (~1 ms request alignment) — is **off
+the table by construction**: `reqwest` is compiled WITHOUT HTTP/2 and the banned-dep class forbids `h2`.
+Over **HTTP/1.1** the primitive is last-byte synchronization (~4 ms median spread, 4–10× worse; sub-ms
+windows undetectable) — **and even that is not reachable through our chokepoint**, because last-byte-sync
+needs raw-socket byte-withholding `reqwest` does not expose; the sole egress is gate-7
+`identity.auth_ctx.send()` (`harness.rs:454-458`), so a byte-withholding path would be a SECOND egress
+bypassing the gate chain — breaking the send-monopoly invariant (REJECTED, see resolved fork). v14
+therefore ships **naive concurrent burst** (`join_all` through the existing gate chain), whose timing
+window is *wider* than last-byte-sync (naive dispatch skips pre-buffer compression) — reliable only for
+**coarse (multi-ms) single-endpoint limit-overrun / TOCTOU** races. Tight/sub-ms, multi-endpoint,
+deferred/background, and partial-construction races are **honestly Degraded/Unavailable**, never a false
+clean. See `.planning/research/v14/{SUMMARY,PRIOR-ART,SUBSTRATE,REQ-INTERROGATION}.md`.
 
-**Explicitly OUT of v13.0 (co-driver, LOCKED at kickoff):** trace-inferred state machines as
-probe targets (anti-inference hard rule carries from v11/v12 — a black-box crawler cannot gather
-normal-behavior traces; v13 learns *operations/schema/dependencies*, never a state machine it
-then probes). Race/TOCTOU stays out (deferred cluster). Destructive Firm-witness persistence
-readback stays out (v12.x item).
-
-**Research grounding:** `.planning/research/v13/` (prior-art scan: RESTler ISSTA'19 grammar/
-producer-consumer model; sequence-learning + schema-inference-from-traffic techniques; the four
-FP modes — ghost-ops, order-dependency FP, state-pollution, idempotency-FP — with preventions;
-the grammar-vs-sequence-vs-hybrid design fork). Source-cited; code-verified at HEAD against
-`src/evo/**`, `src/protocol/**`, `src/detect/harness.rs`, `src/capability.rs`, `src/state.rs`.
+**Explicitly OUT of v14.0 (co-driver, LOCKED at kickoff):**
+- **HTTP/2 single-packet attack** + any raw-socket / last-byte-sync egress path (breaks reqwest-only
+  chokepoint; needs `h2`). v14 is naive-concurrent-burst over HTTP/1.1 only.
+- **Sub-state / multi-step workflow race as a firing family** (CWE-841) — multi-endpoint alignment is
+  unreliable over HTTP/1.1; reported as Degraded/Unavailable coverage, not shipped as a firing oracle.
+  Single-endpoint state-transition races are covered incidentally by RACE-03 (no dedicated 841 family).
+- **Deferred / background-thread races** (no synchronous HTTP signal) — would need the v8 collaborator
+  channel; not in v14 corpus.
+- **Balance/stock inconsistency via INFERENCE** — an expected balance is not black-box observable and
+  inferring it brushes the v11/v12 anti-inference guard; balance checking ships ONLY behind Declared
+  sourcing (RACE-04), never inferred.
+- **Cleanup / state-reversal of destructive race residue** — operators own residue (documented RoE);
+  automated rollback is out.
 
 ## Resolved design forks (recorded — not deferred)
 
 ```yaml
-# Resolved at milestone-intent (requirements-interrogator gate B1 / red-team RT-09)
+# FORK 1 — resolved at milestone-intent (research-grounded; validated by requirements-interrogator + roadmap-red-team)
 decision:
-  id: FORK:discovery-representation
-  resolved_to: hybrid-opaque-genome-schema-aware-adapter
-  evaluator: anvil-requirements-interrogator + anvil-roadmap-red-team
+  id: FORK:race-burst-mechanism
+  resolved_to: naive-concurrent-burst-through-existing-chokepoint
+  evaluator: architect (research-grounded) + anvil-requirements-interrogator
   basis: |
-    A discovered operation enters the genome as ONE opaque ElementRef
-    ("op:<adapter>:<op-id>") + an Action::Invoke whose value carries serialized bindings.
-    The GA core (gene ordering/comparison/mutation) stays UNCHANGED — ElementRef is opaque
-    (src/evo/gene.rs:18); schema-awareness lives entirely in the adapter realization
-    (synthesize/mutate use the inferred schema as a mutation grammar). This preserves the
-    anti-inference rule's spirit (the GA never interprets structure) while letting the adapter
-    mutate intelligently. Confirmed sound: the Invoke gene shape is invariant across all three
-    fork options (red-team RT-09) — only the executor's realization differs.
+    The concurrent burst is K borrows of &Harness driven by futures::future::join_all, each routing
+    through the EXISTING inject_as_gated 7-gate chain — NO new egress door, NO new send-class
+    (precedent: v12 Harness::replay_flow, harness.rs:1112). Preserves one-gated-chokepoint + reqwest-only
+    verbatim. Cost is honest: naive dispatch's window is WIDER than last-byte-sync's ~4 ms floor, so v14
+    reliably detects only COARSE (multi-ms) races — the real HTTP/1.1 target per prior art.
   rejected:
-    - pure-opaque-no-schema: the adapter's shipped synthesize/mutate stubs would go unused;
-      no schema-inference payoff (the milestone's point).
-    - grammar-structured-restler-style: doesn't fit black-box-no-spec; banned grammar crates.
+    - last-byte-synchronization: needs raw-socket byte-withholding reqwest cannot do (sole egress is
+      gate-7 identity.auth_ctx.send(), harness.rs:454-458); a raw TcpStream/hyper-low-level path is a
+      SECOND egress bypassing the gated chokepoint — breaks the send-monopoly invariant. Marginal gain
+      (still ≥4 ms) does not justify it.
+    - http2-single-packet: requires the banned h2 transport class; reqwest has no HTTP/2 compiled.
 
-# Deferred to P74 discuss (red-team RT-01 — implementation, not contract)
-gate_result:
-  id: FORK:reveal-machinery
-  status: deferred_to_P74_discuss
-  evaluator: anvil-roadmap-red-team
-  options:
-    - parallel_OpRevealMap_keyed_by_(producer_op_ref,identifier)->consumer_op_ref
-      + dependency_ordered_op emitting Invoke genes with identifier-scoped bindings
-    - generalize_RevealMap::revealed_by_to_return_Vec<Reveal{_element,action,binding_source_}>
-  note: either is viable; does NOT change DISCOVER-04/05's contract, only the implementation.
-    Resolves at P74 discuss (both options named); recorded as a typed decision there.
+# FORK 2 — resolved: interrogator B1, co-driver ruling at kickoff
+decision:
+  id: FORK:race-identity-model
+  resolved_to: reuse-supplied-identities-else-degraded (Option A)
+  evaluator: co-driver
+  basis: |
+    race_burst distributes the K concurrent sends over the v5 relational identities the user already
+    supplies (--idor-* / --idor-userc-*). The distinct-session-token-per-request FP defeat (kills
+    PHP-style per-session serialization false-negatives) applies WHEN ≥K identities are available; with
+    a single configured login the burst falls back to shared-identity dispatch and coverage reports
+    Degraded (documented session-lock false-negative risk). No new session-minting capability, no extra
+    logins, invariant-clean. Still catches the primary target (most limit-overrun/coupon races do not
+    session-lock the mutation).
+  rejected:
+    - mint-K-fresh-sessions-inline (Option B): a new re-login-K-times capability (K logins/burst = more
+      destructive/noisy) + a new client per branch to watch against the send-monopoly. More capable
+      against session-locked backends but more code/risk; deferred unless a finding earns it.
+
+# FORK 3 — resolved: interrogator M3
+decision:
+  id: FORK:race-feature-composition
+  resolved_to: race = ["inject"]
+  evaluator: architect (interrogator M3 fold)
+  basis: |
+    Multi-step / sub-state race (CWE-841, TaintChainRegistry territory) is scoped OUT, so race does NOT
+    reuse the multistep chain machinery. race composes over `inject` only (per-family coverage/budget
+    substrate + Locus arms). The `race,multistep` banned-dep graph leg is DROPPED from BUILD-27 (it
+    tested a combination that does not exist); BUILD-27 exercises `race` and `race,proto` only.
+  rejected:
+    - race = ["multistep"]: would pull bizlogic+authvuln+proto for TaintChainRegistry reuse that v14's
+      single-endpoint scope never touches — needless coupling.
 ```
 
 ## Locked constraints (verified EVERY phase)
 
-1. **Single-static-musl default holds — byte-unchanged default binary.** All v13 code sits behind
-   ONE NEW OFF-by-default cargo feature — **`discover`** (composition-only over already-shipped
-   `proto-openapi`/`proto-graphql`/`proto-ws` + the evo graph; **zero new crate**). The whole new
-   discovery surface (`Action::Invoke` arm, `SequenceOutcome` discovery fields, the reveal-
-   machinery extension, adapter `normalize`/`correlate`/`discover` active-probe impls, the
-   feedback wiring) is `#[cfg(feature="discover")]`-gated; nothing v13 adds compiles into
-   `default = ["jstier2"]`. `cargo tree -e no-dev` default graph adds **no crate** and stays
-   byte-unchanged (sha256 == v12 HEAD `a7753795…`); no C / OpenSSL / native-tls / `aws-lc*` /
-   `*-sys` / grammar-codegen crate (`nom`/`pest`/`lalrpop`) in any graph. Every v13 edit to an
-   always-compiled file (`Action` enum, `SequenceOutcome` struct, `Weights` table) is
-   `#[cfg]`-gated; **match arms over `Action` are audited up front (P74) and the `Invoke` arm is
-   cfg-gated consistently across every site** (one missed arm = compile error or a default-build
-   bug — `is_submit()`, the executors' `evaluate`, `canonical_key`'s `{:?}` format, etc.). The
-   derive attribute on `SequenceOutcome` is un-gated but generates feature-conditional impls
-   (correct, but stated precisely). Local proof = `nm` cfg-coverage gate (default rlib has no
-   `discover`-only symbols, 2/2 form: "no `discover`-only LOGIC; the cfg-gated `Invoke` match arm
-   compiles to nothing under default") + unchanged-default behavior test + cargo-tree
-   before==after.
+1. **Single-static-musl default holds — byte-unchanged default binary.** All v14 code sits behind ONE
+   NEW OFF-by-default cargo feature — **`race = ["inject"]`** (composition-only; **zero new crate**).
+   The burst driver uses `futures::future::join_all`; **`futures = "0.3"` is already a DIRECT + DEFAULT
+   dependency** (`Cargo.toml:35`), so `race` adds no crate trivially (interrogator-verified — no P0
+   dependency question). The whole new race surface (`Harness::race_burst`, the `src/detect/race/**`
+   tree, the `main.rs` detector-registry block) is `#[cfg(feature="race")]`-gated; nothing v14 adds
+   compiles into `default = ["jstier2"]`. `cargo tree -e no-dev` default graph adds **no crate** and
+   stays byte-unchanged (sha256 == v13 HEAD `a7753795…`); no C / OpenSSL / native-tls / `aws-lc*` /
+   `*-sys` / `h2` in any graph. Any always-compiled file touched has its v14 additions `#[cfg]`-gated.
+   Local proof = `nm` cfg-coverage gate (`tests/race_cfg_coverage.rs`, default rlib has no `race`-only
+   symbols: `race_burst`, `RaceDetector`, `RaceContract`, `RaceFamilyPartition`, `RaceBudgets`) +
+   cargo-tree before==after.
 2. **Send-monopoly: ONE gated chokepoint — extended, never bypassed.** Every byte that leaves the
-   process funnels through the harness `scope → method → destructive → budget → rate` chain. The
-   new discovery surface constructs **no** HTTP/WS client and introduces **no** new
-   `reqwest`/`.send(`/`.execute(`/`.upgrade(`/`into_websocket` token on a live line. A discovered
-   operation is executed by calling the adapter's `execute` which itself calls the sanctioned
-   `Harness` doors (`inject_json` / WS send) — the v6 contract, unchanged. **No new send-class /
-   no new Harness door**: discovery reuses the shipped adapter→harness path verbatim. The shipped
-   recursive `tests/sec_regression.rs` source-scan covers the new module **as soon as the first
-   `discover`-gated file lands** (required-file set extended in P74, PATH-AWARE — not deferred to
-   close); the tree ships a `#[cfg(feature="test-bypass")] _discover_bypass_direct_send` firing
-   negative control.
-3. **Black-box only; read-safe by default; destructive is opt-in.** No target instrumentation.
-   Schema/operation inference uses only externally observable signals (response bodies, statuses,
-   headers). Mutating-op probes (a destructive `discover` active probe that creates/modifies a
-   resource to confirm reachability; a mutating `mutate` variant; a confirmation probe against a
-   non-idempotent op — see DISCOVER-07) are method-gated ⇒ `PolicyBlocked` without
-   `--allow-destructive`, never a false clean. The v13 default ships passive + read-only-active-
-   probe discoveries; Firm-reachability needs the destructive-gated discriminator or a passive
-   confirmation signal.
-4. **Discovery honesty — Confirmed needs a discriminator-probe + a statistical threshold.** A
-   recovered operation's `reachable=true` requires a controlled discriminator probe
-   (`DiscoveryPolicy.allow_active_probe`) confirmed by **K=3 repeated trials with a ≥2-of-3
-   identical-non-empty-echo decision rule** (Bayesian-light; kills transient noise) where the echo
-   must carry a **run-scoped unguessable token** (`TaintGen::mint_markers` + `PendingRegistry::take`
-   discipline — kills spoofing/coincidence). A single observation NEVER confirms (ghost-op
-   prevention, FP mode #1). The false-positive bound: the discriminator response must echo the
-   exact minted token; anything weaker retains `reachable=false`. Inferred parameter schema is
-   labelled by evidence-status (see constraint 5), NEVER `Confirmed` without a witness.
-   Unconfirmed/ghost ops are **retained** in the inventory as `Unconfirmed`, never silently
-   dropped (§9.3 absence-is-a-status).
-5. **Two honesty axes — SOURCING vs EVIDENCE-STATUS (interrogator M4 / red-team RT-07 fold).**
-   These are orthogonal; do NOT conflate:
-   - **SOURCING** (WHERE a fact came from — unchanged): `Declared | SpecDerived | Observed`.
-   - **EVIDENCE-STATUS** (HOW STRONG — new, for discovery): `Confirmed | Probed | Inferred |
-     Unconfirmed`.
-   - **Type-level anti-inference guard** (red-team RT-07): a closed `DiscoveryProvenance` enum
-     with **NO `TraceInferred` variant** is the discovery tree's analog of v12's `FlowSource`
-     (which has no `TraceInferred` variant — `src/surface.rs`). It is carried as a typed field
-     alongside `RecoveredOperation.evidence` (which stays a free-form bag); a probe target whose
-     provenance would be `TraceInferred` is rejected at the boundary (firing test in P74). The
-     anti-inference hard rule scopes to **state machines only** — operation/schema/dependency
-     inference is ALLOWED (it is the milestone's point); learning a state machine and probing it
-     is NOT.
-6. **State-pollution isolation (FP mode #3).** Discovery sequences run on isolated / run-scoped
-   state (fresh cookie jar per sequence, mirrors v9 session-fixation isolation + v12 chain
-   hygiene); no cross-sequence contamination. Sentinel/canary tokens for schema-inference
-   diffing are run-scoped unguessable (reused verbatim from v8/v12) so a stale marker can't
-   produce a false dependency. Money/resource-state-changing probe classes stay `PolicyBlocked`
-   unless user-declared.
-7. **Determinism.** Seeded `ChaCha` for randomized probe labels + `AtomicUsize` counters; net-free
-   tests via in-process fixture server; schema diff/merge is order-preserving + deduped so a fixed
-   seed + canned responses yields a byte-identical discovery state (EVO-03 carries); discovery
-   budget partitions are reserved (`DiscoveryPolicy.enum_budget`) and never draw from the shared
-   detect budget (the decrement-and-reserve machinery ships in P76 — a budget type that wraps the
-   policy, enforces non-overdraw, partitions from detect budget; mirrors v5/v12 `EnumBudget`).
-8. **Cross-feature serialization (red-team RT-03).** If `persist` + `discover` ever co-compile,
-   a `discover`-RunLog is NOT deserializable by a default-feature reader (the new `SequenceOutcome`
-   fields change the serialized shape). The new fields are gated with
-   `#[serde(default, skip_serializing_if = "is_default")]` so a default reader tolerates them; a
-   `Default for EffectLink` is added for hygiene regardless.
+   process funnels through `Harness`'s `scope → method → destructive → budget → rate` chain
+   (`inject_as_gated`, `harness.rs:402`). `race_burst` constructs **no** new HTTP client and introduces
+   **no** new `reqwest`/`.send(`/`.execute(`/raw-`TcpStream` token on a live line — it calls the private
+   `inject_as_gated` K times concurrently. **No new send-class, no new Harness door.** The recursive
+   `tests/sec_regression.rs` source-scan covers `src/detect/race/**` + the `race_burst` method **as soon
+   as the first `race`-gated file lands** (required-file set extended in P0, PATH-AWARE — not deferred to
+   close); the tree ships a `#[cfg(feature="test-bypass")]` `_race_bypass_direct_send` firing negative
+   control.
+3. **Black-box only; destructive is opt-in.** No target instrumentation. Race probing is **inherently
+   destructive** (the concurrent state-changing send IS the experiment). The burst is method-gated ⇒
+   **`PolicyBlocked` without `--allow-destructive`**, never a false clean. K is **bounded** (`--race-k`
+   cap 30), rate-limited through the chokepoint. RoE docs state operators own destructive residue
+   (double-redeemed coupons, spent balance).
+4. **Race honesty — Firm needs a reproducible limit/uniqueness violation + a firing negative control.**
+   `Confidence::Firm` requires the anomaly (`accepted_count ≥ limit + margin`, or duplicate resource
+   IDs where uniqueness expected) to **recur across ≥2-of-N rounds** (N ≥ 2 enforced — `--race-rounds`
+   floor 2 so Firm is reachable); a single anomalous batch is NEVER Firm (jitter FP), it is `Tentative`.
+   The **spaced-out negative control** (same K, sequential/delayed) MUST reproduce the baseline; if the
+   control also fires it is not a race (broken limit ⇒ different bug, or non-determinism) and no race
+   finding is emitted. A positive self-test fixture proves the detector fires on a known-vulnerable
+   server. No-signal = **NotObserved (≠ clean)**.
+5. **FP-mode prevention designed in, not bolted on** — the full PRIOR-ART 8-mode table is covered:
+   (a) **Predict collisions first** — exclude read-only / idempotent (GET/HEAD/OPTIONS) / append-only /
+   keyed-on-distinct-record endpoints from candidates (no state to race → not a candidate).
+   (b) **Distinct session/auth token per request** in the burst batch (FORK 2 Option A: from the v5
+   identities when ≥K supplied; else shared-identity + `Degraded` session-lock false-negative note).
+   (c) **Connection-setup skew → connection warming**: send a few inconsequential warm-up requests
+   through the gate before the measured burst; substrate assumption stated — the burst needs K **distinct
+   connections** (HTTP/1.1 cannot multiplex), so a pooled/connection-capped client silently serializes
+   the burst ⇒ `Degraded`.
+   (d) Client/proxy **retries disabled** on the burst path; count distinct intended sends only.
+   (e) **Cross-backend (LB fan-out)** divergence in the baseline ⇒ **inconclusive**, not positive.
+   (f) **Eventual consistency**: require a limit/uniqueness violation (not a transient read-lag); re-read
+   after settle in the control.
+6. **Determinism where it is definable — the DECISION is pure, the TIMING is not.** The burst's
+   wall-clock timing is inherently non-deterministic; the milestone does NOT test a real racing fixture
+   for a byte-identical verdict (that would flap). Faithfully mirroring the v8 precedent
+   (`src/oast/timing.rs` pure `verdict()` over synthetic sample vectors, `:114-141`, `:191-201`):
+   - The verdict lives in a **pure function** `RaceContract::verdict(baseline: &[Outcome], burst_rounds:
+     &[&[Outcome]], margin, min_rounds) -> RaceVerdict` — deterministic over recorded outcome vectors.
+     **This** is what BUILD-28's "byte-identical under a fixed seed + fixture" attaches to.
+   - The **net-free fixture server** models the observable OUTCOME deterministically (e.g. returns
+     "redeemed" for the first M of K requests it sees, regardless of true scheduler timing) so the
+     positive self-test fires without depending on scheduler luck.
+   - Any genuinely-racing (scheduler-timed) fixture kept for realism is `#[ignore]` / out of the default
+     `cargo test` gate (precedent: the non-deterministic sidecar tests) and is NEVER asserted
+     byte-identical.
+   Seeded `ChaCha` for randomized probe labels; `AtomicUsize` counters; the reserved `RaceBudget`
+   partition never draws from the shared detect budget.
+7. **Coverage lattice reuse — no new status; `DiscoveryOnly` is N/A for race.** The §9.3 7-status
+   `CapabilityStatus` (`capability.rs:28`) covers race with no new status: no race-able endpoint /
+   feature off ⇒ `Unavailable`; destructive burst not permitted (`--allow-destructive` absent) ⇒
+   `PolicyBlocked` (**owns** the "candidate found but not exercised" case — `DiscoveryOnly` is explicitly
+   N/A for race, no identify-but-not-exercise state distinct from PolicyBlocked); rate-limit widens the
+   burst window past usefulness, OR only <K distinct connections / <K identities / tight / multi-endpoint
+   candidates ⇒ `Degraded`; burst sent, no reproducible signal ⇒ `NotObserved`; confirmed ⇒ `Supported`;
+   budget exhausted ⇒ `Unassessed`. Every applicable status renders in output.
 
 Every requirement is **testable** and behavior-centric.
 
-REQ-ID format: `CATEGORY-NN`. **New** categories: DISCOVER, FIT. **Extended** from v1–v12: OUT,
-SEC, BUILD (numbering continues from OUT-15 / SEC-14 / BUILD-24).
+REQ-ID format: `CATEGORY-NN`. **New** category: RACE. **Extended** from v1–v13: OUT, SEC, BUILD
+(numbering continues from OUT-16 / SEC-15 / BUILD-26 — interrogator-verified against MILESTONES.md).
 
 > **v1.0 (27) + v2.0 (23) + v3.0 (16) + v4.0 (22) + v5.0 (19) + v6.0 (20) + v7.0 (17) + v8.0 (16) +
-> v9.0 (15) + v10.0 (13) + v11.0 (12) + v12.0 (12) reqs — all VALIDATED and SHIPPED.** See
-> `.planning/MILESTONES.md` / `MILESTONE-AUDIT-v12.md`. Not re-listed here.
+> v9.0 (15) + v10.0 (13) + v11.0 (12) + v12.0 (12) + v13.0 (12) reqs — all VALIDATED and SHIPPED.**
+> See `.planning/MILESTONES.md`. Not re-listed here.
 
 ---
 
-## Milestone v13.0 Requirements
+## Milestone v14.0 Requirements
 
-### DISCOVER — evolutionary operation & schema discovery (7)
+### RACE — concurrent-request race / TOCTOU detection (6)
 
-- [x] **DISCOVER-01**: The `ProtocolAdapter::normalize(observation)` method (§9.2; currently a
-  default-empty stub) infers `RecoveredOperation`s + their parameter schemas from observed
-  responses — diff/merge across multiple observations of the same endpoint (common keys =
-  required; rare keys = optional, retained not dropped), type detection
-  (uuid/email/ipv4/int/string over `serde_json::Value` — hand-rolled, NO grammar crate), and a
-  defined **type-conflict policy** (red-team RT-06): on conflict, prefer the STRICTER inference
-  confidence (uuid > email > ipv4 > int > string; string is the catch-all) and emit the field
-  with evidence-status `Inferred` + a `conflicted: true` marker in OUT-16. Ghost-parameter
-  handling: a field rarely seen is retained as optional, never dropped. Provenance `Observed`/
-  `Inferred` on every emitted fact. Net-free fixture: feed N canned responses, assert the
-  inferred operation + schema (required vs optional + types) AND a conflict-pair fixture
-  asserting the documented resolution. (Replaces the stub for openapi/graphql/ws adapters under
-  `#[cfg(feature="discover")]`.)
-- [x] **DISCOVER-02**: The `ProtocolAdapter::correlate(observations)` method (§9.2; currently a
-  default-empty stub) infers producer-consumer `EffectLink`s (producer-op → consumer-op + the
-  correlated identifier name) from a batch of observations — black-box dependency inference
-  (RESTler-style producer-consumer, NO spec required). Run-scoped unguessable sentinel discipline
-  (a stale marker cannot produce a false edge — kills order-dependency FP, mode #2). Net-free
-  fixture: feed a canned `POST /users` → `GET /users/{id}` pair, assert the
-  `EffectLink { producer, consumer, identifier }`. (Replaces the stub.)
-- [x] **DISCOVER-03**: The `ProtocolAdapter::discover(surface, policy)` active-probe path
-  confirms a recovered operation's reachability with a **pre-registered statistical bar**
-  (interrogator B2): with `DiscoveryPolicy.allow_active_probe`, issue **K=3** controlled
-  discriminator probes; `reachable=true` requires **≥2-of-3 identical non-empty echoes** of a
-  run-scoped unguessable token (decision rule documented; kills transient noise + spoofing).
-  `DiscoveryPolicy.enum_budget` is decremented by a reserved budget type that **never draws from
-  the shared detect budget** (overdraw ⇒ `PolicyBlocked`). A ghost-op fixture (an op that appears
-  in one observation but fails the ≥2-of-3 threshold) retains `reachable=false` + is kept as
-  `Unconfirmed`. Single-observation NEVER confirms.
-- [x] **DISCOVER-04**: A new submit-class gene — `Action::Invoke` — represents the invocation of
-  a discovered operation (hybrid representation, [FORK:discovery-representation] resolved): its
-  `ElementRef` names the operation (`"op:<adapter>:<op-id>"`), its `value` carries the serialized
-  bindings. The executor realizes `Invoke` by calling `ProtocolAdapter::synthesize(op, bindings)`
-  then `execute(msg, harness)` through the sanctioned Harness doors (extend-never-bypass; **no
-  new send-class, no new Harness door** — the v6 adapter→harness path reused verbatim).
-  `Action::Invoke` sorts last (`is_submit()` returns true; submit-genes-last invariant preserved).
-  **Layering (red-team RT-04):** P74 ships `synthesize` schema-blind (Invoke works with explicit
-  bindings); P75's `normalize` makes `synthesize` schema-aware (draws bindings from inferred
-  schema) — stated explicitly, not silently. The **producer-before-consumer sub-invariant**
-  (red-team RT-08): within the submit tier, a producer-op Invoke must precede its consumer-op
-  Invoke (a second sort key: dependency-depth, or reject sequences where a consumer precedes its
-  producer) — a P74 invariant test, not just "submit-last holds."
-- [x] **DISCOVER-05**: The GA ↔ recovery feedback loop closes at the operation level — with a
-  **bounded, observable acceptance** (interrogator M5 / red-team RT-11): after one fixture
-  sequence surfaces a new operation X, the **immediately-following generation's** candidate pool
-  contains **≥1 new `op:<adapter>:X` Invoke candidate**, and that candidate is **evaluated exactly
-  once under a fixed seed** (deterministic, observable — not "a later generation"). The discovery
-  outputs extend `SequenceOutcome` (DISCOVER-05 type-substrate in P74) AND feed the op-level
-  dependency-ordered mutation (an `EffectLink` becomes an identifier-scoped reveal edge —
-  [FORK:reveal-machinery], resolved at P74) + the scored frontier. DISCOVER-05 is ticked ONLY at
-  the loop-closure phase (P77), not at the P74 substrate.
-- [x] **DISCOVER-06**: Discovery honesty holds end-to-end — `reachable=true` only after the
-  DISCOVER-03 ≥2-of-3 threshold; inferred schema evidence-status `Inferred` (never `Confirmed`
-  without a witness); unconfirmed ghost-ops retained `Unconfirmed` (never silently dropped); the
-  closed `DiscoveryProvenance` anti-inference type-guard carries (no `TraceInferred` variant; a
-  probe target whose provenance would be `TraceInferred` is rejected at the boundary — firing
-  test); when no discovery source exists the capability reports `Unavailable`, never a false clean.
-  Each ship fires a negative control asserting the honesty matrix.
-- [x] **DISCOVER-07**: **Idempotency-FP prevention (FP mode #4, interrogator B3)** — confirmation
-  probes (DISCOVER-03's K=3 trials) against **non-idempotent/mutating** operations are classified
-  by HTTP method (POST/PUT/PATCH/DELETE = non-idempotent per RFC 7231 §4.2.2, unless spec-declared
-  idempotent) ⇒ `PolicyBlocked` unless `--allow-destructive`; only read-only idempotent ops
-  (GET/HEAD/OPTIONS, or spec-declared idempotent) use the K=3 active-probe confirmation safely.
-  Net-free fixture: repeated probes against a one-time-state/mutating endpoint do NOT produce a
-  false `Confirmed` or a false `EffectLink` (they stay `Unconfirmed`/`PolicyBlocked`). This
-  tightens SEC-15's destructive-gate discipline specifically for the repeated-trial discriminator.
+- [ ] **RACE-01** (substrate): `Harness::race_burst(&self, identities, candidate, payload, k,
+  race_budget)` (`#[cfg(feature="race")]`) issues **K concurrent** sends by driving K borrows of `&self`
+  through `futures::future::join_all`, distributing the sends over the supplied `identities` slice
+  (FORK 2 Option A — round-robin over `&[&Identity]`; a single identity ⇒ shared-identity burst),
+  **each routing through the EXISTING private `inject_as_gated` gate chain** (scope→method→destructive→
+  budget→rate). **No new egress door, no new send-class** (precedent: v12 `replay_flow`). Draws from a
+  **reserved `RaceBudget` partition** (never the shared detect budget; overdraw ⇒ `BudgetExhausted`).
+  Returns per-response `(Instant, identity_label, Result<HarnessResult, HarnessError>)` for temporal +
+  outcome analysis. Optional connection warming (constraint 5c) precedes the measured burst. Net-free
+  fixture: assert K gated sends fire concurrently, all pass the gate chain, distinct identities carry
+  distinct auth, and the shared detect budget is untouched. **Test**: a real-harness invariant test that
+  `race_burst` cannot deduct from the shared detect budget (mirrors v13 DISCOVER-03/SC4 non-starvation).
+- [ ] **RACE-02** (statistical differential oracle): a **pure** `RaceContract::verdict(baseline,
+  burst_rounds, margin, min_rounds) -> RaceVerdict` (mirrors v8 `TimingContract`, tested on synthetic
+  outcome vectors — constraint 6) decides a race ONLY when the burst anomaly **exceeds a hard threshold**
+  (`accepted_count ≥ limit + margin`, or duplicate resource IDs) **and recurs in ≥2-of-N rounds**; else
+  `NotObserved`. Emits `Confidence::Firm` on a reproducible over-limit/uniqueness violation, `Tentative`
+  on a single/borderline anomaly. The detector wires the harness burst + baseline + an injectable `Clock`
+  to this pure function (no timing/concurrency in the deterministic test). **Firing negative control**:
+  the spaced-out control must reproduce the baseline (test asserts the control does NOT fire on the
+  vulnerable fixture while the burst does). Deterministic-outcome net-free fixture (constraint 6).
+- [ ] **RACE-03** (limit-overrun / TOCTOU family — **CWE-367**): the reliable single-endpoint class —
+  coupon/voucher/gift-card **reuse**, redeem-once redeemed **twice**, **double-spend**, **rate-limit
+  bypass**. Positive candidate selection = **every non-excluded state-changing single-endpoint action**
+  (probe-all-mutations — the enforced limit is what the oracle TESTS FOR via the differential, NOT a
+  black-box precondition it must detect first; candidate exclusion is RACE-05). Oracle = RACE-02 with
+  signal `accepted_count > allowed_limit`. `#[cfg(feature="race")]` `Detector` (`name()` =
+  `"race-limit-overrun"`). Firm-capable. Net-free fixture (a "redeem-once" endpoint whose fixture accepts
+  the first M of K) + a firing negative control (a properly locked endpoint must NOT fire).
+- [ ] **RACE-04** (duplicate-resource family — **CWE-362**): duplicate resource IDs where uniqueness was
+  expected (two objects created from a "create-unique" action) — a clean, Firm-capable black-box oracle
+  (uniqueness violation is directly observable). `Detector` (`name()` = `"race-duplicate-resource"`).
+  **Balance/stock inconsistency ships ONLY behind Declared sourcing**: when the user supplies expected
+  balance semantics (reusing the v11 `--invariants` declaration path — start value + per-op delta), the
+  oracle emits a `Tentative` balance-TOCTOU signal; **without a Declared source the balance leg is not
+  emitted** (never inferred — anti-inference guard). Net-free fixtures for both the duplicate-ID (Firm)
+  and the Declared-balance (Tentative) legs + a negative control.
+- [ ] **RACE-05** (candidate exclusion + FP-mode spine — see constraint 5): the candidate selector
+  **excludes** read-only / idempotent (GET/HEAD/OPTIONS) / append-only / keyed-on-distinct-record
+  endpoints (no state to race). Distinct session/auth token per burst request via FORK 2 Option A
+  (≥K identities ⇒ distinct; else `Degraded`). Connection warming precedes the burst; client retries
+  disabled; cross-backend divergence ⇒ inconclusive; eventual-consistency handled by the
+  limit/uniqueness-only threshold + control re-read. Net-free tests: an idempotent GET yields **no** race
+  candidate; a session-lock fixture with a single identity reports `Degraded` (not a silent no-op).
+- [ ] **RACE-06** (destructive-safety contract + operator knobs): the burst is **method-gated** ⇒
+  `PolicyBlocked` without `--allow-destructive` (coverage reports `PolicyBlocked`, never `NotObserved`).
+  CLI knobs with pinned defaults: **`--race-k`** (concurrency, default **8**, hard cap **30**),
+  **`--race-rounds`** (repeat count, default **3**, floor **2**), **`--race-margin`** (threshold margin,
+  default **1**). Rate-limit interaction is honest: when `--rate-limit` is non-trivial the GCRA spaces
+  the burst → coverage `Degraded` + documented. Tests: no burst without `--allow-destructive`; K is
+  capped at 30; `--race-rounds 1` is rejected/clamped to 2; a non-trivial rate-limit drives `Degraded`.
 
-### FIT — discovery-aware evolutionary fitness (1)
+### OUT — honest race output & coverage (1)
 
-- [x] **FIT-01**: The evolutionary fitness rewards sequences that elicit NEW operations/schema/
-  dependencies via a **NEW `Weights` dimension `w_discover`** (red-team RT-14 — NOT a tightening
-  of `w_surface`/`w_state`, so the ablation can ISOLATE discovery reward from url-novelty);
-  config-carried, tunable, seeded-deterministic (EVO-03 carries). The v3 calibration gate
-  (canary-echo primary + fallback-engaged) extends to the discovery signals: a discovery claim
-  that cannot be calibrated ships `Degraded`. **Pre-registered ablation (interrogator M6 /
-  red-team RT-05):** on a deterministic fixture with N=8 planted discoverable operations, the
-  discovery-fitness GA discovers **≥4 more** than the blind-exploration control at a fixed seed
-  (≥50% delta). **Above threshold ⇒ FIT-01 PASS; below ⇒ FIT-01 FAILS** with a typed
-  `ablation-delta-insufficient` gap (triggers P77-loop/P78 redesign; or a milestone-level
-  decision to ship passive-only v13.1 — NOT a per-phase "documented finding"). The gate admits
-  exactly one reading.
+- [ ] **OUT-17**: race finding classes (`kind` ∈ {`race-limit-overrun`, `race-duplicate-resource`},
+  `severity`, `confidence` Firm/Tentative, `cwe` ∈ {362, 367} — **never 840**, `endpoint`/`param`,
+  `evidence` = before/after outcome diff + observed-vs-allowed count (bounded + redacted), `request`
+  reproducible) serialize across **JSON / NDJSON / SARIF 2.1.0**; the §9.3 **race coverage row** renders
+  every applicable status (`Supported`/`Degraded`/`PolicyBlocked`/`Unavailable`/`NotObserved`/
+  `Unassessed`; `DiscoveryOnly` N/A per constraint 7), with a documented note that multi-endpoint/
+  sub-state (CWE-841) + sub-ms + deferred races are **Degraded/Unavailable by construction** (HTTP/1.1
+  ceiling) and that shared-identity / connection-capped bursts report `Degraded`. `Unavailable` when
+  `race` is not compiled. Net-free serialization round-trip test across all three formats.
 
-### OUT — honest output (1)
+### SEC — send-monopoly, hygiene & destructive honesty (1)
 
-- [x] **OUT-16**: Discovered operations + inferred parameter schemas + correlated `EffectLink`s
-  render in the attack-surface inventory (JSON/NDJSON/SARIF) with the two honesty axes rendered
-  separately: SOURCING (`Declared`/`SpecDerived`/`Observed`) + EVIDENCE-STATUS
-  (`Confirmed`/`Probed`/`Inferred`/`Unconfirmed`/`PolicyBlocked`/`Unavailable`); ghost-ops
-  retained as `Unconfirmed` (never silently omitted — §9.3 absence-is-a-status carries); conflict
-  fields carry the `conflicted: true` marker (DISCOVER-01). A per-family discovery-coverage table
-  renders across output formats; a firing negative control asserts the honesty lattice (no
-  `Confirmed` without a witness, no ghost-op silently dropped, no `TraceInferred` provenance
-  emitted).
+- [ ] **SEC-16**: the `tests/sec_regression.rs` recursive source-scan is extended **path-aware** to
+  cover `src/detect/race/**` + the `race_burst` harness method (zero new egress token on a live line;
+  fires under `test-bypass` via `_race_bypass_direct_send`); credential/PII hygiene (no captured secret,
+  cookie value, or PII in findings, evidence, or logs — the before/after diff is bounded + redacted);
+  the destructive burst passes every per-request gate — a burst against an out-of-scope or
+  destructive-blocklisted URL is fully denied. Firing negative control included.
 
-### SEC — safety, hygiene, send-monopoly (1)
+### BUILD — feature gating, byte-unchanged default, determinism & release (2)
 
-- [x] **SEC-15**: State-pollution isolation + credential hygiene + send-monopoly discipline —
-  discovery sequences run on isolated/run-scoped state (fresh cookie jar per sequence; no
-  cross-sequence contamination, FP mode #3); schema-diff sentinels use run-scoped unguessable
-  tokens (`TaintGen::mint_markers` + `PendingRegistry::take`, reused verbatim — a stale marker
-  cannot produce a false `EffectLink`); no captured token/secret/PII leaks into findings/logs
-  (SEC-02 precedent, dedicated hygiene tests); destructive discovery probe classes (mutating
-  active-probe, mutating `mutate`, **non-idempotent confirmation probes per DISCOVER-07**) stay
-  `PolicyBlocked` unless `--allow-destructive` (blocked classes shown in coverage rows); the new
-  discovery tree's recursive send-monopoly scan + the `_discover_bypass_direct_send` control fire
-  under `test-bypass`.
-
-### BUILD — byte-unchanged, determinism, deps (2)
-
-- [x] **BUILD-25**: Single-static-musl default byte-unchanged — `discover` is composition-only +
-  OFF the default graph (zero new crate; reuses `proto-*` + evo graph); `nm` cfg-coverage gate
-  asserts the default rlib has no `discover`-only symbols (2/2 form, defined precisely per
-  constraint 1 — the cfg-gated `Invoke` match arm compiles to nothing under default); `cargo tree
-  -e no-dev` default graph adds no crate (before==after sha256, == v12 HEAD `a7753795…`);
-  banned-dep-class invariant held (no `*-sys`/openssl/aws-lc; no `nom`/`pest`/`lalrpop`); clippy
-  == HEAD baseline (zero new).
-- [x] **BUILD-26**: Determinism — net-free tests via in-process fixture server; seeded `ChaCha` +
-  `AtomicUsize` over every randomized probe/sentinel path; schema diff/merge order-preserving +
-  deduped (fixed seed ⇒ byte-identical discovery state); discovery budget partitions reserved in
-  `DiscoveryPolicy.enum_budget` (shared detect budget untouched); cross-feature serialization
-  compat (constraint 8 — `#[serde(default, skip_serializing_if)]` on new fields); default
-  `cargo test` count delta vs v12 (367) documented and green; `--features discover` full suite
-  green; `cargo test --features discover,proto-openapi,proto-graphql,proto-ws` regression green.
+- [ ] **BUILD-27**: the off-by-default **`race = ["inject"]`** feature composes with **zero new dep
+  declarations** (`futures` is direct+default, `Cargo.toml:35`); `cargo tree -e no-dev` default graph
+  byte-unchanged (sha256 == v13 HEAD `a7753795…`); the `race` and `race,proto` graphs are
+  banned-dep-class-clean (no `h2`/`aws-lc`/`*-sys`/OpenSSL/native-tls — **no `race,multistep` leg**, FORK
+  3); `scripts/banned-dep-gate.sh` extended with a `race` entry + firing negative control;
+  `tests/race_cfg_coverage.rs` `nm` gate 2/2 (default rlib has no `race`-only symbols); clippy == HEAD
+  baseline (zero new).
+- [ ] **BUILD-28**: net-free deterministic test suite over every new path — the pure `RaceContract::
+  verdict` is byte-identical under fixed synthetic outcome vectors (constraint 6); the deterministic-
+  outcome fixture drives the positive self-test; any scheduler-timed racing fixture is `#[ignore]`.
+  Seeded `ChaCha` for probe labels/session tokens + `AtomicUsize` counters. Release verification —
+  `cargo build --release --target x86_64-unknown-linux-musl` (default AND `--features race`) yields
+  ldd-clean static-PIE binaries (musl-static-link/ldd/reproducible-hash legs CI-only if the musl
+  toolchain is absent locally; documented). Docs (README + ARCHITECTURE) refreshed with the race family,
+  the **HTTP/1.1 scope ceiling**, `--allow-destructive`/`--race-*` knobs, and RoE/consent for destructive
+  residue.
 
 ---
 
-_v13.0 requirement count: 12 (DISCOVER 7, FIT 1, OUT 1, SEC 1, BUILD 2)._
+## Traceability (filled by roadmap)
 
-## Future Requirements (deferred)
+| REQ-ID | Phase | Success criterion |
+|---|---|---|
+| RACE-01..06, OUT-17, SEC-16, BUILD-27/28 | (assigned by ROADMAP) | (per-phase) |
 
-- **Race / TOCTOU** (concurrent-request double-spend, coupon reuse) — the hardest oracle in the
-  cluster; bounded-concurrency + statistical discipline. (Carries from v12.)
-- **Trace-inferred state machines as user-reviewed suggestions** (learned, never auto-probed) —
-  v14+. v13 learns operations/schema/deps only.
-- **Destructive Firm-witness persistence readback** behind `--allow-destructive` + cleanup —
-  promotes v12/v13 state-pollution probes to Firm-with-cleanup. (Carries from v12.)
-- **Cross-host operation discovery** (multi-service producer→consumer) — v14+.
-- **Spec-free grammar inference** (full RESTler-style grammar from traffic, not just per-op
-  schema) — v14+; v13 ships per-operation schema + dependency edges.
-
-## Out of Scope (explicit exclusions)
-
-- **Trace-inferred state machines as probe targets** — explicit anti-feature for black-box
-  (carries from v11/v12); v13 learns operations/schema/deps, never a probed state machine.
-- **Race / TOCTOU** — co-driver scoped v13.0 to evolutionary operation/schema discovery only.
-- **A new send-class / new Harness door** — discovery reuses the shipped v6 adapter→harness path
-  verbatim; `Action::Invoke` is a gene, not a send-class.
-- **A new protocol adapter** — v13 extends the shipped openapi/graphql/ws adapters' stubs; no new
-  transport. (SOAP/gRPC-Web/AsyncAPI from v10 keep their default-empty stubs — not a v13 req.)
-- **Grammar/codegen crates** (`nom`/`pest`/`lalrpop`) — banned (static-musl + byte-unchanged); v13
-  uses hand-rolled diff/merge over `serde_json::Value`, matching the v6 adapter parsing precedent.
-- **Mutating/destructive Firm by default** — behind `--allow-destructive` (v12.x item carries).
-
-## Traceability
-
-Filled by the roadmapper. Phase → REQ mapping lands in `.planning/ROADMAP.md`.
+**Requirement count: 10** (RACE ×6, OUT ×1, SEC ×1, BUILD ×2).
 
 ---
-*Milestone v13.0 requirements — STARTED 2026-07-20 (evolutionary API/schema operation discovery).
-FOLDED: `anvil-requirements-interrogator` (3 blockers + 2 majors) +
-`anvil-roadmap-red-team` (2 blockers + 4 majors, HIGH confidence, HEAD-verified). Drafted with
-both gates' findings incorporated; pending co-driver approval.*
+*v14.0 Race / TOCTOU business-logic detection — REQUIREMENTS. Research-grounded (`.planning/research/v14/`).
+Requirements-interrogator gate fired + all findings folded (B1 identity-model → co-driver Option A;
+B2 determinism split; M1 connection-warming/eventual-consistency; M2 balance→Declared-only; M3 feature
+fork recorded; m1–m4 folded). Pending co-driver confirmation.*
