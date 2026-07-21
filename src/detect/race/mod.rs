@@ -33,12 +33,18 @@ pub mod budget;
 pub mod candidate;
 pub mod contract;
 pub mod coverage;
+pub mod knobs;
+pub mod limit_overrun;
+pub mod redact;
 pub mod reserved;
 
 pub use budget::{RaceBudgets, RaceFamilyPartition, RACE_FAMILIES};
 pub use candidate::{is_race_candidate, EndpointTraits};
 pub use contract::{accepted_count, Outcome, RaceContract, RaceVerdict};
 pub use coverage::{race_burst_degraded, FamilyCoverage};
+pub use knobs::RaceKnobs;
+pub use limit_overrun::RaceLimitOverrunDetector;
+pub use redact::redact_evidence;
 pub use reserved::{reserved_detectors, RaceDetector, RACE_FAMILY_CWES};
 
 // ── Negative control (test-bypass feature only) ────────────────────────────────

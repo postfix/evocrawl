@@ -28,6 +28,12 @@ pub const RACE_FAMILY_CWES: &[(&str, u32)] = &[
     ("race-duplicate-resource", 362),
 ];
 
+/// The race families whose real oracle has NOT yet landed and are therefore still served by the
+/// reserved honest-`Unavailable` [`RaceDetector`]. P81 lands `race-limit-overrun` (CWE-367) as a
+/// REAL oracle ([`super::limit_overrun::RaceLimitOverrunDetector`]), so only `race-duplicate-resource`
+/// (CWE-362, P82) remains reserved (the exact P70→P71 multistep progression).
+pub const RESERVED_RACE_FAMILIES: &[&str] = &["race-duplicate-resource"];
+
 /// A reserved-name race detector: an honest no-op that reports its family `Unavailable` until the
 /// family phase replaces it with a real oracle. Extracts no candidates and emits no findings. The
 /// `Unavailable` status is the honest-spine decision (`honest_status(precondition_absent=true, …)`):
@@ -86,13 +92,20 @@ impl Detector for RaceDetector {
     }
 }
 
-/// Build the reserved race family detectors for every family whose real oracle has NOT yet landed.
-/// P80 reserves BOTH; P81/P82 replace them with real oracles. `main.rs` registers these under
-/// `#[cfg(feature="race")]` so the family names are `--scan`-selectable and render honestly.
+/// Build the reserved race family detectors for every family whose real oracle has NOT yet landed
+/// ([`RESERVED_RACE_FAMILIES`]). P81 landed `race-limit-overrun` as a REAL oracle, so this now yields
+/// only the `race-duplicate-resource` reserved detector (P82 replaces it). `main.rs` registers these
+/// under `#[cfg(feature="race")]` so the still-reserved family names are `--scan`-selectable and
+/// render honestly.
 pub fn reserved_detectors() -> Vec<Box<dyn Detector>> {
-    RACE_FAMILY_CWES
+    RESERVED_RACE_FAMILIES
         .iter()
-        .map(|&(name, cwe)| Box::new(RaceDetector::new(name, cwe)) as Box<dyn Detector>)
+        .filter_map(|&name| {
+            RACE_FAMILY_CWES
+                .iter()
+                .find(|&&(n, _)| n == name)
+                .map(|&(n, cwe)| Box::new(RaceDetector::new(n, cwe)) as Box<dyn Detector>)
+        })
         .collect()
 }
 
@@ -101,11 +114,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reserved_detectors_cover_every_family() {
+    fn reserved_detectors_cover_only_unbuilt_families() {
         let ds = reserved_detectors();
-        assert_eq!(ds.len(), RACE_FAMILY_CWES.len());
+        assert_eq!(ds.len(), RESERVED_RACE_FAMILIES.len());
         let names: Vec<&str> = ds.iter().map(|d| d.name()).collect();
-        assert!(names.contains(&"race-limit-overrun"));
+        // P81 built race-limit-overrun as a real oracle ⇒ NOT reserved anymore.
+        assert!(!names.contains(&"race-limit-overrun"));
+        // race-duplicate-resource stays reserved until P82.
         assert!(names.contains(&"race-duplicate-resource"));
     }
 

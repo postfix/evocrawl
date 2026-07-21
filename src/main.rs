@@ -341,6 +341,12 @@ async fn main() -> Result<()> {
             revoked_cookies,
             revoked_cookies_json,
             revoked_headers_file,
+            #[cfg(feature = "race")]
+            race_k,
+            #[cfg(feature = "race")]
+            race_rounds,
+            #[cfg(feature = "race")]
+            race_margin,
         } => {
             tracing::info!(?surface, "scanning attack surface");
 
@@ -762,6 +768,14 @@ async fn main() -> Result<()> {
             };
             let mut registry = DetectorRegistry::new();
             registry.register(Box::new(crate::detect::xss::XssDetector::new()));
+            // v14.0 RACE (FORK 2 Option A): collect the supplied relational identities the burst
+            // distributes round-robin over (owner + IDOR second + userC), cloned BEFORE they are
+            // consumed below. `< K` of them ⇒ shared-identity burst ⇒ observable-proxy Degraded.
+            #[cfg(feature = "race")]
+            let race_identities: Vec<std::sync::Arc<Identity>> = std::iter::once(identity.clone())
+                .chain(idor_second.clone())
+                .chain(idor_userc.clone())
+                .collect();
             // P68 BIZLOGIC-06: clone the IDOR second identity (Arc — cheap) for the role-gated
             // differential BEFORE it is consumed below. Empty ⇒ single-identity ⇒ Degraded
             // ([FLAG:role-degraded]); present (--idor-*) ⇒ full differential via inject_as.
@@ -995,6 +1009,20 @@ async fn main() -> Result<()> {
             // Default-on-`race`; `--scan` narrows. Gated ⇒ default build does not compile this path.
             #[cfg(feature = "race")]
             {
+                // P81 (RACE-03/06): the REAL race-limit-overrun oracle (CWE-367), clamped knobs +
+                // the supplied relational identities. The still-reserved race-duplicate-resource
+                // (P82) renders honestly via the reserved detector.
+                let race_knobs = crate::detect::race::RaceKnobs::clamped(
+                    *race_k,
+                    *race_rounds,
+                    *race_margin,
+                );
+                registry.register(Box::new(
+                    crate::detect::race::RaceLimitOverrunDetector::new(
+                        race_knobs,
+                        race_identities,
+                    ),
+                ));
                 for d in crate::detect::race::reserved_detectors() {
                     registry.register(d);
                 }

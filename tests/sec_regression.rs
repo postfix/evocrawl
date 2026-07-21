@@ -322,6 +322,9 @@ fn review03_send_monopoly_no_direct_reqwest_in_detect() {
         "race/candidate.rs",
         "race/contract.rs",
         "race/coverage.rs",
+        "race/knobs.rs",
+        "race/limit_overrun.rs",
+        "race/redact.rs",
         "race/reserved.rs",
     ] {
         assert!(

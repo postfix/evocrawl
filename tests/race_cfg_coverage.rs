@@ -27,6 +27,7 @@ const RACE_MARKERS: &[&str] = &[
     "RaceContract",
     "RaceFamilyPartition",
     "RaceBudgets",
+    "RaceLimitOverrunDetector",
 ];
 
 /// The pinned v13 HEAD `cargo tree -e no-dev` default-graph sha256 (BUILD-27 / constraint 1). The
@@ -37,8 +38,12 @@ const V13_CARGO_TREE_SHA256: &str =
 
 /// Always-compiled files this phase edited: every v14 hunk in them MUST be `#[cfg(feature="race")]`-
 /// gated. The source-diff guard strips the race regions and proves nothing else changed.
-const ALWAYS_COMPILED_EDITED: &[&str] =
-    &["src/detect/mod.rs", "src/detect/harness.rs", "src/main.rs"];
+const ALWAYS_COMPILED_EDITED: &[&str] = &[
+    "src/detect/mod.rs",
+    "src/detect/harness.rs",
+    "src/main.rs",
+    "src/cli.rs",
+];
 
 // ── nm cfg-coverage gate ────────────────────────────────────────────────────────
 
@@ -185,21 +190,31 @@ fn strip_race_cfg(src: &str) -> Vec<String> {
                     break;
                 }
             }
-            // Consume the item: a brace-balanced block, else a single `;`-terminated statement.
+            // Consume the item: a brace-balanced block, else a single `;`- or `,`-terminated
+            // statement. The `,` case covers a race-gated struct field (cli.rs `--race-*` args) or a
+            // race-gated match-arm pattern binding (main.rs `Scan { … race_k, … }`). A trailing
+            // `;`/`,` only DELIMITS when parenthesis-balanced, so a multi-line fn signature
+            // (`pub async fn race_burst(\n  &self,\n  …)`) whose param lines end in `,` is NOT cut
+            // short — it runs on into its `{ … }` body (the brace path).
             let mut depth: i32 = 0;
+            let mut paren: i32 = 0;
             let mut saw_brace = false;
             while i < lines.len() {
                 let l = lines[i];
                 i += 1;
                 depth += l.matches('{').count() as i32 - l.matches('}').count() as i32;
+                paren += l.matches('(').count() as i32 - l.matches(')').count() as i32;
                 if l.contains('{') {
                     saw_brace = true;
                 }
                 if saw_brace && depth <= 0 {
                     break;
                 }
-                if !saw_brace && l.trim_end().ends_with(';') {
-                    break;
+                if !saw_brace && paren <= 0 {
+                    let trimmed = l.trim_end();
+                    if trimmed.ends_with(';') || trimmed.ends_with(',') {
+                        break;
+                    }
                 }
             }
             continue;

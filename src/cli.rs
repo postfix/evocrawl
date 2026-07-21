@@ -658,6 +658,20 @@ pub enum Command {
         /// Revoked-actor extra headers file.
         #[arg(long = "revoked-headers-file")]
         revoked_headers_file: Option<PathBuf>,
+
+        // ── v14.0 race / TOCTOU burst knobs (RACE-06, requires a `race` build) ──
+        /// Concurrent burst width for the race oracle (hard-capped at 30).
+        #[cfg(feature = "race")]
+        #[arg(long = "race-k", default_value = "8")]
+        race_k: usize,
+        /// Number of burst rounds the race oracle runs (floored at 2 — a single batch is Tentative).
+        #[cfg(feature = "race")]
+        #[arg(long = "race-rounds", default_value = "3")]
+        race_rounds: usize,
+        /// Over-limit margin: a burst round over-runs when accepted ≥ baseline-limit + margin (≥ 1).
+        #[cfg(feature = "race")]
+        #[arg(long = "race-margin", default_value = "1")]
+        race_margin: usize,
     },
 }
 
