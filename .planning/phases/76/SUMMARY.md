@@ -1,4 +1,26 @@
 # Phase 76 — SUMMARY
+> **⚠ GAP-CLOSURE AMENDMENT (2026-07-21, runner P76GapClosure):** the original "Verdict: PASSED"
+> below was **inaccurate in its verification evidence** — the driver's independent re-verification
+> caught two gaps. Full root-cause/fix/verification detail is in `VERIFICATION.md` (GAP-CLOSURE
+> AMENDMENT + `gate_result.gap_closure`). Summary:
+>
+> - **GAP 1 (flaky EVO-03 determinism):** `coordinator_determinism_fixed_seed_byte_identical`
+>   failed ~1-in-N runs. NOT a P76 regression (P76 never touched the determinism path) — a
+>   pre-existing latent wall-clock-timestamp flake since phase-28/v6.0 (`TargetRevision.first_seen`/
+>   `last_confirmed` from `SystemTime::now()`; documented "NOT part of the digest"). Fix: redact the
+>   volatile metadata in the determinism comparison (`tests/evo_value_gate.rs`); `revision_id` was
+>   already byte-identical. Verified **10/10** in a loop.
+> - **GAP 2 (cfg-coverage + E0407 `execute_for_discovery`):** the committed HEAD `9c95c94` is clean
+>   **Option A** (cfg-coverage 2/2, no E0407). The failure was **uncommitted Option-B residue** — an
+>   abandoned metered-door refactor left in the working tree + `stash@{0}` (trait method declared in
+>   mod.rs/openapi but never finished; graphql impl absent). Fix: discarded the residue wholesale →
+>   restored clean Option A (`probe_with_token` via `adapter.execute`; `DiscoveryBudget` own reserved
+>   partition). No production change.
+>
+> **Re-verified BAR:** default 369/0, discover 508/0, cfg-coverage 2/2, sha `a7753795…`, clippy
+> 1 pre-existing (sarif.rs:171) + 0 new, determinism 10/10. The shipped P76 behavior (SC1–SC4) is
+> sound; the gap was in the *verification*, now corrected.
+
 
 **Phase:** Active-probe discrimination + ≥2-of-3 statistical reachability + ghost-op prevention +
 idempotency-FP prevention — the honesty spine for reachability.

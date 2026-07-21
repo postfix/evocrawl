@@ -279,7 +279,17 @@ async fn coordinator_determinism_fixed_seed_byte_identical() {
     let run = || async {
         let mut opts = base_opts();
         opts.evo = Some(evo_cfg(7));
-        let report = crawl(&base, opts).await.unwrap();
+        let mut report = crawl(&base, opts).await.unwrap();
+        // EVO-03 determinism covers the reproducible STATE, not wall-clock observation
+        // metadata. `first_seen`/`last_confirmed` are documented "NOT part of the digest"
+        // (src/revision.rs): they're unix-second stamps read from `SystemTime::now()` at crawl
+        // start, so two back-to-back runs that straddle a wall-clock second differ by 1 (a
+        // latent flake since phase-28/v6.0 — exposed by running the test in a loop). The
+        // `revision_id` digest IS byte-identical across runs; redacting the volatile metadata
+        // makes the byte-identity assertion compare the deterministic surface, not observation
+        // time. (Production keeps the real timestamps — operators need real observation time.)
+        report.target_revision.first_seen = 0;
+        report.target_revision.last_confirmed = 0;
         // Frontier pop order == fetch order == report.fetched URL sequence.
         let order: Vec<String> = report.fetched.iter().map(|p| p.url.clone()).collect();
         let surface = AttackSurface::from_report(&report);
