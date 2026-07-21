@@ -1,21 +1,21 @@
-# Phase 77 — CONTEXT (the verifiable contract)
-
-```yaml
-author: Phase77Runner
-responsible: engineer
+---
 phase: 77
-parent_artifacts:
-  - .planning/ROADMAP.md           # Phase 77 entry (4 success criteria + DISCOVER-05)
-  - .planning/REQUIREMENTS.md      # DISCOVER-05, locked constraints #1/#2/#5/#7
-  - .planning/phases/74/SUMMARY.md # OpRevealMap decision (option a) + dependency_ordered_op + stubs
-  - .planning/phases/74/VERIFICATION.md
-  - .planning/phases/75/SUMMARY.md # normalize → RecoveredOperation, correlate → EffectLink
-  - .planning/phases/76/SUMMARY.md # discover_active reachability (sets reachable/evidence_status)
 phase_type: implementation
 hard_bar: true
 security_relevant: true
 design_fork: false
-```
+milestone: v13.0
+author: Phase77Runner
+responsible: engineer
+parent_artifacts:
+  - .planning/ROADMAP.md
+  - .planning/REQUIREMENTS.md
+  - .planning/phases/74/SUMMARY.md
+  - .planning/phases/75/SUMMARY.md
+  - .planning/phases/76/SUMMARY.md
+---
+
+# Phase 77 — CONTEXT (the verifiable contract)
 
 ## Goal (one sentence)
 

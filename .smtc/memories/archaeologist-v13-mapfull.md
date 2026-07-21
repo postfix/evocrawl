@@ -1,0 +1,6 @@
+---
+slug: archaeologist-v13-mapfull
+created_at: 2026-07-21T16:38:47Z
+modified_at: 2026-07-21T16:38:47Z
+---
+.planning/codebase/MAP.md now covers v1-v13 (debt D-3 closed): base map = v1/v2; addenda per milestone v3-v13. Key subsystem locations: v6 protocol adapters src/protocol/{mod,capability,openapi,graphql,ws}.rs + Locus::JsonBody door; v7 injection oracles src/detect/{ssti,cmdi,open_redirect,path_traversal,sqli,nosqli,header_injection}.rs + src/capability.rs; v8 OAST src/oast/{mod,pending,drain,clock,timing,interactsh,listener,mock}.rs + src/detect/{blind_time,blind_oob}.rs; v9 auth src/detect/authvuln/{cors,csrf,session_fixation,oauth,jwt,mass_assignment}.rs; v10 new protocols src/protocol/{soap,grpcweb,asyncapi}.rs (quick-xml+serde_norway, hand-rolled grpc-web codec); v11 typed-invariant biz-logic src/detect/bizlogic/{invariants,probe,dec,numeric_bounds,non_negative,enum_role,cross_field}.rs; v12 multi-step src/detect/multistep/{flows,workflow,chain}.rs + Harness::replay_flow; v13 discovery src/evo/discover.rs. Every addendum = orientation para + key files + test-surface + per-feature test counts. The stale v13 map-note claiming v6-v12 were unmapped was corrected. docs/ARCHITECTURE.md remains the fuller v6-v13 architecture reference.

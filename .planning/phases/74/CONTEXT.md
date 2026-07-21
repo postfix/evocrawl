@@ -5,6 +5,8 @@ hard_bar: true
 security_relevant: true
 design_fork: true
 milestone: v13.0
+author: Phase74Runner
+responsible: engineer
 requirements: [DISCOVER-04, DISCOVER-05, DISCOVER-06, BUILD-25]
 parent_artifacts: [.planning/ROADMAP.md, .planning/REQUIREMENTS.md]
 ---

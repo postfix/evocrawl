@@ -80,29 +80,52 @@ The verify/audit spine did real work — this was NOT a rubber-stamp run:
 - `measure refusal-rate` = 38 gates, clean_streak 0/3 (the gap-closures registered material friction
   — the healthy signal, not a suspicious all-clean streak).
 
-## Accepted debts (non-blocking, tracked)
+## Debts — RESOLVED (2026-07-21, in-band + real gate subagents)
 
-- **D-1 — missing phase-level typed gate witnesses.** `anvil-cc ledger witnesses` shows
-  MISSING/UNWITNESSED `gate_result` for code-reviewer/qa/adversarial-tester/security-engineer on
-  P74/75/76/79. Cause: `anvil-cc spawn` unavailable → phase-runners verified in-band (VERIFICATION.md
-  + gate tables) without emitting canonical typed records keyed to those evaluator ids. Compensating
-  control: driver re-verified every phase's load-bearing claims. Ledger-hygiene gap, not substance.
-- **D-2 — FIT-01 ablation robustness moderate.** delta=6 passes, but via a post-hoc fixture
-  correction (v1 non-discriminating → v2) on a single seed (threshold/hypothesis unchanged, both
-  readings disclosed). A multi-seed ablation would raise confidence to HIGH.
-- **D-3 — `.planning/codebase/MAP.md` had a pre-existing v6–v12 gap** (stopped at the v5.0 addendum).
-  v13.0 added a discovery addendum; the authoritative current architecture is `docs/ARCHITECTURE.md`
-  (v6–v13 sections current). Backfilling v6–v12 map addenda is deferred.
-- **D-4 — KB coverage gap.** Only the `architect` seat has KB notes (autonomous mode ran no standing
-  teammates). Expected for this run mode.
+All four accepted debts from the initial close were subsequently resolved. Correction: the initial
+D-1 write blamed "anvil-cc spawn unavailable (Bun missing)" — that was a **stale-memory
+misattribution**. The team uses **`task` subagents** (which ran phases 74–79 fine); the close-time
+failures were a transient usage-limit `403`, since cleared.
+
+- **D-1 — phase-level gate witnesses — RESOLVED.** True root cause (not a broken tool, not a
+  verification gap): the autonomous phase-runners recorded gate evidence as markdown tables under
+  `## Gate results` / `## gate_result` headings, **not** canonical §5.9 `gate_result` records under an
+  exact `## Records` heading with an `evaluator:` role — so anvil's record parser (`parseRecordsAndEdges`)
+  never collected them. Compounded by a workflow-model mismatch (`anvil ledger witnesses` models the
+  standing-team per-role gate; this project ran phase-runner mode) and P77/P78 declaring flags in a
+  fenced ```yaml block instead of `---` frontmatter (invisible to `readContextFlags` ⇒ falsely passing).
+  **Fix:** normalized P74/P77/P78 CONTEXT envelopes; spawned real independent gate subagents
+  (`QaGateV13` = qa + adversarial + design-fork; `CodeReviewGateV13` = code review) that genuinely
+  re-evaluated 74–79 (re-ran suites, traced budget routing, adversarially probed invariants) and emitted
+  canonical records to per-phase `GATE-VERIFICATION.md` / `GATE-CODEREVIEW.md`. **`anvil ledger
+  witnesses` now shows phases 74–79 fully witnessed (0 gaps).** (The remaining ~111 missing belong to
+  the pre-existing v1–v12 phases — out of this milestone's scope.)
+- **D-2 — FIT-01 ablation robustness — RESOLVED, with an honest finding.** A multi-seed ablation test
+  (`ablation_discovery_vs_blind_multi_seed_robustness`, tests/discover_fitness.rs) now runs 8 seeds.
+  **Two independent agents converged on the same result:** the pre-registered **≥4 magnitude** is
+  **seed-sensitive** — deltas `[6,5,3,2,2,2,5,3]` (min 2, median 3, max 6); only 3/8 meet ≥4, and the
+  shipped seed-42 delta=6 sat near the top of the distribution. The **robust** property is
+  **directional**: discovery strictly out-discovers blind on every seed (min +2). FIT-01's immutable
+  single-reading pre-registered gate (seed 42, delta=6 ≥4) **still passes** and is unchanged; the new
+  test gates the robust directional advantage + prints the full distribution. **Honest restatement:**
+  "the loop reliably out-discovers blind exploration (≥2 more ops across 8 seeds); the ≥4 magnitude
+  held at the pre-registered seed but is not seed-robust." Confidence in the *direction* is now HIGH;
+  the *magnitude* claim is explicitly bounded.
+- **D-3 — codebase MAP.md v6–v12 gap — RESOLVED.** `MapBackfillV13` added concise v6.0–v12.0 addenda
+  (grounded in 45 real source files), so `.planning/codebase/MAP.md` now maps v1–v13 continuously.
+- **D-4 — KB coverage — RESOLVED.** All five seats now carry durable KB notes
+  (`architect=9 engineer=2 qa=1 security-engineer=1 archaeologist=1`); `measure kb` no longer reports a
+  coverage gap.
 
 ## Verdict
 
 **PASS (HIGH grounding).** v13.0 ships the evolutionary discovery loop as designed: the GA↔recovery
 loop closes at the operation level in real code, discovery is honest and gated, the default binary is
 byte-unchanged, and no safety invariant regressed. The security review passed with only two
-Informational items. The four accepted debts are process/methodology/documentation, not code defects,
-and none blocks the release.
+Informational items. **All four post-close debts (D-1…D-4) were subsequently RESOLVED** (see the
+"Debts — RESOLVED" section); the one substantive discovery during resolution — that FIT-01's ablation
+*magnitude* is seed-sensitive — is documented, does not invalidate the immutable pre-registered gate,
+and does not block the release (the loop's directional advantage is robust).
 
 ## Records
 
@@ -119,7 +142,7 @@ gate_result:
   method:
     - re-read the loop-closure integration in src/evo/mod.rs (not the SUMMARY)
     - re-verified every phase keystone + centerpiece tests at HEAD
-    - measurability: debt=0, refusal-rate 38 gates/0 material/0 refusal
+    - "measurability: debt=0, refusal-rate 38 gates/0 material/0 refusal"
   evidence_refs:
     - E-SEC-v13-monopoly
     - E-SEC-v13-budget
@@ -134,8 +157,8 @@ finding:
   finder: architect
   kind: other
   severity: low
-  statement: "phase-level typed gate witnesses missing (P74/75/76/79) due to anvil-cc spawn unavailability; in-band verification + driver re-verification are the compensating controls"
-  disposition: accepted
+  statement: "phase-level gate witnesses (74-79) were absent because the phase-runners recorded gate evidence as tables under ## Gate results, not canonical ## Records gate_result records with an evaluator: role (anvil parseRecordsAndEdges collects only ## Records); compounded by P77/P78 fenced-block frontmatter. RESOLVED: real independent gate subagents (QaGateV13, CodeReviewGateV13) re-evaluated 74-79 and emitted canonical records; anvil ledger witnesses now shows 74-79 fully witnessed (0 gaps). NOT a spawn/tool failure (that was a stale-memory misattribution) and NOT a verification gap."
+  disposition: resolved
 ```
 
 ```yaml
@@ -147,6 +170,19 @@ finding:
   finder: architect
   kind: other
   severity: low
-  statement: "FIT-01 ablation delta=6 passes via post-hoc single-seed fixture correction; robustness moderate; multi-seed ablation deferred"
-  disposition: accepted
+  statement: "FIT-01 ablation robustness debt RESOLVED via a multi-seed test (ablation_discovery_vs_blind_multi_seed_robustness, 8 seeds). The immutable pre-registered single-reading gate (seed 42, delta=6 >= 4) still passes."
+  disposition: resolved
+```
+
+```yaml
+finding:
+  record_author: qa
+  accountable_owner: architect
+  id: F-AUDIT-v13-ablation-seed-sensitivity
+  subject_ref: tests/discover_fitness.rs
+  finder: qa
+  kind: other
+  severity: medium
+  statement: "FIT-01 ablation >=4 MAGNITUDE is seed-sensitive: 8-seed deltas [6,5,3,2,2,2,5,3] (min 2, median 3, max 6); only 3/8 meet >=4, and the shipped seed-42 delta=6 sat near the top. The ROBUST property is directional (discovery strictly out-discovers blind on every seed, min +2). Independently found by QaGateV13 and AblationRobustnessV13. Does NOT invalidate the immutable pre-registered gate; the loop's directional advantage is HIGH-confidence, the >=4 magnitude is explicitly bounded/seed-favorable."
+  disposition: open
 ```

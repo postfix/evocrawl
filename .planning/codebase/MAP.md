@@ -382,11 +382,125 @@ locally — the `cargo tree` triple-selection needs no toolchain and IS run) —
 
 ---
 
+# v6.0 addendum — Protocol reconstruction (phases 33–39)
+The `ProtocolAdapter` seam (§9.2): OpenAPI/REST, GraphQL, and WebSocket adapters recover surface the
+BFS/JS crawler can't reach, behind an honest §9.3 capability lattice; every send rides the one Harness
+chokepoint and each adapter is `proto-*`-gated so the default single-static-musl binary is
+byte-unchanged. Added the gated JSON substrate that later injection/authvuln families reuse.
+- **Key files:** `src/protocol/mod.rs` (the `ProtocolAdapter` trait + §9.3 registry),
+  `src/protocol/capability.rs` (7-status lattice, no `NotPresent`), `src/protocol/openapi.rs`
+  (`RestOperation`, oas3 import + producer→consumer edges), `src/protocol/graphql.rs`
+  (`GraphQlOperation`, roll-your-own introspection), `src/protocol/ws.rs` (`WsAdapter` + gated
+  `Harness::ws_send`). JSON door: `Harness::inject_json[_read][_metered]` + `Locus::JsonBody` in
+  `src/detect/harness.rs`.
+- **Test surface:** `tests/protocol_capability.rs`, `openapi_adapter.rs`, `openapi_integration.rs`,
+  `graphql_adapter.rs`, `graphql_integration.rs`, `ws_integration.rs`, `protocol_json_door.rs`,
+  `protocol_output.rs`. Default 342 / `proto-ws` 360 / full proto 386.
+
+---
+
+# v7.0 addendum — Injection oracle suite (phases 40–45)
+Seven per-class in-band black-box oracles (SSTI, reflected cmdi, open redirect, path-traversal/LFI,
+SQLi error+boolean, NoSQLi, header/host) over HTTP + the v6-recovered surface, reusing the v2 detect
+engine + the one gated Harness. `inject` feature; `CapabilityStatus` relocated to `src/capability.rs`
+under `cfg(any(proto,inject))`; cmdi + header/host ship `Degraded`. Blind/OOB deferred to v8.
+- **Key files:** `src/detect/ssti.rs`, `src/detect/cmdi.rs`, `src/detect/open_redirect.rs`,
+  `src/detect/path_traversal.rs`, `src/detect/sqli.rs`, `src/detect/nosqli.rs`,
+  `src/detect/header_injection.rs`; the `Locus::Header` arm in `src/detect/harness.rs`;
+  `src/capability.rs`.
+- **Test surface:** `tests/inject_scaffold.rs`, `inject_reflection.rs`, `inject_traversal_redirect.rs`,
+  `inject_differential.rs`, `inject_header_host.rs`, `inject_output.rs`, `inject_cfg_coverage.rs`.
+  Default 346 / `inject` 424 / `inject,proto` 437.
+
+---
+
+# v8.0 addendum — OAST & blind/out-of-band injection (phases 46–52)
+The blind/OOB families v7 deferred: time-based blind SQLi + cmdi (collaborator-free, over an injectable
+`Clock`), OOB-callback blind SQLi + cmdi, SSRF, OOB XXE, RFI — confirmed via an opt-in
+attacker-controlled collaborator (external interactsh/Burp client + a feature-gated capture-only
+listener, both off the default binary). Deferred-confirmation spine: mint → plant-through-harness →
+drain-correlate.
+- **Key files (`src/oast/`, oast-gated):** `mod.rs` (`Collaborator` trait, `MintedToken`), `pending.rs`
+  (`PendingRegistry` + `drain_and_correlate`), `drain.rs`, `clock.rs` (injectable `Clock`), `timing.rs`
+  (statistical timing contract), `interactsh.rs` (RSA-OAEP + AES-256-CTR, `oast-interactsh`),
+  `listener.rs` (built-in DNS/HTTP, `oast-listener`), `mock.rs`. Oracles: `src/detect/blind_time.rs`,
+  `src/detect/blind_oob.rs` (`OobDetector`: SSRF/XXE via `cfg(oast) Locus::XmlBody`/RFI).
+- **Test surface:** `tests/oast_scaffold.rs`, `blind_time.rs`, `blind_oob.rs`, `ssrf.rs`, `xxe_rfi.rs`,
+  `oast_listener.rs`, `oast_cfg_coverage.rs`, `oast_send_monopoly.rs`. Default 352 / `oast` 475 /
+  `oast-interactsh,oast-listener` 483.
+
+---
+
+# v9.0 addendum — Auth & session-integrity vulnerability families (phases 53–59)
+Six auth/session `Detector`s — CORS, CSRF, session fixation, OAuth2-flow abuse, JWT abuse,
+mass-assignment — over HTTP + the v6 surface, reusing the v2 engine, the one Harness, the v5 relational
+identities, and the shipped login flows. `authvuln` feature (inject+proto+base64/cookie/sha2, zero new
+crate); read-safe, credential-clean; the JWT weak-secret crack rides `ring::hmac`.
+- **Key files (`src/detect/authvuln/`):** `mod.rs`, `cors.rs`, `csrf.rs`, `session_fixation.rs`,
+  `oauth.rs`, `jwt.rs`, `mass_assignment.rs`, `budget.rs`, `coverage.rs`, `reserved.rs`. The
+  `retain_headers` CORS additive + the cfg-gated JWT baseline-token accessor thread through the
+  harness/login seam.
+- **Test surface:** `tests/authvuln_scaffold.rs`, `authvuln_families.rs`, `authvuln_session.rs`,
+  `authvuln_oauth.rs`, `authvuln_jwt.rs`, `authvuln_massassign.rs`, `authvuln_output.rs`,
+  `authvuln_cfg_coverage.rs`, `authvuln_send_monopoly.rs`. Default 357 / `authvuln` 490.
+
+---
+
+# v10.0 addendum — New protocol families (phases 60–64)
+SOAP/WSDL + gRPC-Web + AsyncAPI as feature-gated `ProtocolAdapter`s over the v6 §9.2 contract, through
+the generic `Locus::ProtoBody` door (`Harness::inject_proto`); each family off-by-default `proto-*` with
+≤1 optional pure-Rust banned-class-clean crate; honest per-binding coverage.
+- **Key files:** `src/protocol/soap.rs` (WSDL 1.1/2.0 via quick-xml events only, XXE-safe by
+  construction), `src/protocol/grpcweb.rs` (hand-rolled bounds-checked frame codec, NO protobuf crate;
+  `grpc-web-text` forced; import Degraded), `src/protocol/asyncapi.rs` (2.6 + 3.0 via serde_norway, ws
+  exercised through the reused `ws_send` door). New optional crates: quick-xml, serde_norway (both off
+  the default graph).
+- **Test surface:** `tests/soap_integration.rs`, `grpcweb_integration.rs`, `asyncapi_integration.rs`,
+  `v10_parse_safety.rs` (hostile-bytes), `v10_cfg_coverage.rs`. Default 360 / `proto-asyncapi` 391 /
+  trio 409.
+
+---
+
+# v11.0 addendum — Typed-invariant business-logic detection (phases 65–69)
+Business-logic typed-invariant `Detector`s — numeric bounds, non-negative money/quantity,
+enum/role-gated fields, cross-field consistency — declared via `--invariants` or derived from recovered
+OpenAPI/SOAP schemas, checked by differential probes over HTTP + the v6/v10 surface. `bizlogic =
+["inject","proto","proto-openapi","proto-soap"]` (feature-composition only, zero new crate);
+CWE-20/1284/681 (never CWE-840).
+- **Key files (`src/detect/bizlogic/`):** `mod.rs`, `invariants.rs` (`--invariants` JSON + OpenAPI facet
+  + WSDL `xs:restriction` sourcing), `probe.rs` (`differential_probe` 4-way acceptance matrix),
+  `dec.rs` (exact-decimal), `numeric_bounds.rs`, `non_negative.rs`, `enum_role.rs` (v5 identity
+  differential), `cross_field.rs` (solver-free typed-AST eval, i128-exact), `budget.rs`, `coverage.rs`,
+  `reserved.rs`.
+- **Test surface:** `tests/bizlogic_declarations.rs`, `bizlogic_sourcing_honesty.rs`,
+  `bizlogic_numeric_bounds.rs`, `bizlogic_non_negative.rs`, `bizlogic_enum_role.rs`,
+  `bizlogic_cross_field.rs`, `bizlogic_output.rs`, `bizlogic_send_monopoly.rs`,
+  `bizlogic_cfg_coverage.rs`, `openapi_invariants.rs`, `soap_invariants.rs`. Default 363 / `bizlogic`
+  590.
+
+---
+
+# v12.0 addendum — Multi-step business-logic: workflow bypass + source-to-sink chains (phases 70–73)
+Two state-aware families — workflow bypass (step skip/replay/reorder, CWE-841/837) and source-to-sink
+chains (stored input reaching non-XSS sinks on a later request, CWE-89/78/918/601/639) — over HTTP +
+the v6/v10/v11 surface, reusing the v5 identities + `ControlState`, the v2 stored-plant→observe
+discipline, and the v8 `MintedToken`/`PendingRegistry` correlation. `multistep = ["bizlogic","authvuln"]`
+(feature-composition only, zero new dep). Race/TOCTOU explicitly OUT; CWE-840 PROHIBITED.
+- **Key files (`src/detect/multistep/`):** `mod.rs`, `flows.rs` (`--flows` `DeclaredFlow` parser),
+  `workflow.rs` (`WorkflowBypassDetector`), `chain.rs` (`ChainDetector` by `ChainClass`;
+  `TaintGen::next_marker` plant → `Harness::observe` → `TaintChainRegistry`), `budget.rs`,
+  `coverage.rs`, `reserved.rs`. The `Harness::replay_flow` orchestrator door +
+  `drain_and_correlate_chains` (synchronous sibling to `oast/pending.rs`).
+- **Test surface:** `tests/multistep_foundation.rs`, `multistep_workflow.rs`, `multistep_chain.rs`,
+  `multistep_output.rs`, `multistep_send_monopoly.rs`, `multistep_cfg_coverage.rs`. Default 367 /
+  `multistep` 702.
+---
+
 # v13.0 addendum — Evolutionary API/schema operation discovery (`src/evo/discover.rs`, phases 74–79)
 
-> Map note: v6–v12 addenda were never written into this file (a pre-existing map gap — the
-> authoritative current architecture lives in `docs/ARCHITECTURE.md`, which carries v6–v13
-> sections). This addendum covers only the v13.0 discovery subsystem. HEAD `3b688b9`.
+> Map note: the v6–v12 addenda above resolved a pre-existing map gap (debt D-3, v13.0). This
+> addendum covers only the v13.0 discovery subsystem; `docs/ARCHITECTURE.md` carries the full v6–v13
+> sections. HEAD `3b688b9`.
 
 ## One-paragraph orientation
 v13.0 closes the feedback loop between the v3 evolutionary search module (ESM, `src/evo/`) and the

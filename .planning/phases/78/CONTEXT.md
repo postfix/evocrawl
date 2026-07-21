@@ -1,19 +1,19 @@
-# Phase 78 — CONTEXT (the verifiable contract)
-
-```yaml
-author: Phase78Runner
-responsible: engineer
+---
 phase: 78
-parent_artifacts:
-  - .planning/ROADMAP.md           # Phase 78 entry (FIT-01; 4 success criteria)
-  - .planning/REQUIREMENTS.md      # FIT-01 (w_discover + calibration + pre-registered ablation), locked #1/#7
-  - .planning/phases/77/SUMMARY.md # the op-level loop FIRES (P77 ObservedOpRevealMap + Engine::run pass)
-  - .planning/phases/77/VERIFICATION.md
 phase_type: implementation
 hard_bar: true
 security_relevant: false
 design_fork: false
-```
+milestone: v13.0
+author: Phase78Runner
+responsible: engineer
+parent_artifacts:
+  - .planning/ROADMAP.md
+  - .planning/REQUIREMENTS.md
+  - .planning/phases/77/SUMMARY.md
+---
+
+# Phase 78 — CONTEXT (the verifiable contract)
 
 ## Goal (one sentence)
 
