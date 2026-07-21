@@ -379,3 +379,66 @@ PASS + `--negative-control` FIRES on the persist/redb graph; `tests/banned_dep_g
 default / `--features persist` / `evocrawl-sidecar` artifacts all build. The musl static-**LINK** +
 `ldd`-clean + reproducible-artifact legs are **CI-ONLY** (the `x86_64-linux-musl` toolchain is absent
 locally — the `cargo tree` triple-selection needs no toolchain and IS run) — marked so, never faked.
+
+---
+
+# v13.0 addendum — Evolutionary API/schema operation discovery (`src/evo/discover.rs`, phases 74–79)
+
+> Map note: v6–v12 addenda were never written into this file (a pre-existing map gap — the
+> authoritative current architecture lives in `docs/ARCHITECTURE.md`, which carries v6–v13
+> sections). This addendum covers only the v13.0 discovery subsystem. HEAD `3b688b9`.
+
+## One-paragraph orientation
+v13.0 closes the feedback loop between the v3 evolutionary search module (ESM, `src/evo/`) and the
+v6+ protocol-recovery adapters (`src/protocol/`): the GA no longer just fuzzes a known surface — it
+**discovers new operations/schemas** by evolving against a recovered protocol surface and feeding
+confirmed discoveries back into the frontier. Everything is behind the off-by-default
+`discover = ["proto-openapi","proto-graphql","proto-ws"]` feature (composition-only, **zero new
+crates**); the default single-static-musl binary is byte-unchanged (`cargo tree -e no-dev` sha256
+`a7753795…`).
+
+## The discovery subsystem (`src/evo/discover.rs`, discover-gated)
+- **Substrate (P74):** `Action::Invoke` (submit-class gene; op-ref `"op:<adapter>:<op-id>"` +
+  JSON bindings), `SequenceOutcome` discovery fields (`recovered_ops`/`inferred_schemas`/
+  `correlated_links`, serde-neutral by default), `DiscoveryProvenance` (SOURCING axis; NO
+  `TraceInferred`), and the `OpRevealMap` trait (`NoOpRevealMap`/`StaticOpRevealMap`/
+  `ObservedOpRevealMap`) + `dependency_ordered_op` (producer-before-consumer emission).
+- **Engine (P75):** the pure schema-inference surface — `detect_type` (hand-rolled uuid/email/ipv4/
+  int/string lattice, NO grammar crate), `extract_fields`/`merge_observation`/`freeze_schema`
+  (order-preserving diff/merge; ghost-param retained), `resolve_conflict` (RT-06: stricter type wins
+  + `conflicted:true`), and `correlate_observations` (RESTler-style producer→consumer `EffectLink`
+  inference via run-scoped sentinel match). Per-adapter `normalize`/`correlate`/`synthesize`
+  overrides on openapi/graphql/ws.
+- **Active probe (P76):** `discover_active` orchestration + `DiscoveryBudget` (reserved partition
+  wrapping `EnumBudget`, spent at the metered door via `execute_for_discovery` — NEVER the shared
+  detect budget), `classify_probe` (RFC 7231 safe-methods; mutating ⇒ `PolicyBlocked` pre-fire),
+  `reachability_verdict` (K=3, ≥2-of-3 identical high-entropy echo ⇒ `Confirmed`), and
+  `mint_discriminator_token` (run-scoped, from the shipped `TaintGen`). `DiscoveryEvidence`
+  (EVIDENCE-STATUS axis; NO `TraceInferred`).
+- **Loop closure (P77, HIGH-risk):** `ObservedOpRevealMap` + a cfg-gated op-level pass in
+  `Engine::run` (`src/evo/mod.rs`): recovered ops feed the next generation's candidate pool as
+  Invoke genes with identifier-scoped dependency ordering. RT-01 dimension preservation
+  (one producer → multiple identifier-scoped edges). Default path byte-unchanged.
+- **Fitness (P78):** `w_discover` — a NEW cfg-gated `Weights` dimension (RT-14 isolatable, NOT a
+  tightening of `w_surface`/`w_state`) rewarding ONLY calibrated (canary-witnessed) discovery; the
+  v3 calibration gate extends to discovery signals (uncalibrated ⇒ `Degraded`, no false Firm). The
+  pre-registered ablation (N=8 planted ops, ≥4 delta, single reading) reads delta=6.
+- **Honest output (P79):** `ScanReport` discovery carriers (`discovered_operations`/
+  `discovery_links`/`discovery_coverage`, all `#[cfg(feature="discover")]`+serde-neutral) render
+  across JSON/NDJSON/SARIF with the two honesty axes SEPARATE; ghost-ops retained `Unconfirmed`;
+  `discovery_coverage_table()` spans every §9.3 status. Discovered ops are SURFACE facts, never
+  SARIF results.
+
+## Send-monopoly + safety (unchanged invariants, re-verified)
+Every discovery send rides the shipped adapter→`Harness` doors (`replay_as[_metered]`/
+`inject_json_read[_metered]`/`ws_send`) — NO new send-class, NO new `Harness` door. The
+`sec_regression` monopoly scan covers `src/evo/**` (incl. `discover.rs`); the
+`_discover_bypass_direct_send` control fires under `discover,test-bypass`. Non-idempotent probes are
+`PolicyBlocked` (DISCOVER-07 + the harness `DESTRUCTIVE_METHODS` gate, `--allow-destructive`).
+
+## v13 test surface
+`tests/discover_substrate.rs` (P74), `tests/discover_engine.rs` (P75), `tests/discover_active.rs`
+(P76), `tests/discover_loop.rs` (P77), `tests/discover_ablation.rs` (P78), `tests/discover_output.rs`
+(P79 OUT-16/SEC-15), `tests/discover_cfg_coverage.rs` (nm cfg-coverage 2/2, runs on default),
+`tests/banned_dep_gate.rs` (grammar-generator block + discover zero-crate-delta). Default 370 /
+`--features discover` 528 / `persist,discover` 539.

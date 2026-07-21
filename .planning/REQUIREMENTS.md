@@ -166,7 +166,7 @@ SEC, BUILD (numbering continues from OUT-15 / SEC-14 / BUILD-24).
 
 ### DISCOVER — evolutionary operation & schema discovery (7)
 
-- [ ] **DISCOVER-01**: The `ProtocolAdapter::normalize(observation)` method (§9.2; currently a
+- [x] **DISCOVER-01**: The `ProtocolAdapter::normalize(observation)` method (§9.2; currently a
   default-empty stub) infers `RecoveredOperation`s + their parameter schemas from observed
   responses — diff/merge across multiple observations of the same endpoint (common keys =
   required; rare keys = optional, retained not dropped), type detection
@@ -179,14 +179,14 @@ SEC, BUILD (numbering continues from OUT-15 / SEC-14 / BUILD-24).
   inferred operation + schema (required vs optional + types) AND a conflict-pair fixture
   asserting the documented resolution. (Replaces the stub for openapi/graphql/ws adapters under
   `#[cfg(feature="discover")]`.)
-- [ ] **DISCOVER-02**: The `ProtocolAdapter::correlate(observations)` method (§9.2; currently a
+- [x] **DISCOVER-02**: The `ProtocolAdapter::correlate(observations)` method (§9.2; currently a
   default-empty stub) infers producer-consumer `EffectLink`s (producer-op → consumer-op + the
   correlated identifier name) from a batch of observations — black-box dependency inference
   (RESTler-style producer-consumer, NO spec required). Run-scoped unguessable sentinel discipline
   (a stale marker cannot produce a false edge — kills order-dependency FP, mode #2). Net-free
   fixture: feed a canned `POST /users` → `GET /users/{id}` pair, assert the
   `EffectLink { producer, consumer, identifier }`. (Replaces the stub.)
-- [ ] **DISCOVER-03**: The `ProtocolAdapter::discover(surface, policy)` active-probe path
+- [x] **DISCOVER-03**: The `ProtocolAdapter::discover(surface, policy)` active-probe path
   confirms a recovered operation's reachability with a **pre-registered statistical bar**
   (interrogator B2): with `DiscoveryPolicy.allow_active_probe`, issue **K=3** controlled
   discriminator probes; `reachable=true` requires **≥2-of-3 identical non-empty echoes** of a
@@ -195,7 +195,7 @@ SEC, BUILD (numbering continues from OUT-15 / SEC-14 / BUILD-24).
   the shared detect budget** (overdraw ⇒ `PolicyBlocked`). A ghost-op fixture (an op that appears
   in one observation but fails the ≥2-of-3 threshold) retains `reachable=false` + is kept as
   `Unconfirmed`. Single-observation NEVER confirms.
-- [ ] **DISCOVER-04**: A new submit-class gene — `Action::Invoke` — represents the invocation of
+- [x] **DISCOVER-04**: A new submit-class gene — `Action::Invoke` — represents the invocation of
   a discovered operation (hybrid representation, [FORK:discovery-representation] resolved): its
   `ElementRef` names the operation (`"op:<adapter>:<op-id>"`), its `value` carries the serialized
   bindings. The executor realizes `Invoke` by calling `ProtocolAdapter::synthesize(op, bindings)`
@@ -208,7 +208,7 @@ SEC, BUILD (numbering continues from OUT-15 / SEC-14 / BUILD-24).
   (red-team RT-08): within the submit tier, a producer-op Invoke must precede its consumer-op
   Invoke (a second sort key: dependency-depth, or reject sequences where a consumer precedes its
   producer) — a P74 invariant test, not just "submit-last holds."
-- [ ] **DISCOVER-05**: The GA ↔ recovery feedback loop closes at the operation level — with a
+- [x] **DISCOVER-05**: The GA ↔ recovery feedback loop closes at the operation level — with a
   **bounded, observable acceptance** (interrogator M5 / red-team RT-11): after one fixture
   sequence surfaces a new operation X, the **immediately-following generation's** candidate pool
   contains **≥1 new `op:<adapter>:X` Invoke candidate**, and that candidate is **evaluated exactly
@@ -217,14 +217,14 @@ SEC, BUILD (numbering continues from OUT-15 / SEC-14 / BUILD-24).
   dependency-ordered mutation (an `EffectLink` becomes an identifier-scoped reveal edge —
   [FORK:reveal-machinery], resolved at P74) + the scored frontier. DISCOVER-05 is ticked ONLY at
   the loop-closure phase (P77), not at the P74 substrate.
-- [ ] **DISCOVER-06**: Discovery honesty holds end-to-end — `reachable=true` only after the
+- [x] **DISCOVER-06**: Discovery honesty holds end-to-end — `reachable=true` only after the
   DISCOVER-03 ≥2-of-3 threshold; inferred schema evidence-status `Inferred` (never `Confirmed`
   without a witness); unconfirmed ghost-ops retained `Unconfirmed` (never silently dropped); the
   closed `DiscoveryProvenance` anti-inference type-guard carries (no `TraceInferred` variant; a
   probe target whose provenance would be `TraceInferred` is rejected at the boundary — firing
   test); when no discovery source exists the capability reports `Unavailable`, never a false clean.
   Each ship fires a negative control asserting the honesty matrix.
-- [ ] **DISCOVER-07**: **Idempotency-FP prevention (FP mode #4, interrogator B3)** — confirmation
+- [x] **DISCOVER-07**: **Idempotency-FP prevention (FP mode #4, interrogator B3)** — confirmation
   probes (DISCOVER-03's K=3 trials) against **non-idempotent/mutating** operations are classified
   by HTTP method (POST/PUT/PATCH/DELETE = non-idempotent per RFC 7231 §4.2.2, unless spec-declared
   idempotent) ⇒ `PolicyBlocked` unless `--allow-destructive`; only read-only idempotent ops
@@ -235,7 +235,7 @@ SEC, BUILD (numbering continues from OUT-15 / SEC-14 / BUILD-24).
 
 ### FIT — discovery-aware evolutionary fitness (1)
 
-- [ ] **FIT-01**: The evolutionary fitness rewards sequences that elicit NEW operations/schema/
+- [x] **FIT-01**: The evolutionary fitness rewards sequences that elicit NEW operations/schema/
   dependencies via a **NEW `Weights` dimension `w_discover`** (red-team RT-14 — NOT a tightening
   of `w_surface`/`w_state`, so the ablation can ISOLATE discovery reward from url-novelty);
   config-carried, tunable, seeded-deterministic (EVO-03 carries). The v3 calibration gate
@@ -250,7 +250,7 @@ SEC, BUILD (numbering continues from OUT-15 / SEC-14 / BUILD-24).
 
 ### OUT — honest output (1)
 
-- [ ] **OUT-16**: Discovered operations + inferred parameter schemas + correlated `EffectLink`s
+- [x] **OUT-16**: Discovered operations + inferred parameter schemas + correlated `EffectLink`s
   render in the attack-surface inventory (JSON/NDJSON/SARIF) with the two honesty axes rendered
   separately: SOURCING (`Declared`/`SpecDerived`/`Observed`) + EVIDENCE-STATUS
   (`Confirmed`/`Probed`/`Inferred`/`Unconfirmed`/`PolicyBlocked`/`Unavailable`); ghost-ops
@@ -262,7 +262,7 @@ SEC, BUILD (numbering continues from OUT-15 / SEC-14 / BUILD-24).
 
 ### SEC — safety, hygiene, send-monopoly (1)
 
-- [ ] **SEC-15**: State-pollution isolation + credential hygiene + send-monopoly discipline —
+- [x] **SEC-15**: State-pollution isolation + credential hygiene + send-monopoly discipline —
   discovery sequences run on isolated/run-scoped state (fresh cookie jar per sequence; no
   cross-sequence contamination, FP mode #3); schema-diff sentinels use run-scoped unguessable
   tokens (`TaintGen::mint_markers` + `PendingRegistry::take`, reused verbatim — a stale marker
@@ -275,14 +275,14 @@ SEC, BUILD (numbering continues from OUT-15 / SEC-14 / BUILD-24).
 
 ### BUILD — byte-unchanged, determinism, deps (2)
 
-- [ ] **BUILD-25**: Single-static-musl default byte-unchanged — `discover` is composition-only +
+- [x] **BUILD-25**: Single-static-musl default byte-unchanged — `discover` is composition-only +
   OFF the default graph (zero new crate; reuses `proto-*` + evo graph); `nm` cfg-coverage gate
   asserts the default rlib has no `discover`-only symbols (2/2 form, defined precisely per
   constraint 1 — the cfg-gated `Invoke` match arm compiles to nothing under default); `cargo tree
   -e no-dev` default graph adds no crate (before==after sha256, == v12 HEAD `a7753795…`);
   banned-dep-class invariant held (no `*-sys`/openssl/aws-lc; no `nom`/`pest`/`lalrpop`); clippy
   == HEAD baseline (zero new).
-- [ ] **BUILD-26**: Determinism — net-free tests via in-process fixture server; seeded `ChaCha` +
+- [x] **BUILD-26**: Determinism — net-free tests via in-process fixture server; seeded `ChaCha` +
   `AtomicUsize` over every randomized probe/sentinel path; schema diff/merge order-preserving +
   deduped (fixed seed ⇒ byte-identical discovery state); discovery budget partitions reserved in
   `DiscoveryPolicy.enum_budget` (shared detect budget untouched); cross-feature serialization

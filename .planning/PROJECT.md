@@ -31,17 +31,19 @@ structured attack-surface inventory of a target app, as a single static Rust bin
 evolutionary state-exploration and the active vuln detectors (XSS/IDOR) are the product
 vision built ON this foundation — later milestones.
 
-## Current Milestone: v13.0 — Evolutionary API/schema operation discovery (ACTIVE)
+## Current Milestone: v13.0 — Evolutionary API/schema operation discovery (SHIPPED+CLOSED)
 
-**Status:** 🟡 MILESTONE DEFINED 2026-07-20 (autonomous run). 12 requirements (DISCOVER ×7, FIT ×1,
-OUT ×1, SEC ×1, BUILD ×2), 6 phases (74–79). REQUIREMENTS.md + ROADMAP.md drafted, folded through
-`anvil-requirements-interrogator` (3 blockers + 2 majors) + `anvil-roadmap-red-team` (2 blockers +
-4 majors, HIGH confidence, HEAD-verified), co-driver-approved. `discover` feature off-by-default,
-zero new crates, default binary byte-unchanged. **NEXT: phase 74 (discovery substrate).**
+**Status:** ✅ SHIPPED+CLOSED 2026-07-21 (autonomous run). 12/12 requirements validated (DISCOVER ×7,
+FIT-01, OUT-16, SEC-15, BUILD-25/26), 6 phases (74–79, P76 twice-gap-closed on driver re-verification).
+Independent-style security review PASSED (0 High/Critical/Medium; 2 Info accepted); MILESTONE-AUDIT-v13
+= PASS (HIGH grounding). default `cargo test` 370/0 byte-unchanged (sha `a7753795…`); `--features
+discover` 528–529/0; `persist,discover` 539/0; banned-dep 10/10; clippy 0 new; determinism 5/5.
+See MILESTONES.md / MILESTONE-AUDIT-v13.md / SECURITY-REVIEW-v13.md. HEAD `3b688b9`.
 
-**v12.0 (just shipped, 2026-07-21):** CLOSED — Multi-step business-logic (workflow bypass + source-
-to-sink chains), 12/12 reqs, security review PASSED (0 findings), MILESTONE-AUDIT PASS. See
-MILESTONES.md / MILESTONE-AUDIT-v12.md.
+**Next milestone:** TBD — no v14.0 defined. Candidates from the deferred list below (race/TOCTOU
+business-logic cluster; spec-free grammar inference / full RESTler-style grammar; soap/grpcweb/asyncapi
+discovery `normalize`/`correlate`; secret-in-JS-bundle static scan; Firm-witness persistence tier;
+non-Linux release engineering). Co-driver picks scope at the next kickoff.
 
 **v13.0 goal:** close the loop between the v3 evolutionary GA (interaction-sequence search) and the
 v6 protocol-recovery adapters (OpenAPI/REST, GraphQL, WebSocket) so the crawler **discovers new

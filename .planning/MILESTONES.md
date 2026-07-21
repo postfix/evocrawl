@@ -484,3 +484,75 @@ field, AsyncAPI message) behind `--allow-destructive` + cleanup; non-HTTP broker
 (Kafka/MQTT/AMQP/NATS); evolutionary API/schema operation discovery; secret-in-JS-bundle static scan;
 SAML/OIDC-specific flows; v12.x Firm-witness persistence readback behind `--allow-destructive` +
 cleanup; multi-identity userC-triad mass-assignment witness; non-Linux release engineering.
+
+## ✅ v13.0 — Evolutionary API/schema operation discovery (SHIPPED 2026-07-21)
+
+**Goal:** close the feedback loop between the v3 evolutionary GA (interaction-sequence search) and the
+v6+ protocol-recovery adapters (OpenAPI/REST, GraphQL, WebSocket) so the crawler **discovers new
+operations + parameter schemas + producer-consumer dependencies by evolving against the recovered
+surface, feeding discoveries back into the frontier** — implementing the shipped-but-stub
+`ProtocolAdapter::normalize`/`correlate`/`discover`, adding an `Action::Invoke` submit-class gene +
+extending `SequenceOutcome` + the PM↔ESM reveal machinery to the operation level. Off-by-default
+`discover = ["proto-openapi","proto-graphql","proto-ws"]` feature (composition-only — zero new
+crates); single-static-musl default byte-unchanged; honest two-axis coverage (SOURCING +
+EVIDENCE-STATUS) + firing negative controls; anti-inference hard rule carries (ops/schema/deps
+ALLOWED; state-machine probing NOT). Race/TOCTOU + trace-inferred state machines explicitly OUT.
+
+**Shipped (Phases 74–79, autonomous run):**
+- P74 Discovery substrate (`ff50189`) — `Action::Invoke` gene + `SequenceOutcome` discovery fields +
+  `DiscoveryProvenance` + the `OpRevealMap` reveal-machinery fork (option a: parallel map) + schema-blind
+  `realize_invoke` + `discover` feature; RT-10 match-arm audit; nm cfg-coverage 2/2.
+- P75 Schema-inference engine (`ff50189`→) — pure `normalize` (uuid/email/ipv4/int/string lattice,
+  hand-rolled, NO grammar crate; diff/merge, ghost-param retained; RT-06 stricter-type conflict policy +
+  `conflicted:true`), `correlate` (RESTler-style producer-consumer `EffectLink` via run-scoped sentinel),
+  schema-aware `synthesize`; openapi/graphql/ws overrides.
+- P76 Active-probe + reachability + ghost-op + idempotency-FP (`9c95c94`, twice-gap-closed
+  `3c9ed5b`/`b966de1`) — `discover_active` + ≥2-of-3 statistical reachability (K=3), `DiscoveryBudget`
+  reserved partition, `classify_probe` (RFC 7231 destructive-gate), `DiscoveryEvidence` honesty matrix.
+  **Driver caught three inaccurate self-reports** (flaky determinism, cfg-coverage/trait mismatch, and
+  the load-bearing SC4: the real adapter's `execute` charged the shared detect budget via `replay_as` —
+  hidden by a stub test); closed correctly via `execute_for_discovery` → `replay_as_metered` (metered
+  door spends the reserved partition; detect budget structurally unreachable) + a real-path invariant test.
+- P77 Op-level loop closure (`686a2ae`, HIGH-risk) — `ObservedOpRevealMap` + a cfg-gated op-level
+  dependency-ordered pass in `Engine::run` (`src/evo/mod.rs:380-431` + persist mirror); RT-01 identifier
+  dimension preservation; DISCOVER-05 bounded acceptance; landed clean (no `Engine::run` redesign; v3
+  regression guard 5/5, byte-unchanged).
+- P78 Discovery-aware fitness (`96accb1`) — `w_discover` NEW cfg-gated `Weights` dimension (RT-14
+  isolatable); calibration extended to discovery (uncalibrated ⇒ Degraded, no false Firm); pre-registered
+  ablation N=8/≥4 single-reading gate → **delta=6** (discovery 8/8 vs blind 2/8).
+- P79 Honest output + safety + determinism + docs (`3b688b9`) — OUT-16 (two axes rendered SEPARATELY
+  across JSON/NDJSON/SARIF; ghost-ops retained `Unconfirmed`; per-family coverage table; firing honesty
+  lattice control) + SEC-15 final (isolation, hygiene, destructive-gate, send-monopoly control fires) +
+  BUILD-26/25 re-verify (determinism, cross-feature serde, banned-dep grammar-generator block, nm
+  cfg-coverage) + README/ARCHITECTURE docs.
+
+**Requirement roster (12):** DISCOVER-01/02/03/04/05/06/07 · FIT-01 · OUT-16 · SEC-15 · BUILD-25/26.
+
+**Evidence:** 12/12 requirements validated; **zero new crates in any graph** (default `cargo tree -e
+no-dev` sha256 == `a7753795b130fcedf4d01ed4c55d0acccba70f739664c5faa04910406e0c6f34`, byte-identical to
+v10–v12); default `cargo test` **370/0** (byte-unchanged; +3 over v12's 367: 2 cfg-coverage + 1
+banned-dep, all dependency/cfg assertions); `--features discover` **528–529/0**; `persist,discover`
+**539/0**; `discover_cfg_coverage` 2/2; banned-dep **10/10** (parser-generator block pest/lalrpop/peg +
+discover zero-crate-delta); clippy **0 new** (1 pre-existing sarif.rs:171); determinism **5/5**.
+Send-monopoly: `sec_regression` 8/8 + 3 controls FIRE under `discover,test-bypass` (naming
+`src/evo/discover.rs:1215`). Honest coverage (every §9.3 status; no `TraceInferred`; ghost-ops retained).
+Budget non-starvation (DISCOVER-03/RT-13) proven at the REAL adapter path. **Security review PASSED**
+(`SECURITY-REVIEW-v13.md`; 0 Critical/High/Medium; 2 Info accepted); **MILESTONE-AUDIT = PASS**
+(`MILESTONE-AUDIT-v13.md`; HIGH grounding, loop-closure integration re-read at HEAD). musl
+static-link/ldd/reproducible-release legs CI-only (carried v4–v12 caveat).
+
+**Close decision:** shipped via the autonomous run (P74–P79; P76 twice-gap-closed on independent
+driver re-verification — the honesty floor working). **Accepted debts (non-blocking, tracked in
+MILESTONE-AUDIT-v13):** (D-1) phase-level typed gate witnesses missing for P74/75/76/79 because
+`anvil-cc spawn` was unavailable (in-band verification + driver re-verification are the compensating
+controls); (D-2) FIT-01 ablation robustness moderate (single-seed, post-hoc fixture correction);
+(D-3) `.planning/codebase/MAP.md` had a pre-existing v6–v12 gap (v13 addendum added; ARCHITECTURE.md
+is the authoritative current doc); (D-4) KB coverage — only `architect` seat populated (autonomous
+mode). Security review + docs done in-band by the driver after subagent spawn hit a usage-limit `403`.
+
+**Deferred beyond v13.0 (honest):** race / TOCTOU (concurrent-request double-spend, coupon reuse,
+balance TOCTOU); spec-free grammar inference (full RESTler-style grammar — v13 shipped per-operation
+schema + dependency edges); soap/grpcweb/asyncapi discovery `normalize`/`correlate` (v13 shipped
+openapi/graphql/ws); protocol mutation/fuzzing campaigns behind `--allow-destructive`; full gRPC over
+HTTP/2; non-HTTP broker transports; secret-in-JS-bundle static scan; Firm-witness persistence readback;
+multi-identity userC-triad mass-assignment witness; non-Linux release engineering.
