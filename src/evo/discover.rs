@@ -128,6 +128,109 @@ impl OpRevealMap for StaticOpRevealMap {
     }
 }
 
+/// An `OpRevealMap` **built up from observed `EffectLink`s** (P77, DISCOVER-05).
+///
+/// This is the op-level analog of [`super::deps::ObservedRevealMap`]: keyed by the
+/// **producer-op `ElementRef`** → `Vec<OpReveal>`. When executing a sequence surfaces new
+/// producer-consumer dependencies (P75 `correlate` → `EffectLink`s), the executor records
+/// them here via [`observe`](Self::observe) / [`observe_links`](Self::observe_links).
+/// Feeding the accumulated map into [`Engine::run`](super::Engine::run)'s cfg-gated
+/// op-level dependency-ordered pass then drives op-level mutation from real observations —
+/// closing the GA ↔ recovery loop at the OPERATION level (RT-01).
+///
+/// Accumulation is order-preserving + deduped (on `(consumer_op_ref, identifier,
+/// binding_source)`), so a fixed seed + canned responses yields a deterministic map
+/// (EVO-03). `Sync` (the trait requires it): `HashMap<ElementRef, Vec<OpReveal>>` is
+/// `Send + Sync` (all-`String` payload).
+#[derive(Debug, Default, Clone)]
+pub struct ObservedOpRevealMap {
+    table: std::collections::HashMap<ElementRef, Vec<OpReveal>>,
+}
+
+impl ObservedOpRevealMap {
+    /// Begin from an empty map.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether any op-level reveal edge has been recorded.
+    pub fn is_empty(&self) -> bool {
+        self.table.is_empty()
+    }
+
+    /// Number of producer ops with at least one recorded consumer edge (observability).
+    pub fn len(&self) -> usize {
+        self.table.len()
+    }
+
+    /// Record a single identifier-scoped reveal edge: `producer_op_ref` (an Invoke gene's
+    /// full `"op:<adapter>:<op-id>"` ElementRef), invoked with `identifier`, reveals
+    /// `consumer_op_ref`, with the binding value flowing from `binding_source` (a JSON
+    /// pointer into the producer's response, e.g. `"$.id"`). Dedupes identical edges;
+    /// preserves first-seen order (deterministic).
+    pub fn observe(
+        &mut self,
+        producer_op_ref: &str,
+        consumer_op_ref: &str,
+        identifier: &str,
+        binding_source: &str,
+    ) {
+        let key = ElementRef::new(producer_op_ref);
+        let edge = OpReveal {
+            consumer_op_ref: ElementRef::new(consumer_op_ref),
+            identifier: identifier.to_string(),
+            binding_source: binding_source.to_string(),
+        };
+        let entry = self.table.entry(key).or_default();
+        if !entry.iter().any(|e| {
+            e.consumer_op_ref == edge.consumer_op_ref
+                && e.identifier == edge.identifier
+                && e.binding_source == edge.binding_source
+        }) {
+            entry.push(edge);
+        }
+    }
+
+    /// Record edges from a batch of P75 `correlate` `EffectLink`s. Each
+    /// `EffectLink { producer, consumer, identifier }` becomes an edge keyed by the
+    /// producer's full op-ref (`"op:<adapter_id>:<producer>"`), with the consumer's full
+    /// op-ref (`"op:<adapter_id>:<consumer>"`) and `binding_source = "$.<identifier>"`
+    /// (the identifier field in the producer's response). Dedup + order-preserving
+    /// (delegates to [`observe`](Self::observe)). The RT-01 dimension is preserved: two
+    /// `EffectLink`s sharing a producer but differing in `identifier` (or consumer) yield
+    /// TWO distinct edges.
+    pub fn observe_links(&mut self, adapter_id: &str, links: &[EffectLink]) {
+        for link in links {
+            let producer_op_ref = format!("op:{}:{}", adapter_id, link.producer);
+            let consumer_op_ref = format!("op:{}:{}", adapter_id, link.consumer);
+            let binding_source = format!("$.{}", link.identifier);
+            self.observe(&producer_op_ref, &consumer_op_ref, &link.identifier, &binding_source);
+        }
+    }
+
+    /// All edges (producer-op-ref → consumer edges), SORTED by producer ref so enumeration
+    /// is deterministic (the table is a `HashMap`). Mirrors
+    /// [`super::deps::ObservedRevealMap::edges`].
+    pub fn edges(&self) -> Vec<(ElementRef, Vec<OpReveal>)> {
+        let mut edges: Vec<(ElementRef, Vec<OpReveal>)> = self
+            .table
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        edges.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+        edges
+    }
+}
+
+impl OpRevealMap for ObservedOpRevealMap {
+    fn revealed_ops_by(&self, producer: &Gene) -> Vec<OpReveal> {
+        self.table
+            .get(&producer.element_ref)
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
 // ── Op-ref parsing ──────────────────────────────────────────────────────────────
 
 /// The `ElementRef` prefix marking an Invoke gene's element as a discovered operation.

@@ -49,12 +49,12 @@ pub use execute::{EchoExecutor, Executor, SequenceOutcome, SubmitSignals};
 #[cfg(feature = "discover")]
 pub use discover::{
     CONFIRM_THRESHOLD, DiscoveryBudget, DiscoveryBudgetExhausted, FieldAcc, InferredParam,
-    InferredSchema, InferredType, K_TRIALS, NoOpRevealMap, OpReveal, OpRevealMap, ProbeClass,
-    SchemaAccumulator, StaticOpRevealMap, ReachabilityVerdict, classify_probe,
-    correlate_observations, dependency_ordered_op, detect_type, discover_active, extract_fields,
-    freeze_schema, merge_observation, mint_discriminator_token, parse_op_ref, parse_schema,
-    placeholder_for, probe_with_token, producer_before_consumer_holds, reachability_verdict,
-    realize_invoke, resolve_conflict, schema_derived_bindings,
+    InferredSchema, InferredType, K_TRIALS, NoOpRevealMap, ObservedOpRevealMap, OpReveal,
+    OpRevealMap, ProbeClass, SchemaAccumulator, StaticOpRevealMap, ReachabilityVerdict,
+    classify_probe, correlate_observations, dependency_ordered_op, detect_type, discover_active,
+    extract_fields, freeze_schema, merge_observation, mint_discriminator_token, parse_op_ref,
+    parse_schema, placeholder_for, probe_with_token, producer_before_consumer_holds,
+    reachability_verdict, realize_invoke, resolve_conflict, schema_derived_bindings,
 };
 pub use fitness::{Fitness, WeightedFitness, Weights};
 pub use gene::{Action, ElementRef, Gene, Population, Scored, Sequence};
@@ -376,6 +376,20 @@ impl Engine {
                 _ => reveal,
             };
 
+            // v13.0 PM↔ESM op-level loop (RT-01, DISCOVER-05; `discover` feature only). The
+            // executor's accumulated op-reveal map (built from observed `EffectLink`s) drives
+            // op-level dependency-ordered mutation. ADDITIVE: under `default` this block
+            // compiles to nothing — `Engine::run` is byte-identical to v3. Read now (same shape
+            // as the v3 `observed_reveal` read above); the executor holds no borrow between
+            // evaluate and breeding.
+            #[cfg(feature = "discover")]
+            let observed_op = executor.observed_op_reveal();
+            #[cfg(feature = "discover")]
+            let gen_op_reveal: Option<&crate::evo::discover::ObservedOpRevealMap> = match &observed_op {
+                Some(m) if !m.is_empty() => Some(m),
+                _ => None,
+            };
+
             let mut glog = GenerationLog {
                 index: gen_idx,
                 scores: pop.iter().map(|s| s.fitness).collect(),
@@ -401,6 +415,19 @@ impl Engine {
                     if self.rng.random_bool(self.cfg.mutation_rate) {
                         child = mutate(&child, pool, gen_reveal, &mut self.rng);
                         decision.push_str("+mutate");
+                    }
+                    // v13.0 op-level dependency-ordered insertion (RT-01, DISCOVER-05;
+                    // `discover` only). PURE / RNG-free — does NOT advance the ChaCha stream
+                    // ⇒ determinism preserved; mirrors the v3 `dependency_ordered` being in
+                    // the crossover branch. Additive; absent under `default`.
+                    #[cfg(feature = "discover")]
+                    if let Some(op_map) = gen_op_reveal {
+                        let before = child.len();
+                        let dyn_map: &dyn crate::evo::discover::OpRevealMap = op_map;
+                        child = dependency_ordered_op(&child, dyn_map);
+                        if child.len() > before {
+                            decision.push_str("+dep_op");
+                        }
                     }
                     glog.decisions.push(decision);
                     child
@@ -496,6 +523,16 @@ impl Engine {
                 _ => reveal,
             };
 
+            // v13.0 PM↔ESM op-level loop mirror (RT-01; `discover` only) — identical to the
+            // block in `run`, so PERSIST-03 byte-identical resume holds under persist+discover.
+            #[cfg(feature = "discover")]
+            let observed_op = executor.observed_op_reveal();
+            #[cfg(feature = "discover")]
+            let gen_op_reveal: Option<&crate::evo::discover::ObservedOpRevealMap> = match &observed_op {
+                Some(m) if !m.is_empty() => Some(m),
+                _ => None,
+            };
+
             let mut glog = GenerationLog {
                 index: gen_idx,
                 scores: pop.iter().map(|s| s.fitness).collect(),
@@ -519,6 +556,17 @@ impl Engine {
                     if self.rng.random_bool(self.cfg.mutation_rate) {
                         child = mutate(&child, pool, gen_reveal, &mut self.rng);
                         decision.push_str("+mutate");
+                    }
+                    // v13.0 op-level dependency-ordered insertion mirror (RT-01; `discover`
+                    // only) — identical to `run`. PURE / RNG-free.
+                    #[cfg(feature = "discover")]
+                    if let Some(op_map) = gen_op_reveal {
+                        let before = child.len();
+                        let dyn_map: &dyn crate::evo::discover::OpRevealMap = op_map;
+                        child = dependency_ordered_op(&child, dyn_map);
+                        if child.len() > before {
+                            decision.push_str("+dep_op");
+                        }
                     }
                     glog.decisions.push(decision);
                     child

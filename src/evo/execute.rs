@@ -120,6 +120,18 @@ pub trait Executor: Send {
     fn observed_reveal(&self) -> Option<ObservedRevealMap> {
         None
     }
+    /// The **op-level** reveal map accumulated from observed `EffectLink`s (P77, DISCOVER-05;
+    /// `discover` feature only). The op-level analog of [`observed_reveal`](Self::observed_reveal):
+    /// when a backend returns `Some(non-empty)`, [`super::Engine::run`]'s cfg-gated op-level
+    /// dependency-ordered pass ([`super::discover::dependency_ordered_op`]) emits consumer
+    /// `Action::Invoke` genes in the next generation — closing the GA ↔ recovery loop at the
+    /// OPERATION level (RT-01). Default `None` ⇒ the op-level pass is dormant ⇒ byte-identical v3.
+    /// Returned by value (owned clone) so the engine holds no borrow across the next `&mut`
+    /// evaluation.
+    #[cfg(feature = "discover")]
+    fn observed_op_reveal(&self) -> Option<super::discover::ObservedOpRevealMap> {
+        None
+    }
 }
 
 /// A deterministic, network-free stub executor (mirrors `detect::test_detector::EchoDetector`).

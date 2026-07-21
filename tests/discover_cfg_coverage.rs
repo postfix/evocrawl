@@ -39,6 +39,8 @@ const DISCOVER_MARKERS: &[&str] = &[
     "probe_with_token",
     "reachability_verdict",
     "DiscoveryEvidence",
+    // P77 op-level loop-closure symbol (ObservedOpRevealMap — impl-bearing type emits nm).
+    "ObservedOpRevealMap",
 ];
 
 /// Build the `evocrawl` lib rlib for the given features into `target_subdir` and return its path.
