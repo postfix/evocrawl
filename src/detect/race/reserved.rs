@@ -1,0 +1,128 @@
+//! v14.0 reserved race-family detectors (RACE substrate, honesty spine).
+//!
+//! P80 reserves BOTH family `name()`s with an honest no-op [`RaceDetector`] reporting the family
+//! `Unavailable` (the exact P70→P71 multistep progression): the names are `--scan`-selectable and
+//! each family renders in the honest §9.3 coverage table from the first file, never a silent clean.
+//! P81 replaces `race-limit-overrun` (CWE-367) with the real limit-overrun oracle; P82 replaces
+//! `race-duplicate-resource` (CWE-362) with the real duplicate-resource oracle.
+//!
+//! The oracles live INSIDE the `detect::` send-monopoly scope, so the shipped recursive
+//! `sec_regression.rs` source-scan covers `race/**` by construction; the
+//! [`super::_race_bypass_direct_send`] grandchild control proves it empirically under `test-bypass`.
+
+use std::future::Future;
+use std::pin::Pin;
+
+use super::coverage::{honest_status, FamilyCoverage};
+use crate::capability::CapabilityStatus;
+use crate::detect::candidate::Candidate;
+use crate::detect::findings::Finding;
+use crate::detect::harness::Harness;
+use crate::detect::Detector;
+
+/// The CWE record for each reserved race family. **NEVER CWE-840** (MITRE PROHIBITED category).
+/// `race-limit-overrun` = CWE-367 (TOCTOU check-then-use); `race-duplicate-resource` = CWE-362
+/// (concurrent execution using a shared resource with improper synchronization).
+pub const RACE_FAMILY_CWES: &[(&str, u32)] = &[
+    ("race-limit-overrun", 367),
+    ("race-duplicate-resource", 362),
+];
+
+/// A reserved-name race detector: an honest no-op that reports its family `Unavailable` until the
+/// family phase replaces it with a real oracle. Extracts no candidates and emits no findings. The
+/// `Unavailable` status is the honest-spine decision (`honest_status(precondition_absent=true, …)`):
+/// with no race-able candidate the family precondition is absent, so the family is `Unavailable`,
+/// never silently clean. Distinctive symbol name so the nm cfg-coverage gate matches a race-only
+/// symbol absent from the default rlib.
+pub struct RaceDetector {
+    name: &'static str,
+    cwe: u32,
+}
+
+impl RaceDetector {
+    /// Construct a reserved race detector for `name` (its `--scan` selector) with its CWE.
+    pub fn new(name: &'static str, cwe: u32) -> Self {
+        Self { name, cwe }
+    }
+}
+
+impl Detector for RaceDetector {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn candidates(&self, _surface: &crate::report::AttackSurface) -> Vec<Candidate> {
+        // Reserved: the family phase (P81/P82) supplies real candidate extraction (gated by the
+        // RACE-05 `is_race_candidate` exclusion spine). No burst candidates in P80.
+        Vec::new()
+    }
+
+    fn run<'a>(
+        &'a self,
+        _candidate: &'a Candidate,
+        _harness: &'a Harness,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<Finding>>> + Send + 'a>> {
+        // Never invoked (no candidates). Reserved until the family oracle lands.
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn family_coverage(&self) -> Vec<FamilyCoverage> {
+        // No race-able candidate sourced in P80 ⇒ precondition absent ⇒ Unavailable (honest).
+        let status = honest_status(true, false, false, false);
+        debug_assert_eq!(
+            status,
+            CapabilityStatus::Unavailable,
+            "reserved race family must be Unavailable"
+        );
+        vec![FamilyCoverage::new(
+            self.name,
+            status,
+            format!(
+                "no race-able candidate (burst oracle lands in a later v14 phase) — \
+                 family Unavailable; CWE-{} race oracle pending",
+                self.cwe,
+            ),
+        )]
+    }
+}
+
+/// Build the reserved race family detectors for every family whose real oracle has NOT yet landed.
+/// P80 reserves BOTH; P81/P82 replace them with real oracles. `main.rs` registers these under
+/// `#[cfg(feature="race")]` so the family names are `--scan`-selectable and render honestly.
+pub fn reserved_detectors() -> Vec<Box<dyn Detector>> {
+    RACE_FAMILY_CWES
+        .iter()
+        .map(|&(name, cwe)| Box::new(RaceDetector::new(name, cwe)) as Box<dyn Detector>)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reserved_detectors_cover_every_family() {
+        let ds = reserved_detectors();
+        assert_eq!(ds.len(), RACE_FAMILY_CWES.len());
+        let names: Vec<&str> = ds.iter().map(|d| d.name()).collect();
+        assert!(names.contains(&"race-limit-overrun"));
+        assert!(names.contains(&"race-duplicate-resource"));
+    }
+
+    #[test]
+    fn reserved_family_reports_unavailable_never_clean() {
+        let d = RaceDetector::new("race-limit-overrun", 367);
+        let cov = d.family_coverage();
+        assert_eq!(cov.len(), 1);
+        let v = serde_json::to_value(&cov[0]).unwrap();
+        assert_eq!(v["status"], "unavailable");
+        assert_ne!(v["status"], "not_present");
+    }
+
+    #[test]
+    fn cwe_never_840() {
+        for &(_, cwe) in RACE_FAMILY_CWES {
+            assert_ne!(cwe, 840, "CWE-840 is a PROHIBITED MITRE category");
+        }
+    }
+}

@@ -988,6 +988,17 @@ async fn main() -> Result<()> {
                     registry.register(d);
                 }
             }
+            // v14.0 race / TOCTOU families (RACE-01, honesty spine): P80 reserves BOTH family
+            // names with an honest-`Unavailable` `RaceDetector` (the P70→P71 multistep progression),
+            // so `race-limit-overrun` / `race-duplicate-resource` are `--scan`-selectable and render
+            // honestly in the §9.3 coverage table. P81/P82 replace them with the real burst oracles.
+            // Default-on-`race`; `--scan` narrows. Gated ⇒ default build does not compile this path.
+            #[cfg(feature = "race")]
+            {
+                for d in crate::detect::race::reserved_detectors() {
+                    registry.register(d);
+                }
+            }
             if let Some(scan_list) = scan {
                 let names: Vec<&str> = scan_list.split(',').map(str::trim).collect();
                 registry = registry.filter_by_names(&names);

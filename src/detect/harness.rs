@@ -228,6 +228,21 @@ pub struct HarnessResult {
     pub final_url: String,
 }
 
+#[cfg(feature = "race")]
+/// Per-response record from [`Harness::race_burst`] (RACE-01): when the branch started, which
+/// identity carried it, and the gated send outcome. `started` is a `std::time::Instant` = runtime
+/// EVIDENCE only (arrival ordering) — the pure verdict ([`crate::detect::race::RaceContract`]) never
+/// asserts on it (red-team MI-3), so no default-gate test depends on wall-clock timing.
+#[derive(Debug)]
+pub struct RaceResponse {
+    /// When this burst branch began its gated send (runtime evidence only — never asserted).
+    pub started: std::time::Instant,
+    /// The label of the identity that carried this branch (round-robin over the supplied slice).
+    pub identity_label: String,
+    /// The gated-send outcome — `Ok(HarnessResult)` or the gate/transport `Err` (never swallowed).
+    pub result: Result<HarnessResult, HarnessError>,
+}
+
 /// The resolved outcome of a [`Harness::replay_flow`] attempt (MULTISTEP-02). Records the
 /// `gate_result` for EACH step — GET-login-page then POST-creds — so the caller knows exactly which
 /// gate fired and whether session state was established. Both steps route through the EXISTING
@@ -1182,6 +1197,96 @@ impl Harness {
             post_credentials: Some(post_result),
             authenticated,
         })
+    }
+
+    /// **RACE-01** — issue **K concurrent** state-changing sends by driving K borrows of `&self`
+    /// through [`futures::future::join_all`], each routing through the EXISTING private
+    /// [`Harness::inject_as_gated`] 7-gate chain (scope → method → destructive → budget → rate →
+    /// send). **No new egress door, no new send-class** — the concurrent sibling of
+    /// [`Harness::replay_flow`] (`join_all` instead of sequential). reqwest opens K distinct
+    /// HTTP/1.1 connections natively for K concurrent requests (uncapped pool), so the naive burst
+    /// genuinely overlaps without a second egress (`[FORK:race-burst-mechanism]`).
+    ///
+    /// The K sends are distributed **round-robin** over `identities` (FORK 2 Option A): with ≥2
+    /// supplied identities the branches carry DISTINCT `auth_ctx`/cookie jars (defeats per-session
+    /// serialization false-negatives, MA-3); an empty slice falls back to `self.identity` (a
+    /// single-identity burst — the caller reports the `Degraded` session-lock note via
+    /// [`crate::detect::race::race_burst_degraded`]).
+    ///
+    /// Both the burst AND the `warm` connection-warming reads meter the reserved `race_budget`
+    /// (an [`EnumBudget`] partition, [`crate::detect::race::RaceBudgets`]) at gate 4 — they can NEVER
+    /// decrement the shared detect budget (`ScanConfig::budget`), so a burst cannot starve the
+    /// XSS/IDOR/injection oracles (non-starvation, red-team MI-4). Warming issues `warm`
+    /// non-destructive `GET` reads to the candidate URL through the SAME gate chain (connection-setup
+    /// skew defence, FP-mode c); budget-exhaustion stops warming neutrally.
+    ///
+    /// The state-changing burst is **method-gated** (gate 2): a destructive `POST` is denied
+    /// (`MethodDenied`, no request leaves, budget intact) unless `--allow-destructive` — so the burst
+    /// is `PolicyBlocked`, never a false clean (MI-2). Returns one [`RaceResponse`] per branch
+    /// (`Instant` = runtime evidence only, never asserted — MI-3).
+    #[cfg(feature = "race")]
+    pub async fn race_burst(
+        &self,
+        identities: &[Arc<Identity>],
+        candidate: &Candidate,
+        payload: &str,
+        k: usize,
+        warm: usize,
+        race_budget: &EnumBudget,
+    ) -> Vec<RaceResponse> {
+        // NEGATIVE CONTROL (SEC-16 / MA-1): the recursive send-monopoly scan EXEMPTS harness.rs, so
+        // the NEW `race_burst`-body-scoped assertion (`tests/sec_regression.rs`) is the only guard on
+        // this method. This `#[cfg(feature = "test-bypass")]` direct-client construction lets that
+        // body-scan FIRE under `--features test-bypass`, proving it is not vacuous. Never compiled in
+        // production/regular builds.
+        #[cfg(feature = "test-bypass")]
+        let _race_burst_bypass = reqwest::Client::new();
+
+        // Round-robin identity picker: the supplied slice (distinct auth contexts) or, when empty,
+        // the harness's own identity (single-identity burst — caller flags Degraded).
+        let pick = |i: usize| -> &Identity {
+            if identities.is_empty() {
+                &self.identity
+            } else {
+                &identities[i % identities.len()]
+            }
+        };
+
+        // Connection warming (FP-mode c): a few inconsequential GET reads through the gate, metered
+        // against the reserved race_budget (NOT the detect budget). GET is non-destructive so it
+        // passes gate 2 regardless of `--allow-destructive`. Budget-exhaust ⇒ stop warming neutrally.
+        for i in 0..warm {
+            let warm_candidate = Candidate {
+                method: "GET".to_string(),
+                url: candidate.url.clone(),
+                locus: Locus::QueryParam("_evo_warm".to_string()),
+                endpoint_template: candidate.endpoint_template.clone(),
+            };
+            if let Err(HarnessError::BudgetExhausted) = self
+                .inject_as_gated(pick(i), &warm_candidate, "", true, Some(race_budget))
+                .await
+            {
+                break;
+            }
+        }
+
+        // The burst: K borrows of &self driven concurrently within THIS future (no task spawn, no
+        // 'static requirement). Each branch routes through the EXISTING inject_as_gated — no new door.
+        let futs = (0..k).map(|i| {
+            let identity = pick(i);
+            async move {
+                let started = std::time::Instant::now();
+                let result = self
+                    .inject_as_gated(identity, candidate, payload, true, Some(race_budget))
+                    .await;
+                RaceResponse {
+                    started,
+                    identity_label: identity.label.clone(),
+                    result,
+                }
+            }
+        });
+        futures::future::join_all(futs).await
     }
 
     /// Build the request builder and (possibly modified) URL for a given locus + payload.

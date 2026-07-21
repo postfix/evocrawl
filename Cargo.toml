@@ -230,6 +230,17 @@ multistep   = ["bizlogic", "authvuln"]
 # realization), inside the existing `evo::` send-monopoly scope (recursive scan covers it by
 # construction — required-files extended PATH-AWARE + `_discover_bypass_direct_send` fires).
 discover    = ["proto-openapi", "proto-graphql", "proto-ws"]
+# v14.0 race / TOCTOU business-logic detection families — OFF by default so the default
+# single-static-musl graph + binary are byte-unchanged (nm cfg-coverage gate + no-always-compiled-
+# source-diff guard prove it locally; cargo-tree sha256 == v13 HEAD a7753795…). Feature-COMPOSITION
+# only (FORK:race-feature-composition): pulls `inject` (Locus::Header + the per-family coverage/budget
+# substrate + the §9.3 capability lattice) ONLY. `futures = "0.3"` (join_all) is ALREADY a
+# direct+default dep — race adds ZERO new dep declarations and ZERO new crates to ANY graph. No
+# `race,multistep` leg (CWE-841 is scoped OUT — FORK 3). Hosts the race substrate under
+# `src/detect/race/**` + the `Harness::race_burst` concurrent primitive, inside the existing
+# `detect::` send-monopoly scope (recursive scan covers it path-aware + the race_burst-body-scoped
+# assertion guards the harness.rs-exempt method + `_race_bypass_direct_send` fires under test-bypass).
+race        = ["inject"]
 
 # STACK release profile: size-optimized, single-codegen-unit, fat-LTO, abort-on-panic, stripped.
 [profile.release]

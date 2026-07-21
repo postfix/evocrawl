@@ -315,6 +315,14 @@ fn review03_send_monopoly_no_direct_reqwest_in_detect() {
         "multistep/workflow.rs",
         // v12.0 P72: the real source-to-sink chain oracle (5 sink classes).
         "multistep/chain.rs",
+        // v14.0 P80 (SEC-16 spine): the race substrate grandchild tree — silent deletion of any
+        // race file would fail this path-aware tripwire.
+        "race/mod.rs",
+        "race/budget.rs",
+        "race/candidate.rs",
+        "race/contract.rs",
+        "race/coverage.rs",
+        "race/reserved.rs",
     ] {
         assert!(
             scanned.contains(required),
@@ -363,6 +371,25 @@ fn review03_send_monopoly_no_direct_reqwest_in_detect() {
          scanned src/detect/multistep/** file"
     );
 
+    // v14.0 P80 (SEC-16 spine): the race grandchild `_race_bypass_direct_send` control MUST be
+    // present in the scanned race tree (the global + bizlogic + multistep controls do not cover
+    // silent deletion of the race control). Reads SOURCE text (the cfg-gated control is on disk).
+    let race_control_present = files.iter().any(|p| {
+        let under_race = p
+            .strip_prefix(&detect_dir)
+            .map(|r| r.starts_with("race"))
+            .unwrap_or(false);
+        under_race
+            && std::fs::read_to_string(p)
+                .map(|src| src.contains("_race_bypass_direct_send"))
+                .unwrap_or(false)
+    });
+    assert!(
+        race_control_present,
+        "send-monopoly per-module control missing: `_race_bypass_direct_send` not found in any \
+         scanned src/detect/race/** file"
+    );
+
     let mut real: Vec<String> = Vec::new();
     let mut control: Vec<String> = Vec::new();
     for path in &files {
@@ -386,6 +413,98 @@ fn review03_send_monopoly_no_direct_reqwest_in_detect() {
     assert!(
         violations.is_empty(),
         "send-monopoly violated — detect:: code outside harness.rs reaches reqwest:\n{}",
+        violations.join("\n")
+    );
+}
+
+// ---------------------------------------------------------------------------
+// SEC-16 (a) / red-team MA-1: the race_burst-BODY-SCOPED send-monopoly assertion.
+//
+// The recursive `src/detect/**` scan above EXEMPTS harness.rs (`is_harness`), so it is BLIND to a
+// second egress introduced INSIDE `Harness::race_burst`. This assertion closes that gap: extract the
+// `race_burst` fn body and assert it reaches no HTTP client directly — no `reqwest::Client` /
+// `TcpStream` / `.connect(` / `.send(` / `.execute(` on any non-control line; the burst delegates
+// K times to the private `inject_as_gated` and nothing else.
+//
+// Genuinely fireable: race_burst carries an in-body `#[cfg(feature = "test-bypass")]`
+// `reqwest::Client::new()` NEGATIVE CONTROL, which this scan counts ONLY under
+// `--features test-bypass` — proving the body-scan catches a direct-send bypass in the method.
+// ---------------------------------------------------------------------------
+
+/// SEC-16 (a): the `race_burst` fn body reaches no HTTP client directly (harness.rs-exempt method).
+#[test]
+fn race_burst_body_no_direct_egress() {
+    let harness = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/detect/harness.rs");
+    let src = std::fs::read_to_string(&harness).expect("read harness.rs");
+    let lines: Vec<&str> = src.lines().collect();
+
+    let start = lines
+        .iter()
+        .position(|l| l.contains("async fn race_burst"))
+        .expect("race_burst must be present in harness.rs");
+    // Brace-balance from the signature line to the end of the fn body.
+    let mut depth: i32 = 0;
+    let mut saw_brace = false;
+    let mut end = start;
+    for (i, l) in lines.iter().enumerate().skip(start) {
+        depth += l.matches('{').count() as i32 - l.matches('}').count() as i32;
+        if l.contains('{') {
+            saw_brace = true;
+        }
+        if saw_brace && depth <= 0 {
+            end = i;
+            break;
+        }
+    }
+    assert!(end > start, "could not delimit the race_burst body");
+
+    let banned = |t: &str| {
+        t.contains("reqwest::Client")
+            || t.contains("TcpStream")
+            || t.contains(".connect(")
+            || t.contains(".send(")
+            || t.contains(".execute(")
+    };
+    let mut real: Vec<String> = Vec::new();
+    let mut control: Vec<String> = Vec::new();
+    let mut pending_control = false;
+    for l in &lines[start..=end] {
+        let t = l.trim();
+        if t.starts_with("//") {
+            continue;
+        }
+        if t == "#[cfg(feature = \"test-bypass\")]" {
+            pending_control = true;
+            continue;
+        }
+        let is_control = pending_control;
+        pending_control = false;
+        // Delegating to the sanctioned private gate chain is the ONLY sanctioned egress path.
+        if t.contains("inject_as_gated") {
+            continue;
+        }
+        if banned(t) {
+            if is_control {
+                control.push(t.to_string());
+            } else {
+                real.push(t.to_string());
+            }
+        }
+    }
+
+    // Sanity: the in-body control must exist so this body-scan can fire.
+    assert!(
+        !control.is_empty(),
+        "expected the `#[cfg(feature = \"test-bypass\")]` reqwest::Client control inside race_burst"
+    );
+
+    let mut violations = real;
+    if cfg!(feature = "test-bypass") {
+        violations.extend(control);
+    }
+    assert!(
+        violations.is_empty(),
+        "race_burst body reaches an HTTP client directly (must delegate to inject_as_gated):\n{}",
         violations.join("\n")
     );
 }

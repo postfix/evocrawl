@@ -93,6 +93,8 @@ pub mod bizlogic;
 /// `Unavailable` — no sourced flows yet, never a false clean).
 #[cfg(feature = "multistep")]
 pub mod multistep;
+#[cfg(feature = "race")]
+pub mod race;
 
 use self::candidate::Candidate;
 use self::findings::Finding;
