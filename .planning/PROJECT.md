@@ -31,49 +31,38 @@ structured attack-surface inventory of a target app, as a single static Rust bin
 evolutionary state-exploration and the active vuln detectors (XSS/IDOR) are the product
 vision built ON this foundation — later milestones.
 
-## Current Milestone: v12.0 CLOSED — Multi-step business-logic (workflow bypass + source-to-sink)
+## Current Milestone: v13.0 — Evolutionary API/schema operation discovery (ACTIVE)
 
-**Status:** ✅ SHIPPED+CLOSED 2026-07-21. All 12 requirements validated (MULTISTEP-01..08, OUT-15,
-SEC-14, BUILD-23/24). Independent security review **PASSED** (0 findings); MILESTONE-AUDIT **PASS**
-(HIGH grounding). Default cargo test 367/0, `--features multistep` 702/0, combined
-`multistep,bizlogic,authvuln` 702/0. Default binary byte-unchanged (`cargo tree -e no-dev` sha256 ==
-`a7753795…`). See MILESTONES.md / MILESTONE-AUDIT-v12.md.
+**Status:** 🟡 MILESTONE DEFINED 2026-07-20 (autonomous run). 12 requirements (DISCOVER ×7, FIT ×1,
+OUT ×1, SEC ×1, BUILD ×2), 6 phases (74–79). REQUIREMENTS.md + ROADMAP.md drafted, folded through
+`anvil-requirements-interrogator` (3 blockers + 2 majors) + `anvil-roadmap-red-team` (2 blockers +
+4 majors, HIGH confidence, HEAD-verified), co-driver-approved. `discover` feature off-by-default,
+zero new crates, default binary byte-unchanged. **NEXT: phase 74 (discovery substrate).**
 
-**Next milestone:** TBD (candidates from the deferred list include race/TOCTOU business-logic oracle;
- evolutionary API/schema operation discovery; secret-in-JS-bundle static scan; v12.x Firm-witness
- persistence readback behind `--allow-destructive`).
+**v12.0 (just shipped, 2026-07-21):** CLOSED — Multi-step business-logic (workflow bypass + source-
+to-sink chains), 12/12 reqs, security review PASSED (0 findings), MILESTONE-AUDIT PASS. See
+MILESTONES.md / MILESTONE-AUDIT-v12.md.
 
-**Original v12.0 intent (now validated):**
-**Target features:**
-- **Workflow bypass:** declare/recover multi-step flows (checkout→payment→confirm; login→2FA→
-  dashboard); probe step skip (jump to step N+1), step replay (re-submit step N), step reorder;
-  detect a state-machine violation accepted (the app performed a privileged action without the
-  prerequisite step). Needs a bounded login-replay door (extends the one gated `Harness`,
-  destructive-gated) + the v5 `ControlState`/`ActorOverlay` to model expected step order.
-- **Source-to-sink chains:** taint a value planted at a source endpoint (profile-update, form
-  submit, comment) with a deterministic sentinel; trace its surfacing at a privileged sink on a
-  LATER request (admin page, SSRF fetch, cmdi exec, authz decision, open-redirect). Extends the
-  v2 stored-XSS marker-taint + the v8 `MintedToken` correlation discipline to non-XSS sinks.
-- **Effect witness + honesty:** no High on reflection alone — a Firm workflow/chain finding needs
-  an acceptance/effect witness (the privileged action actually executed, or the tainted value
-  reached the sink), mirroring the v9 mass-assignment + v11 invariant honesty contracts;
-  reflection-only ships `Degraded`.
-- **Honest output:** new finding kinds across JSON/NDJSON/SARIF with CWE bindings
-  (CWE-841 Improper Enforcement of Behavioral Workflow + CWE-837 Single Unique Action for workflow bypass — MITRE-verified: CWE-840 is a CATEGORY with PROHIBITED mapping status, so v11's anti-CWE-840 stance is made PRECISE, not relaxed; CWE-89/78/918/79/601/639 sink-typed for source-to-sink chains),
-  per-family coverage table, per-family firing negative control.
-- **Held invariants:** single-static-musl default byte-unchanged (off-by-default feature, zero
-  new default-graph crates) + one gated send chokepoint (extend-never-bypass) + black-box only +
-  honest §9.3 coverage + read-safe per the per-family decision recorded in CONTEXT.
+**v13.0 goal:** close the loop between the v3 evolutionary GA (interaction-sequence search) and the
+v6 protocol-recovery adapters (OpenAPI/REST, GraphQL, WebSocket) so the crawler **discovers new
+operations + parameter schemas + producer-consumer dependencies by evolving against the recovered
+surface, and feeds discoveries back into the frontier** (a GA ↔ recovery loop).
 
-**Explicitly scoped OUT of v12.0 (co-driver, 2026-07-20):** race / TOCTOU (concurrent-request
-double-spend, coupon reuse) — the hardest oracle in the cluster, FP-prone, deferred to a later
-milestone with bounded-concurrency + statistical discipline (mirrors v8 time-based blind).
+**v13.0 target features:**
+- **Schema/operation inference from traffic** — implement the shipped-but-stub `ProtocolAdapter::normalize` (operation + parameter-schema inference from observed responses: diff/merge, type detection, type-conflict policy) + `correlate` (producer-consumer `EffectLink` inference, RESTler-style, no spec required).
+- **Active-probe reachability with ghost-op prevention** — `discover(surface, policy)` confirms reachability via K=3 discriminator probes + a ≥2-of-3 identical-echo decision rule (statistical threshold kills ghost-ops, the #1 FP mode); unconfirmed ops retained as `Unconfirmed`, never silently dropped.
+- **The GA ↔ recovery feedback loop** — a new `Action::Invoke` submit-class gene lets the GA synthesize + execute discovered operations via the adapter→harness path; discovery outputs extend `SequenceOutcome` and feed the existing PM↔ESM dependency-ordered mutation at the OPERATION level (identifier-scoped reveal edges).
+- **Discovery-aware fitness** — a new `Weights` dimension `w_discover` rewards sequences that elicit new operations/schema/deps; a pre-registered ablation (N=8 planted ops, ≥4 delta vs blind exploration) proves the loop earns its keep.
+- **Honesty** — two axes (SOURCING `Declared`/`SpecDerived`/`Observed` + EVIDENCE-STATUS `Confirmed`/`Probed`/`Inferred`/`Unconfirmed`); a closed `DiscoveryProvenance` enum (no `TraceInferred` variant) is the type-level anti-inference guard (carries from v11/v12 — operation/schema/dependency inference is ALLOWED; learning a state machine and probing it is NOT); idempotency-FP prevention (non-idempotent confirmation probes `PolicyBlocked`); state-pollution isolation per sequence.
+- **Held invariants:** single-static-musl default byte-unchanged (off-by-default `discover` feature, zero new default-graph crates) + ONE gated send chokepoint (extend-never-bypass — `Action::Invoke` rides the v6 adapter→harness path, NO new send-class/door) + black-box only + honest §9.3 coverage + determinism (seeded ChaCha, order-preserving schema merge).
 
-**Explicitly deferred beyond v12.0:** race/TOCTOU; protocol mutation/fuzzing campaigns (SOAP
-envelope, protobuf field — destructive); full gRPC over HTTP/2; non-HTTP broker transports;
-evolutionary API/schema operation discovery (GA ↔ recovery loop); secret-in-JS-bundle static
-scan; v11.x Firm-witness tier (readback persistence behind `--allow-destructive` + cleanup);
-multi-identity userC-triad mass-assignment witness; non-Linux release engineering.
+**Resolved design forks (recorded):** `[FORK:discovery-representation]` → **hybrid** (opaque `ElementRef` genome + schema-aware adapter `synthesize`/`mutate`); `[FORK:reveal-machinery]` → deferred to P74 discuss (parallel `OpRevealMap` vs generalized `Reveal`).
+
+**Explicitly scoped OUT of v13.0 (co-driver, LOCKED at kickoff):** trace-inferred state machines as probe targets (anti-inference hard rule carries — v13 learns operations/schema/deps, never a probed state machine); race/TOCTOU (deferred cluster); destructive Firm-witness persistence readback (v12.x item).
+
+**Explicitly deferred beyond v13.0:** race/TOCTOU; protocol mutation/fuzzing campaigns (SOAP envelope, protobuf field — destructive); full gRPC over HTTP/2; non-HTTP broker transports; trace-inferred state machines as user-reviewed suggestions (v14+); spec-free grammar inference (full RESTler-style grammar — v14+; v13 ships per-operation schema + dependency edges); secret-in-JS-bundle static scan; v11.x Firm-witness tier; multi-identity userC-triad mass-assignment witness; non-Linux release engineering.
+
+**Milestone-start provenance:** scope chosen by co-driver (autonomous pause) from the v12 deferred list; grounded via a scout seam-map (src/evo/**, src/protocol/**, src/detect/harness.rs, src/capability.rs, src/state.rs) + a librarian prior-art scan (RESTler ISSTA'19, sequence-learning, schema-inference, the 4 FP modes); both independence gates fired and folded (RT-01 corrected the draft's overstated "loop is already wired" thesis — `dependency_ordered` hardcodes `Action::TypeText` and `RevealMap` is 1-D while `EffectLink` is 3-D, so op-level closure needs substrate work in P74 + integration in P77).
 
 
 ## Product Constraints (locked)
@@ -269,4 +258,4 @@ invalidated → Out of Scope with reason; new ones → Active; decisions → Key
 **After each milestone:** full review; Core Value still right?; audit Out of Scope; update Context.
 
 ---
-*Last updated: 2026-07-21 — v12.0 (Multi-step business-logic: workflow bypass + source-to-sink chains) SHIPPED+CLOSED: all 12 requirements validated, security review PASSED (0 findings), MILESTONE-AUDIT = PASS, debt=0; default 367/0 byte-unchanged, multistep 702/0. PROJECT.md + MILESTONES.md + STATE.md rotated. v11.0 SHIPPED+CLOSED 2026-07-20 (phases 65–69, 12/12 reqs).*
+*Last updated: 2026-07-20 — v13.0 (Evolutionary API/schema operation discovery) MILESTONE DEFINED (autonomous run): 12 reqs (DISCOVER ×7, FIT, OUT, SEC, BUILD ×2), 6 phases (74–79); REQUIREMENTS.md + ROADMAP.md co-driver-approved after both independence gates (requirements-interrogator + roadmap-red-team) fired + folded. v12.0 SHIPPED+CLOSED 2026-07-21 (phases 70–73, 12/12 reqs, security review PASSED 0 findings, default 367/0 byte-unchanged).*

@@ -1,71 +1,82 @@
 ---
 gsd_state_version: 1.0
-status: v12.0 — CLOSED (SHIPPED 2026-07-21). 12/12 requirements validated (MULTISTEP-01..08, OUT-15, SEC-14, BUILD-23/24). Independent security review PASSED (0 findings). MILESTONE-AUDIT = PASS (HIGH grounding). debt=0.
-stopped_at: "v12.0 milestone close complete. All phase artifacts (CONTEXT, PLAN, SUMMARY, VERIFICATION), SECURITY-REVIEW-v12.md, MILESTONE-AUDIT-v12.md, and rotation (MILESTONES.md, PROJECT.md, STATE.md) committed."
-last_updated: "2026-07-21T00:00:00.000Z"
-last_activity: 2026-07-21 - v12.0 phase 73 close (OUT-15/SEC-14/BUILD-24 + docs + security review + audit + rotation). Default 367/0; multistep 702/0; combined 702/0.
+status: v13.0 — STARTED (MILESTONE DEFINED 2026-07-20, autonomous run). 12 requirements drafted (DISCOVER ×7, FIT ×1, OUT ×1, SEC ×1, BUILD ×2), 6 phases (74–79). REQUIREMENTS.md + ROADMAP.md co-driver-approved after both independence gates fired + folded. v12.0 CLOSED prior. debt=0.
+stopped_at: "v13.0 milestone scaffolding complete. REQUIREMENTS.md + ROADMAP.md committed (folded: requirements-interrogator 3B+2M, roadmap-red-team 2B+4M). PROJECT.md + STATE.md rotated to v13. NEXT: phase 74 (discovery substrate)."
+last_updated: "2026-07-20T00:00:00.000Z"
+last_activity: 2026-07-20 - v13.0 milestone defined (autonomous): scope chosen by co-driver; scout seam-map + librarian prior-art; requirements-interrogator + roadmap-red-team gates folded; PROJECT/STATE/REQUIREMENTS/ROADMAP rotated.
 progress:
-  total_phases: 4
-  completed_phases: 4
-  total_plans: 4
-  completed_plans: 4
-  percent: 100
+  total_phases: 6
+  completed_phases: 0
+  total_plans: 0
+  completed_plans: 0
+  percent: 0
 ---
 
 # Project State
 
 ## Project Reference
 
-See: .planning/PROJECT.md (updated 2026-07-21)
+See: .planning/PROJECT.md (updated 2026-07-20)
 
 **Core value:** Reach the surface other crawlers can't — authenticated + JS-derived — as one fast static Rust binary.
-**Current focus:** v12.0 CLOSED — Multi-step business-logic: workflow bypass + source-to-sink chains.
-**Status:** CLOSED (SHIPPED 2026-07-21).
+**Current focus:** v13.0 ACTIVE — Evolutionary API/schema operation discovery (close the v3 evo GA ↔ v6 protocol-adapter loop).
+**Status:** MILESTONE DEFINED (2026-07-20) — phases not yet started.
 
 ## Current Position
 
-Phase: **v12.0 phase 73 CLOSED**
-Plan: Honest output, safety, determinism & close (OUT-15/SEC-14/BUILD-24 + docs + security review + MILESTONE-AUDIT + rotation) — complete.
-Milestone: **v12.0 Multi-step business-logic** — workflow bypass (step skip/replay/reorder via `Harness::replay_flow` + `WorkflowBypassDetector`) + source-to-sink chains (`ChainDetector` over 5 sink classes via `TaintChainRegistry`) over the shipped HTTP + v6/v10/v11 surface, through the one gated `Harness`; feature-gated, zero new default-graph crates, default byte-unchanged; honest coverage + firing negative control; CWE-841/837/89/78/918/601/639 only (CWE-840 PROHIBITED); race/TOCTOU OUT.
-Status: **CLOSED** — all gates green, 0 findings, 0 refusals, 0 debt.
-Last activity: 2026-07-21 - v12.0 phase 73 close.
+Phase: **v13.0 phase 74 NOT STARTED** (discovery substrate)
+Plan: -
+Milestone: **v13.0 Evolutionary API/schema operation discovery** — implement the shipped-but-stub `ProtocolAdapter::normalize`/`correlate`/`discover` so the crawler infers operations + parameter schemas + producer-consumer dependencies from observed traffic; add an `Action::Invoke` submit-class gene + extend `SequenceOutcome` + the PM↔ESM reveal machinery so the v3 GA discovers operations (not just form elements) and feeds them back into the frontier; `discover` feature-gated, zero new default-graph crates, default byte-unchanged; honest two-axis coverage (SOURCING + EVIDENCE-STATUS) + firing negative controls; anti-inference hard rule carries (ops/schema/deps allowed; state-machine probing NOT); race/TOCTOU + trace-inferred state machines OUT.
+Status: **DEFINED** — REQUIREMENTS + ROADMAP co-driver-approved; both independence gates folded (RT-01 corrected the "loop is already wired" thesis).
+Last activity: 2026-07-20 - v13.0 milestone defined (autonomous run).
 
-Total Phases: v1.0=8 (1-8), v2.0=5 (9-13), v3.0=7 (14-20), v4.0=6 (21-26), v5.0=6 (27-32), v6.0=7 (33-39), v7.0=6 (40-45), v8.0=7 (46-52), v9.0=7 (53-59), v10.0=5 (60-64), v11.0=5 (65-69), v12.0=4 (70-73).
-Completed Phases (all milestones): 1-73. NEXT: TBD (see PROJECT.md deferred list).
+Total Phases: v1.0=8 (1-8), v2.0=5 (9-13), v3.0=7 (14-20), v4.0=6 (21-26), v5.0=6 (27-32), v6.0=7 (33-39), v7.0=6 (40-45), v8.0=7 (46-52), v9.0=7 (53-59), v10.0=5 (60-64), v11.0=5 (65-69), v12.0=4 (70-73), v13.0=6 (74-79, planned).
+Completed Phases (all milestones): 1-73. NEXT: phase 74.
 
-Progress (v12.0): [##########] 100% — CLOSED (4/4 phases + security review + audit + docs + rotation)
+Progress (v13.0): [          ] 0% — milestone defined, 0/6 phases started.
 
 ## Performance Metrics
 
 - v1.0-v11.0: see prior STATE.md entries / MILESTONES.md.
-- v12.0 close: 12/12 requirements met; **default `cargo test` 367/0** (byte-unchanged; +4 over v11's 363: +2 P70 default gates, +1 P70 workflow_phase invariant, +1 P73 `multistep_send_monopoly`); **`--features multistep` 702/0** (+6 over P72's 696 from `multistep_output.rs`); **`--features multistep,bizlogic,authvuln` 702/0** (feature unification); `multistep_cfg_coverage` 2/2 (default rlib has no multistep-only symbols); `cargo tree -e no-dev` default sha256 == `a7753795…` (byte-identical to v10/v11); `clippy` default 1 pre-existing warning, `--features multistep` 3 pre-existing warnings (zero new). Send-monopoly: `review03` fires under `test-bypass` naming `multistep/mod.rs:58`; dedicated `multistep_send_monopoly` 1/1 default + FIRES; recursive source-scan covers `multistep/**`. Banned-dep-gate includes `--features multistep` block and passes. Honest coverage (every §9.3 status renders, never silently omitted); CWE-841/837/89/78/918/601/639 only (never CWE-840). Credential-clean (SEC-14): no captured secret/PII in findings/logs (dedicated hygiene test). Independent **security review PASSED** (`SECURITY-REVIEW-v12.md`; 0 Critical/High/Medium/Low/Info); **MILESTONE-AUDIT = PASS** (HIGH grounding, system re-read at HEAD). debt=0. Autonomous run (4 phases, 0 escalations). CI-only: musl static-link/ldd/reproducible-artifact legs.
+- v12.0 close (prior milestone): 12/12 reqs; default `cargo test` 367/0 (byte-unchanged); `--features multistep` 702/0; security review PASSED (0 findings); MILESTONE-AUDIT PASS. See MILESTONES.md / MILESTONE-AUDIT-v12.md.
+- v13.0: no phase metrics yet (milestone defined, not executed).
 
 ## Accumulated Context
 
 ### Decisions
 
-Full log in PROJECT.md. v1.0–v11.0 as before. **v12.0:** workflow bypass + source-to-sink chains complete the business-logic cluster scoped at v11.0 kickoff; race/TOCTOU explicitly OUT; CWE-840 PROHIBITED (MITRE category), so v12 binds CWE-841/837 for workflow bypass and CWE-89/78/918/601/639 for source-to-sink chains; `multistep` = `bizlogic` + `authvuln` feature-composition only; `TaintChainRegistry` is a synchronous sibling to `oast/pending.rs` (not a reuse of `MintedToken`); `Harness::replay_flow` is auth-transition-only and routes through the existing `inject_as_gated` chokepoint; state-changing probes default to `PolicyBlocked` unless `--allow-destructive`.
+Full log in PROJECT.md. v1.0–v12.0 as before. **v13.0 (milestone-start):**
+- **Scope:** evolutionary API/schema operation discovery (close the v3 evo GA ↔ v6 protocol-adapter loop) — chosen by co-driver at the autonomous pause from the v12 deferred list.
+- **[FORK:discovery-representation] → hybrid:** a discovered op enters the genome as ONE opaque `ElementRef` (`"op:<adapter>:<op-id>"`) + an `Action::Invoke` whose value carries serialized bindings; the GA core stays unchanged; schema-awareness lives in the adapter `synthesize`/`mutate`. (Resolved at milestone-intent; interrogator B1 / red-team RT-09.)
+- **[FORK:reveal-machinery] → deferred to P74 discuss:** parallel `OpRevealMap` (keyed by producer-op-ref + identifier → consumer-op-ref) vs generalized `RevealMap::revealed_by → Vec<Reveal{element, action, binding_source}>`. Either is viable; does NOT change DISCOVER-04/05's contract.
+- **Corrected loop thesis (RT-01):** the PM↔ESM loop is wired at the ELEMENT-REF level only (`dependency_ordered` hardcodes `Action::TypeText`; `RevealMap` is 1-D while `EffectLink` is 3-D). Op-level closure needs substrate work (P74) + integration (P77) — NOT a pure widening. This split P76 → P76 (active-probe/threshold/ghost-op/idempotency-FP) + P77 (op-level loop closure, the one HIGH-risk phase).
+- **Two honesty axes:** SOURCING (`Declared`/`SpecDerived`/`Observed`) vs EVIDENCE-STATUS (`Confirmed`/`Probed`/`Inferred`/`Unconfirmed`) — orthogonal, do not conflate (interrogator M4 / RT-07).
+- **Anti-inference type guard:** closed `DiscoveryProvenance` enum (NO `TraceInferred` variant) as the discovery tree's analog of v12's `FlowSource`. Operation/schema/dependency inference ALLOWED; state-machine probing NOT.
+- **Statistical reachability:** K=3 discriminator probes + ≥2-of-3 identical unguessable-token echo (interrogator B2). Idempotency-FP prevention: non-idempotent confirmation probes `PolicyBlocked` (DISCOVER-07, interrogator B3).
+- **FIT-01 ablation:** pre-registered — N=8 planted ops, ≥4 delta vs blind exploration, single-reading gate (interrogator M6 / RT-05); `w_discover` as a NEW dimension for isolatability (RT-14).
 
-### Subsystem extension points (v12 shipped; future reuse)
+### Subsystem extension points (v13 will extend; v12 shipped)
 
-- **Send harness (`src/detect/harness.rs`):** the one send chokepoint (scope → method → destructive → budget → rate) remains unchanged. The `replay_flow` orchestrator extends it, never bypasses it.
-- **Detectors (`src/detect/multistep/**`):** the two new business-logic families register into the pluggable `Detector` registry under `#[cfg(feature="multistep")]`.
-- **Taint/correlation (`src/detect/multistep/reserved.rs`):** the `TaintChainRegistry` + `drain_and_correlate_chains` pattern is available for future synchronous source-to-sink families.
-- **Capability/coverage (`src/capability.rs`):** honest per-family coverage lattice remains the single shared impl.
-- **Feature-gating precedent (`multistep`):** v12 adds an off-by-default feature that composes already-shipped features, keeping the default graph byte-unchanged.
+- **ProtocolAdapter (`src/protocol/mod.rs:199`):** the §9.2 contract already declares discover/import/normalize/synthesize/mutate/correlate as default-empty stubs + `RecoveredOperation`/`EffectLink`/`DiscoveryPolicy`. v13 implements the stubs for openapi/graphql/ws.
+- **GA core (`src/evo/gene.rs`):** `ElementRef` opaque, `Action` minimal (TypeText/Click/Select/Upload/Submit). v13 adds `Action::Invoke` (submit-class) + a producer-before-consumer sub-invariant within the submit tier.
+- **PM↔ESM loop (`src/evo/mod.rs:133` `dependency_ordered` + `src/evo/deps.rs` `RevealMap`):** wired at element-ref level. v13 extends the reveal machinery (P74 fork) + emits `Invoke` consumer genes (P77).
+- **Fitness (`src/evo/fitness.rs` `Weights`):** config-carried, tunable. v13 adds `w_discover`.
+- **Send harness (`src/detect/harness.rs`):** the ONE send chokepoint. UNCHANGED — `Action::Invoke` rides the v6 adapter→harness path (no new send-class/door).
+- **Capability/coverage (`src/capability.rs`):** honest 7-status lattice. UNCHANGED — covers the new discovery capability with no new status.
+- **Feature-gating precedent:** v13 adds an off-by-default `discover` feature (composition over `proto-*` + evo graph, zero new crate), keeping the default graph byte-unchanged (carries the v10/v11/v12 precedent).
 
 ### Pending Todos
 
-None. v12.0 is CLOSED. All deferred items (race/TOCTOU, evolutionary API/schema discovery, etc.) live in PROJECT.md "Out of Scope for v12.0" / MILESTONES.md.
+v13.0 phase loop (74–79) not yet started. See ROADMAP.md.
 
 ### Blockers/Concerns
 
-None. SMTC LSP warm; cargo authoritative. No untracked work remains.
+None at milestone-start. **Flagged phase-level risk:** P77 (op-level loop closure) is the one HIGH-risk phase — the RT-01 reveal-machinery integration touches `Engine::run`'s dependency-ordered mutation; the v3 element-ref-level regression guard is non-negotiable. The `[FORK:reveal-machinery]` resolves at P74 discuss (both options named). SMTC LSP may be cold (rustup component add rust-analyzer; cap at Structural, cargo authoritative — carries from prior sessions).
 
 ## Session Continuity
 
-Last session: 2026-07-21 (v12.0 milestone CLOSED — P73 close shipped+committed+green).
-Stopped at: v12.0 CLOSED. All 4 phases (70-73) + security review (PASS, 0 findings) + MILESTONE-AUDIT (PASS) + rotation done. Nothing uncommitted that belongs to v12.0.
+Last session: 2026-07-20 (v13.0 milestone DEFINED — autonomous run: scope chosen, scout + librarian grounding, both independence gates fired + folded, PROJECT/STATE/REQUIREMENTS/ROADMAP rotated, co-driver-approved).
+Stopped at: v13.0 milestone scaffolding complete + committed. NEXT: phase 74 (discovery substrate) via the autonomous phase loop.
 
 ---
-*Project state — v12.0 CLOSED. Last updated: 2026-07-21.*
+*Project state — v13.0 STARTED (milestone defined). Last updated: 2026-07-20.*
