@@ -50,14 +50,30 @@ pub enum Action {
     Upload,
     /// Submit the enclosing form. Submit genes sort **last** within a sequence.
     Submit,
+    /// Invoke a discovered protocol operation (v13.0 DISCOVER-04; `discover` feature only).
+    ///
+    /// A submit-class gene: its `ElementRef` names the operation as `"op:<adapter>:<op-id>"`
+    /// (e.g. `"op:openapi:GET /users/{id}"`), and its `value` carries the serialized bindings
+    /// (a JSON object string, e.g. `{"id":"42"}`). The executor realizes it via
+    /// `ProtocolAdapter::synthesize` → `execute(msg, &Harness)` — the v6 adapter→harness path,
+    /// unchanged (no new send-class/door). Schema-blind in P74 (explicit bindings); P75's
+    /// `normalize` makes `synthesize` draw bindings from the inferred schema. Sorts last
+    /// alongside `Submit` (submit-genes-last invariant preserved).
+    #[cfg(feature = "discover")]
+    Invoke,
 }
 
 impl Action {
-    /// Is this the submit action? Submit genes are ordered last (paper §III-B-1).
+    /// Is this a submit-class action (sorted last within a sequence)? Submit genes AND (under
+    /// the `discover` feature) Invoke genes are submit-class (paper §III-B-1; DISCOVER-04).
     pub fn is_submit(self) -> bool {
-        matches!(self, Action::Submit)
+        #[cfg(feature = "discover")]
+        { matches!(self, Action::Submit | Action::Invoke) }
+        #[cfg(not(feature = "discover"))]
+        { matches!(self, Action::Submit) }
     }
 }
+
 
 /// A gene: an *(element, action)* pair plus an optional value (typed text / chosen option).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

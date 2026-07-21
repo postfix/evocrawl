@@ -29,6 +29,12 @@ pub mod fitness;
 pub mod gene;
 pub mod sidecar_executor;
 
+// v13.0 Discovery substrate (DISCOVER-04/05/06; `discover` feature only). Declares the
+// `OpRevealMap` trait + `dependency_ordered_op` + `realize_invoke` + the `Action::Invoke`
+// realization path. Absent from the default build (byte-unchanged). See `discover.rs`.
+#[cfg(feature = "discover")]
+pub mod discover;
+
 use rand::Rng;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
@@ -40,6 +46,11 @@ pub use default_executor::{
 };
 pub use deps::{NoReveal, ObservedRevealMap, RevealMap, StaticRevealMap};
 pub use execute::{EchoExecutor, Executor, SequenceOutcome, SubmitSignals};
+#[cfg(feature = "discover")]
+pub use discover::{
+    NoOpRevealMap, OpReveal, OpRevealMap, StaticOpRevealMap, dependency_ordered_op,
+    parse_op_ref, producer_before_consumer_holds, realize_invoke,
+};
 pub use fitness::{Fitness, WeightedFitness, Weights};
 pub use gene::{Action, ElementRef, Gene, Population, Scored, Sequence};
 pub use sidecar_executor::{ExecutionXss, SidecarExecutor, TaintFinding};

@@ -115,6 +115,12 @@ mod tests {
             state_novel,
             invalid,
             revealed: vec![ElementRef::new("x")],
+            #[cfg(feature = "discover")]
+            recovered_ops: 0,
+            #[cfg(feature = "discover")]
+            inferred_schemas: 0,
+            #[cfg(feature = "discover")]
+            correlated_links: Vec::new(),
         }
     }
 

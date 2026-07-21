@@ -300,6 +300,7 @@ impl ProtocolAdapter for GrpcWebAdapter {
                 endpoint: e.endpoint.clone(),
                 evidence: vec!["observed".to_string()],
                 reachable: e.reachable,
+                ..Default::default()
             })
             .collect()
     }

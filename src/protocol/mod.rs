@@ -25,6 +25,7 @@
 
 use std::pin::Pin;
 
+use serde::{Deserialize, Serialize};
 use crate::detect::harness::Harness;
 use crate::report::AttackSurface;
 
@@ -135,10 +136,42 @@ pub struct DiscoveryPolicy {
     pub enum_budget: usize,
 }
 
+/// Discovery sourcing provenance — the v13 anti-inference type guard (DISCOVER-06, RT-07).
+///
+/// Closed enum with **NO `TraceInferred` variant** — the discovery tree's analog of v12's
+/// [`crate::surface::FlowSource`] (which also has no `TraceInferred` variant). A black-box
+/// crawler cannot gather normal-behavior traces, so a trace-inferred state machine can never
+/// become a probe target — the type system forbids it. Operation/schema/dependency inference
+/// IS allowed (it is the milestone's point); learning a state machine and probing it is NOT.
+///
+/// Carried as a typed field alongside [`RecoveredOperation::evidence`] (which stays a
+/// free-form bag). A probe target whose provenance would be `TraceInferred` is rejected at
+/// the boundary — there is no variant to construct.
+#[cfg(feature = "discover")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DiscoveryProvenance {
+    /// User-declared (future `--discover-spec` flag).
+    Declared,
+    /// Recovered from a machine-readable spec (OpenAPI / GraphQL introspection).
+    SpecDerived,
+    /// Inferred from observed traffic (DISCOVER-01 `normalize` output). The default sourcing
+    /// for a recovered op — the safest non-declared provenance.
+    #[default]
+    Observed,
+    /// Inferred by correlation / heuristics, not directly observed (DISCOVER-02 `correlate`).
+    Inferred,
+    /// Confirmed by a controlled discriminator probe (DISCOVER-03 `discover` active-probe).
+    Probed,
+    // NO `TraceInferred` variant — anti-inference hard rule (RT-07).
+}
+
 /// A recovered protocol operation fact (`discover`/`import`/`normalize` output).
 ///
 /// Owned `String` only (RT:B1) so any `AttackSurface` field carrying these keeps `derive(Eq)`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `Default` derives unconditionally (all fields are `Default`; the cfg-gated `provenance` field
+/// defaults to `DiscoveryProvenance::Observed` under `discover`) so adapter construction sites
+/// can use `..Default::default()` without enumerating every field.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecoveredOperation {
     /// Producing adapter's `capability_id`.
     pub adapter: String,
@@ -153,6 +186,12 @@ pub struct RecoveredOperation {
     /// Confirmed-reachable only after a controlled discriminator probe (§9.1) — never from a spec
     /// alone. `false` = recovered-but-unconfirmed (competing/stale evidence retained).
     pub reachable: bool,
+    /// Typed sourcing provenance (DISCOVER-06, RT-07). `#[serde(default)]` so a `discover`-written
+    /// record is tolerable by a `proto`-only reader (RT-03 cross-feature compat). The field is
+    /// absent under `default` (no `discover` feature) — byte-unchanged.
+    #[cfg(feature = "discover")]
+    #[serde(default)]
+    pub provenance: DiscoveryProvenance,
 }
 
 /// A synthesized, executable protocol message (`synthesize`/`mutate` output; `execute` input).
@@ -182,7 +221,13 @@ pub struct ProtocolObservation {
 }
 
 /// A correlated producer-consumer / invocation-effect link (`correlate` output, §9.4 DEPS-01).
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `Default` added in v13.0 (RT-03 hygiene — so `Vec<EffectLink>::default()` and
+/// `#[serde(default)]` on containers compose cleanly; `EffectLink::default()` itself is
+/// empty-string fields). `Serialize`/`Deserialize` added so the v13.0 `SequenceOutcome` can
+/// carry `Vec<EffectLink>` as a serde field (the proto module is already `proto`-gated, so
+/// this derive change does not touch the default build).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EffectLink {
     /// Operation id that produces an identifier/effect.
     pub producer: String,

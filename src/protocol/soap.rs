@@ -983,6 +983,7 @@ fn to_recovered(op: &SoapOperation) -> RecoveredOperation {
         endpoint: op.endpoint.clone(),
         evidence: op.provenance.clone(),
         reachable: op.reachable,
+        ..Default::default()
     }
 }
 

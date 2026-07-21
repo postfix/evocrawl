@@ -585,6 +585,13 @@ impl Executor for DefaultExecutor {
                     }
                     // A click is navigational, not a fill (no R_fill credit).
                     Action::Click => {}
+                    // v13.0 DISCOVER-04: an Invoke gene names a discovered operation
+                    // (`op:<adapter>:<op-id>`); the default executor does NOT realize it here —
+                    // realization (`realize_invoke` → synthesize → execute → Harness) is the
+                    // discovery module's job, called from the crawl coordinator (P77 wiring).
+                    // The match arm exists for exhaustiveness under `--features discover`.
+                    #[cfg(feature = "discover")]
+                    Action::Invoke => {}
                 }
             }
             let filled = fields.len();
@@ -688,6 +695,12 @@ impl Executor for DefaultExecutor {
                         state_novel,
                         invalid,
                         revealed,
+                        #[cfg(feature = "discover")]
+                        recovered_ops: 0,
+                        #[cfg(feature = "discover")]
+                        inferred_schemas: 0,
+                        #[cfg(feature = "discover")]
+                        correlated_links: Vec::new(),
                     }
                 }
                 // ANY gate denial (scope/method/destructive/budget) → fully NEUTRAL (RT:BLOCKER-3).

@@ -220,6 +220,16 @@ bizlogic    = ["inject", "proto", "proto-openapi", "proto-soap"]
 # the workflow-bypass + source-to-sink reserved family detectors under `src/detect/multistep/`,
 # inside the existing `detect::` send-monopoly scope (recursive scan covers it by construction).
 multistep   = ["bizlogic", "authvuln"]
+# v13.0 evolutionary API/schema operation discovery (BUILD-25) — OFF by default so the default
+# single-static-musl graph + binary are byte-unchanged (nm cfg-coverage gate proves it locally).
+# Feature-COMPOSITION only: pulls `proto-openapi` + `proto-graphql` + `proto-ws` (ALL already
+# shipped; their deps oas3 + reqwest-websocket are ALREADY optional under their own features).
+# discover adds ZERO new dep declarations and ZERO new crates to ANY graph (the discover graph is
+# the UNION of the three proto adapters + the default evo graph, all already shipped). Hosts the
+# discovery substrate under `src/evo/discover.rs` (OpRevealMap + realize_invoke + Invoke gene
+# realization), inside the existing `evo::` send-monopoly scope (recursive scan covers it by
+# construction — required-files extended PATH-AWARE + `_discover_bypass_direct_send` fires).
+discover    = ["proto-openapi", "proto-graphql", "proto-ws"]
 
 # STACK release profile: size-optimized, single-codegen-unit, fat-LTO, abort-on-panic, stripped.
 [profile.release]

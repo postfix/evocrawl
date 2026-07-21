@@ -17,6 +17,8 @@ use serde::{Deserialize, Serialize};
 
 use super::deps::ObservedRevealMap;
 use super::gene::{Action, ElementRef, Sequence};
+#[cfg(feature = "discover")]
+use crate::protocol::EffectLink;
 
 /// The observable result of executing one [`Sequence`] — the paper's objective vector `oᵢ`
 /// (§III-B-4): the FIVE black-box proxies' RAW observations. [`super::fitness`] weights them.
@@ -44,6 +46,31 @@ pub struct SequenceOutcome {
     pub invalid: usize,
     /// Element refs revealed by executing the sequence (feeds the reveal-map + dependency mutation).
     pub revealed: Vec<ElementRef>,
+    // ── v13.0 discovery fields (DISCOVER-05 type-substrate; `discover` feature only) ──────
+    // Loop closure is P77 — these fields are the TYPE SUBSTRATE only. Each carries
+    // `#[serde(default, skip_serializing_if)]` (RT-03): absent under `default`; omitted from
+    // the serialized form when default under `discover` ⇒ a default reader tolerates a
+    // discover-written outcome AND a discover-written zero-discovery outcome is byte-identical
+    // to v12.
+    /// Count of recovered operations this sequence surfaced (DISCOVER-01 normalize output).
+    #[cfg(feature = "discover")]
+    #[serde(default, skip_serializing_if = "usize_is_default")]
+    pub recovered_ops: usize,
+    /// Count of inferred parameter schemas (DISCOVER-01 normalize output).
+    #[cfg(feature = "discover")]
+    #[serde(default, skip_serializing_if = "usize_is_default")]
+    pub inferred_schemas: usize,
+    /// Correlated producer-consumer `EffectLink`s (DISCOVER-02 correlate output).
+    #[cfg(feature = "discover")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub correlated_links: Vec<EffectLink>,
+}
+
+/// Serde helper: true when a `usize` is its `Default` (0) — for `skip_serializing_if` (RT-03).
+#[cfg(feature = "discover")]
+#[inline]
+fn usize_is_default(v: &usize) -> bool {
+    *v == 0
 }
 
 /// The `R_submit` evidence bag: the black-box signals that *infer* a submission "took".
@@ -156,6 +183,13 @@ impl Executor for EchoExecutor {
                     }
                     // A click is navigational, not a fill (no R_fill credit).
                     Action::Click => {}
+                    // v13.0 DISCOVER-04: an Invoke gene is submit-class (counted as submitted);
+                    // the echo stub does not perform adapter realization (that's the real
+                    // executor's job via `realize_invoke`). No fill/upload credit.
+                    #[cfg(feature = "discover")]
+                    Action::Invoke => {
+                        submitted = true;
+                    }
                 }
             }
 
@@ -178,6 +212,12 @@ impl Executor for EchoExecutor {
                 state_novel: submitted,
                 invalid,
                 revealed,
+                #[cfg(feature = "discover")]
+                recovered_ops: 0,
+                #[cfg(feature = "discover")]
+                inferred_schemas: 0,
+                #[cfg(feature = "discover")]
+                correlated_links: Vec::new(),
             }
         })
     }

@@ -673,6 +673,7 @@ fn to_recovered(op: &RestOperation) -> RecoveredOperation {
         endpoint: join_url(&op.server, &op.path),
         evidence: op.provenance.clone(),
         reachable: op.reachable,
+        ..Default::default()
     }
 }
 

@@ -317,6 +317,12 @@ impl SidecarExecutor {
             state_novel: resp.state_novel,
             invalid: resp.invalid,
             revealed: resp.revealed.into_iter().map(ElementRef::new).collect(),
+            #[cfg(feature = "discover")]
+            recovered_ops: 0,
+            #[cfg(feature = "discover")]
+            inferred_schemas: 0,
+            #[cfg(feature = "discover")]
+            correlated_links: Vec::new(),
         }
     }
 }
@@ -362,6 +368,11 @@ fn action_wire(action: Action) -> &'static str {
         Action::Select => "select",
         Action::Upload => "upload",
         Action::Submit => "submit",
+        // v13.0 DISCOVER-04: an Invoke gene is never sent to the sidecar (it's a protocol-op
+        // invocation, not a DOM interaction). The arm exists for match exhaustiveness under
+        // `--features discover` and round-trip safety (serde's camelCase name).
+        #[cfg(feature = "discover")]
+        Action::Invoke => "invoke",
     }
 }
 

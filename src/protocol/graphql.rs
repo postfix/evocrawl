@@ -573,6 +573,7 @@ fn to_recovered(op: &GraphQlOperation) -> RecoveredOperation {
         endpoint: op.endpoint.clone(),
         evidence: vec![op.recovery.clone()],
         reachable: op.operation_reachable,
+        ..Default::default()
     }
 }
 

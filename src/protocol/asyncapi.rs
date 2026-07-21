@@ -373,6 +373,7 @@ impl ProtocolAdapter for AsyncApiAdapter {
                 endpoint: url,
                 evidence: vec!["observed".to_string()],
                 reachable: false,
+                ..Default::default()
             })
             .collect()
     }
@@ -387,6 +388,7 @@ impl ProtocolAdapter for AsyncApiAdapter {
                 endpoint: c.address.clone(),
                 evidence: vec!["asyncapi-doc".to_string()],
                 reachable: c.reachable,
+                ..Default::default()
             })
             .collect()
     }

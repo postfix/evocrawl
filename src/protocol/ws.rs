@@ -167,6 +167,7 @@ fn to_recovered(we: &WsEndpoint) -> RecoveredOperation {
         endpoint: we.url.clone(),
         evidence: vec![we.discovery.clone()],
         reachable: false,
+        ..Default::default()
     }
 }
 

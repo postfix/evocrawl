@@ -405,6 +405,14 @@ fn review03_send_monopoly_no_direct_reqwest_in_detect() {
 
 /// Scan one evo source file, returning `(real_violations, control_violations)` where the control
 /// is the `#[cfg(feature = "test-bypass")]`-guarded function.
+///
+/// **Token set (v13.0 P74 update):** bans `reqwest` ONLY (not `.send(`/`.execute(`). This matches
+/// the protocol-adapter scan (`scan_protocol_file`) precedent: `.execute(` collides with the §9.2
+/// `ProtocolAdapter::execute` method vocabulary (the discover substrate's sanctioned
+/// adapter→harness path calls `adapter.execute(msg, harness)`) and CANNOT cause egress without a
+/// `reqwest` client — which the `reqwest` token already catches. `.send(` is similarly redundant
+/// (a `.send(` without `reqwest` on the line reaches no HTTP client). The v12 `.send(`/`.execute(`
+/// ban was defense-in-depth that is now actively harmful (false-positive on the sanctioned path).
 fn scan_evo_file(path: &std::path::Path) -> (Vec<String>, Vec<String>) {
     let source = std::fs::read_to_string(path).expect("read evo file");
     let mut real = Vec::new();
@@ -429,7 +437,9 @@ fn scan_evo_file(path: &std::path::Path) -> (Vec<String>, Vec<String>) {
             depth = 0;
             opened = false;
         }
-        let has_token = t.contains("reqwest") || t.contains(".send(") || t.contains(".execute(");
+        // v13.0 P74: `reqwest`-tuned ONLY — see the function doc for the rationale
+        // (`.execute(` collides with `ProtocolAdapter::execute`, the sanctioned adapter→harness path).
+        let has_token = t.contains("reqwest");
         if in_control {
             if has_token {
                 control.push(format!("{}:{}: `{t}`", path.display(), lineno + 1));
@@ -463,10 +473,12 @@ fn collect_rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-/// EVO-09 / ENGINE-02 (HARDENED P20): no file anywhere under `src/evo/**` reaches reqwest directly
-/// or calls `.send(`/`.execute(` except the `test-bypass` control — INCLUDING `sidecar_executor.rs`,
-/// which must drive the browser purely via `tokio::process` IPC and never touch an HTTP client.
-/// Fireable: `--features test-bypass` makes this FAIL.
+/// EVO-09 / ENGINE-02 (HARDENED P20): no file anywhere under `src/evo/**` reaches `reqwest`
+/// directly except the `test-bypass` control — INCLUDING `sidecar_executor.rs` (must drive the
+/// browser purely via `tokio::process` IPC) AND `discover.rs` (v13.0 P74 — must route through
+/// `ProtocolAdapter::execute` → Harness, not a direct reqwest client). Token set is `reqwest`-tuned
+/// ONLY (v13.0 P74 — `.execute(` collides with the `ProtocolAdapter::execute` method; see
+/// `scan_evo_file` doc). Fireable: `--features test-bypass` makes this FAIL.
 #[test]
 fn evo_send_monopoly_no_direct_reqwest_in_evo() {
     let evo_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/evo");
@@ -474,18 +486,36 @@ fn evo_send_monopoly_no_direct_reqwest_in_evo() {
     collect_rs_files(&evo_dir, &mut files);
 
     // Coverage assertion (HARDEN): the scan MUST include the load-bearing egress paths — the shared
-    // default executor AND the Tier-5 sidecar executor (the P19 IPC boundary). If either file is
-    // renamed/moved out of src/evo/, this fails loudly rather than silently un-covering it.
+    // default executor AND the Tier-5 sidecar executor (the P19 IPC boundary) AND the v13.0 discover
+    // substrate (P74 — the Invoke-gene realization path). If any is renamed/moved out of src/evo/,
+    // this fails loudly rather than silently un-covering it.
     let scanned: std::collections::BTreeSet<String> = files
         .iter()
         .filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(String::from))
         .collect();
-    for required in ["sidecar_executor.rs", "default_executor.rs", "execute.rs"] {
+    for required in ["sidecar_executor.rs", "default_executor.rs", "execute.rs", "discover.rs"] {
         assert!(
             scanned.contains(required),
             "send-monopoly scan must cover src/evo/**/{required} (found: {scanned:?})"
         );
     }
+
+    // v13.0 P74 per-module control (RT:sec-regression-tripwire-not-extended): the discover substrate
+    // `_discover_bypass_direct_send` control MUST be present in `src/evo/discover.rs`. Without this
+    // per-module check, silently deleting the discover control would leave the global
+    // `_evo_bypass_direct_send` assertion passing. Reads SOURCE text (cfg-gated control is always
+    // present on disk).
+    let discover_control_present = files.iter().any(|p| {
+        p.file_name().and_then(|n| n.to_str()) == Some("discover.rs")
+            && std::fs::read_to_string(p)
+                .map(|src| src.contains("_discover_bypass_direct_send"))
+                .unwrap_or(false)
+    });
+    assert!(
+        discover_control_present,
+        "send-monopoly per-module control missing: `_discover_bypass_direct_send` not found in \
+         src/evo/discover.rs"
+    );
 
     let mut real: Vec<String> = Vec::new();
     let mut control: Vec<String> = Vec::new();
@@ -498,7 +528,8 @@ fn evo_send_monopoly_no_direct_reqwest_in_evo() {
     // Sanity: the negative-control function must exist in the source (so this test can fire).
     assert!(
         !control.is_empty(),
-        "expected the `_evo_bypass_direct_send` control in src/evo/execute.rs"
+        "expected `_evo_bypass_direct_send` in execute.rs AND/OR `_discover_bypass_direct_send` \
+         in discover.rs"
     );
 
     // The monopoly check: real violations always fail; the control counts ONLY when compiled in
