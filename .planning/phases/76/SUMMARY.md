@@ -1,0 +1,152 @@
+# Phase 76 — SUMMARY
+
+**Phase:** Active-probe discrimination + ≥2-of-3 statistical reachability + ghost-op prevention +
+idempotency-FP prevention — the honesty spine for reachability.
+**Requirements:** DISCOVER-03, DISCOVER-06 (full honesty matrix), DISCOVER-07; SEC-15
+(destructive-gate for non-idempotent probes).
+**Verdict:** ✅ PASSED — all 4 success criteria green with cargo proof; default byte-unchanged;
+no `Engine::run` touch (independently verifiable, unblocks P77).
+
+## What landed
+
+### DISCOVER-03 (statistical reachability) — `discover_active` + the ≥2-of-3 bar
+- **`src/evo/discover.rs`** (discover-gated additions):
+  - **`DiscoveryBudget`** (RT-13) — a reserved `Arc<AtomicUsize>` partition mirroring
+    `EnumBudget`; `new(max)` / `remaining()` / `try_spend_one() -> Result<(),
+    DiscoveryBudgetExhausted>`. `max==0` ⇒ unlimited. Built fresh per `discover_active` call
+    (no cross-sequence carry). **NEVER draws from the shared detect budget** (invariant test:
+    `detect_budget_untouched_by_discovery_probing` asserts the harness's detect budget is
+    unchanged after K=3 probes; the reserved partition spent 3/100).
+  - **`reachability_verdict(token, echoes) -> ReachabilityVerdict`** — the pure ≥2-of-3
+    decision. `K_TRIALS=3`, `CONFIRM_THRESHOLD=2` (fixed, pre-registered). `hits = count of
+    echoes that are Some(non-empty) AND contain the exact token`; `hits≥2` ⇒ `Confirmed`;
+    `hits≥1` ⇒ `Probed`; else `Unconfirmed`. **Single-observation never confirms**
+    (`verdict_single_observation_never_confirms`: 1-of-1 < 2 ⇒ `Probed`).
+  - **`mint_discriminator_token(seed, op_index) -> String`** — reuses the shipped `TaintGen`
+    (pure function of `(seed, op_index)`, 32-hex high-entropy tail). Deterministic + unique
+    per op. A stale/different-seed token cannot match (kills spoofing/coincidence +
+    cross-sequence contamination).
+  - **`probe_with_token(op, token, adapter, harness)`** — the sanctioned-path probe: builds
+    `[("_disc", token)]` bindings → `adapter.synthesize` → `adapter.execute(&msg, harness)` →
+    first observation. **NO new send-class** — rides the `realize_invoke` path verbatim.
+  - **`discover_active(adapter, surface, policy, budget, harness, seed)`** — the orchestration:
+    consumes `adapter.discover` (pure), classifies each candidate, mints a token, issues K=3
+    probes, applies the verdict. All ops RETAINED (ghost-ops stay `Unconfirmed`, never dropped).
+    Budget overdraw mid-K ⇒ `PolicyBlocked` + stop. Token is TRANSIENT (never stored on the op).
+
+### DISCOVER-07 (idempotency-FP prevention) — RFC 7231 §4.2.2 safe-methods-only
+- **`classify_probe(op) -> ProbeClass`** (pure): `GET/HEAD/OPTIONS/TRACE` ⇒ `Idempotent`;
+  `POST/PUT/PATCH/DELETE` ⇒ `Mutating`; GraphQL `query` ⇒ `Idempotent`,
+  `mutation`/`subscription` ⇒ `Mutating`; WS (`"WS"`) ⇒ `Mutating` (write-ish egress);
+  unknown ⇒ `Unknown` (conservative ⇒ treated as Mutating). A spec-declared-`"idempotent"`
+  `evidence` tag overrides a mutating method (the operator asserts re-issuing is safe).
+- `discover_active` PolicyBlocks `Mutating`/`Unknown` candidates **before** probing ⇒ the K=3
+  repeated-trial discriminator NEVER fires against a non-idempotent op ⇒ no false
+  `Confirmed`/`EffectLink`. Test `active_non_idempotent_post_is_policy_blocked_never_probed`
+  asserts the stub's `execute` was called **0 times** for a POST candidate.
+
+### DISCOVER-06 (full honesty matrix) — the typed `DiscoveryEvidence` axis
+- **`src/protocol/mod.rs`** — new closed `DiscoveryEvidence` enum (cfg-gated):
+  `Confirmed`/`Probed`/`Inferred`/`Unconfirmed`/`PolicyBlocked`/`Unavailable`
+  (**NO `TraceInferred`** — RT-07 anti-inference guard). `#[default] Unconfirmed`.
+- **`RecoveredOperation.evidence_status: DiscoveryEvidence`** (cfg-gated, `#[serde(default)]`
+  ⇒ RT-03 cross-feature compat; default `Unconfirmed`). Orthogonal to SOURCING
+  (`DiscoveryProvenance`). P75 normalize stamps `Inferred` (the schema was inferred); P76
+  `discover_active` stamps `Confirmed` (≥2-of-3 witness) / `Probed` / `Unconfirmed` /
+  `PolicyBlocked`.
+- Firing negative control `honesty_matrix_renders_every_status` exercises the full lattice;
+  `discovery_evidence_has_no_trace_inferred_variant` asserts no TraceInferred variant.
+
+### SEC-15 (destructive-gate + state-pollution isolation + hygiene)
+- The destructive-gate for non-idempotent probes IS the `classify_probe` ⇒ `PolicyBlocked`
+  path (DISCOVER-07). No `--allow-destructive` flag wired at this layer (the policy's
+  `allow_active_probe` gates ALL active probing; the idempotency classification is the
+  method-level gate).
+- `detect_budget_untouched_by_discovery_probing` — the reserved-budget invariant (RT-13).
+- `no_discriminator_token_leaks_into_findings` — the token is transient; no op field contains it.
+- `no_cross_sequence_contamination_fresh_budget_and_token` — fresh `DiscoveryBudget` + fresh
+  seed ⇒ fresh token ⇒ byte-identical results at the same seed; a different seed ⇒ a different
+  token (a prior-sequence token cannot match).
+
+### Adapter `execute` overrides (§9.2 contract completion for v13)
+- **openapi**: `execute` (cfg-gated) builds a `Candidate` + calls `Harness::replay_as` (the
+  same door `confirm_reachable` uses); threads the `_disc` binding onto the URL as a query
+  param for GET-class methods (so a reflecting endpoint echoes it); observes the body.
+- **graphql**: `execute` calls `Harness::inject_json_read` (read-classified POST door — the
+  same door `exercise` uses); extracts the `query` doc + re-injects at the `query` key.
+- **ws**: `execute` calls `Harness::ws_send` (the SOLE WS egress); observes the frames.
+- All three call the SAME sanctioned doors — **NO new send-class, NO new Harness door**. The
+  default-empty stub is preserved under proto-only (byte-unchanged).
+
+## Gate results
+
+| Gate | Command | Result |
+|------|---------|--------|
+| default `cargo build` | `cargo build` | ✅ clean |
+| discover `cargo build` | `cargo build --features discover` | ✅ clean |
+| default `cargo test` | `cargo test` | ✅ 369 passed (unchanged from P75) |
+| discover `cargo test` | `cargo test --features discover` | ✅ 508 passed (476 P75 + 32 new `discover_active`) |
+| discover+proto explicit | `cargo test --features discover,proto-openapi,proto-graphql,proto-ws` | ✅ 508 passed |
+| nm cfg-coverage | `cargo test --test discover_cfg_coverage` | ✅ 2/2 (markers +7 P76 symbols) |
+| cargo-tree sha | `cargo tree -e no-dev \| sha256sum` | ✅ `a7753795b130fcedf4d01ed4c55d0acccba70f739664c5faa04910406e0c6f34` |
+| sec_regression | `cargo test --test sec_regression` | ✅ 8/8 |
+| sec_regression fires | `cargo test --features test-bypass --test sec_regression` | ✅ 3 FAILED (controls fire) |
+| clippy default | `cargo clippy` | ✅ 1 pre-existing (sarif.rs:171), 0 new |
+| clippy discover | `cargo clippy --features discover` | ✅ 1 pre-existing (sarif.rs:171), 0 new |
+
+## Recorded decisions (CONTEXT.md §recorded-decisions)
+
+- **P76-statistical-bar** — K=3, ≥2-of-3 identical non-empty echo (containment of the full
+  high-entropy token), fixed/not-tunable.
+- **P76-idempotency-classification** — RFC 7231 §4.2.2 safe-methods-only (GET/HEAD/OPTIONS/
+  TRACE); PUT/DELETE are HTTP-idempotent but MUTATING ⇒ PolicyBlocked; GraphQL query safe,
+  mutation/subscription mutating; WS mutating.
+- **P76-discovery-budget** — reserved `Arc<AtomicUsize>` partition mirroring `EnumBudget`;
+  overdraw ⇒ PolicyBlocked; max==0 unlimited; fresh per call.
+
+## Seam-tension resolution (no fork)
+
+The trait `discover(surface, policy)` is **synchronous + pure** by the §9.2 contract (no
+`Harness` in its signature). So P76's active-probe confirmation is a NEW **async free fn**
+`discover_active` in `src/evo/discover.rs` (sibling to the shipped async `realize_invoke`),
+which CALLS `adapter.discover` to get candidates + issues K=3 probes via `probe_with_token`
+(synthesize → execute → harness). This follows the shipped `enrich_surface`/`confirm_reachable`
+precedent (async wrapper around a pure recovery method). The trait `discover` stays pure —
+the *discover path* issues the probes; the *method* stays pure (the architectural truth).
+
+## Files
+
+### Modified (discover-gated additions; always-compiled edits are `#[cfg]`-gated)
+- `src/protocol/mod.rs` — `DiscoveryEvidence` enum + cfg-gated `evidence_status` field.
+- `src/evo/discover.rs` — the active-probe engine (`DiscoveryBudget`, `ProbeClass`,
+  `classify_probe`, `ReachabilityVerdict`, `reachability_verdict`, `mint_discriminator_token`,
+  `probe_with_token`, `discover_active`, `K_TRIALS`/`CONFIRM_THRESHOLD` consts) +
+  `realize_invoke` stub-op `evidence_status`.
+- `src/evo/mod.rs` — re-export the P76 symbols.
+- `src/protocol/openapi.rs` — `execute` override + `extract_disc` helper + normalize
+  `evidence_status = Inferred`.
+- `src/protocol/graphql.rs` — `execute` override + normalize `evidence_status = Inferred`.
+- `src/protocol/ws.rs` — `execute` override + normalize `evidence_status = Inferred`.
+- `tests/discover_engine.rs` — added `evidence_status` to 2 explicit constructions.
+- `tests/discover_substrate.rs` — added `evidence_status` to 1 explicit construction.
+- `tests/discover_cfg_coverage.rs` — extended `DISCOVER_MARKERS` (+7 P76 symbols).
+
+### New tests
+- `tests/discover_active.rs` — 32 tests (`#![cfg(feature = "discover")]`): pure logic
+  (verdict × 8, classify_probe × 6, budget × 2, token × 3) + stub-adapter integration
+  (discover_active: Confirmed/Probed/Unconfirmed/PolicyBlocked, ghost-op retained,
+  single-obs never confirms, budget overdraw, passive-only, detect-budget untouched,
+  no token leak, no cross-sequence contamination, honesty-matrix negative control,
+  anti-inference no-TraceInferred).
+
+## Honesty note
+
+- DISCOVER-03/06/07 + SEC-15-destructive-gate are TICKED here.
+- DISCOVER-05 (loop closure) is NOT ticked — P77 (no `Engine::run` touch here).
+- OUT-16 (rendering the two axes in JSON/NDJSON/SARIF) is NOT ticked — P79 (P76 adds the typed
+  `DiscoveryEvidence` field; P79 renders it).
+- SEC-15 final (close-phase security review + full state-pollution audit) is NOT ticked — P79.
+  P76 ships the destructive-gate + reserved-budget + run-scoped-token isolation mechanisms.
+- The fresh-cookie-jar-per-sequence is a harness/identity concern P77 wires; P76's isolation
+  contribution is the reserved `DiscoveryBudget` (per-call) + run-scoped discriminator token
+  (per-seed) — proven by `no_cross_sequence_contamination_fresh_budget_and_token`.
