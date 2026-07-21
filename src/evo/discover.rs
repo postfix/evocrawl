@@ -27,7 +27,10 @@
 
 use crate::detect::harness::Harness;
 use crate::evo::gene::{Action, ElementRef, Gene, Sequence};
-use crate::protocol::{ExecutableMessage, ProtocolAdapter, RecoveredOperation};
+use crate::protocol::{
+    EffectLink, ExecutableMessage, ProtocolAdapter, ProtocolObservation, RecoveredOperation,
+};
+use serde::{Deserialize, Serialize};
 
 // ── Op-level reveal map ([FORK:reveal-machinery] option a) ─────────────────────
 
@@ -354,12 +357,366 @@ pub async fn realize_invoke(
         reachable: false,
         #[cfg(feature = "discover")]
         provenance: crate::protocol::DiscoveryProvenance::Observed,
+        #[cfg(feature = "discover")]
+        inferred_schema: None,
     };
     let msg: ExecutableMessage = adapter.synthesize(&op, &bindings)?;
     let observations = adapter.execute(&msg, harness).await;
     Some(observations)
 }
 
+// ── Schema-inference engine (DISCOVER-01 normalize; pure) ──────────────────────
+//
+// The shared pure engine that turns observed JSON responses into inferred parameter schemas.
+// Each adapter's `normalize` override (openapi/graphql/ws) delegates here + stamps the adapter
+// identity. Pure (no I/O — the §9.2 contract); deterministic (BTreeMap-sorted field order ⇒
+// byte-identical for canned input); order-preserving + deduped (EVO-03 carries).
+
+/// The inference lattice (DISCOVER-01; RT-06). `String` is the catch-all / weakest.
+///
+/// Rank ordering (lower = stricter): Uuid(0) < Email(1) < Ipv4(2) < Int(3) < String(4).
+/// On a per-field type conflict, the STRICTER type wins and the field is marked `conflicted`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InferredType {
+    Uuid,
+    Email,
+    Ipv4,
+    Int,
+    String,
+}
+
+impl InferredType {
+    /// Lattice rank (lower = stricter). Drives the RT-06 conflict policy.
+    pub fn rank(self) -> u8 {
+        match self {
+            InferredType::Uuid => 0,
+            InferredType::Email => 1,
+            InferredType::Ipv4 => 2,
+            InferredType::Int => 3,
+            InferredType::String => 4,
+        }
+    }
+}
+
+/// One inferred parameter (a field of the schema for one endpoint).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InferredParam {
+    pub name: String,
+    pub inferred_type: InferredType,
+    /// Present in EVERY observation of this endpoint ⇒ required (DISCOVER-01 diff/merge).
+    pub required: bool,
+    /// A type conflict was resolved by the RT-06 policy across observations.
+    pub conflicted: bool,
+}
+
+/// The inferred schema for one endpoint — the merge of N observations. Order-preserving
+/// (fields in first-seen order; determinism: `serde_json::Map` defaults to `BTreeMap` so the
+/// iteration order is sorted ⇒ byte-identical across runs for canned input).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InferredSchema {
+    pub fields: Vec<InferredParam>,
+}
+
+impl InferredSchema {
+    /// Serialize to a JSON string for the `RecoveredOperation.inferred_schema` carrier.
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_else(|_| "{}".to_string())
+    }
+}
+
+/// Per-endpoint accumulator for diff/merge across observations (held in the adapter under a
+/// `Mutex`). `total` counts observations; each field's `present` counts how many observations
+/// contained it (`required = present == total`).
+#[derive(Debug, Clone, Default)]
+pub struct SchemaAccumulator {
+    pub total: usize,
+    pub fields: Vec<FieldAcc>,
+}
+
+/// One field's accumulation state.
+#[derive(Debug, Clone)]
+pub struct FieldAcc {
+    pub name: String,
+    pub present: usize,
+    pub inferred_type: InferredType,
+    pub conflicted: bool,
+}
+
+/// Hand-rolled type detection (DISCOVER-01; NO grammar crate). A string is classified uuid /
+/// email / ipv4 by shape; a JSON integer → Int; everything else (floats, bools, null, arrays,
+/// objects, plain strings) → String (the catch-all). This is deliberately conservative — the
+/// lattice has no float/bool type, so non-matching values fall to String.
+pub fn detect_type(v: &serde_json::Value) -> InferredType {
+    use serde_json::Value;
+    match v {
+        Value::String(s) => {
+            if is_uuid_canonical(s) {
+                InferredType::Uuid
+            } else if is_email(s) {
+                InferredType::Email
+            } else if is_ipv4(s) {
+                InferredType::Ipv4
+            } else {
+                InferredType::String
+            }
+        }
+        Value::Number(n) if n.is_i64() || n.is_u64() => InferredType::Int,
+        // Floats, bools, null, arrays, objects, numbers that don't fit an integer → String.
+        _ => InferredType::String,
+    }
+}
+
+/// Extract `(name, inferred_type)` pairs from the top-level object fields of a JSON body.
+/// Non-object bodies yield nothing. Order is `serde_json::Map` iteration order (BTreeMap ⇒
+/// sorted by key ⇒ deterministic).
+pub fn extract_fields(body: &serde_json::Value) -> Vec<(String, InferredType)> {
+    use serde_json::Value;
+    let Value::Object(map) = body else {
+        return Vec::new();
+    };
+    map.iter()
+        .map(|(k, v)| (k.clone(), detect_type(v)))
+        .collect()
+}
+
+/// Merge one observation's body into the accumulator (DISCOVER-01 diff/merge). Increments
+/// `total`, marks each present field's `present` count, and applies the RT-06 conflict policy
+/// on any type change. Fields absent from this observation keep their `present` count (they
+/// become optional / ghost-params). New fields start at `present=1`. Order-preserving.
+pub fn merge_observation(acc: &mut SchemaAccumulator, body: &serde_json::Value) {
+    acc.total = acc.total.saturating_add(1);
+    let observed = extract_fields(body);
+    for (name, ty) in observed {
+        if let Some(f) = acc.fields.iter_mut().find(|f| f.name == name) {
+            f.present += 1;
+            if f.inferred_type != ty {
+                let (resolved, conflicted) = resolve_conflict(f.inferred_type, ty);
+                f.inferred_type = resolved;
+                f.conflicted = f.conflicted || conflicted;
+            }
+        } else {
+            acc.fields.push(FieldAcc {
+                name,
+                present: 1,
+                inferred_type: ty,
+                conflicted: false,
+            });
+        }
+    }
+}
+
+/// Freeze the accumulator into an `InferredSchema`: `required = (present == total)`. A field
+/// seen in only some observations is `required=false` (a ghost-param, RETAINED not dropped).
+pub fn freeze_schema(acc: &SchemaAccumulator) -> InferredSchema {
+    let total = acc.total.max(1);
+    InferredSchema {
+        fields: acc
+            .fields
+            .iter()
+            .map(|f| InferredParam {
+                name: f.name.clone(),
+                inferred_type: f.inferred_type,
+                required: f.present == total,
+                conflicted: f.conflicted,
+            })
+            .collect(),
+    }
+}
+
+/// **RT-06 type-conflict policy.** On conflict (any type difference), prefer the STRICTER
+/// type (lower rank) and mark `conflicted: true`. Identical types ⇒ no conflict.
+pub fn resolve_conflict(a: InferredType, b: InferredType) -> (InferredType, bool) {
+    if a == b {
+        (a, false)
+    } else if a.rank() <= b.rank() {
+        (a, true)
+    } else {
+        (b, true)
+    }
+}
+
+/// Parse an `InferredSchema` JSON string (the `RecoveredOperation.inferred_schema` carrier).
+/// Returns `None` on any parse failure (the caller treats None as "no schema" — schema-blind).
+pub fn parse_schema(s: &str) -> Option<InferredSchema> {
+    serde_json::from_str(s).ok()
+}
+
+/// A type-appropriate placeholder value for synthesis (the schema-aware binding default).
+/// These are inert canaries (the real binding flows from the producer's response in P77);
+/// `string` uses the v3 `esm` canary convention.
+pub fn placeholder_for(t: InferredType) -> &'static str {
+    match t {
+        InferredType::Uuid => "00000000-0000-4000-8000-000000000000",
+        InferredType::Email => "esm@example.net",
+        InferredType::Ipv4 => "127.0.0.1",
+        InferredType::Int => "0",
+        InferredType::String => "esm",
+    }
+}
+
+/// Build the binding set for synthesis: explicit bindings first (caller-supplied), then
+/// schema-derived placeholders for any REQUIRED field not already bound. Optional fields are
+/// NOT auto-filled (ghost-params stay absent unless explicitly bound). Order-preserving +
+/// deduped (a field explicitly bound is not re-added from the schema).
+pub fn schema_derived_bindings(
+    schema: &InferredSchema,
+    explicit: &[(String, String)],
+) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = explicit.to_vec();
+    let bound: std::collections::HashSet<&str> =
+        explicit.iter().map(|(k, _)| k.as_str()).collect();
+    for f in &schema.fields {
+        if f.required && !bound.contains(f.name.as_str()) {
+            out.push((f.name.clone(), placeholder_for(f.inferred_type).to_string()));
+        }
+    }
+    out
+}
+
+/// **DISCOVER-02 correlate** — RESTler-style black-box producer-consumer inference (pure).
+///
+/// For each observation whose body carries a scalar value V at top-level field F (the
+/// producer), and each observation whose endpoint path contains V as a segment (the consumer),
+/// emit `EffectLink { producer, consumer, identifier: F }`. The consumer's endpoint is
+/// normalized: the matched V segment is replaced by `{F}` so the edge names the op-template
+/// (e.g. `GET /users/{id}`), not the concrete run.
+///
+/// **Run-scoped sentinel discipline (FP mode #2):** the match is by exact value. The caller
+/// ensures V is a run-scoped unguessable sentinel (minted via `TaintGen`); a stale/different-
+/// seed sentinel cannot match ⇒ no false edge. The fixture exercises this directly.
+pub fn correlate_observations(observations: &[ProtocolObservation]) -> Vec<EffectLink> {
+    let mut links: Vec<EffectLink> = Vec::new();
+    // Producer candidates: (op_id, field_name, scalar_value) extracted from each body.
+    #[derive(Clone)]
+    struct Prod {
+        op: String,
+        field: String,
+        value: String,
+    }
+    let mut producers: Vec<Prod> = Vec::new();
+    for obs in observations {
+        let Ok(body) = serde_json::from_str::<serde_json::Value>(&obs.body) else {
+            continue;
+        };
+        let serde_json::Value::Object(map) = body else {
+            continue;
+        };
+        for (k, v) in map.iter() {
+            if let Some(scalar) = scalar_string(v)
+                && !scalar.is_empty()
+            {
+                producers.push(Prod {
+                    op: obs.endpoint.clone(),
+                    field: k.clone(),
+                    value: scalar,
+                });
+            }
+        }
+    }
+    // Consumer candidates: an endpoint whose path contains a producer value as a segment.
+    for prod in &producers {
+        for obs in observations {
+            if obs.endpoint == prod.op {
+                continue; // an observation is not its own consumer
+            }
+            if let Some(consumer_op) = endpoint_with_identifier(&obs.endpoint, &prod.value, &prod.field)
+            {
+                let edge = EffectLink {
+                    producer: prod.op.clone(),
+                    consumer: consumer_op,
+                    identifier: prod.field.clone(),
+                };
+                // Dedupe (first-seen wins); order-preserving.
+                if !links.iter().any(|l| {
+                    l.producer == edge.producer && l.consumer == edge.consumer && l.identifier == edge.identifier
+                }) {
+                    links.push(edge);
+                }
+            }
+        }
+    }
+    links
+}
+
+/// Render a scalar `Value` as a string (strings as-is; numbers via `to_string`). Non-scalars
+/// (arrays/objects/bools/null) return `None` — they are not identifier candidates.
+fn scalar_string(v: &serde_json::Value) -> Option<String> {
+    use serde_json::Value;
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+/// If `endpoint` contains `value` as a path segment, return the endpoint with that segment
+/// replaced by `{identifier}` (the op-template). Else `None`. Matches whole path segments only
+/// (split on `/`), so a sentinel substring inside a longer segment does not false-match.
+fn endpoint_with_identifier(endpoint: &str, value: &str, identifier: &str) -> Option<String> {
+    // Split off any leading "METHOD " prefix (openapi convention) — keep it on the result.
+    let (prefix, path) = match endpoint.find(' ') {
+        Some(i) if endpoint[..i].chars().all(|c| c.is_ascii_uppercase()) => {
+            (&endpoint[..i + 1], &endpoint[i + 1..])
+        }
+        _ => ("", endpoint),
+    };
+    let segs: Vec<&str> = path.split('/').collect();
+    if segs.contains(&value) {
+        let normalized: Vec<String> = segs
+            .iter()
+            .map(|s| if *s == value { format!("{{{identifier}}}") } else { s.to_string() })
+            .collect();
+        Some(format!("{prefix}{}", normalized.join("/")))
+    } else {
+        None
+    }
+}
+
+/// Canonical 8-4-4-4-12 UUID shape (hex + dashes). Hand-rolled (NO regex needed).
+fn is_uuid_canonical(s: &str) -> bool {
+    let groups = [8usize, 4, 4, 4, 12];
+    let parts: Vec<&str> = s.split('-').collect();
+    if parts.len() != groups.len() {
+        return false;
+    }
+    parts
+        .iter()
+        .zip(groups.iter())
+        .all(|(p, &n)| p.len() == n && p.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// A minimal email shape: one `@`, a dot in the domain, no spaces. Conservative (the lattice
+/// has no need for RFC-5322 fidelity; this separates emails from plain strings reliably).
+fn is_email(s: &str) -> bool {
+    let at = s.matches('@').count();
+    if at != 1 {
+        return false;
+    }
+    let Some(at_idx) = s.find('@') else {
+        return false;
+    };
+    let (local, domain) = (&s[..at_idx], &s[at_idx + 1..]);
+    !local.is_empty()
+        && domain.contains('.')
+        && !domain.contains(' ')
+        && !local.contains(' ')
+        && !s.starts_with('@')
+        && !s.ends_with('@')
+}
+
+/// An IPv4 dotted-quad: four octets 0-255. Hand-rolled.
+fn is_ipv4(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('.').collect();
+    if parts.len() != 4 {
+        return false;
+    }
+    parts.iter().all(|p| {
+        !p.is_empty()
+            && p.len() <= 3
+            && p.bytes().all(|b| b.is_ascii_digit())
+            && p.parse::<u32>().map(|n| n <= 255).unwrap_or(false)
+    })
+}
 // ── Negative control (test-bypass feature only) ───────────────────────────────
 
 /// NEGATIVE CONTROL — exists only to prove the send-monopoly spec/scan fires on a discover

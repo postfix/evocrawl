@@ -18,14 +18,21 @@
 use std::collections::BTreeSet;
 
 use super::capability::{AdapterCapability, CapabilityStatus};
+#[cfg(feature = "discover")]
+use super::{EffectLink, ExecutableMessage, ProtocolObservation};
 use super::{DiscoveryPolicy, ProtocolAdapter, RecoveredOperation};
 use crate::detect::harness::Harness;
 use crate::report::AttackSurface;
 use crate::surface::{WsEndpoint, WsMessage};
 
 /// The WebSocket protocol adapter.
+///
+/// Under `discover`, holds a per-endpoint schema accumulator (DISCOVER-01).
 #[derive(Debug, Default)]
-pub struct WsAdapter;
+pub struct WsAdapter {
+    #[cfg(feature = "discover")]
+    schemas: parking_lot::Mutex<std::collections::HashMap<String, crate::evo::SchemaAccumulator>>,
+}
 
 impl WsAdapter {
     /// The adapter identity used across the capability table + operation provenance.
@@ -33,7 +40,10 @@ impl WsAdapter {
 
     /// Construct the adapter.
     pub fn new() -> Self {
-        Self
+        Self {
+            #[cfg(feature = "discover")]
+            schemas: parking_lot::Mutex::new(std::collections::HashMap::new()),
+        }
     }
 
     /// Recover WebSocket endpoints from the observed surface (WS-01). The primary source is the
@@ -141,6 +151,85 @@ impl ProtocolAdapter for WsAdapter {
             .map(to_recovered)
             .collect()
     }
+
+    /// DISCOVER-01 (P75): infer the WS op + its message schema from an observed frame. Pure.
+    #[cfg(feature = "discover")]
+    fn normalize(&self, observation: &ProtocolObservation) -> Vec<RecoveredOperation> {
+        ws_normalize(&self.schemas, observation)
+    }
+
+    /// DISCOVER-02 (P75): producer-consumer `EffectLink` inference (pure).
+    #[cfg(feature = "discover")]
+    fn correlate(&self, observations: &[ProtocolObservation]) -> Vec<EffectLink> {
+        crate::evo::correlate_observations(observations)
+    }
+
+    /// DISCOVER-04 schema-aware (RT-04, P75): build a WS-frame `ExecutableMessage`. Pure.
+    #[cfg(feature = "discover")]
+    fn synthesize(
+        &self,
+        operation: &RecoveredOperation,
+        bindings: &[(String, String)],
+    ) -> Option<ExecutableMessage> {
+        ws_synthesize(operation, bindings)
+    }
+}
+
+/// WS `normalize` body (pure; `#[cfg(feature="discover")]`). Infers a schema from the observed
+/// frame body (a JSON object). op-id `"ws <endpoint>"`. Provenance `Observed`.
+#[cfg(feature = "discover")]
+fn ws_normalize(
+    schemas: &parking_lot::Mutex<std::collections::HashMap<String, crate::evo::SchemaAccumulator>>,
+    observation: &ProtocolObservation,
+) -> Vec<RecoveredOperation> {
+    use crate::evo::{freeze_schema, merge_observation};
+    use super::{DiscoveryProvenance, RecoveredOperation as RO};
+    let body_val = serde_json::from_str::<serde_json::Value>(&observation.body)
+        .unwrap_or(serde_json::Value::Null);
+    let op_id = format!("ws {}", observation.endpoint);
+    let schema = {
+        let mut store = schemas.lock();
+        let acc = store.entry(op_id.clone()).or_default();
+        merge_observation(acc, &body_val);
+        freeze_schema(acc)
+    };
+    let op = RO {
+        adapter: WsAdapter::CAPABILITY_ID.to_string(),
+        id: op_id,
+        method: "WS".to_string(),
+        endpoint: observation.endpoint.clone(),
+        evidence: vec!["observed".to_string()],
+        reachable: false,
+        provenance: DiscoveryProvenance::Observed,
+        inferred_schema: Some(schema.to_json()),
+    };
+    vec![op]
+}
+
+/// WS `synthesize` body (pure; `#[cfg(feature="discover")]`). Builds a JSON frame body from the
+/// bindings (+ schema-derived required defaults).
+#[cfg(feature = "discover")]
+fn ws_synthesize(
+    operation: &RecoveredOperation,
+    bindings: &[(String, String)],
+) -> Option<ExecutableMessage> {
+    use crate::evo::{parse_schema, schema_derived_bindings};
+    let schema = operation.inferred_schema.as_deref().and_then(parse_schema);
+    let final_bindings = match &schema {
+        Some(s) => schema_derived_bindings(s, bindings),
+        None => bindings.to_vec(),
+    };
+    let mut map = serde_json::Map::new();
+    for (k, v) in &final_bindings {
+        map.insert(k.clone(), serde_json::Value::String(v.clone()));
+    }
+    let body = serde_json::to_string(&serde_json::Value::Object(map)).ok()?;
+    Some(ExecutableMessage {
+        adapter: operation.adapter.clone(),
+        endpoint: operation.endpoint.clone(),
+        method: operation.method.clone(),
+        body: Some(body),
+    })
 }
 
 /// Consider `raw` for the WS-endpoint inventory: a `ws://`/`wss://` URL, first occurrence only.

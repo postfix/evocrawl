@@ -348,6 +348,7 @@ fn recovered_operation_provenance_round_trip() {
         evidence: vec!["observed".into()],
         reachable: false,
         provenance: DiscoveryProvenance::SpecDerived,
+        inferred_schema: None,
     };
     let json = serde_json::to_string(&op).unwrap();
     assert!(json.contains("provenance"));

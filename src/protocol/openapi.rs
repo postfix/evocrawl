@@ -24,23 +24,36 @@ use std::collections::{BTreeMap, BTreeSet};
 use url::Url;
 
 use super::capability::{AdapterCapability, CapabilityStatus};
-use super::{DiscoveryPolicy, EffectLink, ProtocolAdapter, RecoveredOperation};
+use super::{
+    DiscoveryPolicy, EffectLink, ExecutableMessage, ProtocolAdapter, RecoveredOperation,
+};
+#[cfg(feature = "discover")]
+use super::ProtocolObservation;
 use crate::detect::candidate::{Candidate, Locus};
 use crate::detect::harness::Harness;
 use crate::report::{AttackSurface, PageEntry};
 use crate::surface::{DiscoveredEndpoint, RestOperation, RestParam};
 
 /// The REST/OpenAPI protocol adapter.
+///
+/// Under `discover`, holds a per-endpoint schema accumulator (`Mutex<HashMap<…>>`) so repeated
+/// `normalize` calls diff/merge observations of the same endpoint (DISCOVER-01). The field is
+/// absent under proto-only builds — `new()`/`Default` are cfg-aware.
 #[derive(Debug, Default)]
-pub struct OpenApiAdapter;
+pub struct OpenApiAdapter {
+    #[cfg(feature = "discover")]
+    schemas: parking_lot::Mutex<std::collections::HashMap<String, crate::evo::SchemaAccumulator>>,
+}
 
 impl OpenApiAdapter {
     /// The adapter identity used across the capability table + operation provenance.
     pub const CAPABILITY_ID: &'static str = "openapi";
-
     /// Construct the adapter.
     pub fn new() -> Self {
-        Self
+        Self {
+            #[cfg(feature = "discover")]
+            schemas: parking_lot::Mutex::new(std::collections::HashMap::new()),
+        }
     }
 
     /// Import an OpenAPI 3.x spec: try JSON first, then YAML. `Err(String)` only if BOTH parse
@@ -661,6 +674,108 @@ impl ProtocolAdapter for OpenApiAdapter {
             Ok(ops) => ops.iter().map(to_recovered).collect(),
             Err(_) => Vec::new(),
         }
+    }
+
+    /// DISCOVER-01 (P75): infer the operation + its parameter schema from an observed response.
+    /// Pure (no I/O). Diff/merges across repeated calls (per-endpoint accumulator in `&self`);
+    /// common keys ⇒ required, rare ⇒ optional (retained); RT-06 type-conflict policy.
+    #[cfg(feature = "discover")]
+    fn normalize(&self, observation: &ProtocolObservation) -> Vec<RecoveredOperation> {
+        openapi_normalize(&self.schemas, observation)
+    }
+
+    /// DISCOVER-02 (P75): infer producer-consumer `EffectLink`s from a batch (pure). Delegates
+    /// to the shared RESTler-style engine. Run-scoped sentinel discipline is the caller's job.
+    #[cfg(feature = "discover")]
+    fn correlate(&self, observations: &[ProtocolObservation]) -> Vec<EffectLink> {
+        crate::evo::correlate_observations(observations)
+    }
+
+    /// DISCOVER-04 schema-aware (RT-04, P75): build an `ExecutableMessage` drawing missing
+    /// required bindings from the op's inferred schema. Pure. Returns `None` when the op has no
+    /// method/endpoint (cannot synthesize a concrete message).
+    #[cfg(feature = "discover")]
+    fn synthesize(
+        &self,
+        operation: &RecoveredOperation,
+        bindings: &[(String, String)],
+    ) -> Option<ExecutableMessage> {
+        openapi_synthesize(operation, bindings)
+    }
+}
+
+/// OpenAPI `normalize` body (pure; `#[cfg(feature="discover")]`). Parses `"METHOD path"`,
+/// infers + accumulates the schema, returns the op with the merged `InferredSchema` carried as
+/// JSON in `inferred_schema`. Provenance `Observed` (the op was directly observed via its
+/// response); the schema's honesty is the evidence-status axis (P76).
+#[cfg(feature = "discover")]
+fn openapi_normalize(
+    schemas: &parking_lot::Mutex<std::collections::HashMap<String, crate::evo::SchemaAccumulator>>,
+    observation: &ProtocolObservation,
+) -> Vec<RecoveredOperation> {
+    use crate::evo::{freeze_schema, merge_observation};
+    use super::{DiscoveryProvenance, RecoveredOperation as RO};
+    let (method, path) = split_method_path(&observation.endpoint);
+    let op_id = format!("{method} {}", normalize_path(path));
+    let body_val = serde_json::from_str::<serde_json::Value>(&observation.body)
+        .unwrap_or(serde_json::Value::Null);
+    let schema = {
+        let mut store = schemas.lock();
+        let acc = store.entry(op_id.clone()).or_default();
+        merge_observation(acc, &body_val);
+        freeze_schema(acc)
+    };
+    let op = RO {
+        adapter: OpenApiAdapter::CAPABILITY_ID.to_string(),
+        id: op_id,
+        method: method.to_string(),
+        endpoint: observation.endpoint.clone(),
+        evidence: vec!["observed".to_string()],
+        reachable: false, // P76 confirms via active probe
+        provenance: DiscoveryProvenance::Observed,
+        inferred_schema: Some(schema.to_json()),
+    };
+    vec![op]
+}
+
+/// OpenAPI `synthesize` body (pure; `#[cfg(feature="discover")]`). Builds a JSON body from the
+/// explicit bindings augmented with schema-derived required-field placeholders.
+#[cfg(feature = "discover")]
+fn openapi_synthesize(
+    operation: &RecoveredOperation,
+    bindings: &[(String, String)],
+) -> Option<ExecutableMessage> {
+    use crate::evo::{parse_schema, schema_derived_bindings};
+    let schema = operation
+        .inferred_schema
+        .as_deref()
+        .and_then(parse_schema);
+    let final_bindings = match &schema {
+        Some(s) => schema_derived_bindings(s, bindings),
+        None => bindings.to_vec(),
+    };
+    let mut map = serde_json::Map::new();
+    for (k, v) in &final_bindings {
+        map.insert(k.clone(), serde_json::Value::String(v.clone()));
+    }
+    let body = serde_json::to_string(&serde_json::Value::Object(map)).ok()?;
+    Some(ExecutableMessage {
+        adapter: operation.adapter.clone(),
+        endpoint: operation.endpoint.clone(),
+        method: operation.method.clone(),
+        body: Some(body),
+    })
+}
+
+/// Split `"METHOD path"` into `(method, path)`; defaults to `("GET", whole)` when no method
+/// prefix is present.
+#[cfg(feature = "discover")]
+fn split_method_path(endpoint: &str) -> (&str, &str) {
+    match endpoint.find(' ') {
+        Some(i) if endpoint[..i].chars().all(|c| c.is_ascii_uppercase()) && i <= 8 => {
+            (&endpoint[..i], &endpoint[i + 1..])
+        }
+        _ => ("GET", endpoint),
     }
 }
 

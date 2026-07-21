@@ -23,6 +23,13 @@ const DISCOVER_MARKERS: &[&str] = &[
     "StaticOpRevealMap",
     "producer_before_consumer_holds",
     "_discover_bypass_direct_send",
+    // P75 discovery-engine symbols (the normalize/correlate/synthesize surface).
+    "InferredSchema",
+    "InferredType",
+    "SchemaAccumulator",
+    "correlate_observations",
+    "detect_type",
+    "schema_derived_bindings",
 ];
 
 /// Build the `evocrawl` lib rlib for the given features into `target_subdir` and return its path.

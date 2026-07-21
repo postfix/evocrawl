@@ -192,6 +192,13 @@ pub struct RecoveredOperation {
     #[cfg(feature = "discover")]
     #[serde(default)]
     pub provenance: DiscoveryProvenance,
+    /// The inferred parameter schema (DISCOVER-01, P75) as a JSON `InferredSchema` string.
+    /// `#[serde(default, skip_serializing_if = "Option::is_none")]` so a default (no-schema)
+    /// operation serializes byte-neutrally (RT-03) and a `proto`-only reader tolerates the field.
+    /// `None` ⇒ schema-blind (the P74 behavior). Absent under `default` — byte-unchanged.
+    #[cfg(feature = "discover")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inferred_schema: Option<String>,
 }
 
 /// A synthesized, executable protocol message (`synthesize`/`mutate` output; `execute` input).

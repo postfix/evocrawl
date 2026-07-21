@@ -31,13 +31,20 @@ use url::Url;
 
 use super::capability::{AdapterCapability, CapabilityStatus};
 use super::{ProtocolAdapter, RecoveredOperation};
+#[cfg(feature = "discover")]
+use super::{EffectLink, ExecutableMessage, ProtocolObservation};
 use crate::detect::harness::{EnumBudget, Harness, HarnessError, HarnessResult};
 use crate::report::AttackSurface;
 use crate::surface::{GraphQlArg, GraphQlOperation};
 
 /// The GraphQL protocol adapter.
+///
+/// Under `discover`, holds a per-endpoint schema accumulator (DISCOVER-01).
 #[derive(Debug, Default)]
-pub struct GraphQlAdapter;
+pub struct GraphQlAdapter {
+    #[cfg(feature = "discover")]
+    schemas: parking_lot::Mutex<std::collections::HashMap<String, crate::evo::SchemaAccumulator>>,
+}
 
 /// The outcome of an introspection attempt (§9.5): either introspection is Open (the recovered
 /// schema's operations) or Disabled (HTTP 400/403, empty, an `errors` body, or a send failure) —
@@ -60,7 +67,10 @@ impl GraphQlAdapter {
 
     /// Construct the adapter.
     pub fn new() -> Self {
-        Self
+        Self {
+            #[cfg(feature = "discover")]
+            schemas: parking_lot::Mutex::new(std::collections::HashMap::new()),
+        }
     }
 
     /// Import an introspection response document: parse `data.__schema`, map the Query root type's
@@ -561,6 +571,108 @@ impl ProtocolAdapter for GraphQlAdapter {
             Err(_) => Vec::new(),
         }
     }
+    /// DISCOVER-01 (P75): infer a GraphQL query op + its result schema from an observed
+    /// response (`{"data": {<field>: <entity|list>}}`). Pure; accumulates per-op.
+    #[cfg(feature = "discover")]
+    fn normalize(&self, observation: &ProtocolObservation) -> Vec<RecoveredOperation> {
+        graphql_normalize(&self.schemas, observation)
+    }
+
+    /// DISCOVER-02 (P75): RESTler-style producer-consumer `EffectLink` inference (pure).
+    #[cfg(feature = "discover")]
+    fn correlate(&self, observations: &[ProtocolObservation]) -> Vec<EffectLink> {
+        crate::evo::correlate_observations(observations)
+    }
+
+    /// DISCOVER-04 schema-aware (RT-04, P75): build a GraphQL request `ExecutableMessage`
+    /// whose query document names the op's fields (schema-derived). Pure.
+    #[cfg(feature = "discover")]
+    fn synthesize(
+        &self,
+        operation: &RecoveredOperation,
+        bindings: &[(String, String)],
+    ) -> Option<ExecutableMessage> {
+        graphql_synthesize(operation, bindings)
+    }
+}
+
+/// GraphQL `normalize` body (pure; `#[cfg(feature="discover")]`). The observed body is a
+/// GraphQL response `{"data": {<field>: <entity | [entity, …]>}}`. The op is `query <field>`;
+/// the schema is inferred from the entity (the first array element if a list). Provenance
+/// `Observed`.
+#[cfg(feature = "discover")]
+fn graphql_normalize(
+    schemas: &parking_lot::Mutex<std::collections::HashMap<String, crate::evo::SchemaAccumulator>>,
+    observation: &ProtocolObservation,
+) -> Vec<RecoveredOperation> {
+    use crate::evo::{freeze_schema, merge_observation};
+    use super::{DiscoveryProvenance, RecoveredOperation as RO};
+    use serde_json::Value;
+    let Ok(body_val) = serde_json::from_str::<Value>(&observation.body) else {
+        return Vec::new();
+    };
+    let Some(data) = body_val.get("data").and_then(|d| d.as_object()) else {
+        return Vec::new(); // not a GraphQL data response
+    };
+    let Some((field, val)) = data.iter().next() else {
+        return Vec::new();
+    };
+    // The entity to infer from: the value, or its first array element if a list.
+    let entity = match val {
+        Value::Array(a) => a.first().unwrap_or(&Value::Null),
+        other => other,
+    };
+    let op_id = format!("query {field}");
+    let schema = {
+        let mut store = schemas.lock();
+        let acc = store.entry(op_id.clone()).or_default();
+        merge_observation(acc, entity);
+        freeze_schema(acc)
+    };
+    let op = RO {
+        adapter: GraphQlAdapter::CAPABILITY_ID.to_string(),
+        id: op_id,
+        method: "query".to_string(),
+        endpoint: observation.endpoint.clone(),
+        evidence: vec!["observed".to_string()],
+        reachable: false,
+        provenance: DiscoveryProvenance::Observed,
+        inferred_schema: Some(schema.to_json()),
+    };
+    vec![op]
+}
+
+/// GraphQL `synthesize` body (pure; `#[cfg(feature="discover")]`). Builds a GraphQL request
+/// JSON body: `{"query": "query { <field> { <required-fields> } }"}`. The field name is the
+/// op-id suffix (`"query <field>"`); required fields come from the schema (or the explicit
+/// bindings' keys when no schema).
+#[cfg(feature = "discover")]
+fn graphql_synthesize(
+    operation: &RecoveredOperation,
+    bindings: &[(String, String)],
+) -> Option<ExecutableMessage> {
+    use crate::evo::{parse_schema, schema_derived_bindings};
+    // op-id is "query <field>".
+    let field = operation.id.strip_prefix("query ").unwrap_or(&operation.id);
+    let schema = operation.inferred_schema.as_deref().and_then(parse_schema);
+    let final_bindings = match &schema {
+        Some(s) => schema_derived_bindings(s, bindings),
+        None => bindings.to_vec(),
+    };
+    let selection: Vec<&str> = final_bindings.iter().map(|(k, _)| k.as_str()).collect();
+    let sel = if selection.is_empty() {
+        field.to_string()
+    } else {
+        format!("{} {{ {} }}", field, selection.join(" "))
+    };
+    let doc = format!("query {{ {sel} }}");
+    let body = serde_json::to_string(&serde_json::json!({ "query": doc })).ok()?;
+    Some(ExecutableMessage {
+        adapter: operation.adapter.clone(),
+        endpoint: operation.endpoint.clone(),
+        method: operation.method.clone(),
+        body: Some(body),
+    })
 }
 
 /// Map a recovered [`GraphQlOperation`] into the uniform [`RecoveredOperation`] fact. `reachable`
