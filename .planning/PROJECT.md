@@ -31,40 +31,53 @@ structured attack-surface inventory of a target app, as a single static Rust bin
 evolutionary state-exploration and the active vuln detectors (XSS/IDOR) are the product
 vision built ON this foundation — later milestones.
 
-## Current Milestone: v13.0 — Evolutionary API/schema operation discovery (SHIPPED+CLOSED)
+## Current Milestone: v14.0 — Race / TOCTOU business-logic detection (DEFINED)
 
-**Status:** ✅ SHIPPED+CLOSED 2026-07-21 (autonomous run). 12/12 requirements validated (DISCOVER ×7,
-FIT-01, OUT-16, SEC-15, BUILD-25/26), 6 phases (74–79, P76 twice-gap-closed on driver re-verification).
-Independent-style security review PASSED (0 High/Critical/Medium; 2 Info accepted); MILESTONE-AUDIT-v13
-= PASS (HIGH grounding). default `cargo test` 370/0 byte-unchanged (sha `a7753795…`); `--features
-discover` 528–529/0; `persist,discover` 539/0; banned-dep 10/10; clippy 0 new; determinism 5/5.
-See MILESTONES.md / MILESTONE-AUDIT-v13.md / SECURITY-REVIEW-v13.md. HEAD `3b688b9`.
+**Status:** 🔵 DEFINED 2026-07-21. 10 requirements (RACE ×6, OUT-17, SEC-16, BUILD-27/28), 4 phases
+(80–83). REQUIREMENTS.md + ROADMAP.md co-driver-approved after BOTH independence gates
+(requirements-interrogator + roadmap-red-team) fired + folded. Research-grounded (`.planning/research/v14/`).
+NEXT: `/anvil-discuss-phase 80`.
 
-**Next milestone:** TBD — no v14.0 defined. Candidates from the deferred list below (race/TOCTOU
-business-logic cluster; spec-free grammar inference / full RESTler-style grammar; soap/grpcweb/asyncapi
-discovery `normalize`/`correlate`; secret-in-JS-bundle static scan; Firm-witness persistence tier;
-non-Linux release engineering). Co-driver picks scope at the next kickoff.
+**v14.0 goal:** add the **last-remaining oracle in the business-logic cluster** — concurrent-request
+**race / TOCTOU** detection (limit-overrun: coupon/voucher/gift-card reuse, double-spend, rate-limit
+bypass; duplicate-resource TOCTOU) — over the shipped HTTP + v6/v10-recovered protocol surface, through
+the ONE gated `Harness`, reusing the v2 detect engine, the v8 statistical-confidence discipline, and the
+v5 relational identities. Completes the cluster after v11 (typed-invariant) + v12 (workflow + source-sink).
 
-**v13.0 goal:** close the loop between the v3 evolutionary GA (interaction-sequence search) and the
-v6 protocol-recovery adapters (OpenAPI/REST, GraphQL, WebSocket) so the crawler **discovers new
-operations + parameter schemas + producer-consumer dependencies by evolving against the recovered
-surface, and feeds discoveries back into the frontier** (a GA ↔ recovery loop).
+**v14.0 target features:**
+- **`Harness::race_burst`** — a concurrent-orchestration primitive: K borrows of `&Harness` via
+  `futures::future::join_all`, each routing through the EXISTING `inject_as_gated` gate chain (no new
+  egress door, no new send-class; precedent v12 `replay_flow`), from a reserved `RaceBudget` partition.
+- **Statistical differential oracle** — a pure `RaceContract::verdict` (mirrors v8 time-based blind):
+  sequential baseline vs concurrent burst, hard threshold (`accepted_count ≥ limit + margin` / duplicate
+  IDs), ≥2-of-N reproducibility, a discriminating firing negative control.
+- **Two firing families** — limit-overrun / TOCTOU (**CWE-367**) + duplicate-resource (**CWE-362**);
+  balance-TOCTOU only behind Declared `--invariants` (never inferred); CWE-840 PROHIBITED.
+- **Honesty** — the §9.3 7-status lattice covers race with no new status; multi-endpoint/sub-state
+  (CWE-841), sub-ms, deferred races are Degraded/Unavailable **by construction** (HTTP/1.1 ceiling);
+  shared-identity / rate-limited bursts report `Degraded` via observable proxies.
+- **Held invariants:** single-static-musl default byte-unchanged (off-by-default `race = ["inject"]`,
+  ZERO new crates — `futures` already direct+default; `nm` + source-diff byte-proofs) + ONE gated send
+  chokepoint (extend-never-bypass; a NEW `race_burst`-body-scoped assertion closes the `harness.rs`
+  scan-exemption blind spot) + black-box + honest coverage + deterministic net-free tests (pure verdict
+  + a concurrency-STRUCTURE rendezvous fixture, never wall-clock).
 
-**v13.0 target features:**
-- **Schema/operation inference from traffic** — implement the shipped-but-stub `ProtocolAdapter::normalize` (operation + parameter-schema inference from observed responses: diff/merge, type detection, type-conflict policy) + `correlate` (producer-consumer `EffectLink` inference, RESTler-style, no spec required).
-- **Active-probe reachability with ghost-op prevention** — `discover(surface, policy)` confirms reachability via K=3 discriminator probes + a ≥2-of-3 identical-echo decision rule (statistical threshold kills ghost-ops, the #1 FP mode); unconfirmed ops retained as `Unconfirmed`, never silently dropped.
-- **The GA ↔ recovery feedback loop** — a new `Action::Invoke` submit-class gene lets the GA synthesize + execute discovered operations via the adapter→harness path; discovery outputs extend `SequenceOutcome` and feed the existing PM↔ESM dependency-ordered mutation at the OPERATION level (identifier-scoped reveal edges).
-- **Discovery-aware fitness** — a new `Weights` dimension `w_discover` rewards sequences that elicit new operations/schema/deps; a pre-registered ablation (N=8 planted ops, ≥4 delta vs blind exploration) proves the loop earns its keep.
-- **Honesty** — two axes (SOURCING `Declared`/`SpecDerived`/`Observed` + EVIDENCE-STATUS `Confirmed`/`Probed`/`Inferred`/`Unconfirmed`); a closed `DiscoveryProvenance` enum (no `TraceInferred` variant) is the type-level anti-inference guard (carries from v11/v12 — operation/schema/dependency inference is ALLOWED; learning a state machine and probing it is NOT); idempotency-FP prevention (non-idempotent confirmation probes `PolicyBlocked`); state-pollution isolation per sequence.
-- **Held invariants:** single-static-musl default byte-unchanged (off-by-default `discover` feature, zero new default-graph crates) + ONE gated send chokepoint (extend-never-bypass — `Action::Invoke` rides the v6 adapter→harness path, NO new send-class/door) + black-box only + honest §9.3 coverage + determinism (seeded ChaCha, order-preserving schema merge).
+**Defining scope ceiling (research-locked):** the HTTP/2 single-packet attack is banned by construction
+(`reqwest` has no HTTP/2; `h2` banned) and even last-byte-sync is rejected (needs a raw-socket egress
+that breaks the one-chokepoint invariant). v14 ships **naive concurrent burst over HTTP/1.1**, reliable
+only for coarse (multi-ms) single-endpoint races.
 
-**Resolved design forks (recorded):** `[FORK:discovery-representation]` → **hybrid** (opaque `ElementRef` genome + schema-aware adapter `synthesize`/`mutate`); `[FORK:reveal-machinery]` → deferred to P74 discuss (parallel `OpRevealMap` vs generalized `Reveal`).
+**Resolved design forks (recorded):** `[FORK:race-burst-mechanism]` → naive-concurrent-burst-through-
+existing-chokepoint (last-byte-sync + single-packet rejected); `[FORK:race-identity-model]` → **Option A**
+reuse-supplied-identities-else-Degraded (co-driver); `[FORK:race-feature-composition]` → `race = ["inject"]`.
 
-**Explicitly scoped OUT of v13.0 (co-driver, LOCKED at kickoff):** trace-inferred state machines as probe targets (anti-inference hard rule carries — v13 learns operations/schema/deps, never a probed state machine); race/TOCTOU (deferred cluster); destructive Firm-witness persistence readback (v12.x item).
+**Explicitly OUT of v14.0 (co-driver, LOCKED at kickoff):** HTTP/2 single-packet + any raw-socket /
+last-byte-sync egress path; sub-state/multi-step race as a firing family (CWE-841 — Degraded coverage
+only); deferred/background-thread races; balance inconsistency via inference (Declared-only);
+destructive-residue cleanup/rollback (operators own residue, RoE-documented).
 
-**Explicitly deferred beyond v13.0:** race/TOCTOU; protocol mutation/fuzzing campaigns (SOAP envelope, protobuf field — destructive); full gRPC over HTTP/2; non-HTTP broker transports; trace-inferred state machines as user-reviewed suggestions (v14+); spec-free grammar inference (full RESTler-style grammar — v14+; v13 ships per-operation schema + dependency edges); secret-in-JS-bundle static scan; v11.x Firm-witness tier; multi-identity userC-triad mass-assignment witness; non-Linux release engineering.
-
-**Milestone-start provenance:** scope chosen by co-driver (autonomous pause) from the v12 deferred list; grounded via a scout seam-map (src/evo/**, src/protocol/**, src/detect/harness.rs, src/capability.rs, src/state.rs) + a librarian prior-art scan (RESTler ISSTA'19, sequence-learning, schema-inference, the 4 FP modes); both independence gates fired and folded (RT-01 corrected the draft's overstated "loop is already wired" thesis — `dependency_ordered` hardcodes `Action::TypeText` and `RevealMap` is 1-D while `EffectLink` is 3-D, so op-level closure needs substrate work in P74 + integration in P77).
+**Previous milestone:** v13.0 (Evolutionary API/schema operation discovery) SHIPPED+CLOSED 2026-07-21 —
+see Validated below + MILESTONE-AUDIT-v13.md / SECURITY-REVIEW-v13.md. HEAD `3b688b9`.
 
 
 ## Product Constraints (locked)
@@ -219,6 +232,20 @@ MILESTONE-AUDIT = **PASS**. Autonomous run (0 escalations). See MILESTONES.md / 
 - **Grey-box target instrumentation** (DB-binlog / coverage fitness) — still black-box only.
 - **Windows/macOS / non-Linux release engineering** — Linux musl static default remains the target.
 
+### Validated (v13.0 — Evolutionary API/schema operation discovery, SHIPPED 2026-07-21)
+
+**v13.0 (6 phases, 74–79; 12 requirements)** — all validated (DISCOVER-01..07 / FIT-01 / OUT-16 / SEC-15 /
+BUILD-25/26): closed the loop between the v3 evolutionary GA and the v6 protocol-recovery adapters — the
+crawler discovers new operations + parameter schemas + producer-consumer dependencies by evolving against
+the recovered surface and feeds discoveries back into the frontier. Schema-inference (`normalize`/`correlate`),
+active-probe ≥2-of-3 reachability (ghost-op prevention), `Action::Invoke` gene + op-level PM↔ESM loop
+closure, `w_discover` fitness dimension (pre-registered ablation), two honesty axes (SOURCING vs
+EVIDENCE-STATUS; closed `DiscoveryProvenance`, no `TraceInferred`). Off-by-default `discover` feature ⇒
+default byte-unchanged (sha `a7753795…`); default `cargo test` 370/0, `--features discover` 528–529/0,
+`persist,discover` 539/0; banned-dep 10/10; determinism 5/5. Independent security review **PASSED** (0
+High/Critical/Medium; 2 Info accepted); MILESTONE-AUDIT-v13 = **PASS** (HIGH grounding). Autonomous run.
+See MILESTONES.md / MILESTONE-AUDIT-v13.md.
+
 ## Key Decisions
 
 | Decision | Rationale | Outcome |
@@ -240,6 +267,7 @@ MILESTONE-AUDIT = **PASS**. Autonomous run (0 escalations). See MILESTONES.md / 
 | v10.0 = new protocol families: SOAP/WSDL + gRPC-Web + AsyncAPI as feature-gated `ProtocolAdapter`s over the v6 contract | Next capability/reach increment on the north-star trajectory — the crawler reached relational/state (v5), API/WS (v6), and grew injection (v7/v8) + auth/session (v9) detection, but is blind to enterprise SOAP, modern gRPC-Web, and event-driven (AsyncAPI) surface. Each family is one adapter on the shipped §9.2 contract behind its own off-by-default `proto-*` feature (at most one new optional pure-Rust banned-class-clean crate each) so the single-static-musl default is byte-unchanged; all I/O through the one gated Harness (no parallel client); honest per-binding coverage (protobuf-without-descriptor + broker transports `Degraded`/`Unavailable`, never faked); the scanner's own untrusted-XML parse is XXE-safe. gRPC-over-HTTP/2 + mutation-fuzzing deferred | Accepted (v10.0 kickoff 2026-07-18, co-driver) — north-star §protocol-families |
 | **Planned milestone — evolutionary protocol reconstruction** (not v7) | Audit finding (co-driver, 2026-07-17): v6's spec-free/introspection-free API recovery is **deterministic evidence-fusion + bounded probing** (`openapi.rs`/`graphql.rs::recover_from_surface`, `probe_fallback`), NOT the evolutionary search algorithm — which was correct per v6's OPENAPI-02/GRAPHQL-02 + the north-star's evidence-fusion framing for API recovery (the evo engine reconstructs STATE/sequences, shipped v3). GA-driven API/schema **operation discovery** (north-star §8 cooperative loop, evolved candidate ops/fields ↔ protocol recovery) is a genuine deferred capability | Scoped as a planned future milestone (ROADMAP trajectory table); NOT part of v7 injection suite |
 | v11.0 = typed-invariant business-logic detection: black-box oracles for numeric-bounds / non-negative money/quantity / enum-role-gated / cross-field invariants over the shipped + recovered protocol surface, reusing the v2 detect engine + one gated Harness + v5 identities | Next detection-depth increment — business-logic is the least-automatable class (CWE-840 mapping-prohibited; OWASP WSTG-BUSL manual), but typed invariants are the one subclass with an app-independent oracle shape ("a value the API's own contract forbids was accepted"). Sourcing honesty: Declared \| SpecDerived ONLY — trace-inferred/Daikon-style invariants are an explicit anti-feature (type-level guard). Acceptance-only ⇒ Tentative/Degraded; Firm deferred to v11.x. Feature-composition only (zero new crate); default byte-unchanged | Accepted (v11.0 kickoff 2026-07-20, co-driver) — scoped to typed invariants only (workflow bypass / source-to-sink / race-TOCTOU OUT) |
+| v14.0 = race / TOCTOU business-logic detection: naive-concurrent-burst (HTTP/1.1) black-box oracles for limit-overrun (CWE-367) + duplicate-resource (CWE-362) over the shipped + recovered surface, through the ONE gated Harness, reusing the v2 detect engine + v5 identities + v8 statistical discipline | Completes the business-logic cluster (v11 typed-invariant + v12 workflow/source-sink → v14 race, the hardest/last oracle). Structurally capped: HTTP/2 single-packet is banned (no h2, reqwest has no HTTP/2) and last-byte-sync is rejected (needs a raw-socket egress that breaks the one-chokepoint invariant) ⇒ naive burst via join_all through the existing gate, reliable only for coarse multi-ms races; tight/sub-ms/multi-endpoint honestly Degraded. Off-by-default `race = ["inject"]` (zero new crates) ⇒ default byte-unchanged; the concurrency proof is a logical rendezvous fixture (never wall-clock); destructive ⇒ `--allow-destructive` (PolicyBlocked else) | Accepted (v14.0 kickoff 2026-07-21, co-driver) — north-star business-logic cluster complete |
 
 ## Context
 
@@ -260,4 +288,4 @@ invalidated → Out of Scope with reason; new ones → Active; decisions → Key
 **After each milestone:** full review; Core Value still right?; audit Out of Scope; update Context.
 
 ---
-*Last updated: 2026-07-20 — v13.0 (Evolutionary API/schema operation discovery) MILESTONE DEFINED (autonomous run): 12 reqs (DISCOVER ×7, FIT, OUT, SEC, BUILD ×2), 6 phases (74–79); REQUIREMENTS.md + ROADMAP.md co-driver-approved after both independence gates (requirements-interrogator + roadmap-red-team) fired + folded. v12.0 SHIPPED+CLOSED 2026-07-21 (phases 70–73, 12/12 reqs, security review PASSED 0 findings, default 367/0 byte-unchanged).*
+*Last updated: 2026-07-21 — v14.0 (Race / TOCTOU business-logic detection) MILESTONE DEFINED: 10 reqs (RACE ×6, OUT-17, SEC-16, BUILD-27/28), 4 phases (80–83); REQUIREMENTS.md + ROADMAP.md co-driver-approved after both independence gates (requirements-interrogator PLAN-READY-AFTER-FIXES + roadmap-red-team APPROVE-AFTER-FIXES) fired + fully folded (rendezvous-fixture concurrency proof, harness.rs body-scan, observable-proxy Degraded, distinct-auth SC, binary byte-proof, early redaction). v13.0 (Evolutionary API/schema operation discovery) SHIPPED+CLOSED 2026-07-21 (phases 74–79, 12/12 reqs, security review PASSED, default 370/0 byte-unchanged).*
