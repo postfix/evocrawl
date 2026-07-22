@@ -329,15 +329,19 @@ fn build19_v10_family_graphs_carry_no_banned_dependency_class() {
     );
 }
 
-// ── BUILD-25 (v13.0): the banned-dep-class gate extended to the discover feature graph ────────────
+// ── BUILD-25 (v13.0; EXTENDED v15.0 P87): the banned-dep-class gate for the discover feature graph ─
 //
-// `discover = ["proto-openapi","proto-graphql","proto-ws"]` is COMPOSITION-ONLY: it activates
-// already-shipped proto features + the evo graph and declares ZERO new crate. So the
-// `--features discover` `-e no-dev` graph must (1) carry NO banned dependency CLASS (incl. the
+// v13 `discover = ["proto-openapi","proto-graphql","proto-ws"]` was COMPOSITION-ONLY and added ZERO
+// crate to ANY graph. v15.0 EXTENDS `discover` to bring the v10 families to discovery parity; P87
+// adds `proto-soap`, so the `discover` graph now ALSO composes `proto-soap` (⇒ it pulls `quick-xml`
+// / `base64`, ALREADY v10 optional deps — banned-dep-class-clean + musl-clean since v10). Honesty
+// distinction (v15 locked-constraint 1): "zero new crate in ANY graph" NO LONGER holds; "ZERO new
+// crate DECLARATION + default byte-unchanged + extended `discover` graph banned-class-clean" DOES.
+// So the `--features discover` `-e no-dev` graph must (1) carry NO banned dependency CLASS (incl. the
 // grammar-codegen block nom/pest/lalrpop — the schema inference is hand-rolled, never a grammar),
-// and (2) add ZERO crate over the `--features proto-openapi,proto-graphql,proto-ws` graph (the
-// composition is free). The default byte-unchanged guarantee is proven at the crate level here +
-// intra-crate by the nm cfg-coverage gate (tests/discover_cfg_coverage.rs).
+// and (2) add ZERO crate over the union of the proto features it NOW composes (the composition is
+// still free — no crate DECLARATION). The default byte-unchanged guarantee is proven at the crate
+// level here + intra-crate by the nm cfg-coverage gate (tests/discover_cfg_coverage.rs).
 #[test]
 fn build25_discover_graph_carries_no_banned_dependency_class() {
     let names = crate_names(&["--features", "discover"]);
@@ -361,8 +365,10 @@ fn build25_discover_graph_carries_no_banned_dependency_class() {
         );
     }
 
-    // Composition-only: discover adds NO crate over the union of the proto features it composes.
-    let proto = crate_names(&["--features", "proto-openapi,proto-graphql,proto-ws"]);
+    // Composition-only: discover adds NO crate over the union of the proto features it composes
+    // (v15.0 P87: proto-soap included — `quick-xml`/`base64` are pulled by proto-soap, NOT declared
+    // anew by discover; so the delta stays empty).
+    let proto = crate_names(&["--features", "proto-openapi,proto-graphql,proto-ws,proto-soap"]);
     let discover_new: Vec<&String> = names.iter().filter(|n| !proto.contains(n)).collect();
     assert!(
         discover_new.is_empty(),

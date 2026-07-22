@@ -289,8 +289,10 @@ fn discovery_coverage_table_renders_every_9_3_status_in_every_format() {
         );
     }
 
-    // Feature-off families are PRESENT as `unavailable` rows, never silently omitted.
-    for fam in ["soap", "grpcweb", "asyncapi"] {
+    // Feature-off / not-yet-implemented families are PRESENT as `unavailable` rows, never silently
+    // omitted. v15.0 P87: SOAP reaches discovery parity ⇒ it is NO LONGER unavailable; grpcweb/
+    // asyncapi remain unavailable (their own phases).
+    for fam in ["grpcweb", "asyncapi"] {
         assert!(
             table
                 .iter()
@@ -298,6 +300,18 @@ fn discovery_coverage_table_renders_every_9_3_status_in_every_format() {
             "SARIF discovery_coverage missing an unavailable row for {fam}"
         );
     }
+    // SOAP renders its two-axis parity rows (SOAP-03/04, OUT-18): normalize/correlate Supported +
+    // a destructive-gated active-probe PolicyBlocked row; NO unavailable soap row remains.
+    assert!(
+        table
+            .iter()
+            .any(|r| r["adapter"] == "soap" && r["capability"] == "active-probe" && r["status"] == "policy_blocked"),
+        "SARIF discovery_coverage missing the SOAP destructive-gated active-probe row"
+    );
+    assert!(
+        !table.iter().any(|r| r["adapter"] == "soap" && r["status"] == "unavailable"),
+        "SOAP is no longer unavailable — it reaches discovery parity (P87)"
+    );
 }
 
 #[test]

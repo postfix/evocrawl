@@ -514,6 +514,102 @@ fn race_burst_body_no_direct_egress() {
 }
 
 // ---------------------------------------------------------------------------
+// SEC-17 (b) / P87: the inject_proto_metered-BODY-SCOPED no-new-egress assertion.
+//
+// The recursive `src/detect/**` scan (`review03_…`) EXEMPTS harness.rs (`is_harness`), so it is
+// BLIND to a second egress introduced INSIDE the NEW SOAP metered door `Harness::inject_proto_metered`
+// (FORK 3). This assertion closes that gap: extract the `inject_proto_metered` fn body and assert it
+// reaches no HTTP client directly — no `reqwest::Client` / `TcpStream` / `.connect(` / `.send(` /
+// `.execute(` on any non-control line; the door delegates to the private `inject_as_gated` and nothing
+// else (routing the reserved partition through the SAME gated chain — no new send-class).
+//
+// Genuinely fireable: inject_proto_metered carries an in-body `#[cfg(feature = "test-bypass")]`
+// `reqwest::Client::new()` NEGATIVE CONTROL, which this scan counts ONLY under `--features test-bypass`
+// — proving the body-scan catches a direct-send bypass in the method. Mirrors
+// `race_burst_body_no_direct_egress`.
+// ---------------------------------------------------------------------------
+
+/// SEC-17 (b): the `inject_proto_metered` fn body reaches no HTTP client directly (harness.rs-exempt
+/// method) — it delegates to the sanctioned private `inject_as_gated` chain only.
+#[cfg(feature = "discover")]
+#[test]
+fn inject_proto_metered_body_no_direct_egress() {
+    let harness = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/detect/harness.rs");
+    let src = std::fs::read_to_string(&harness).expect("read harness.rs");
+    let lines: Vec<&str> = src.lines().collect();
+
+    let start = lines
+        .iter()
+        .position(|l| l.contains("async fn inject_proto_metered"))
+        .expect("inject_proto_metered must be present in harness.rs");
+    // Brace-balance from the signature line to the end of the fn body.
+    let mut depth: i32 = 0;
+    let mut saw_brace = false;
+    let mut end = start;
+    for (i, l) in lines.iter().enumerate().skip(start) {
+        depth += l.matches('{').count() as i32 - l.matches('}').count() as i32;
+        if l.contains('{') {
+            saw_brace = true;
+        }
+        if saw_brace && depth <= 0 {
+            end = i;
+            break;
+        }
+    }
+    assert!(end > start, "could not delimit the inject_proto_metered body");
+
+    let banned = |t: &str| {
+        t.contains("reqwest::Client")
+            || t.contains("TcpStream")
+            || t.contains(".connect(")
+            || t.contains(".send(")
+            || t.contains(".execute(")
+    };
+    let mut real: Vec<String> = Vec::new();
+    let mut control: Vec<String> = Vec::new();
+    let mut pending_control = false;
+    for l in &lines[start..=end] {
+        let t = l.trim();
+        if t.starts_with("//") {
+            continue;
+        }
+        if t == "#[cfg(feature = \"test-bypass\")]" {
+            pending_control = true;
+            continue;
+        }
+        let is_control = pending_control;
+        pending_control = false;
+        // Delegating to the sanctioned private gate chain is the ONLY sanctioned egress path.
+        if t.contains("inject_as_gated") {
+            continue;
+        }
+        if banned(t) {
+            if is_control {
+                control.push(t.to_string());
+            } else {
+                real.push(t.to_string());
+            }
+        }
+    }
+
+    // Sanity: the in-body control must exist so this body-scan can fire.
+    assert!(
+        !control.is_empty(),
+        "expected the `#[cfg(feature = \"test-bypass\")]` reqwest::Client control inside inject_proto_metered"
+    );
+
+    let mut violations = real;
+    if cfg!(feature = "test-bypass") {
+        violations.extend(control);
+    }
+    assert!(
+        violations.is_empty(),
+        "inject_proto_metered body reaches an HTTP client directly (must delegate to inject_as_gated):\n{}",
+        violations.join("\n")
+    );
+}
+
+// ---------------------------------------------------------------------------
 // EVO-09: evo send-monopoly enforcement (fireable static check, Phase 15)
 //
 // Companion to the .smtc/analyzers/send-monopoly.yaml spec (extended to evo:: in P15).
