@@ -154,6 +154,24 @@ impl Identity {
         })
     }
 
+    /// v16.0 H2-02: an anonymous identity carrying a caller-supplied **version-pinned** client (the
+    /// h2 / h1-pinned PAIR from [`crate::fetch::build_h2_client`] / [`build_h1_pinned_client`]). Same
+    /// isolation as [`Identity::anonymous`] (`AuthScope::none()` ⇒ the jar never serves cookies and
+    /// no `Authorization` is ever attached) — ONLY the client's HTTP-version pinning differs, so the
+    /// PAIR routes through the IDENTICAL gate chain + the ONE gated door ([`Harness::inject_as_gated`])
+    /// as every other identity (an extension, not a 2nd egress).
+    #[cfg(feature = "h2probe")]
+    pub fn anonymous_with_client(client: reqwest::Client) -> anyhow::Result<Self> {
+        let scope = AuthScope::none();
+        let auth_ctx = AuthContext::new(Auth::None, scope, Default::default(), None);
+        Ok(Self {
+            label: "h2probe".to_string(),
+            client,
+            auth_ctx,
+            relation: None,
+        })
+    }
+
     /// Attach data-only relation attributes (PRINCIPAL-01, Phase 27). Builder form: consumes and
     /// returns `self`. Touches **only** the `relation` field — the client, cookie jar, and auth
     /// context are untouched, so an identity with attrs makes byte-identical requests through the
@@ -226,6 +244,12 @@ pub struct HarnessResult {
     /// Final request URL after any followed redirects; with `redirect(none)` this is the request
     /// URL, and a 3xx keeps its `location` in [`HarnessResult::headers`]. (RT:BLOCKER-1)
     pub final_url: String,
+    /// v16.0 H2-02: the ACTUALLY-negotiated HTTP version (`response.version()`, owned `String` for
+    /// wire-stability — e.g. `"HTTP/2.0"` / `"HTTP/1.1"`). The ground-truth readback the h2 oracles
+    /// key on; NEVER the *requested* version. Gated `#[cfg(feature = "h2probe")]` so the default
+    /// `HarnessResult` is byte-identical.
+    #[cfg(feature = "h2probe")]
+    pub version: String,
 }
 
 #[cfg(feature = "race")]
@@ -475,6 +499,8 @@ impl Harness {
         let status = response.status().as_u16();
         let headers = retain_headers(&response);
         let final_url = response.url().to_string();
+        #[cfg(feature = "h2probe")]
+        let version = format!("{:?}", response.version());
         let body = read_capped_body(response).await;
 
         let request = build_repr_request(&method_upper, &injected_url, identity, form_body);
@@ -485,6 +511,8 @@ impl Harness {
             request,
             headers,
             final_url,
+            #[cfg(feature = "h2probe")]
+            version,
         })
     }
 
@@ -900,6 +928,8 @@ impl Harness {
         let status = response.status().as_u16();
         let headers = retain_headers(&response);
         let final_url = response.url().to_string();
+        #[cfg(feature = "h2probe")]
+        let version = format!("{:?}", response.version());
         let body = read_capped_body(response).await;
         let request = build_repr_request(&method_upper, &get_url, identity, form_body);
 
@@ -909,6 +939,8 @@ impl Harness {
             request,
             headers,
             final_url,
+            #[cfg(feature = "h2probe")]
+            version,
         })
     }
 
@@ -1001,6 +1033,8 @@ impl Harness {
         let status = response.status().as_u16();
         let headers = retain_headers(&response);
         let final_url = response.url().to_string();
+        #[cfg(feature = "h2probe")]
+        let version = format!("{:?}", response.version());
         let body = read_capped_body(response).await;
         let request = build_multipart_repr_request("POST", &base_url, identity, text_fields, files);
 
@@ -1010,6 +1044,8 @@ impl Harness {
             request,
             headers,
             final_url,
+            #[cfg(feature = "h2probe")]
+            version,
         })
     }
 
@@ -1075,6 +1111,8 @@ impl Harness {
         let status = response.status().as_u16();
         let headers = retain_headers(&response);
         let final_url = response.url().to_string();
+        #[cfg(feature = "h2probe")]
+        let version = format!("{:?}", response.version());
         let body = read_capped_body(response).await;
         let request = build_repr_request("GET", &base_url, identity, None);
 
@@ -1084,6 +1122,8 @@ impl Harness {
             request,
             headers,
             final_url,
+            #[cfg(feature = "h2probe")]
+            version,
         })
     }
 
@@ -1143,6 +1183,8 @@ impl Harness {
         let status = response.status().as_u16();
         let headers = retain_headers(&response);
         let final_url = response.url().to_string();
+        #[cfg(feature = "h2probe")]
+        let version = format!("{:?}", response.version());
         let body = read_capped_body(response).await;
         let request = build_repr_request("GET", &base_url, identity, None);
 
@@ -1152,6 +1194,8 @@ impl Harness {
             request,
             headers,
             final_url,
+            #[cfg(feature = "h2probe")]
+            version,
         })
     }
 
@@ -1196,6 +1240,8 @@ impl Harness {
         let status = response.status().as_u16();
         let headers = retain_headers(&response);
         let final_url = response.url().to_string();
+        #[cfg(feature = "h2probe")]
+        let version = format!("{:?}", response.version());
         let body = read_capped_body(response).await;
         let request = build_repr_request("GET", &base_url, &self.identity, None);
 
@@ -1205,6 +1251,8 @@ impl Harness {
             request,
             headers,
             final_url,
+            #[cfg(feature = "h2probe")]
+            version,
         })
     }
 

@@ -248,6 +248,16 @@ discover    = ["proto-openapi", "proto-graphql", "proto-ws", "proto-soap", "prot
 # `detect::` send-monopoly scope (recursive scan covers it path-aware + the race_burst-body-scoped
 # assertion guards the harness.rs-exempt method + `_race_bypass_direct_send` fires under test-bypass).
 race        = ["inject"]
+# v16.0 HTTP/2 transport enablement + honest h2 detection — OFF by default so the default
+# single-static-musl graph + binary are byte-unchanged (nm cfg-coverage gate + no-always-compiled-
+# source-diff guard prove it locally; cargo-tree sha256 == a7753795…). Pulls the crate-free `inject`
+# umbrella (the §9.3 capability lattice + the per-family coverage/budget substrate are `inject`-gated
+# — RT:BLOCKER-1, the `race=["inject"]` precedent) + reqwest's pure-Rust `http2` passthrough (adds
+# `h2 0.4`, keeps the ring provider; NO aws-lc — that enters ONLY via reqwest's full `rustls` feature,
+# avoided by `rustls-no-provider` + a separate ring-backed `rustls` dep). h2 enters ONLY this graph;
+# the default `-e no-dev` graph is byte-unchanged. Honesty distinction (stated, not hidden): v16 DOES
+# add a new crate (`h2`), but ONLY in the `h2probe` graph.
+h2probe     = ["inject", "reqwest/http2"]
 
 # STACK release profile: size-optimized, single-codegen-unit, fat-LTO, abort-on-panic, stripped.
 [profile.release]
@@ -271,3 +281,18 @@ hex = "0.4"
 # dev-dependency NEVER links into the release binary nor the `-e no-dev` graph, so the byte-unchanged
 # default + banned-dep invariants are untouched.
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+# Test-only (v16.0 P91): the net-free h2 fixtures. `h2` drives the in-process h2c prior-knowledge
+# (cleartext, NO TLS ⇒ no rustls/aws-lc in the DEV graph) loopback server for the codec +
+# `Response::version()` readback + the H2DESYNC-02 feasibility spike; `tokio-rustls` (ring, NO
+# aws-lc) drives the ALPN-over-TLS negotiation fixture. BOTH are dev-dependencies — NEVER in the
+# release binary nor the `-e no-dev` graph, so the byte-unchanged default + banned-dep invariants are
+# untouched (`h2` enters the h2probe graph ONLY via `reqwest/http2`; `tokio-rustls` is already
+# resolved transitively via reqwest, so it adds ZERO crate to any `-e no-dev` graph).
+h2 = "0.4"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+# Test-only (v16.0 P91): `h2`'s `SendStream`/`RecvStream` carry `bytes::Bytes` DATA frames in the
+# fixture server. Already resolved transitively (reqwest/h2/hyper) ⇒ `-e no-dev`-invisible.
+bytes = "1"
+# Test-only (v16.0 P91): parse the embedded self-signed cert/key PEM for the ALPN-over-TLS fixture.
+# Pure-Rust, already resolved transitively (reqwest/rustls) ⇒ `-e no-dev`-invisible.
+rustls-pemfile = "2"

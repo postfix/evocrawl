@@ -24,6 +24,20 @@ pub fn rustls_config() -> Result<rustls::ClientConfig> {
     .with_root_certificates(roots)
     .with_no_client_auth();
 
+    // v16.0 H2-01: advertise HTTP/2 via ALPN so h2 negotiates over TLS. reqwest's
+    // `use_preconfigured_tls` → `TlsBackend::BuiltRustls` passes this `ClientConfig` THROUGH
+    // untouched (FORK 2, source-confirmed), so h2 negotiates ONLY if we set ALPN ourselves. Gated
+    // `#[cfg(feature = "h2probe")]` so the DEFAULT ClientHello carries NO ALPN extension and is
+    // byte-identical (the nm cfg-coverage + no-source-diff guards enforce it). MAJOR-3: this shared
+    // config backs every rustls_config client; ALPN merely ADVERTISES both protocols and h2probe is
+    // off by default, so the default binary is untouched.
+    #[cfg(feature = "h2probe")]
+    let tls = {
+        let mut tls = tls;
+        tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        tls
+    };
+
     Ok(tls)
 }
 
@@ -89,6 +103,38 @@ where
         .user_agent(user_agent.to_string())
         .timeout(request_timeout)
         .cookie_provider(cookie_provider)
+        .build()?;
+    Ok(client)
+}
+
+/// v16.0 H2-02: build the HTTP/2-preferring half of the **version-pinned client PAIR**, on the
+/// SHARED [`rustls_config`] (whose ALPN now advertises `[h2, http/1.1]` under `h2probe`). Over TLS
+/// this negotiates h2 by ALPN; over cleartext the caller uses prior-knowledge. Its h1 twin
+/// ([`build_h1_pinned_client`]) forces HTTP/1.1. Both route through the ONE gated door
+/// (`Harness::inject_as_gated`) — an EXTENSION of the existing client set, never a 2nd egress.
+#[cfg(feature = "h2probe")]
+pub fn build_h2_client() -> Result<reqwest::Client> {
+    let tls = rustls_config()?;
+    let client = reqwest::Client::builder()
+        .use_preconfigured_tls(tls)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    Ok(client)
+}
+
+/// v16.0 H2-02: the HTTP/1.1-pinned twin of the version-pinned PAIR. `http1_only()` forces every
+/// request onto HTTP/1.1 regardless of the shared-config ALPN — red-team MAJOR-2: reqwest routes all
+/// non-H3 versions over ONE pooled hyper connection, so an ALPN-negotiated h2 connection carries
+/// EVERY request as h2 and a per-request `RequestBuilder::version(HTTP_11)` does NOT downgrade it. A
+/// separate `http1_only` CLIENT (its own connection pool) is the only honest way to obtain the h1
+/// leg of the differential.
+#[cfg(feature = "h2probe")]
+pub fn build_h1_pinned_client() -> Result<reqwest::Client> {
+    let tls = rustls_config()?;
+    let client = reqwest::Client::builder()
+        .use_preconfigured_tls(tls)
+        .http1_only()
+        .redirect(reqwest::redirect::Policy::none())
         .build()?;
     Ok(client)
 }

@@ -1703,6 +1703,8 @@ mod tests {
             },
             headers: vec![],
             final_url: "http://x/".to_string(),
+            #[cfg(feature = "h2probe")]
+            version: "HTTP/1.1".to_string(),
         };
         assert!(is_enforcement_signal(&mk(403, "{}")));
         assert!(is_enforcement_signal(&mk(401, "{}")));

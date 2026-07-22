@@ -469,3 +469,45 @@ fn build29_discover_graph_positive_membership() {
          proto-grpcweb's base64 is already in the default graph; a silent 4th crate FAILS here"
     );
 }
+
+// ── BUILD-31 (v16.0 P91): the banned-dep-class gate + POSITIVE membership for the h2probe graph ────
+//
+// `h2probe = ["inject", "reqwest/http2"]` PERMITS the `h2` crate (reqwest's pure-Rust http2 codec)
+// but must carry NO aws-lc / native-tls / OpenSSL / *-sys / gRPC(tonic/prost) class, and must add
+// EXACTLY {fnv, h2, tokio-util} over the default graph — a silent extra declared crate FAILS. `h2`
+// enters ONLY this graph; the default `-e no-dev` graph is byte-unchanged (the full-hash gate in
+// tests/h2probe_cfg_coverage.rs proves that). Ungated cargo-tree check ⇒ runs on default cargo test.
+#[test]
+fn build31_h2probe_graph_permits_h2_bans_class_and_pins_membership() {
+    let h2 = crate_names(&["--features", "h2probe"]);
+    // (1) NO banned dependency class — h2 is NOT a banned class, so it is permitted.
+    let hits = banned_hits(&h2);
+    assert!(
+        hits.is_empty(),
+        "BUILD-31: banned dependency class in the --features h2probe graph: {hits:?}"
+    );
+    // (2) NO aws-lc of ANY kind (aws-lc-rs is not a `*-sys` crate, so assert by substring too).
+    let awslc: Vec<&String> = h2.iter().filter(|n| n.contains("aws-lc")).collect();
+    assert!(
+        awslc.is_empty(),
+        "BUILD-31: aws-lc crate leaked into the h2probe graph (reqwest's full `rustls` feature must \
+         stay unselected — rustls-no-provider + ring): {awslc:?}"
+    );
+    // (3) h2 PRESENT (the permitted crate) — proves reqwest/http2 resolved.
+    assert!(
+        h2.iter().any(|n| n == "h2"),
+        "BUILD-31: the h2 crate must be present in the --features h2probe graph"
+    );
+    // (4) POSITIVE membership: the delta over the default graph is EXACTLY {fnv, h2, tokio-util}.
+    let def = crate_names(&[]);
+    let mut ext: Vec<&String> = h2.iter().filter(|n| !def.contains(n)).collect();
+    ext.sort();
+    ext.dedup();
+    let ext: Vec<&str> = ext.iter().map(|s| s.as_str()).collect();
+    assert_eq!(
+        ext,
+        vec!["fnv", "h2", "tokio-util"],
+        "BUILD-31: the h2probe graph must add EXACTLY {{fnv, h2, tokio-util}} over the default graph \
+         — a silent extra declared crate FAILS here"
+    );
+}

@@ -288,6 +288,86 @@ race_synthetic_control() {
 }
 race_synthetic_control
 
+# v16.0 (BUILD-31 / P91): the `h2probe` per-feature clause. UNLIKE the race ceiling, h2probe PERMITS
+# the `h2` crate (reqwest's pure-Rust `http2` codec) but must carry NO aws-lc / native-tls / OpenSSL
+# / *-sys / gRPC(tonic/prost/protoc) / libxml / serde_yaml class. A DEDICATED extra-banned regex that
+# does NOT list h2 (the race ban forbids h2 — do NOT reuse it, do NOT touch it). aws-lc-rs is not a
+# `*-sys` crate so the main BANNED gate misses it — list it here.
+H2PROBE_EXTRA_BANNED='\b(tonic|tonic-build|prost|prost-build|prost_build|protoc|libxml|serde_yaml|serde_yml|aws-lc-rs)\b'
+echo "== v16.0 h2probe graph (${TARGET}, -e no-dev, --features h2probe; PERMITS h2, bans aws-lc/*-sys/native-tls/gRPC) =="
+H2_CLASS_HITS="$(banned_hits --features h2probe)"
+if [ -n "$H2_CLASS_HITS" ]; then
+  echo "FAIL: banned dependency class in the --features h2probe graph:"
+  printf '  %s\n' $H2_CLASS_HITS
+  exit 1
+fi
+H2_EXTRA="$(cargo tree -p "$PKG" --target "$TARGET" -e no-dev --features h2probe 2>/dev/null \
+  | grep -ioE "$H2PROBE_EXTRA_BANNED" | sort -u || true)"
+if [ -n "$H2_EXTRA" ]; then
+  echo "FAIL: forbidden crate in the --features h2probe graph (tonic/prost/protoc/libxml/serde_yaml/aws-lc-rs):"
+  printf '  %s\n' $H2_EXTRA
+  exit 1
+fi
+# Positive membership: h2 PRESENT; NO aws-lc/-sys of ANY kind; the graph adds EXACTLY {fnv, h2,
+# tokio-util} over the default graph (a silent extra declared crate would enlarge this set and FAIL).
+if ! cargo tree -p "$PKG" --target "$TARGET" -e no-dev --features h2probe 2>/dev/null | grep -qiE '\bh2 v0\.'; then
+  echo "FAIL: the h2probe graph does NOT contain the h2 crate — reqwest/http2 did not resolve."
+  exit 1
+fi
+H2_AWSLC="$(cargo tree -p "$PKG" --target "$TARGET" -e no-dev --features h2probe 2>/dev/null \
+  | grep -iE 'aws-lc|-sys' | sort -u || true)"
+if [ -n "$H2_AWSLC" ]; then
+  echo "FAIL: aws-lc / *-sys crate in the h2probe graph:"
+  printf '  %s\n' $H2_AWSLC
+  exit 1
+fi
+_h2names() { cargo tree -p "$PKG" --target "$TARGET" -e no-dev "$@" 2>/dev/null \
+  | sed 's/^[^a-zA-Z0-9]*//' | awk '{print $1}' | sort -u; }
+DEF_TMP="$(mktemp)"
+_h2names > "$DEF_TMP"
+H2_EXT="$(_h2names --features h2probe | grep -Fxv -f "$DEF_TMP" | tr '\n' ' ' | sed 's/ *$//')"
+rm -f "$DEF_TMP"
+H2_EXPECT_EXT='fnv h2 tokio-util'
+if [ "$H2_EXT" != "$H2_EXPECT_EXT" ]; then
+  echo "FAIL: h2probe graph delta over default is '$H2_EXT', expected '$H2_EXPECT_EXT' (a silent extra crate?)."
+  exit 1
+fi
+echo "  OK: h2probe graph permits h2, carries no aws-lc/*-sys/native-tls/gRPC/libxml/serde_yaml, and adds EXACTLY {fnv, h2, tokio-util} over default."
+
+# v16 h2probe-specific FIRING control (the INVERSE of the race control): the detector PASSES on an
+# h2-present / aws-lc-absent graph and FIRES if `aws-lc-sys` (or a gRPC transport) appears — a
+# fabricated cargo-tree line fed through the exact detector regexes, WITHOUT polluting Cargo.toml.
+h2probe_synthetic_control() {
+  echo "== SYNTHETIC CONTROL: h2probe detector — PASS on h2-present/aws-lc-absent, FIRE on aws-lc-sys =="
+  H2_GOOD='|-- h2 v0.4.15
+|-- fnv v1.0.7
+|-- tokio-util v0.7.13'
+  H2_BAD='|-- h2 v0.4.15
+|-- aws-lc-sys v0.23.0
+|-- tonic v0.12.3'
+  # The benign h2-present graph must NOT trip the class gate NOR the extra-banned regex.
+  if printf '%s\n' "$H2_GOOD" | grep -qiE "$BANNED"; then
+    echo "FAIL: h2probe control false-positived (class gate) on a benign h2-present graph."
+    exit 1
+  fi
+  if printf '%s\n' "$H2_GOOD" | grep -qiE "$H2PROBE_EXTRA_BANNED"; then
+    echo "FAIL: h2probe control false-positived (extra-banned) on a benign h2-present graph."
+    exit 1
+  fi
+  BAD_CLASS="$(printf '%s\n' "$H2_BAD" | grep -ioE "$BANNED" | sort -u)"
+  if ! printf '%s\n' "$BAD_CLASS" | grep -qi 'aws-lc-sys'; then
+    echo "FAIL: h2probe control did NOT fire on aws-lc-sys — the class detector is broken."
+    exit 1
+  fi
+  BAD_EXTRA="$(printf '%s\n' "$H2_BAD" | grep -ioE "$H2PROBE_EXTRA_BANNED" | sort -u)"
+  if ! printf '%s\n' "$BAD_EXTRA" | grep -qi 'tonic'; then
+    echo "FAIL: h2probe control did NOT fire on tonic — the extra-banned detector is broken."
+    exit 1
+  fi
+  echo "  OK: h2probe detector clean on {h2,fnv,tokio-util}; FIRES on aws-lc-sys + tonic."
+}
+h2probe_synthetic_control
+
 # Always run the synthetic firing control inline so a routine gate run PROVES the detector still
 # fires on a bad TLS/*-sys adapter wiring (RT:M-A) — not only under the explicit control flag.
 synthetic_control
