@@ -52,11 +52,7 @@ that now-real loop — honest at each ceiling.
 - Honest two-axis coverage per family; run-reachability only from executed probes; off-by-default
   `discover` feature extended (zero new crate *declarations*; default binary byte-unchanged).
 
-**Status:** KICKOFF COMPLETE — 2026-07-21. 15 requirements (DISCOVER ×4, FIT ×1, SOAP ×2, GRPCWEB ×2,
-ASYNCAPI ×2, OUT ×1, SEC ×1, BUILD ×2); ROADMAP = 7 phases (84–90). BOTH independence gates fired + folded
-(requirements-interrogator RESHAPED the milestone [BLOCKER F1: dormant runtime loop, co-driver FORK 0];
-roadmap-red-team folded 1 BLOCKER + 5 MAJOR + 4 MINOR). Ready to build. See REQUIREMENTS.md / ROADMAP.md.
-NEXT: `/anvil-discuss-phase 84`.
+**Status:** SHIPPED + CLOSED — 2026-07-21. All 15 requirements + 7 phases (84–90) validated; default single-static-musl binary byte-unchanged (sha `a7753795…`, Cargo.lock empty across v15 — zero new crates); `--features discover` 615/0; independent security review PASSED (0 Critical/High/Medium/Low, 3 Info accepted); MILESTONE-AUDIT-v15 = PASS (HIGH grounding); `debt=0`. The v13 dormant runtime discovery loop is now real, dispatched + proven (net-free trio witness); all six protocol families at honest discovery ceilings. HEAD `944406d`. **NEXT MILESTONE (co-driver-approved — see Backlog): HTTP/2 transport + h2-desync oracles.**
 
 ## Backlog (post-v15 candidates — co-driver 2026-07-21)
 
@@ -249,6 +245,28 @@ race` 520/0, `--features race,proto` 539/0; send-monopoly fires under `race,test
 musl static-PIE release default+race. Independent security review **PASSED** (0 High/Critical/Medium; 2
 Info accepted); MILESTONE-AUDIT-v14 = **PASS** (HIGH grounding). Autonomous run. See MILESTONES.md /
 MILESTONE-AUDIT-v14.md.
+
+### Validated (v15.0 — Evolutionary discovery: runtime loop closure + protocol-family parity, SHIPPED 2026-07-21)
+
+**v15.0 (7 phases, 84–90; 15 requirements)** — all validated (DISCOVER-08..11 / FIT-02 / SOAP-03/04 /
+ASYNCAPI-03/04 / GRPCWEB-03/04 / OUT-18 / SEC-17 / BUILD-29/30): turned v13's DORMANT runtime
+active-discovery loop into a real, dispatched, and end-to-end-PROVEN capability, then brought SOAP /
+AsyncAPI / gRPC-Web to discovery parity at honest ceilings. P84 realizes `Action::Invoke` through the
+metered door (BLOCKER B1 fixed) + feeds `observed_op_reveal` into `Engine::run`'s op-pass; P85
+coordinator dispatch + scan-scoped shared reserved `DiscoveryBudget` + detect-surface fold-back; P86
+net-free trio witness (production `OpenApiAdapter` over the real gated door → `Confirmed` via an
+executed ≥2-of-3 probe, `calibrated_ops>0`) + FIT-02 ablation (delta attributable) + DISCOVER-11
+two-axis honesty (only openapi leg Confirmed — graphql/ws honestly dropped); P87 SOAP full active leg
+(destructive-gated `inject_proto_metered`); P88 AsyncAPI leg-split (http Confirmed-under-destructive,
+ws-publish STRUCTURALLY never-Confirmed [F2], broker `Unavailable`, `ws_send_metered`); P89 gRPC-Web
+observe-only `Degraded` (no synthesize ⇒ no protobuf body built/sent); P90 honest cross-format output +
+safety + determinism + musl release. Default byte-unchanged (sha `a7753795…`, Cargo.lock empty across
+v15 — zero new crate declarations; `discover` extended to the 6 proto-* families, pulling only the
+already-vetted quick-xml/base64/serde_norway[/unsafe-libyaml-norway]); `--features discover` **615/0**;
+both metered doors + send-monopoly fire under `discover,test-bypass`; musl static-PIE (default+discover)
+ldd-clean; clippy 0 new. Independent security review **PASSED** (0 Critical/High/Medium/Low; 3 Info
+accepted); MILESTONE-AUDIT-v15 = **PASS** (HIGH grounding). `debt=0`. Autonomous driver-loop. See
+MILESTONES.md / MILESTONE-AUDIT-v15.md.
 
 ## Key Decisions
 

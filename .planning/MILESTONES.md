@@ -606,3 +606,72 @@ egress); sub-state/multi-step race as a firing family (CWE-841 — Degraded cove
 background-thread races; balance inconsistency via inference (v14 is Declared-only); tight sub-ms races;
 plus the standing post-v13 cluster (spec-free grammar inference; soap/grpcweb/asyncapi discovery
 `normalize`/`correlate`; secret-in-JS-bundle scan; Firm-witness persistence tier; non-Linux release).
+
+## ✅ v15.0 — Evolutionary discovery: runtime loop closure + protocol-family parity (SHIPPED 2026-07-21)
+
+**Goal:** make v13's evolutionary active-discovery loop — which shipped **DORMANT** at runtime
+(`Action::Invoke` a no-op in the real executor, `observed_op_reveal` never fed, `calibrated_ops`
+hardcoded 0, no coordinator dispatch) — actually **run**, proven end-to-end on the openapi/graphql/ws
+trio (`calibrated_ops > 0` in a real net-free scan; `w_discover` ablation > 0), THEN bring the three
+v10 protocol families (SOAP / gRPC-Web / AsyncAPI) to discovery parity on that now-real loop at honest
+ceilings. Off-by-default `discover` extended to all six families with **zero new crate declarations**
+(quick-xml/base64/serde_norway already v10 optional deps); single-static-musl default byte-unchanged;
+ONE gated send chokepoint (extended, never forked); black-box / read-safe; honest two-axis coverage +
+per-family firing controls. Both independence gates fired + folded at intake
+(requirements-interrogator RESHAPED the milestone [BLOCKER F1, co-driver FORK 0]; roadmap-red-team
+folded 1 BLOCKER + 5 MAJOR + 4 MINOR).
+
+**Shipped (Phases 84–90, autonomous driver-loop run):**
+- P84 Runtime realization foundation (`870e1c7`) — `DefaultExecutor` gains an adapter registry +
+  reserved `DiscoveryBudget` + `ObservedOpRevealMap`; realizes `Action::Invoke` via NEW
+  `realize_invoke_metered` (adapter TRAIT `synthesize` → `execute_for_discovery` → `replay_as_metered`,
+  reserved partition only) — **BLOCKER B1 fixed** (unmetered `realize_invoke` now has zero runtime
+  callers); `observed_op_reveal` override feeds `Engine::run`'s op-pass (producer→consumer Invoke;
+  byte-identical absent an edge). DISCOVER-08/09.
+- P85 Coordinator dispatch + scan-scoped budget (`6e9045a`) — `crawl.rs run_esm` owns the registry,
+  seeds producer Invoke genes, plumbs a **scan-scoped shared reserved `DiscoveryBudget`** (one
+  `Arc<AtomicUsize>` bounding probe volume ACROSS the concurrent `JoinSet`, red-team M5; detect budget
+  untouched); discovered ops fold into the frontier + v2 detect-engine surface. DISCOVER-10 (dispatch).
+- P86 End-to-end trio witness + fitness + honesty (`b544d37`) — net-free loopback-fixture scan drives
+  the **PRODUCTION `OpenApiAdapter`** over the real gated door to `Confirmed` via an executed ≥2-of-3
+  probe (`calibrated_ops > 0`); paired non-reflecting → `Unconfirmed`; FIT-02 ablation delta=25
+  (attributable); DISCOVER-11 two-axis honesty. Honest scope (red-team m7): only openapi leg Confirmed;
+  graphql (field-name binding) / ws (Mutating→PolicyBlocked) dropped. **Loop proven non-dormant.**
+- P87 SOAP discovery parity (`6b44e1e`) — TRAIT normalize/correlate/synthesize + NEW
+  `Harness::inject_proto_metered` (via `inject_as_gated`, F6) active leg; SOAP POST → Mutating →
+  `PolicyBlocked` without `--allow-destructive`; §9.3 two-axis row + firing control; door-body
+  no-new-egress fires. SOAP-03/04.
+- P88 AsyncAPI discovery parity — leg-split (`f4a2aa7`) — TRAIT normalize/correlate; http-channel leg
+  reaches Confirmed under `--allow-destructive` (new `classify_probe` http arm); **ws-publish
+  STRUCTURALLY never-Confirmed** (fire-and-forget, no echo — BLOCKER F2, the discriminating control);
+  broker `Unavailable`; NEW `Harness::ws_send_metered` (door-body no-new-egress fires). ASYNCAPI-03/04.
+- P89 gRPC-Web observe-only Degraded (`b32f7ce`) — TRAIT normalize (grpc-status:0→Observed) / correlate
+  over hand-parsed frames (panic-free on malformed); **NO synthesize override** ⇒ op-loop gets None ⇒
+  no protobuf body ever built/sent (source-scoped assertion); §9.3 row `Degraded`; positive
+  protobuf-class-absence gate. GRPCWEB-03/04.
+- P90 Honest output, safety, determinism, release & close (`03abbf5`) — 6-family discovered-op surface +
+  two-axis coverage table round-trip across JSON/NDJSON/SARIF 2.1.0 (run-reachability separate from
+  static caps); SEC-17 final (both metered-door body no-new-egress + PII redaction + gate denial);
+  BUILD-29 **positive discover-graph membership** (exactly 6 proto-*; zero new crate — Cargo.lock empty
+  across v15); determinism + aggregate firing controls; musl static-PIE release default+discover
+  ldd-clean; README + docs/ARCHITECTURE v15 refresh. OUT-18/SEC-17/BUILD-29/BUILD-30.
+
+**Evidence:** 15/15 requirements (DISCOVER-08..11 / FIT-02 / SOAP-03/04 / ASYNCAPI-03/04 /
+GRPCWEB-03/04 / OUT-18 / SEC-17 / BUILD-29/30) validated; default `cargo test` **375/0** (byte-unchanged,
+sha `a7753795…`, Cargo.lock diff empty across ALL of v15 — zero new crates), `--features discover`
+**615/0**; nm cfg-coverage 2/2; both metered-door body-scans + send-monopoly FIRE under
+`discover,test-bypass`; per-family firing controls + the F2 ws-publish-never-Confirmed control pass;
+musl static-PIE release (default + discover) ldd-clean; clippy 0 new. Independent security review
+**PASSED** (0 Critical/High/Medium/Low; 3 Info accepted); MILESTONE-AUDIT-v15 = **PASS** (HIGH
+grounding — per-phase gate battery re-run firsthand by the driver + code re-read). `debt=0`. Autonomous
+driver-loop (fresh per-phase runner → independent driver gate re-verification → driver commit; P86
+runner errored post-tests, driver re-verified + authored the artifacts). **The v13 dormant runtime
+discovery loop is now real, dispatched, and proven; all six protocol families at honest discovery
+ceilings.** HEAD `944406d` (+ close artifacts).
+
+**Deferred beyond v15.0 (honest, co-driver-approved next milestone):** HTTP/2 transport (reqwest
+`http2` over rustls+ring — pure-Rust, static-musl-safe) + h2 request-smuggling/desync oracles; a
+revisit of the gRPC-Web `Degraded` ceiling (HTTP/2 + gRPC reflection could supply a FileDescriptorSet
+for a pure-Rust `prost`-runtime decode of specific methods — the ceiling is descriptor-opacity, not the
+dep ban). `tonic` stays banned (2nd egress stack: hyper+h2+aws-lc, can't share the one gated client).
+See PROJECT.md backlog.

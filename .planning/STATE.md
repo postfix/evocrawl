@@ -1,9 +1,9 @@
 ---
 gsd_state_version: 1.0
-status: "v15.0 BUILD COMPLETE — all 7 phases (84-90) + all 15 requirements lead-verified (2026-07-21). P90 = honest cross-format output (OUT-18: JSON/NDJSON/SARIF round-trip, run-reachability separate from static caps), SEC-17 final (both metered-door body no-new-egress + PII redaction + gate denial), BUILD-29 (positive discover-graph membership: 6 proto-*, zero new crate — Cargo.lock empty across all v15), BUILD-30 (determinism + aggregate firing controls + musl static-PIE release default+discover, ldd-clean). Default 375/0 byte-unchanged (sha a7753795…); discover 615/0; clippy 0 new. NEXT: milestone CLOSE — independent security review + MILESTONE-AUDIT + docs + spine rotation."
-stopped_at: "v15.0 build complete + fully lead-verified (7/7 phases, 15/15 reqs). Entering milestone close: security review + MILESTONE-AUDIT + docs + complete-milestone. HTTP/2 transport + gRPC-Web-Degraded-revisit recorded to PROJECT.md backlog (co-driver-approved next milestone)."
-last_updated: "2026-07-21T21:00:00.000Z"
-last_activity: 2026-07-21 - Phase 90 built + lead-verified: OUT-18/SEC-17/BUILD-29/BUILD-30; musl static-PIE release; all 15 reqs green. Entering close.
+status: "v15.0 SHIPPED + CLOSED (2026-07-21). Evolutionary discovery: runtime loop closure + protocol-family parity. All 7 phases (84–90) + 15/15 requirements validated; the v13 dormant runtime discovery loop is now real, dispatched + PROVEN (net-free trio witness: production OpenApiAdapter over the real gated door → Confirmed via executed ≥2-of-3 probe, calibrated_ops>0); all six protocol families at honest discovery ceilings. Default 375/0 byte-unchanged (sha a7753795…, Cargo.lock empty across v15 — zero new crates); discover 615/0; both metered doors + send-monopoly fire under test-bypass; musl static-PIE default+discover ldd-clean; clippy 0 new. Independent security review PASSED (0 Critical/High/Medium/Low, 3 Info accepted); MILESTONE-AUDIT-v15 = PASS (HIGH grounding); debt=0. NEXT MILESTONE (co-driver-approved): HTTP/2 transport + h2-desync oracles (see PROJECT.md backlog)."
+stopped_at: "v15.0 SHIPPED + CLOSED at HEAD 944406d (+ close artifacts: SECURITY-REVIEW-v15 1b4ebd5, MILESTONE-AUDIT-v15, spine rotation). NEXT: kick off the co-driver-approved HTTP/2-transport milestone (reqwest http2 over rustls+ring, static-musl-safe; + h2 request-smuggling/desync oracles; tonic stays banned) — `/anvil-new-milestone`."
+last_updated: "2026-07-21T22:00:00.000Z"
+last_activity: 2026-07-21 - v15.0 CLOSED — independent security review PASSED (0 High/Critical/Medium/Low), MILESTONE-AUDIT-v15 PASS, docs refreshed, spine rotated. HTTP/2 recorded as next milestone.
 progress:
   total_phases: 7
   completed_phases: 7
@@ -19,27 +19,28 @@ progress:
 See: .planning/PROJECT.md (updated 2026-07-21)
 
 **Core value:** Reach the surface other crawlers can't — authenticated + JS-derived — as one fast static Rust binary.
-**Current focus:** v15.0 KICKOFF — make v13's DORMANT evolutionary active-discovery loop actually run at runtime (proven on the openapi/graphql/ws trio), then bring SOAP/gRPC-Web/AsyncAPI to discovery parity at honest ceilings.
-**Status:** v15.0 IN PROGRESS — phases 84-89/90 complete + verified (loop proven + all 3 families at honest parity). v14.0 SHIPPED+CLOSED. debt=0.
+**Current focus:** v15.0 SHIPPED+CLOSED — dormant v13 runtime discovery loop made real + proven (trio witness) + all six protocol families at honest discovery ceilings. Next: HTTP/2 transport milestone (co-driver-approved, backlog).
+**Status:** v15.0 SHIPPED+CLOSED (2026-07-21) — 15/15 reqs, security PASS, MILESTONE-AUDIT PASS. v14.0 SHIPPED+CLOSED. debt=0.
 
 ## Current Position
 
-Phase: **89 COMPLETE + lead-verified** — gRPC-Web observe-only Degraded (GRPCWEB-03/04; NO synthesize, no-proto-body, protobuf-class gate). NEXT: phase 90 — honest output, safety, determinism, release & close. `/anvil-discuss-phase 90`.
+Phase: **v15.0 COMPLETE + CLOSED** — all 7 phases (84–90) shipped + verified; milestone closed (security review PASS, MILESTONE-AUDIT PASS, docs refreshed). NEXT: kick off HTTP/2-transport milestone → `/anvil-new-milestone`.
 Plan: -
-Milestone: **v15.0 Evolutionary discovery: runtime loop closure + protocol-family parity.** Primary goal: wire v13's dormant runtime discovery loop (realize `Action::Invoke` + feed `observed_op_reveal` + coordinator dispatch), proven end-to-end on the trio (`calibrated_ops>0` in a real scan), THEN SOAP/gRPC-Web/AsyncAPI parity. Interrogator RESHAPED at intake (BLOCKER F1, co-driver FORK 0).
-Status: **Phases 84-89 complete + verified; building phase 90 (output/safety/release) next, then milestone close.**
-Last activity: 2026-07-21 - Phase 89 built + verified (GRPCWEB-03/04 observe-only Degraded).
+Milestone: **v15.0 Evolutionary discovery: runtime loop closure + protocol-family parity — SHIPPED+CLOSED.** v13's dormant runtime discovery loop realized (P84 metered `Action::Invoke`, B1 fixed) + dispatched (P85 scan-scoped budget) + PROVEN non-dormant (P86 net-free trio witness) + SOAP/AsyncAPI/gRPC-Web at honest parity (P87-89) + honest output/release (P90).
+Status: **SHIPPED+CLOSED; ready for next milestone (HTTP/2 transport).**
+Last activity: 2026-07-21 - v15.0 closed (security PASS, MILESTONE-AUDIT PASS).
 
 Total Phases: v1.0=8 (1-8), v2.0=5 (9-13), v3.0=7 (14-20), v4.0=6 (21-26), v5.0=6 (27-32), v6.0=7 (33-39), v7.0=6 (40-45), v8.0=7 (46-52), v9.0=7 (53-59), v10.0=5 (60-64), v11.0=5 (65-69), v12.0=4 (70-73), v13.0=6 (74-79), v14.0=4 (80-83). **v15.0 = 7 (84-90).**
-Completed Phases (all milestones): 1-89. NEXT: v15.0 phase 90 → `/anvil-discuss-phase 90`.
+Completed Phases (all milestones): 1-90. **v15.0 SHIPPED+CLOSED.** NEXT: HTTP/2-transport milestone (91+) → `/anvil-new-milestone`.
 
-Progress (v15.0): [████████░] 86% — phases 84-89/90 complete + verified (loop proven; SOAP+AsyncAPI+gRPC-Web parity); 1 phase remains (90 = output/safety/release) + close.
+Progress (v15.0): [██████████] 100% — SHIPPED+CLOSED. 7/7 phases, 15/15 reqs, security PASS, MILESTONE-AUDIT PASS, docs refreshed.
 
 ## Performance Metrics
 
 - v1.0-v12.0: see prior STATE.md entries / MILESTONES.md.
 - v13.0 close: 12/12 reqs; default 370/0 (byte-unchanged, sha `a7753795…`); `--features discover` 528–529/0; security review PASSED (0 High/Critical/Medium, 2 Info); MILESTONE-AUDIT-v13 = PASS (HIGH grounding). HEAD `3b688b9`.
 - v14.0 close: 10/10 reqs; default 375/0 (byte-unchanged, sha `a7753795…`, Cargo.lock diff empty — zero new crates); `--features race` 520/0; `--features race,proto` 539/0; send-monopoly fires under `race,test-bypass`; clippy 0 new; musl static-PIE release default+race. Security review PASSED (0 High/Critical/Medium, 2 Info accepted); MILESTONE-AUDIT-v14 = PASS (HIGH grounding). HEAD `fff4bf7`.
+- v15.0 close: 15/15 reqs; default 375/0 (byte-unchanged, sha `a7753795…`, Cargo.lock diff empty across ALL of v15 — zero new crate declarations); `--features discover` 615/0; nm cfg-coverage 2/2; both metered doors (`inject_proto_metered`/`ws_send_metered`) + send-monopoly fire under `discover,test-bypass`; positive discover-graph membership (exactly 6 proto-*); per-family firing controls + F2 ws-publish-never-Confirmed; clippy 0 new; musl static-PIE release default+discover ldd-clean. Security review PASSED (0 Critical/High/Medium/Low, 3 Info accepted); MILESTONE-AUDIT-v15 = PASS (HIGH grounding). HEAD `944406d`.
 
 ## Accumulated Context
 
@@ -75,4 +76,4 @@ Last session: 2026-07-21 (v15.0 kickoff — scope, requirements-interrogator res
 Stopped at: v15.0 requirements + roadmap locked + committed; ready to build. NEXT: `/anvil-discuss-phase 84`.
 
 ---
-*Project state — v15.0 KICKOFF (runtime discovery loop closure + protocol-family parity). Requirements defined + interrogated. Last updated: 2026-07-21.*
+*Project state — v15.0 SHIPPED+CLOSED (runtime discovery loop closure + protocol-family parity; loop proven non-dormant, all six families at honest ceilings). Next: HTTP/2 transport. Last updated: 2026-07-21.*
