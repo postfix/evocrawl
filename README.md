@@ -205,6 +205,7 @@ stays clean for `| jq`.
 |---|---|
 | Detectors | `--scan <csv>` — which detectors to run (e.g. `xss,idor`); default: all registered |
 | Safety | `--allow-destructive` (permit POST/PUT/PATCH/DELETE injection), `--injection-budget <n>` (max injection requests, `0` = unlimited; default `500`) |
+| Race (v14, `race`) | `--race-k <n>` (concurrent burst width, hard cap 30; default 8), `--race-rounds <n>` (floor 2; default 3), `--race-margin <n>` (over-limit margin; default 1); the burst is inherently destructive ⇒ requires `--allow-destructive` |
 | Output | `--format json\|ndjson\|sarif`, `-o/--output <file>` (stdout if omitted) |
 | Owner identity | `--auth-basic`, `--auth-digest`, `--auth-bearer`, `--api-key`, `--cookies`, `--cookies-json`, `--headers-file` |
 | IDOR 2nd identity | `--idor-auth-bearer`, `--idor-auth-basic`, `--idor-api-key`, `--idor-cookies`, `--idor-cookies-json`, `--idor-headers-file` |
@@ -647,6 +648,67 @@ finding kinds/CWEs**.
 >   — minted, sent, checked, discarded). Only scan systems you are explicitly authorized to test; a
 >   defined RoE is mandatory before enabling `--allow-destructive`.
 
+## Race / TOCTOU business-logic detection (v14, `race`)
+
+The **v14 race suite** adds the last-remaining business-logic oracle — concurrent-request
+**race / TOCTOU** detection — behind ONE off-by-default cargo feature, `race = ["inject"]`
+(feature-composition only, **zero new crates** — `futures::future::join_all` for the concurrent
+burst is already a direct+default dep). It runs over the same frozen HTTP + v6/v10 protocol surface
+through the same one gated `Harness` (scope → method → destructive → budget → rate):
+`Harness::race_burst` drives **K concurrent** borrows of `&self` through the EXISTING private
+`inject_as_gated` 7-gate chain via `join_all` — **no new egress door, no new send-class** (the
+concurrent sibling of v12's `replay_flow`) — metered by a **reserved `RaceBudget`** partition that
+never draws from the shared detect budget. The default single-static-musl binary stays byte-unchanged
+(nm cfg-coverage gate + `cargo tree -e no-dev` sha256 `a7753795…`). Build with `--features race`.
+
+| `--scan` name | Finding `kind` | CWE | Oracle (what confirms it) |
+|---|---|---|---|
+| `race-limit-overrun` | `race-limit-overrun` | CWE-367 | coupon/voucher/gift-card **reuse**, redeem-once-twice, double-spend, rate-limit bypass: a spaced baseline establishes the enforced limit; a concurrent burst that reproducibly over-redeems past it (≥2-of-N rounds) ⇒ Firm |
+| `race-duplicate-resource` | `race-duplicate-resource` | CWE-362 | a "create-unique" endpoint where a concurrent burst yields **duplicate resource ids** reproducibly (uniqueness violation, directly observable) ⇒ Firm; a Declared balance over-draw ⇒ Tentative (below) |
+
+`--scan` narrows the set; with no `--scan`, compiling `race` runs both families alongside the
+families built in. Every finding rides the same JSON/NDJSON/SARIF output — the SARIF rule is
+auto-derived from `kind` + CWE (**CWE-362/367 only — never CWE-840**, mapping-prohibited for
+black-box; and never CWE-841, since multi-endpoint/sub-state races are OUT). Each family always
+appears in the per-family `family_coverage` table with an honest status (`supported` / `degraded` /
+`policy_blocked` / `unavailable` / `not_observed` / `unassessed`; `discovery_only` is N/A for race),
+never omitted, never "clean".
+
+**Structural scope ceiling (HTTP/1.1-only).** The HTTP/2 single-packet attack is **off the table by
+construction** (`reqwest` has no HTTP/2; `h2` is banned), and even last-byte synchronization is
+rejected (it would need a raw-socket second egress bypassing the one gated chokepoint). v14 ships a
+**naive concurrent burst** over HTTP/1.1 — reqwest opens K distinct HTTP/1.1 connections natively —
+reliable only for **coarse (multi-ms) single-endpoint** limit-overrun / TOCTOU races. Tight/sub-ms,
+multi-endpoint (CWE-841), and deferred/background races are **honestly Degraded/Unavailable**, never
+a false clean. The actual distinct-connection count is **non-observable** (reqwest exposes no
+connection-reuse introspection), so `degraded` is keyed on the OBSERVABLE proxies only — `< K`
+supplied identities (a shared-identity burst risks a per-session-serialization false-negative) and/or
+a non-trivial `--rate-limit` spacing the burst.
+
+**Operator knobs (RACE-06).** `--race-k <n>` (burst width; default 8, hard cap 30), `--race-rounds
+<n>` (default 3, floor 2 — a single anomalous batch is never Firm), `--race-margin <n>` (over-limit
+margin; default 1). The burst distributes round-robin over the v5 relational identities you supply
+(`--idor-*` / `--idor-userc-*`) so each concurrent branch can carry a distinct session; fewer than K
+identities ⇒ a shared-identity burst ⇒ `degraded`.
+
+**Balance-TOCTOU is Declared-only (never inferred).** A concurrent over-draw past an expected balance
+ceiling emits a **Tentative** `race-duplicate-resource` finding ONLY when you declare the balance
+semantics via `--invariants` (reusing the v11 carrier — start value + per-op delta). Without a
+Declared source the balance leg is **not emitted** (an expected balance is not black-box observable;
+inferring it would brush the v11/v12 anti-inference guard). This leg is `proto`-gated (the
+`--invariants` carrier is), so its full behavior runs under `--features race,proto`; under bare
+`race` it is dormant and the anti-inference guarantee holds trivially.
+
+> **Scope / consent / Rules of Engagement.** Race probing is **inherently destructive** — the
+> concurrent state-changing send IS the experiment. The burst is method-gated: **without
+> `--allow-destructive` NO burst leaves and the family reports `policy_blocked`** (never a false
+> clean). K is bounded (`--race-k` cap 30) and rate-limited through the one gated chokepoint
+> (extended, never bypassed). **Operators own destructive residue** — v14 does NOT clean up or
+> reverse the state a firing race leaves behind (duplicate resources, over-redeemed coupons); define
+> a clear rollback / cleanup plan before enabling `--allow-destructive`. No captured token/secret/PII
+> value reaches findings/logs (before/after evidence diffs are redacted). Only scan systems you are
+> explicitly authorized to test; a defined RoE is mandatory.
+
 ## The analysis ladder
 
 
@@ -785,6 +847,7 @@ proto-asyncapi = ["proto","proto-ws","dep:serde_norway"]  # v10 AsyncAPI adapter
 bizlogic     = ["inject","proto","proto-openapi","proto-soap"]  # v11 typed-invariant bizlogic families — OFF; feature-composition only, ZERO new crate
 multistep    = ["bizlogic","authvuln"]  # v12 multi-step business-logic families — OFF; feature-composition only, ZERO new dep
 discover     = ["proto-openapi","proto-graphql","proto-ws"]  # v13 evolutionary API/schema operation discovery — OFF; feature-composition only, ZERO new crate
+race         = ["inject"]  # v14 race / TOCTOU business-logic detection — OFF; feature-composition only, ZERO new crate
 ```
 
 `jstier4_qjs` and `perf-alloc` and `jstier2_ts` all keep the binary fully static (their C deps link

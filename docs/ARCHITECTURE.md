@@ -763,6 +763,73 @@ as probe targets are an explicit anti-feature (operation/schema/dependency infer
 learning a state machine and probing it is NOT). Race/TOCTOU remains OUT. The musl
 static-link/ldd/reproducible-byte-hash legs remain CI-only.
 
+## v14.0 — Race / TOCTOU business-logic detection
+
+The last business-logic oracle: concurrent-request **race / TOCTOU** detection, behind ONE
+off-by-default feature — `race = ["inject"]` (feature-composition only, **zero new crates** —
+`futures::future::join_all` is already a direct+default dep). Every v14 line in an always-compiled
+file is wholly `#[cfg(feature="race")]`-gated, so the default single-static-musl binary
+compiles/links NONE of it — proven locally by the `nm` cfg-coverage gate
+(`tests/race_cfg_coverage.rs`, default rlib carries no `race_burst`/`RaceLimitOverrunDetector`/
+`RaceDuplicateResourceDetector`/`RaceContract`/`RaceBudgets` symbol) + the no-always-compiled-source-diff
+guard + `cargo tree -e no-dev` (default graph byte-identical to v13; sha256 `a7753795…`;
+`Cargo.lock` diff empty). The whole `src/detect/race/**` tree lives inside the `detect::`
+send-monopoly scope; the concurrent burst primitive itself lives in `detect/harness.rs`.
+
+- **Concurrent burst (`detect/harness.rs::race_burst`, RACE-01)** — issues **K concurrent** sends by
+  driving K borrows of `&self` through the EXISTING private `inject_as_gated` 7-gate chain via
+  `futures::future::join_all` — **no new egress door, no new send-class** (the concurrent sibling of
+  v12's `replay_flow`). K distribute round-robin over the supplied v5 identities (≥2 ⇒ distinct
+  `auth_ctx`/cookie jars; a single identity ⇒ shared-identity burst + `Degraded`). Both the burst AND
+  connection-warming meter a **reserved `RaceBudgets`** partition, never the shared detect budget
+  (non-starvation). Because HTTP/2 single-packet + last-byte-sync are structurally OUT (no HTTP/2 in
+  reqwest, `h2` banned; a byte-withholding egress would bypass the one chokepoint), the timing window
+  is that of a naive burst — reliable only for coarse (multi-ms) single-endpoint races.
+- **Pure verdict (`detect/race/contract.rs`, RACE-02)** — `RaceContract::verdict` (limit-overrun) +
+  `duplicate_verdict` (uniqueness) → the distinct `RaceVerdict {Firm|Tentative|NotObserved}` enum
+  (NOT `Confidence`; `NotObserved` = no finding). Firm needs the anomaly (over-limit or duplicate id)
+  to recur in ≥2-of-N rounds (`--race-rounds` floor 2); a single anomalous batch is Tentative.
+  Deterministic over synthetic outcome vectors (byte-identical — the BUILD-28 determinism spine); the
+  net-free **rendezvous fixture** proves concurrency by a LOGICAL arrival count (never wall-clock) —
+  a serialized burst deadlocks the barrier to a timeout FAIL, and the spaced-out control reproduces
+  the baseline and does not fire (the discriminating negative control).
+- **Oracles (`detect/race/{limit_overrun,duplicate_resource}.rs`, RACE-03/04)** —
+  `race-limit-overrun` (CWE-367 TOCTOU: coupon reuse / double-spend / rate-limit bypass) and
+  `race-duplicate-resource` (CWE-362 uniqueness violation). Both: warm → spaced baseline → N burst
+  rounds → the pure verdict; candidates are non-excluded state-changing single-endpoint actions
+  (`is_race_candidate` FP spine drops read-only/idempotent/append-only/distinct-record endpoints).
+  The redeem/create token rides a `Locus::FormField` (a genuine POST body). Response bodies are
+  `redact_evidence`-scrubbed before entering `Finding.evidence`. **NEVER CWE-840, NEVER CWE-841.**
+- **Declared-only balance-TOCTOU (`detect/race/duplicate_resource.rs`, `#[cfg(feature="proto")]`)** —
+  reuses the v11 `--invariants` carrier verbatim: a Declared numeric-bounds balance ceiling on the
+  endpoint + a concurrent over-draw ⇒ a **Tentative** `race-duplicate-resource` finding; WITHOUT a
+  Declared source the leg is never emitted (anti-inference, test-enforced). The carrier is
+  `proto`-gated and `race` does not pull `proto`, so full behavior runs under `race,proto`; under
+  bare `race` the leg is dormant.
+- **Honest coverage (OUT-17)** — each family renders a §9.3 `FamilyCoverage` row via the shared
+  `honest_status` on the `ScanReport.family_coverage` table across JSON, NDJSON
+  (`kind:"family_coverage"`), and SARIF (`runs[0].properties["evocrawl/family_coverage"]`). Every
+  applicable status renders (`supported`/`degraded`/`policy_blocked`/`unavailable`/`not_observed`/
+  `unassessed`; `discovery_only` is N/A). `Degraded` keys ONLY on the OBSERVABLE proxies (`< K`
+  identities, rate-limit); the actual distinct-connection count is declared **non-observable** (MA-2)
+  and is never a status trigger. `Unavailable` when no race-able candidate / the feature is off. A
+  net-free JSON/NDJSON/SARIF round-trip test (`tests/race_output.rs`) enforces it.
+- **Send-monopoly + safety (SEC-16)** — the path-aware `sec_regression.rs` scan covers
+  `src/detect/race/**` + the `_race_bypass_direct_send` control FIRES under `--features test-bypass`;
+  a NEW `race_burst`-body-scoped assertion guards the `harness.rs`-exempt method (no `reqwest::Client`/
+  `TcpStream`/`.connect(`/`.send(`/`.execute(` beyond delegating to `inject_as_gated`).
+  `banned-dep-gate.sh` asserts the `--features race` and `--features race,proto` graphs are
+  banned-class-clean (no `h2`/`tonic`/`prost`/`protoc`/`libxml`/`serde_yaml`/`aws-lc`; **no
+  `race,multistep` leg** — FORK 3) with a race-specific firing control. The burst is method-gated:
+  no burst without `--allow-destructive` (`PolicyBlocked`).
+
+**Honest fidelity + limits (v14).** HTTP/1.1-only naive concurrent burst; tight/sub-ms,
+multi-endpoint (CWE-841), and deferred/background races are honestly Degraded/Unavailable, never a
+false clean. Operators own destructive residue (documented RoE). The `--release --target
+x86_64-unknown-linux-musl` build (default AND `--features race`) is a static-PIE binary
+(`ldd` → statically linked); the reproducible-hash leg is mandatory in CI. Net-free in-process
+fixture tests throughout; scheduler-timed fixtures are `#[ignore]`.
+
 ## Data / control flow (one crawl)
 
 
@@ -800,6 +867,7 @@ flowchart TD
 | `bizlogic` (v11) | off | Four typed-invariant oracles (numeric-bounds/non-negative/enum-role/cross-field) + shared substrate + the probe engine (4-way acceptance matrix + sentinel-asymmetry) + the exact-decimal `dec` module + `--invariants` sourcing. Feature-composition only (= `inject`+`proto`+`proto-openapi`+`proto-soap`) — **zero new crate in any graph**. | yes |
 | `multistep` (v12) | off | Two state-aware business-logic families: **workflow bypass** (step skip/replay/reorder via `--flows`) and **source-to-sink chains** (plant→observe→correlate over non-XSS sinks: SQLi/cmdi/SSRF/redirect/authz). Includes the `Harness::replay_flow` orchestrator method (auth-transition-only) and the `TaintChainRegistry` (synchronous sibling to `oast/pending.rs`). Feature-composition only (= `bizlogic`+`authvuln`) — **zero new crate in any graph**. | yes |
 | `discover` (v13) | off | Evolutionary API/schema operation discovery: `Action::Invoke` gene + `normalize`/`correlate`/`discover` adapter impls (schema inference + producer-consumer `EffectLink`s + K=3 ≥2-of-3 active-probe reachability) + op-level loop closure + the `w_discover` fitness dimension + honest two-axis output (SOURCING + EVIDENCE-STATUS) + the per-family discovery-coverage table. Feature-composition only (= `proto-openapi`+`proto-graphql`+`proto-ws`) — **zero new crate in any graph**. | yes |
+| `race` (v14) | off | Concurrent-request race / TOCTOU detection: `Harness::race_burst` (K concurrent sends through the EXISTING `inject_as_gated` via `futures::join_all`, reserved-budget-metered) + the pure `RaceContract::verdict`/`duplicate_verdict` (`RaceVerdict` enum) + two oracles (`race-limit-overrun` CWE-367, `race-duplicate-resource` CWE-362) + the Declared-only balance-TOCTOU leg (`race,proto`) + `--race-k`/`--race-rounds`/`--race-margin` knobs + honest `family_coverage`. Feature-composition only (= `inject`) — **zero new crate in any graph** (`futures` already direct+default). | yes |
 
 The **Tier-5 browser sidecar** ships as a **separate workspace member** (`evocrawl-sidecar`, a
 GNU-target binary carrying `chromiumoxide`), NOT a feature of the core — so the default `evocrawl`

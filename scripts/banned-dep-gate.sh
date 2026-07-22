@@ -173,6 +173,58 @@ if [ -n "$MULTISTEP_PURE_HITS" ]; then
 fi
 echo "  OK: --features multistep graph carries no banned class and no serde_yml/serde_yaml/libxml."
 
+# v14.0 (BUILD-27 / SEC-16 / FORK 3): the `race` family composes over `inject` ONLY
+# (race = ["inject"]; FORK 3 DROPS the `race,multistep` leg — a combination that does NOT exist), so
+# BUILD-27 exercises the `race` and `race,proto` graphs. v14 adds ZERO new crates (`futures` is
+# already direct+default), so these are the inject / inject+proto graphs unchanged — but feature
+# unification is re-verified here. Each MUST carry NO banned dependency CLASS, none of the
+# v10/v11 forbidden pure-Rust crates, NOR the v14 scope-ceiling transports: `h2` (the HTTP/2
+# single-packet attack is off the table by construction), `tonic`/`prost-build`/`protoc` (gRPC),
+# `libxml`, `serde_yaml`/`serde_yml`, `aws-lc-rs`/`aws-lc-sys`.
+RACE_EXTRA_BANNED='\b(tonic|prost-build|prost_build|protoc|libxml|serde_yaml|serde_yml|aws-lc-rs|aws-lc-sys|h2)\b'
+echo "== v14.0 race graphs (${TARGET}, -e no-dev; race + race,proto — NO race,multistep per FORK 3) =="
+for f in race race,proto; do
+  RHITS="$(banned_hits --features "$f")"
+  if [ -n "$RHITS" ]; then
+    echo "FAIL: banned dependency class in the --features $f graph:"
+    printf '  %s\n' $RHITS
+    exit 1
+  fi
+  RPURE="$(cargo tree -p "$PKG" --target "$TARGET" -e no-dev --features "$f" 2>/dev/null \
+    | grep -ioE "$RACE_EXTRA_BANNED" | sort -u || true)"
+  if [ -n "$RPURE" ]; then
+    echo "FAIL: forbidden crate in the --features $f graph (tonic/prost/protoc/libxml/serde_yaml/aws-lc/h2):"
+    printf '  %s\n' $RPURE
+    exit 1
+  fi
+done
+echo "  OK: race + race,proto graphs carry no banned class and no tonic/prost/protoc/libxml/serde_yaml/aws-lc/h2 (zero new crate; race=[\"inject\"], FORK 3 drops race,multistep)."
+
+# v14 race-specific FIRING control: prove the race extra-banned detector catches the HTTP/2 (h2) /
+# gRPC (tonic/prost) transport classes the race scope ceiling forbids — a fabricated cargo-tree line
+# fed through the exact detector regex, WITHOUT polluting Cargo.toml. Mirrors synthetic_control.
+race_synthetic_control() {
+  echo "== SYNTHETIC CONTROL: race extra-banned detector vs a fabricated h2/tonic/prost graph =="
+  RBAD='|-- h2 v0.4.7
+|-- tonic v0.12.3
+|-- prost-build v0.13.4'
+  RGOOD='|-- futures v0.3.31
+|-- reqwest v0.12.9
+|-- quick-xml v0.37.2'
+  RBAD_HITS="$(printf '%s\n' "$RBAD" | grep -ioE "$RACE_EXTRA_BANNED" | sort -u)"
+  if ! printf '%s\n' "$RBAD_HITS" | grep -qi '^h2$'; then
+    echo "FAIL: race synthetic control did NOT fire — h2 not detected. Detector is broken."
+    exit 1
+  fi
+  if printf '%s\n' "$RGOOD" | grep -qiE "$RACE_EXTRA_BANNED"; then
+    echo "FAIL: race synthetic control false-positived on a benign pure-Rust crate."
+    exit 1
+  fi
+  echo "  OK: race detector FIRES on h2/tonic/prost and is clean on futures/reqwest/quick-xml:"
+  printf '    (fired) %s\n' $RBAD_HITS
+}
+race_synthetic_control
+
 # Always run the synthetic firing control inline so a routine gate run PROVES the detector still
 # fires on a bad TLS/*-sys adapter wiring (RT:M-A) — not only under the explicit control flag.
 synthetic_control
