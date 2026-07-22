@@ -28,6 +28,7 @@ const RACE_MARKERS: &[&str] = &[
     "RaceFamilyPartition",
     "RaceBudgets",
     "RaceLimitOverrunDetector",
+    "RaceDuplicateResourceDetector",
 ];
 
 /// The pinned v13 HEAD `cargo tree -e no-dev` default-graph sha256 (BUILD-27 / constraint 1). The

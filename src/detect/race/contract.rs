@@ -96,6 +96,41 @@ impl RaceContract {
     }
 }
 
+/// Whether a round of returned resource ids contains a **uniqueness violation** — two accepted
+/// creates that yielded the SAME id (RACE-04 / CWE-362). Empty / all-distinct ⇒ `false`.
+pub fn round_has_duplicate(ids: &[String]) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    ids.iter().any(|id| !seen.insert(id.as_str()))
+}
+
+/// The pure duplicate-resource verdict (RACE-04, CWE-362; mirrors [`RaceContract::verdict`], red-team
+/// MI-5). `baseline_ids` is the spaced (sequential) baseline — it MUST be collision-free (a
+/// correctly-behaving create endpoint yields a fresh id per request); if the baseline itself
+/// collides the endpoint is inherently broken (not a *race*), so the verdict is `NotObserved`
+/// (inconclusive, never a false positive). A burst round "collides" iff [`round_has_duplicate`].
+/// Firm iff collisions recur in `≥ min_rounds` rounds (`≥ 2` floor — a single colliding batch is
+/// `Tentative`); else `NotObserved`. Deterministic over the recorded id vectors — no wall-clock.
+pub fn duplicate_verdict(
+    baseline_ids: &[String],
+    burst_rounds: &[&[String]],
+    min_rounds: usize,
+) -> RaceVerdict {
+    if round_has_duplicate(baseline_ids) {
+        return RaceVerdict::NotObserved;
+    }
+    let collisions = burst_rounds
+        .iter()
+        .filter(|round| round_has_duplicate(round))
+        .count();
+    if collisions >= min_rounds.max(2) {
+        RaceVerdict::Firm
+    } else if collisions >= 1 {
+        RaceVerdict::Tentative
+    } else {
+        RaceVerdict::NotObserved
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,6 +226,90 @@ mod tests {
         let first = c.verdict(&base, &[&r1, &r2]);
         for _ in 0..64 {
             assert_eq!(c.verdict(&base, &[&r1, &r2]), first);
+        }
+        assert_eq!(first, RaceVerdict::Firm);
+    }
+
+    fn ids(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn round_has_duplicate_detects_collision() {
+        assert!(round_has_duplicate(&ids(&["a", "b", "a"])));
+        assert!(!round_has_duplicate(&ids(&["a", "b", "c"])));
+        assert!(!round_has_duplicate(&ids(&[])));
+    }
+
+    #[test]
+    fn duplicate_firm_on_reproducible_collision() {
+        // Baseline (spaced) yields unique ids; two burst rounds each collide ⇒ reproducible ⇒ Firm.
+        let base = ids(&["r0", "r1", "r2"]);
+        let r1 = ids(&["x", "x", "x"]);
+        let r2 = ids(&["y", "y", "y"]);
+        assert_eq!(
+            duplicate_verdict(&base, &[&r1, &r2], 2),
+            RaceVerdict::Firm,
+            "two colliding rounds must be Firm"
+        );
+    }
+
+    #[test]
+    fn duplicate_tentative_on_single_colliding_round() {
+        let base = ids(&["r0", "r1", "r2"]);
+        let collide = ids(&["x", "x", "x"]);
+        let clean = ids(&["a", "b", "c"]);
+        assert_eq!(
+            duplicate_verdict(&base, &[&collide, &clean, &clean], 2),
+            RaceVerdict::Tentative
+        );
+    }
+
+    #[test]
+    fn duplicate_not_observed_when_unique_per_request() {
+        // FIRING NEGATIVE CONTROL: a unique-per-request endpoint — every burst round yields distinct
+        // ids ⇒ NotObserved (never conflated with a Firm finding).
+        let base = ids(&["r0", "r1", "r2"]);
+        let u1 = ids(&["a", "b", "c"]);
+        let u2 = ids(&["d", "e", "f"]);
+        assert_eq!(
+            duplicate_verdict(&base, &[&u1, &u2], 2),
+            RaceVerdict::NotObserved
+        );
+    }
+
+    #[test]
+    fn duplicate_inconclusive_when_baseline_collides() {
+        // A baseline that already collides ⇒ the endpoint is inherently non-unique, not a race ⇒
+        // NotObserved (never a false positive).
+        let base = ids(&["dup", "dup"]);
+        let collide = ids(&["x", "x"]);
+        assert_eq!(
+            duplicate_verdict(&base, &[&collide, &collide], 2),
+            RaceVerdict::NotObserved
+        );
+    }
+
+    #[test]
+    fn duplicate_min_rounds_floor_is_two() {
+        // A misconfigured min_rounds=1 is clamped to 2 (a single colliding batch is never Firm).
+        let base = ids(&["r0", "r1"]);
+        let collide = ids(&["x", "x"]);
+        let clean = ids(&["a", "b"]);
+        assert_eq!(
+            duplicate_verdict(&base, &[&collide, &clean], 1),
+            RaceVerdict::Tentative
+        );
+    }
+
+    #[test]
+    fn duplicate_verdict_byte_identical_under_fixed_vectors() {
+        let base = ids(&["r0", "r1"]);
+        let r1 = ids(&["x", "x"]);
+        let r2 = ids(&["y", "y"]);
+        let first = duplicate_verdict(&base, &[&r1, &r2], 2);
+        for _ in 0..64 {
+            assert_eq!(duplicate_verdict(&base, &[&r1, &r2], 2), first);
         }
         assert_eq!(first, RaceVerdict::Firm);
     }

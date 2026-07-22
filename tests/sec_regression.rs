@@ -321,6 +321,7 @@ fn review03_send_monopoly_no_direct_reqwest_in_detect() {
         "race/budget.rs",
         "race/candidate.rs",
         "race/contract.rs",
+        "race/duplicate_resource.rs",
         "race/coverage.rs",
         "race/knobs.rs",
         "race/limit_overrun.rs",

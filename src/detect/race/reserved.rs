@@ -3,8 +3,10 @@
 //! P80 reserves BOTH family `name()`s with an honest no-op [`RaceDetector`] reporting the family
 //! `Unavailable` (the exact P70→P71 multistep progression): the names are `--scan`-selectable and
 //! each family renders in the honest §9.3 coverage table from the first file, never a silent clean.
-//! P81 replaces `race-limit-overrun` (CWE-367) with the real limit-overrun oracle; P82 replaces
-//! `race-duplicate-resource` (CWE-362) with the real duplicate-resource oracle.
+//! P81 replaced `race-limit-overrun` (CWE-367) with the real limit-overrun oracle; P82 replaced
+//! `race-duplicate-resource` (CWE-362) with the real duplicate-resource oracle — so NO race family
+//! remains reserved ([`RESERVED_RACE_FAMILIES`] is empty). The [`RaceDetector`] primitive is retained
+//! as the honest-`Unavailable` reserved-name detector for any future race family.
 //!
 //! The oracles live INSIDE the `detect::` send-monopoly scope, so the shipped recursive
 //! `sec_regression.rs` source-scan covers `race/**` by construction; the
@@ -29,10 +31,11 @@ pub const RACE_FAMILY_CWES: &[(&str, u32)] = &[
 ];
 
 /// The race families whose real oracle has NOT yet landed and are therefore still served by the
-/// reserved honest-`Unavailable` [`RaceDetector`]. P81 lands `race-limit-overrun` (CWE-367) as a
-/// REAL oracle ([`super::limit_overrun::RaceLimitOverrunDetector`]), so only `race-duplicate-resource`
-/// (CWE-362, P82) remains reserved (the exact P70→P71 multistep progression).
-pub const RESERVED_RACE_FAMILIES: &[&str] = &["race-duplicate-resource"];
+/// reserved honest-`Unavailable` [`RaceDetector`]. After P82 BOTH v14 families are real oracles
+/// (`race-limit-overrun` → [`super::limit_overrun::RaceLimitOverrunDetector`], `race-duplicate-resource`
+/// → [`super::duplicate_resource::RaceDuplicateResourceDetector`]), so this is **empty** — no family
+/// renders via the reserved no-op. The [`RaceDetector`] primitive stays for any future reserved family.
+pub const RESERVED_RACE_FAMILIES: &[&str] = &[];
 
 /// A reserved-name race detector: an honest no-op that reports its family `Unavailable` until the
 /// family phase replaces it with a real oracle. Extracts no candidates and emits no findings. The
@@ -93,10 +96,8 @@ impl Detector for RaceDetector {
 }
 
 /// Build the reserved race family detectors for every family whose real oracle has NOT yet landed
-/// ([`RESERVED_RACE_FAMILIES`]). P81 landed `race-limit-overrun` as a REAL oracle, so this now yields
-/// only the `race-duplicate-resource` reserved detector (P82 replaces it). `main.rs` registers these
-/// under `#[cfg(feature="race")]` so the still-reserved family names are `--scan`-selectable and
-/// render honestly.
+/// ([`RESERVED_RACE_FAMILIES`]). After P82 BOTH v14 families are real oracles, so this yields an
+/// EMPTY vec — `main.rs` registers the two real oracles directly and no reserved no-op renders.
 pub fn reserved_detectors() -> Vec<Box<dyn Detector>> {
     RESERVED_RACE_FAMILIES
         .iter()
@@ -114,14 +115,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reserved_detectors_cover_only_unbuilt_families() {
+    fn reserved_detectors_is_empty_after_both_oracles_landed() {
+        // P81 built race-limit-overrun and P82 built race-duplicate-resource as REAL oracles ⇒ no
+        // family remains reserved ⇒ reserved_detectors yields nothing (never a silent no-op family).
         let ds = reserved_detectors();
-        assert_eq!(ds.len(), RESERVED_RACE_FAMILIES.len());
-        let names: Vec<&str> = ds.iter().map(|d| d.name()).collect();
-        // P81 built race-limit-overrun as a real oracle ⇒ NOT reserved anymore.
-        assert!(!names.contains(&"race-limit-overrun"));
-        // race-duplicate-resource stays reserved until P82.
-        assert!(names.contains(&"race-duplicate-resource"));
+        assert!(ds.is_empty(), "no race family is reserved after P82");
+        assert!(RESERVED_RACE_FAMILIES.is_empty());
     }
 
     #[test]

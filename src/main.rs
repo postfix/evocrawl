@@ -1009,9 +1009,10 @@ async fn main() -> Result<()> {
             // Default-on-`race`; `--scan` narrows. Gated ⇒ default build does not compile this path.
             #[cfg(feature = "race")]
             {
-                // P81 (RACE-03/06): the REAL race-limit-overrun oracle (CWE-367), clamped knobs +
-                // the supplied relational identities. The still-reserved race-duplicate-resource
-                // (P82) renders honestly via the reserved detector.
+                // P81 (RACE-03/06): the REAL race-limit-overrun oracle (CWE-367). P82 (RACE-04): the
+                // REAL race-duplicate-resource oracle (CWE-362) + the Declared-only balance-TOCTOU
+                // leg. Both take clamped knobs + the supplied relational identities. After P82 NO
+                // race family is reserved (reserved_detectors yields empty).
                 let race_knobs = crate::detect::race::RaceKnobs::clamped(
                     *race_k,
                     *race_rounds,
@@ -1019,6 +1020,12 @@ async fn main() -> Result<()> {
                 );
                 registry.register(Box::new(
                     crate::detect::race::RaceLimitOverrunDetector::new(
+                        race_knobs,
+                        race_identities.clone(),
+                    ),
+                ));
+                registry.register(Box::new(
+                    crate::detect::race::RaceDuplicateResourceDetector::new(
                         race_knobs,
                         race_identities,
                     ),
