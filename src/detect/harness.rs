@@ -679,6 +679,65 @@ impl Harness {
         ws_url: &str,
         message: &str,
     ) -> Result<Vec<String>, HarnessError> {
+        // Unmetered: gate 4 spends the shared detect budget (the v6 SEND-03 behavior).
+        self.ws_send_gated(identity, ws_url, message, None).await
+    }
+
+    /// Metered one-shot WebSocket send (ASYNCAPI-04, FORK 3, v15.0 P88) — the reserved-budget
+    /// sibling of [`Harness::ws_send`]. Threads the reserved [`EnumBudget`] partition through the
+    /// SAME hand-rolled gate chain (via the private [`Harness::ws_send_gated`]) so gate 4 spends the
+    /// RESERVED partition instead of the shared detect budget (RT-13 / locked-constraint #7): realized
+    /// AsyncAPI ws-publish probes can NEVER starve XSS/IDOR/BOLA detection. The destructive gate
+    /// (gate 2) STILL applies — a WS frame is write-ish egress ⇒ denied without `allow_destructive`
+    /// (`MethodDenied`, no frame leaves, budget intact). This is NOT a one-arg swap of `ws_send`
+    /// (which hand-rolls its gate chain with NO budget param, interrogator F6); it reuses the SAME
+    /// chain / SAME client via the shared private core — NO new egress, NO new send-class, NO new
+    /// Harness door. NB: a ws-publish is fire-and-forget with no same-socket echo, so `discover_active`
+    /// PolicyBlocks it (`classify_probe` WS ⇒ `Mutating`) and it can NEVER render `Confirmed` (BLOCKER
+    /// F2); this door exists for the metered realize path + honest coverage, never for a false confirm.
+    /// The `src/detect/**` scan EXEMPTS harness.rs, so a door-body-scoped no-new-egress assertion
+    /// (`tests/sec_regression.rs`) guards this method; the in-body `#[cfg(feature = "test-bypass")]`
+    /// control below lets that scan FIRE.
+    #[cfg(feature = "discover")]
+    pub async fn ws_send_metered(
+        &self,
+        identity: &Identity,
+        ws_url: &str,
+        message: &str,
+        enum_budget: &EnumBudget,
+    ) -> Result<Vec<String>, HarnessError> {
+        // NEGATIVE CONTROL (SEC-17 door-body): the recursive send-monopoly scan EXEMPTS harness.rs,
+        // so the door-body-scoped assertion (`tests/sec_regression.rs`) is the only guard on this
+        // method. This `#[cfg(feature = "test-bypass")]` direct-client construction lets that body-scan
+        // FIRE under `--features test-bypass`, proving it is not vacuous. Never in production/regular builds.
+        #[cfg(feature = "test-bypass")]
+        let _ws_send_metered_bypass = reqwest::Client::new();
+        self.ws_send_gated(identity, ws_url, message, Some(enum_budget))
+            .await
+    }
+
+    /// The single hand-rolled WS gate-chain shared by [`Harness::ws_send`] (unmetered) and
+    /// [`Harness::ws_send_metered`] (reserved-budget). `metered` toggles ONLY gate 4's budget source
+    /// (a RESERVED [`EnumBudget`] partition vs the shared detect budget); every caller keeps gates
+    /// 1/2/3/5 (scope, destructive, destructive-URL, rate) and the sole WS `.upgrade().send()`.
+    ///
+    /// Gated one-shot WebSocket send (SEND-03, the first non-reqwest-shaped egress). Connect → send
+    /// one text frame → read a BOUNDED window of frames → clean close, all through the identity's
+    /// EXISTING reqwest client via `reqwest-websocket`'s `RequestBuilder::upgrade()` — inheriting the
+    /// process ring TLS provider (H1: no second crypto provider) + the origin-scoped cookie jar. The
+    /// same gate chain as every other send is re-applied: scope (1) → destructive (2, a WS frame is a
+    /// write-ish egress ⇒ needs `allow_destructive`) → destructive-URL (3) → budget (4) → rate (5).
+    /// SEC-02/SEC-07 origin-scoping: scoped auth is decorated via `decorate_for_upgrade` and cookies
+    /// ride the scoped jar, so a cross-origin WS carries NO seed credentials. Returns the received
+    /// text frames (normalized). Send-monopoly: this is the SOLE WS egress; no adapter opens a socket.
+    #[cfg(feature = "proto-ws")]
+    async fn ws_send_gated(
+        &self,
+        identity: &Identity,
+        ws_url: &str,
+        message: &str,
+        metered: Option<&EnumBudget>,
+    ) -> Result<Vec<String>, HarnessError> {
         use futures::{SinkExt, TryStreamExt};
         use reqwest_websocket::{Message, Upgrade};
 
@@ -709,8 +768,13 @@ impl Harness {
         if is_destructive(&base_url, &self.config.destructive_blocklist) {
             return Err(HarnessError::DestructiveUrl(ws_url.to_string()));
         }
-        // Gate 4 — Budget (ENGINE-03): neutral on deny (no connect).
-        try_spend(&self.config.budget, self.config.budget_max)?;
+        // Gate 4 — Budget (ENGINE-03): `metered` draws from the RESERVED EnumBudget partition (the
+        // discovery ws-publish probe path, never the shared detect budget — RT-13); otherwise the
+        // shared detect budget. Neutral on deny (no connect).
+        match metered {
+            Some(eb) => try_spend(&eb.budget, eb.budget_max)?,
+            None => try_spend(&self.config.budget, self.config.budget_max)?,
+        }
         // Gate 5 — Rate limit (CRAWL-05).
         let auth_str = authority(&base_url)
             .unwrap_or_else(|| base_url.host_str().unwrap_or("unknown").to_string());

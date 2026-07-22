@@ -986,8 +986,15 @@ pub fn classify_probe(op: &RecoveredOperation) -> ProbeClass {
         // GraphQL: `query` is a read; `mutation`/`subscription` mutate.
         "query" => ProbeClass::Idempotent,
         "mutation" | "subscription" => ProbeClass::Mutating,
-        // WS egress (the ws adapter stamps method "WS") is write-ish ⇒ mutating.
+        // WS egress (the ws adapter stamps method "WS") is write-ish ⇒ mutating. A ws-publish is
+        // fire-and-forget with no same-socket echo ⇒ this Mutating class ALSO structurally forbids
+        // an AsyncAPI ws-publish op from ever being probe-confirmed (BLOCKER F2, ASYNCAPI-04).
         "ws" => ProbeClass::Mutating,
+        // v15.0 P88 (ASYNCAPI-04): an AsyncAPI `http`/`https` channel is an echo-observable
+        // request/response ⇒ eligible for the K=3 discriminator (Idempotent). The destructive-METHOD
+        // gate still applies AT THE DOOR (the publish is a POST) ⇒ the send is `PolicyBlocked` without
+        // `--allow-destructive`; with it, the leg reaches ≥2-of-3 (Probed/Confirmed).
+        "http" | "https" => ProbeClass::Idempotent,
         _ => ProbeClass::Unknown,
     }
 }
@@ -1284,8 +1291,11 @@ pub fn fold_ops_into_surface(
 /// - a reachability assessment bounded by the reserved `enum_budget` ⇒ `Unassessed` (never draws
 ///   from the shared detect budget, RT-13).
 /// - a resolved type-conflict ⇒ `Degraded` (stricter-confidence wins + `conflicted`, RT-06).
-/// - soap/grpcweb/asyncapi × discover ⇒ `Unavailable` (not implemented in v13.0 — present, not
-///   omitted).
+/// - soap (P87) reaches parity (normalize/correlate Supported, discover DiscoveryOnly, active-probe
+///   PolicyBlocked); asyncapi (P88) reaches parity with a leg split (normalize/correlate Supported,
+///   discover DiscoveryOnly, active-probe-http PolicyBlocked, ws-publish + broker-binding
+///   `Unavailable` — the fire-and-forget ws leg is structurally unconfirmable, F2). grpcweb × discover
+///   ⇒ `Unavailable` (P89 — present, not omitted).
 #[allow(clippy::vec_init_then_push)]
 pub fn discovery_coverage_table() -> Vec<crate::capability::AdapterCapability> {
     use crate::capability::AdapterCapability as Cap;
@@ -1363,14 +1373,52 @@ pub fn discovery_coverage_table() -> Vec<crate::capability::AdapterCapability> {
         PolicyBlocked,
         "SOAP POST is destructive (classify_probe Mutating) => active reachability requires --allow-destructive; PolicyBlocked by default (SOAP-04/DISCOVER-07)",
     ));
-    for fam in ["grpcweb", "asyncapi"] {
-        caps.push(Cap::new(
-            fam,
-            "discover",
-            Unavailable,
-            "discovery not implemented for this family yet (present, not omitted)",
-        ));
-    }
+    // v15.0 P88 (ASYNCAPI-03/04, OUT-18, red-team M4): AsyncAPI reaches HONEST discovery parity with
+    // a STRUCTURALLY-FORCED leg split (BLOCKER F2). Static capability: normalize/correlate Supported,
+    // discover DiscoveryOnly. Two active legs with DIFFERENT ceilings + a first-class broker row:
+    caps.push(Cap::new(
+        "asyncapi",
+        "normalize",
+        Supported,
+        "observed ws/http channel message folded into op facts (Observed); broker channels yield no op (ASYNCAPI-03)",
+    ));
+    caps.push(Cap::new(
+        "asyncapi",
+        "correlate",
+        Supported,
+        "producer-consumer EffectLink inference over observed channel messages (ASYNCAPI-03)",
+    ));
+    caps.push(Cap::new(
+        "asyncapi",
+        "discover",
+        DiscoveryOnly,
+        "ws/http channels recovered; Firm reachability needs a live >=2-of-3 discriminator probe (ASYNCAPI-04)",
+    ));
+    caps.push(Cap::new(
+        "asyncapi",
+        "active-probe-http",
+        PolicyBlocked,
+        "the http/https channel leg is echo-observable => eligible for >=2-of-3, but the publish is a destructive POST => requires --allow-destructive; PolicyBlocked by default (ASYNCAPI-04/DISCOVER-07)",
+    ));
+    caps.push(Cap::new(
+        "asyncapi",
+        "ws-publish",
+        Unavailable,
+        "the ws:// publish leg is fire-and-forget (no same-socket echo) => >=2-of-3 reachability is STRUCTURALLY unconfirmable => NEVER Confirmed/Supported, even under --allow-destructive (BLOCKER F2, ASYNCAPI-04)",
+    ));
+    caps.push(Cap::new(
+        "asyncapi",
+        "broker-binding",
+        Unavailable,
+        "kafka/mqtt/amqp/nats have no transport in a black-box HTTP/WS crawler => never probed (present, not omitted; ASYNCAPI-04)",
+    ));
+    // grpcweb remains Unavailable (its own phase, P89 — present, not omitted).
+    caps.push(Cap::new(
+        "grpcweb",
+        "discover",
+        Unavailable,
+        "discovery not implemented for this family yet (present, not omitted)",
+    ));
     caps
 }
 

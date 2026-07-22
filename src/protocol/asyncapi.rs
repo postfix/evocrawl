@@ -22,6 +22,14 @@ use super::{DiscoveryPolicy, EffectLink, ProtocolAdapter, ProtocolObservation, R
 use crate::detect::harness::Harness;
 use crate::report::AttackSurface;
 use crate::surface::{AsyncApiChannel, WsEndpoint};
+#[cfg(feature = "discover")]
+use super::ExecutableMessage;
+#[cfg(feature = "discover")]
+use crate::detect::harness::EnumBudget;
+#[cfg(feature = "discover")]
+use std::future::Future;
+#[cfg(feature = "discover")]
+use std::pin::Pin;
 
 /// Broker protocols with no transport in a black-box HTTP/WS crawler ⇒ first-class `Unavailable`.
 const BROKER_PROTOCOLS: &[&str] = &[
@@ -365,7 +373,8 @@ impl ProtocolAdapter for AsyncApiAdapter {
         _policy: &DiscoveryPolicy,
     ) -> Vec<RecoveredOperation> {
         let (_docs, ws) = Self::discover_from_surface(surface);
-        ws.into_iter()
+        let mut ops: Vec<RecoveredOperation> = ws
+            .into_iter()
             .map(|url| RecoveredOperation {
                 adapter: Self::CAPABILITY_ID.to_string(),
                 id: format!("asyncapi ws {url}"),
@@ -375,7 +384,29 @@ impl ProtocolAdapter for AsyncApiAdapter {
                 reachable: false,
                 ..Default::default()
             })
-            .collect()
+            .collect();
+        // v15.0 P88 (ASYNCAPI-04, http/https leg): recovered `http`/`https` channels are
+        // echo-observable request/response endpoints ⇒ probeable candidates. Emit an op per absolute
+        // http(s) channel address on the recovered surface (`enrich_surface` folds parsed doc
+        // channels here). Broker-bound channels yield NO op (Unavailable — never faked, ASYNCAPI-03).
+        for ch in &surface.asyncapi_channels {
+            let proto = ch.protocol.as_str();
+            if (proto == "http" || proto == "https")
+                && is_absolute_url(&ch.address, &["http", "https"])
+                && !ops.iter().any(|o| o.endpoint == ch.address && o.method == proto)
+            {
+                ops.push(RecoveredOperation {
+                    adapter: Self::CAPABILITY_ID.to_string(),
+                    id: format!("asyncapi {proto} {}", ch.address),
+                    method: proto.to_string(),
+                    endpoint: ch.address.clone(),
+                    evidence: vec!["asyncapi-doc".to_string()],
+                    reachable: false,
+                    ..Default::default()
+                });
+            }
+        }
+        ops
     }
 
     fn import(&self, description: &str) -> Vec<RecoveredOperation> {
@@ -393,9 +424,303 @@ impl ProtocolAdapter for AsyncApiAdapter {
             .collect()
     }
 
+    /// ASYNCAPI-03 (v15.0 P88): fold an observed ws/http channel message into op facts. A `ws`/`wss`
+    /// or `http`/`https` endpoint with a non-empty observed body ⇒ ONE `Observed` op (provenance
+    /// `Observed`, evidence-status `Unconfirmed` — a single observation never confirms; reachability
+    /// needs the ≥2-of-3 probe). A broker-scheme endpoint (kafka/mqtt/amqp/nats) OR an empty body ⇒
+    /// the empty vec (Unavailable — never a faked op, ASYNCAPI-03). Pure. TRAIT override — the op-loop
+    /// calls THIS, not the inherent `exercise@190` (interrogator F3).
+    #[cfg(feature = "discover")]
+    fn normalize(&self, observation: &ProtocolObservation) -> Vec<RecoveredOperation> {
+        asyncapi_normalize(observation)
+    }
+
+    /// ASYNCAPI-03 (v15.0 P88): the REAL producer-consumer `correlate` — REPLACES the empty stub.
+    /// Lifts the static [`AsyncApiAdapter::correlate`]`(&[AsyncApiChannel])@228` (a bidirectional
+    /// channel is a producer→consumer edge) to OBSERVATIONS: a scalar id value carried in an EARLIER
+    /// observed message that reappears in a LATER one (deterministic by vector order) yields one
+    /// `EffectLink { producer, consumer, identifier }`. Deduped, pure. TRAIT override (F3).
+    #[cfg(feature = "discover")]
+    fn correlate(&self, observations: &[ProtocolObservation]) -> Vec<EffectLink> {
+        asyncapi_correlate(observations)
+    }
+
+    /// The non-discover build keeps the empty-stub `correlate` (no observation-based inference
+    /// without the discovery substrate).
+    #[cfg(not(feature = "discover"))]
     fn correlate(&self, _observations: &[ProtocolObservation]) -> Vec<EffectLink> {
         Vec::new()
     }
+
+    /// ASYNCAPI-04 (v15.0 P88): build a concrete channel message from a recovered op + bindings.
+    /// A `ws`/`wss` or `http`/`https` op ⇒ an `ExecutableMessage` whose body is the JSON of the
+    /// bindings (incl. the `_disc` discriminator threaded by `probe_with_token`). A broker-scheme or
+    /// empty-endpoint op ⇒ `None` (nothing to send — Unavailable). Pure. TRAIT override (F3).
+    #[cfg(feature = "discover")]
+    fn synthesize(
+        &self,
+        operation: &RecoveredOperation,
+        bindings: &[(String, String)],
+    ) -> Option<ExecutableMessage> {
+        asyncapi_synthesize(operation, bindings)
+    }
+
+    /// ASYNCAPI-02 execute (TRAIT, library parity, UNMETERED): a `ws`/`wss` op sends through the
+    /// sanctioned [`Harness::ws_send`] door; an `http`/`https` op through [`Harness::inject_json`].
+    /// The runtime realize path uses the METERED [`Self::execute_for_discovery`]. A gate-denied /
+    /// failed send ⇒ empty (honest — no fabricated observation).
+    #[cfg(feature = "discover")]
+    fn execute<'a>(
+        &'a self,
+        message: &'a ExecutableMessage,
+        harness: &'a Harness,
+    ) -> Pin<Box<dyn Future<Output = Vec<ProtocolObservation>> + Send + 'a>> {
+        Box::pin(async move {
+            let body = message.body.as_deref().unwrap_or("");
+            match message.method.to_ascii_lowercase().as_str() {
+                "ws" | "wss" => match harness
+                    .ws_send(harness.owner(), &message.endpoint, body)
+                    .await
+                {
+                    Ok(frames) => frames
+                        .into_iter()
+                        .map(|f| ProtocolObservation {
+                            endpoint: message.endpoint.clone(),
+                            status: 0,
+                            body: f,
+                        })
+                        .collect(),
+                    Err(_) => Vec::new(),
+                },
+                "http" | "https" => match harness
+                    .inject_json(harness.owner(), &message.endpoint, "POST", "{}", &[], body)
+                    .await
+                {
+                    Ok(res) => vec![ProtocolObservation {
+                        endpoint: message.endpoint.clone(),
+                        status: res.status,
+                        body: res.body,
+                    }],
+                    Err(_) => Vec::new(),
+                },
+                _ => Vec::new(), // broker / unknown transport: Unavailable — never a faked send.
+            }
+        })
+    }
+
+    /// ASYNCAPI-04 (v15.0 P88, FORK 3): the METERED variant of [`Self::execute`] — the reserved
+    /// `budget` partition, NEVER the shared detect budget (RT-13 / locked-constraint #7). Split by leg:
+    /// - **`ws`/`wss` (fire-and-forget publish):** routes through NEW [`Harness::ws_send_metered`]. A
+    ///   WS frame is write-ish ⇒ gate 2 denies without `allow_destructive`; and even under it, the
+    ///   publish returns NO same-socket token echo ⇒ `reachability_verdict` = `Unconfirmed` ⇒ NEVER
+    ///   `Confirmed` (BLOCKER F2 — the structural negative control). `classify_probe` WS ⇒ `Mutating`
+    ///   ⇒ `discover_active` PolicyBlocks it before this is even reached.
+    /// - **`http`/`https` (echo-observable request/response):** threads the `_disc` discriminator onto
+    ///   the URL query so a reflecting channel echoes it, then sends via the destructive-gated
+    ///   [`Harness::inject_proto_metered`] (content-type `application/json`) ⇒ ≥2-of-3 `Confirmed`
+    ///   under `--allow-destructive`, `PolicyBlocked` (gate 2 denied) without it.
+    /// - **broker/unknown:** empty (Unavailable — never faked). NO new send-class / NO new Harness door.
+    #[cfg(feature = "discover")]
+    fn execute_for_discovery<'a>(
+        &'a self,
+        message: &'a ExecutableMessage,
+        harness: &'a Harness,
+        budget: &'a EnumBudget,
+    ) -> Pin<Box<dyn Future<Output = Vec<ProtocolObservation>> + Send + 'a>> {
+        Box::pin(async move {
+            let body = message.body.as_deref().unwrap_or("");
+            match message.method.to_ascii_lowercase().as_str() {
+                "ws" | "wss" => match harness
+                    .ws_send_metered(harness.owner(), &message.endpoint, body, budget)
+                    .await
+                {
+                    Ok(frames) => frames
+                        .into_iter()
+                        .map(|f| ProtocolObservation {
+                            endpoint: message.endpoint.clone(),
+                            status: 0,
+                            body: f,
+                        })
+                        .collect(),
+                    Err(_) => Vec::new(),
+                },
+                "http" | "https" => {
+                    // Thread the `_disc` discriminator onto the URL query so a reflecting channel
+                    // echoes it back in the response body (mirrors openapi's read-echo threading).
+                    let mut url = message.endpoint.clone();
+                    if let Some(disc) = extract_disc(body) {
+                        let sep = if url.contains('?') { '&' } else { '?' };
+                        url.push(sep);
+                        url.push_str("_disc=");
+                        url.push_str(&disc);
+                    }
+                    match harness
+                        .inject_proto_metered(
+                            harness.owner(),
+                            &url,
+                            "application/json",
+                            &[],
+                            body,
+                            budget,
+                        )
+                        .await
+                    {
+                        Ok(res) => vec![ProtocolObservation {
+                            endpoint: message.endpoint.clone(),
+                            status: res.status,
+                            body: res.body,
+                        }],
+                        Err(_) => Vec::new(),
+                    }
+                }
+                _ => Vec::new(), // broker / unknown transport: Unavailable — never a faked send.
+            }
+        })
+    }
+}
+
+/// ASYNCAPI-03 `normalize` body (pure; `#[cfg(feature="discover")]`). An observed message on a
+/// black-box-reachable transport (`ws`/`wss`/`http`/`https`) with a non-empty body ⇒ ONE `Observed`
+/// op (`DiscoveryProvenance::Observed` + `DiscoveryEvidence::Unconfirmed` — a single observation
+/// never confirms; reachability needs the ≥2-of-3 probe). A broker-scheme endpoint OR an empty body
+/// ⇒ the empty vec (Unavailable — never a faked op).
+#[cfg(feature = "discover")]
+fn asyncapi_normalize(observation: &ProtocolObservation) -> Vec<RecoveredOperation> {
+    use super::{DiscoveryEvidence, DiscoveryProvenance};
+    if observation.body.trim().is_empty() {
+        return Vec::new(); // no message observed ⇒ nothing to fold (never a faked op)
+    }
+    let scheme = observation
+        .endpoint
+        .split_once("://")
+        .map(|(s, _)| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    // Only the black-box-reachable transports fold into an op; a broker-bound channel
+    // (kafka/mqtt/amqp/nats) has no transport here ⇒ NO op (Unavailable, not faked — ASYNCAPI-03).
+    if !matches!(scheme.as_str(), "ws" | "wss" | "http" | "https") {
+        return Vec::new();
+    }
+    vec![RecoveredOperation {
+        adapter: AsyncApiAdapter::CAPABILITY_ID.to_string(),
+        id: format!("asyncapi {scheme} {}", observation.endpoint),
+        method: scheme,
+        endpoint: observation.endpoint.clone(),
+        evidence: vec!["observed".to_string()],
+        reachable: false,
+        provenance: DiscoveryProvenance::Observed,
+        inferred_schema: None,
+        evidence_status: DiscoveryEvidence::Unconfirmed,
+    }]
+}
+
+/// ASYNCAPI-03 `correlate` body (pure; `#[cfg(feature="discover")]`) — the real producer-consumer
+/// inference that REPLACES the empty stub. Lifts the static bidirectional-channel edge to observed
+/// messages: a scalar id value carried at a top-level field of an EARLIER observed message that
+/// reappears in a LATER one (downstream = later in the observation vector — deterministic) yields one
+/// `EffectLink { producer, consumer, identifier }`. Deduped (first-seen wins; order-preserving).
+#[cfg(feature = "discover")]
+fn asyncapi_correlate(observations: &[ProtocolObservation]) -> Vec<EffectLink> {
+    let leaves: Vec<Vec<(String, String)>> =
+        observations.iter().map(|o| json_scalar_leaves(&o.body)).collect();
+    let mut links: Vec<EffectLink> = Vec::new();
+    for (pi, prod) in observations.iter().enumerate() {
+        for (field, value) in &leaves[pi] {
+            if value.is_empty() {
+                continue;
+            }
+            for (ci, cons) in observations.iter().enumerate().skip(pi + 1) {
+                if leaves[ci].iter().any(|(_, v)| v == value) {
+                    let edge = EffectLink {
+                        producer: format!("asyncapi {}", prod.endpoint),
+                        consumer: format!("asyncapi {}", cons.endpoint),
+                        identifier: field.clone(),
+                    };
+                    if !links.iter().any(|l| {
+                        l.producer == edge.producer
+                            && l.consumer == edge.consumer
+                            && l.identifier == edge.identifier
+                    }) {
+                        links.push(edge);
+                    }
+                }
+            }
+        }
+    }
+    links
+}
+
+/// Top-level `(field, scalar-value-as-string)` pairs of a JSON-object message body. Non-object
+/// bodies / non-scalar values are skipped. Pure.
+#[cfg(feature = "discover")]
+fn json_scalar_leaves(body: &str) -> Vec<(String, String)> {
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(body) else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (k, v) in map.iter() {
+        match v {
+            serde_json::Value::String(s) if !s.is_empty() => out.push((k.clone(), s.clone())),
+            serde_json::Value::Number(n) => out.push((k.clone(), n.to_string())),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// ASYNCAPI-04 `synthesize` body (pure; `#[cfg(feature="discover")]`). Builds an `ExecutableMessage`
+/// (JSON body from the bindings, incl. the `_disc` discriminator) for a black-box-reachable
+/// (`ws`/`wss`/`http`/`https`) op. A broker-scheme or empty-endpoint op ⇒ `None` (Unavailable).
+#[cfg(feature = "discover")]
+fn asyncapi_synthesize(
+    operation: &RecoveredOperation,
+    bindings: &[(String, String)],
+) -> Option<ExecutableMessage> {
+    // A `discover`-recovered op carries a populated endpoint/method; the schema-blind realize stub
+    // (`realize_invoke_metered`) carries the op only as its op-id (`"asyncapi <scheme> <endpoint>"`,
+    // endpoint empty), so parse it back — mirrors soap_op_parts.
+    let (endpoint, scheme) = asyncapi_op_parts(operation)?;
+    let mut map = serde_json::Map::new();
+    for (k, v) in bindings {
+        map.insert(k.clone(), serde_json::Value::String(v.clone()));
+    }
+    let body = serde_json::to_string(&serde_json::Value::Object(map)).ok()?;
+    Some(ExecutableMessage {
+        adapter: operation.adapter.clone(),
+        endpoint,
+        method: scheme,
+        body: Some(body),
+    })
+}
+
+/// Recover `(endpoint, scheme)` from a [`RecoveredOperation`] for AsyncAPI synthesis. A populated
+/// `endpoint` is used directly (scheme from its URL); else the schema-blind realize-stub op-id
+/// (`"asyncapi <scheme> <endpoint>"`, endpoint the LAST whitespace token — a URL has no space) is
+/// parsed. `None` on a broker-scheme / no black-box transport (Unavailable — never synthesized).
+#[cfg(feature = "discover")]
+fn asyncapi_op_parts(op: &RecoveredOperation) -> Option<(String, String)> {
+    let endpoint = if !op.endpoint.is_empty() {
+        op.endpoint.clone()
+    } else {
+        // op-id shape: "asyncapi <scheme> <endpoint>" — endpoint is the last whitespace token.
+        op.id.rsplit(' ').next().filter(|s| s.contains("://"))?.to_string()
+    };
+    let scheme = endpoint
+        .split_once("://")
+        .map(|(s, _)| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(scheme.as_str(), "ws" | "wss" | "http" | "https") {
+        return None; // broker / no transport ⇒ nothing to synthesize (Unavailable)
+    }
+    Some((endpoint, scheme))
+}
+
+/// Extract the `_disc` discriminator value from a synthesized JSON body (the token
+/// `probe_with_token` mints), threaded onto the http-leg URL query so a reflecting channel echoes
+/// it. `None` on any parse failure / absent field. Mirrors the openapi helper.
+#[cfg(feature = "discover")]
+fn extract_disc(body: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(body).ok()?;
+    v.get("_disc")?.as_str().map(|s| s.to_string())
 }
 
 /// The leaf of a `$ref` (`#/servers/mqtt` → `mqtt`, `#/channels/userSignedup` → `userSignedup`).

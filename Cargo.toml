@@ -224,15 +224,17 @@ multistep   = ["bizlogic", "authvuln"]
 # single-static-musl graph + binary are byte-unchanged (nm cfg-coverage gate proves it locally).
 # v13 composed ONLY `proto-openapi` + `proto-graphql` + `proto-ws` (deps oas3 + reqwest-websocket,
 # ALREADY optional under their own features) ⇒ zero new crate in ANY graph. v15.0 EXTENDS `discover`
-# to bring the v10 families to discovery parity on the now-real loop; P87 adds `proto-soap`, so the
-# `discover` graph now ALSO pulls `quick-xml` + `base64` (ALREADY v10 optional deps under
-# `proto-soap` — banned-dep-class-clean + musl-clean since v10). Honesty distinction (locked
+# to bring the v10 families to discovery parity on the now-real loop; P87 adds `proto-soap` and P88
+# adds `proto-asyncapi`, so the `discover` graph now ALSO pulls `quick-xml` + `base64` (ALREADY v10
+# optional deps under `proto-soap`) + `serde_norway` (ALREADY a v10 optional dep under
+# `proto-asyncapi`; `proto-asyncapi` also composes `proto-ws`, already in `discover`) —
+# banned-dep-class-clean + musl-clean since v10. Honesty distinction (locked
 # constraint 1): "zero new crate in ANY graph" NO LONGER holds; "ZERO new crate DECLARATION +
 # default binary byte-unchanged + extended `discover` graph banned-dep-class-clean" DOES. Hosts the
 # discovery substrate under `src/evo/discover.rs` (OpRevealMap + realize_invoke + Invoke gene
 # realization) + the family TRAIT overrides, inside the existing `evo::`/`protocol::` send-monopoly
 # scope (recursive scan covers it PATH-AWARE + `_discover_bypass_direct_send` / adapter controls fire).
-discover    = ["proto-openapi", "proto-graphql", "proto-ws", "proto-soap"]
+discover    = ["proto-openapi", "proto-graphql", "proto-ws", "proto-soap", "proto-asyncapi"]
 # v14.0 race / TOCTOU business-logic detection families — OFF by default so the default
 # single-static-musl graph + binary are byte-unchanged (nm cfg-coverage gate + no-always-compiled-
 # source-diff guard prove it locally; cargo-tree sha256 == v13 HEAD a7753795…). Feature-COMPOSITION
