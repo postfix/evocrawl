@@ -877,6 +877,64 @@ clean, musl-clean) — **zero new crate DECLARATION**, default binary byte-uncha
 (`ldd` → statically linked); the reproducible-hash leg is mandatory in CI (carried v4-v14 caveat when
 the musl toolchain is absent locally).
 
+## v16.0 — HTTP/2 transport enablement & honest h2 detection
+
+Real HTTP/2 transport + a **safe, read-only h2 detection family** (`h2desync`) behind ONE
+off-by-default feature — `h2probe = ["inject","reqwest/http2"]`. Every v16 line in an
+always-compiled file is wholly `#[cfg(feature="h2probe")]`-gated, so the default single-static-musl
+binary compiles/links NONE of it — proven locally by the `nm` cfg-coverage gate
+(`tests/h2probe_cfg_coverage.rs`, 2/2) + the no-always-compiled-source-diff guard + `cargo tree
+-e no-dev` (default graph byte-identical to v15; sha256 `a7753795…`). **Honesty distinction (stated,
+not hidden):** v16 IS the first milestone to add a new crate — **`h2`** — but ONLY in the `h2probe`
+graph (via reqwest's pure-Rust `http2` passthrough); the default `-e no-dev` graph gains no crate and
+no `aws-lc` is ever pulled (the ring provider is kept via `rustls-no-provider` + a ring-backed rustls
+dep). The whole `src/detect/h2desync/**` tree lives inside the `detect::` send-monopoly scope.
+
+- **Transport (`fetch.rs`, `detect/harness.rs`; H2-01/H2-02)** — ALPN (`h2`,`http/1.1`) advertised
+  only under `h2probe` in the shared `rustls_config()`; the DEFAULT ClientHello is byte-identical (no
+  ALPN extension). A version-pinned client PAIR (`build_h2_client`/`build_h2_prior_knowledge_client`
+  + a separate `http1_only` `build_h1_pinned_client`) routes through the SAME private
+  `inject_as_gated` chain — an extension, no new egress door — because a per-request `.version()` does
+  NOT downgrade a pooled h2 connection (red-team MAJOR-2). `HarnessResult.version` (an h2probe-gated
+  owned field) reads back the honestly-negotiated protocol at all gated-door sites, never the
+  requested one.
+- **Honest detection ceilings (`detect/h2desync/**`, safe by construction)** — `hidden.rs` (H2-03):
+  prior-knowledge h2 GET surfaces an unadvertised-h2 origin ⇒ `DiscoveryOnly`; `downgrade.rs`
+  (H2DESYNC-01, CWE-444): a well-formed h2-vs-h1 differential fingerprint ⇒ `DiscoveryOnly`/`Degraded`
+  via the pinned-client PAIR (never "smuggleable"); `rapid_reset.rs` (H2DESYNC-03, CWE-400): a
+  bounded, destructive-gated resilience OBSERVATION (open+immediate-cancel storm via future-drop
+  `RST_STREAM`, single connection, hard cap k≤10, no raw codec/flood) ⇒ `Degraded` ceiling /
+  `PolicyBlocked` / `NotObserved`, keyed only on observable proxies (error-rate/latency vs an
+  identical completed-burst control), never GOAWAY; `reserved.rs`: the `tunnelling` family
+  (H2DESYNC-02) is honest **`Unavailable`** (Branch B — the P91 feasibility spike proved the transmit
+  side is walled, so NO oracle code path is built and no smuggling prefix can reach a third party),
+  and the malformed suite (h2.CL/h2.TE/header- & pseudo-injection/CONTINUATION-flood/
+  rapid-reset-vuln-confirm) is `Unavailable` with raw-frame-control notes (a raw `h2` codec would be a
+  banned second egress); the passive DoS version-fingerprint ceiling is `NotObserved`, never an active
+  flood. CWE-444/400/113, **NEVER CWE-840**.
+- **Honest coverage (OUT-19)** — the four h2 finding classes + the now-complete per-family
+  `h2desync` §9.3 table round-trip across JSON, NDJSON (`kind:"family_coverage"`), and SARIF 2.1.0
+  (`runs[0].properties["evocrawl/family_coverage"]`, findings as `results` — run-level results kept
+  SEPARATE from the static build-capability table). `Supported` is unreachable (the h2 ceiling tops at
+  `DiscoveryOnly`/`Degraded`); `DiscoveryOnly` IS the distinguishing status; the surface is absent when
+  `h2probe` is off (default output byte-identical — `#[cfg]` + `skip_serializing_if`). Enforced by a
+  net-free round-trip test (`tests/h2desync_serialize.rs`).
+- **Send-monopoly + banned-dep (SEC-18/BUILD-31)** — the path-aware `sec_regression.rs` scan covers
+  `src/detect/h2desync/**` + the version-seam/burst primitives; the `_h2desync_bypass_direct_send` /
+  `_h2_bypass_direct_send` / burst-body controls FIRE under `--features h2probe,test-bypass`.
+  `banned-dep-gate.sh` gains an h2probe clause: `--features h2probe` PERMITS `h2` but bans
+  `aws-lc*`/`native-tls`/OpenSSL/`*-sys`/gRPC(tonic/prost/protoc)/libxml/serde_yaml, with an inverse
+  firing control (fires on `aws-lc-sys`, clean on `{h2,fnv,tokio-util}`) + a POSITIVE membership gate
+  pinning the graph delta over default to EXACTLY `{fnv, h2, tokio-util}` (a silent extra crate fails).
+
+**Honest fidelity + limits (v16).** Black-box + read-safe by default; net-free tests only (a
+server-side `h2` fixture codec is a `dev-dependency`, never in the release binary or the `-e no-dev`
+graph). Timing is asserted via a fixed `Clock` seam, never wall-clock. Tunnelling + the malformed
+smuggling/DoS families are honestly `Unavailable`; rapid-reset tops out at `Degraded` (vuln-confirm is
+`Unavailable`). The `--release --target x86_64-unknown-linux-musl` build (default AND `--features
+h2probe`) is a static-PIE binary (`ldd` → statically linked); the reproducible-hash leg is mandatory
+in CI (carried v4-v15 caveat when the musl toolchain/linker is absent locally).
+
 ## Data / control flow (one crawl)
 
 
@@ -915,6 +973,7 @@ flowchart TD
 | `multistep` (v12) | off | Two state-aware business-logic families: **workflow bypass** (step skip/replay/reorder via `--flows`) and **source-to-sink chains** (plant→observe→correlate over non-XSS sinks: SQLi/cmdi/SSRF/redirect/authz). Includes the `Harness::replay_flow` orchestrator method (auth-transition-only) and the `TaintChainRegistry` (synchronous sibling to `oast/pending.rs`). Feature-composition only (= `bizlogic`+`authvuln`) — **zero new crate in any graph**. | yes |
 | `discover` (v13; extended v15) | off | Evolutionary API/schema operation discovery: `Action::Invoke` gene + `normalize`/`correlate`/`discover` adapter impls (schema inference + producer-consumer `EffectLink`s + K=3 ≥2-of-3 active-probe reachability) + op-level loop closure + the `w_discover` fitness dimension + honest two-axis output (SOURCING + EVIDENCE-STATUS) + the per-family discovery-coverage table. **v15** makes the realize loop real (trio witness) + composes all six families (`+proto-soap`/`+proto-asyncapi`/`+proto-grpcweb`, each at its honest ceiling) + the two reserved-budget metered doors (`inject_proto_metered`/`ws_send_metered`). Zero new crate DECLARATION; the extended `discover` graph pulls the v10-vetted `quick-xml`/`serde_norway`/`base64` (default binary byte-unchanged; positive membership gate). | yes |
 | `race` (v14) | off | Concurrent-request race / TOCTOU detection: `Harness::race_burst` (K concurrent sends through the EXISTING `inject_as_gated` via `futures::join_all`, reserved-budget-metered) + the pure `RaceContract::verdict`/`duplicate_verdict` (`RaceVerdict` enum) + two oracles (`race-limit-overrun` CWE-367, `race-duplicate-resource` CWE-362) + the Declared-only balance-TOCTOU leg (`race,proto`) + `--race-k`/`--race-rounds`/`--race-margin` knobs + honest `family_coverage`. Feature-composition only (= `inject`) — **zero new crate in any graph** (`futures` already direct+default). | yes |
+| `h2probe` (v16) | off | HTTP/2 transport + a safe read-only h2 detection family (`h2desync`): cfg-gated ALPN in the shared `rustls_config()`, a version-pinned h2/h1 client PAIR through the ONE gated door, `HarnessResult.version` negotiated readback, and the `hidden-h2`/`downgrade`/`rapid-reset` oracles + the `tunnelling`/malformed reserved families (honest `DiscoveryOnly`/`Degraded`/`Unavailable` ceilings). Adds **`h2`** (via `reqwest/http2`) in the `h2probe` graph ONLY — default `-e no-dev` graph byte-unchanged, no `aws-lc`; membership pinned to `{fnv, h2, tokio-util}`. | yes |
 
 The **Tier-5 browser sidecar** ships as a **separate workspace member** (`evocrawl-sidecar`, a
 GNU-target binary carrying `chromiumoxide`), NOT a feature of the core — so the default `evocrawl`
