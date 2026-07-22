@@ -56,7 +56,7 @@ pub use discover::{
     extract_fields, freeze_schema, merge_observation, mint_discriminator_token, parse_op_ref,
     parse_schema, placeholder_for, probe_with_token, producer_before_consumer_holds,
     reachability_verdict, realize_invoke, realize_invoke_metered, resolve_conflict,
-    schema_derived_bindings,
+    schema_derived_bindings, seed_op_genes, fold_ops_into_surface,
 };
 pub use fitness::{Fitness, WeightedFitness, Weights};
 pub use gene::{Action, ElementRef, Gene, Population, Scored, Sequence};

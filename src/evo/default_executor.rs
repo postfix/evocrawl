@@ -411,6 +411,12 @@ pub struct DefaultExecutor {
     /// this run, exposed via [`Executor::observed_op_reveal`] to feed `Engine::run`'s op-pass.
     #[cfg(feature = "discover")]
     op_reveal_map: super::discover::ObservedOpRevealMap,
+    /// v15.0 DISCOVER-10 (P85): the `RecoveredOperation` records `normalize`d from live
+    /// realization observations this run (P84 counted them; the coordinator fold-back needs the
+    /// actual records). Exposed via [`recovered_operations`](Self::recovered_operations). Deduped
+    /// by `(adapter, id)` on insert so repeated realizations across generations don't inflate it.
+    #[cfg(feature = "discover")]
+    recovered_ops_detail: Vec<crate::protocol::RecoveredOperation>,
 }
 
 impl DefaultExecutor {
@@ -436,6 +442,8 @@ impl DefaultExecutor {
             discovery_budget: super::discover::DiscoveryBudget::new(0),
             #[cfg(feature = "discover")]
             op_reveal_map: super::discover::ObservedOpRevealMap::new(),
+            #[cfg(feature = "discover")]
+            recovered_ops_detail: Vec::new(),
         }
     }
 
@@ -460,6 +468,14 @@ impl DefaultExecutor {
     #[cfg(feature = "discover")]
     pub fn op_reveal_map(&self) -> &super::discover::ObservedOpRevealMap {
         &self.op_reveal_map
+    }
+
+    /// v15.0 DISCOVER-10 (P85): the operations `normalize`d from live realization observations
+    /// this run — the coordinator folds these into the crawl frontier + detect-engine surface
+    /// (`rest_operations` / `concrete_get_endpoints`). Read-only borrow.
+    #[cfg(feature = "discover")]
+    pub fn recovered_operations(&self) -> &[crate::protocol::RecoveredOperation] {
+        &self.recovered_ops_detail
     }
 
     /// Build the gene pool (EVO-04): a `TypeText`/`Select` gene per named form input (value from
@@ -622,12 +638,20 @@ impl DefaultExecutor {
                 Some(obs) => obs,
                 None => continue,
             };
-            // normalize → recovered ops (+ inferred schemas).
+            // normalize → recovered ops (+ inferred schemas). P85: retain the op records (deduped
+            // by (adapter, id)) so the coordinator can fold them into the detect surface + frontier.
             for obs in &observations {
                 for op in adapter.normalize(obs) {
                     tally.recovered_ops += 1;
                     if op.inferred_schema.is_some() {
                         tally.inferred_schemas += 1;
+                    }
+                    if !self
+                        .recovered_ops_detail
+                        .iter()
+                        .any(|e| e.adapter == op.adapter && e.id == op.id)
+                    {
+                        self.recovered_ops_detail.push(op);
                     }
                 }
             }

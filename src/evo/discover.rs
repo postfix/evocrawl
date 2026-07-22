@@ -1167,6 +1167,104 @@ pub async fn discover_active(
     out
 }
 
+// ── Coordinator dispatch helpers (DISCOVER-10 dispatch half, P85) ──────────────
+//
+// Pure functions the crawl coordinator (`crawl.rs run_esm` / `apply_esm_batch`) calls to (b) seed
+// producer Invoke genes from recovered ops and (d) fold discovered ops into the frontier + the v2
+// detect-engine surface. NO I/O here (send-monopoly): the realization sends stay in the executor's
+// metered path (`realize_invoke_metered`). Homed in `src/evo` so the recursive send-monopoly scan
+// covers this dispatch logic path-aware.
+
+/// Whether a method is a read-only safe HTTP method (RFC 7231 §4.2.2: GET/HEAD/OPTIONS/TRACE).
+/// Mirrors the safe-method gate of [`classify_probe`]; the fold-back marks any other method
+/// `mutating` (never auto-fired without `--allow-destructive`).
+fn is_read_method(method: &str) -> bool {
+    matches!(
+        method.to_ascii_uppercase().as_str(),
+        "GET" | "HEAD" | "OPTIONS" | "TRACE"
+    )
+}
+
+/// DISCOVER-10 (b): convert recovered ops into PRODUCER `Action::Invoke` genes for the gene pool.
+///
+/// Each op becomes a schema-blind `op:<adapter>:<op-id>` Invoke gene (empty `{}` bindings — the
+/// executor's `realize_invoke_metered` synthesizes the read message; the calibration canary is the
+/// executor's concern). This is the red-team M3 fix: `dependency_ordered_op` inserts a consumer
+/// Invoke ONLY when a producer op gene is already present, so the coordinator MUST seed producers
+/// for the op-pass to fire in a real scan. Deduped by `element_ref` (order-preserving).
+pub fn seed_op_genes(ops: &[RecoveredOperation]) -> Vec<Gene> {
+    let mut genes: Vec<Gene> = Vec::new();
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for op in ops {
+        if op.adapter.is_empty() || op.id.is_empty() {
+            continue;
+        }
+        let element_ref = format!("op:{}:{}", op.adapter, op.id);
+        if !seen.insert(element_ref.clone()) {
+            continue;
+        }
+        genes.push(Gene::new(
+            ElementRef::new(element_ref),
+            Action::Invoke,
+            Some("{}".to_string()),
+        ));
+    }
+    genes
+}
+
+/// DISCOVER-10 (d): fold discovered/reachable ops into the detect-engine surface + return the
+/// concrete-GET frontier seed URLs.
+///
+/// Each recovered op is folded into `rest_ops` as a [`crate::surface::RestOperation`] (deduped by
+/// `(method, path)`, matching `recover_from_surface`), with `reachable` carried from the op (only a
+/// live-`normalize`d op is `reachable`) and `mutating` derived from the method. The returned URLs
+/// are the reachable non-mutating GET endpoints with no unfilled `{template}` segment
+/// ([`crate::protocol::openapi::OpenApiAdapter::concrete_get_endpoints`]) — the coordinator enqueues
+/// them as scored frontier seeds. Pure (no I/O).
+pub fn fold_ops_into_surface(
+    ops: &[RecoveredOperation],
+    rest_ops: &mut Vec<crate::surface::RestOperation>,
+) -> Vec<String> {
+    for op in ops {
+        let (server, path) = match url::Url::parse(&op.endpoint) {
+            Ok(u) => (
+                format!(
+                    "{}://{}",
+                    u.scheme(),
+                    u.host_str().map(|h| h.to_string()).unwrap_or_default()
+                        + &u.port().map(|p| format!(":{p}")).unwrap_or_default()
+                ),
+                u.path().to_string(),
+            ),
+            Err(_) => (String::new(), op.endpoint.clone()),
+        };
+        let method = op.method.to_ascii_uppercase();
+        if rest_ops
+            .iter()
+            .any(|e| e.method == method && e.path == path)
+        {
+            continue;
+        }
+        rest_ops.push(crate::surface::RestOperation {
+            method: method.clone(),
+            path,
+            server,
+            params: Vec::new(),
+            has_request_body: false,
+            request_body_media_types: Vec::new(),
+            security: Vec::new(),
+            provenance: op.evidence.clone(),
+            reachable: op.reachable,
+            mutating: !is_read_method(&method),
+            request_body_schema: None,
+        });
+    }
+    crate::protocol::openapi::OpenApiAdapter::concrete_get_endpoints(rest_ops)
+        .into_iter()
+        .map(|ep| ep.url)
+        .collect()
+}
+
 // ── Discovery capability coverage table (OUT-16, §9.3) ─────────────────────────
 
 /// The STATIC per-family §9.3 discovery-capability table (OUT-16) — the discovery-tree analog of
