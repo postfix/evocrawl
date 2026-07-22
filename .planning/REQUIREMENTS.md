@@ -252,13 +252,13 @@ ASYNCAPI (from ASYNCAPI-02, v10), OUT (from OUT-17, v14), SEC (from SEC-16, v14)
 
 ### SOAP — discovery parity on the real loop (extends v10 SOAP-01/02) (2)
 
-- [ ] **SOAP-03** (TRAIT normalize + correlate): implement `SoapAdapter::normalize(&ProtocolObservation) ->
+- [x] **SOAP-03** (TRAIT normalize + correlate): implement `SoapAdapter::normalize(&ProtocolObservation) ->
   Vec<RecoveredOperation>` (fold an observed SOAP 1.1/1.2 response/fault into op facts; `Observed` on a
   successful response, NOT on a fault) and `SoapAdapter::correlate(&[ProtocolObservation]) -> Vec<EffectLink>`
   (producer-consumer edges) as **TRAIT** overrides (the op-loop calls the trait, not the inherent
   `synthesize@211`/etc — interrogator F3). Pure (XXE-safe quick-xml). Net-free tests on the TRAIT methods:
   response confirms `Observed`; fault does not; a returned id → downstream-param yields one `EffectLink`.
-- [ ] **SOAP-04** (TRAIT synthesize + active loop under `--allow-destructive`): add a TRAIT
+- [x] **SOAP-04** (TRAIT synthesize + active loop under `--allow-destructive`): add a TRAIT
   `synthesize(&self, &RecoveredOperation, &bindings) -> Option<ExecutableMessage>` override bridging to the
   inherent envelope builder (`soap.rs:211`, which has the WRONG signature for the trait — F3) + an
   `execute_for_discovery` override routing through NEW **`Harness::inject_proto_metered`** (FORK 3 —
