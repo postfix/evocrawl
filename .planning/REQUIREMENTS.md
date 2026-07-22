@@ -284,13 +284,13 @@ ASYNCAPI (from ASYNCAPI-02, v10), OUT (from OUT-17, v14), SEC (from SEC-16, v14)
 
 ### ASYNCAPI — discovery parity split by leg (extends v10 ASYNCAPI-01/02) (2)
 
-- [ ] **ASYNCAPI-03** (TRAIT normalize + real correlate): implement
+- [x] **ASYNCAPI-03** (TRAIT normalize + real correlate): implement
   `AsyncApiAdapter::normalize(&ProtocolObservation) -> Vec<RecoveredOperation>` (fold an observed ws/http
   channel message into channel/op facts) and REPLACE the empty stub `correlate` (`asyncapi.rs:396`) with the
   real producer-consumer implementation (lift the static `correlate(channels)@228` to observations) — both
   TRAIT overrides (F3). Pure. Broker-bound channels yield NO op (`Unavailable`, not faked). Net-free tests
   on the TRAIT methods.
-- [ ] **ASYNCAPI-04** (active loop split by leg + broker Unavailable — interrogator BLOCKER F2): the
+- [x] **ASYNCAPI-04** (active loop split by leg + broker Unavailable — interrogator BLOCKER F2): the
   **`http`/`https` channel leg** (`inject_json`, request/response) IS echo-observable ⇒ eligible for ≥2-of-3
   reachability (`Probed`/`Confirmed` under `--allow-destructive`; requires a `classify_probe` `"http"` arm —
   today `http` falls to `Unknown`→`PolicyBlocked`, `discover.rs:946`). The **`ws://` publish leg is
