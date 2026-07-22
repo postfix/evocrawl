@@ -411,7 +411,19 @@ impl AttackSurface {
             // The seed-pinned target revision (REVISION-02).
             target_revision: report.target_revision.clone(),
             #[cfg(feature = "proto")]
-            rest_operations: Vec::new(),
+            rest_operations: {
+                // v15.0 DISCOVER-10 (P85): the crawl-path discovery loop folds discovered ops onto
+                // the report; carry them into the detect-engine surface. Proto-only (no discover)
+                // output stays byte-identical (still empty).
+                #[cfg(feature = "discover")]
+                {
+                    report.rest_operations.clone()
+                }
+                #[cfg(not(feature = "discover"))]
+                {
+                    Vec::new()
+                }
+            },
             #[cfg(feature = "proto")]
             graphql_operations: Vec::new(),
             #[cfg(feature = "proto")]

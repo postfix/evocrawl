@@ -40,6 +40,8 @@ use crate::session::{Outcome, ReAuth, ReloginGuard};
 use crate::state::{ControlState, route_class, structure_signature};
 #[cfg(feature = "proto")]
 use crate::surface::WsEndpoint;
+#[cfg(feature = "discover")]
+use crate::surface::RestOperation;
 use crate::surface::{DiscoveredEndpoint, Form, PageForm};
 
 use crate::detect::harness::{Harness, Identity};
@@ -300,6 +302,14 @@ pub struct CrawlReport {
     #[cfg(feature = "proto")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ws_endpoints: Vec<WsEndpoint>,
+    /// v15.0 DISCOVER-10 (P85): REST operations discovered by the in-scan discovery loop (recovered
+    /// from live realization observations), folded here at the coordinator's determinism barrier and
+    /// copied into the detect-engine surface by [`crate::report::AttackSurface::from_report`]. Empty
+    /// unless the `discover` feature is on AND a page surfaced an op. Absent under default
+    /// (byte-unchanged).
+    #[cfg(feature = "discover")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rest_operations: Vec<RestOperation>,
 }
 
 impl CrawlReport {
@@ -322,6 +332,8 @@ impl CrawlReport {
             target_revision: TargetRevision::default(),
             #[cfg(feature = "proto")]
             ws_endpoints: Vec::new(),
+            #[cfg(feature = "discover")]
+            rest_operations: Vec::new(),
         }
     }
 
@@ -427,6 +439,21 @@ struct EvoCtx {
     engine: EngineConfig,
     /// Opt-in Tier-5 sidecar spec (bin path + wire egress policy); `None` ⇒ default no-browser path.
     sidecar: Option<SidecarSpec>,
+    /// v15.0 DISCOVER-10 (P85): the coordinator-OWNED adapter registry, handed to every per-page
+    /// discovery executor (`register_adapter`). `Arc`-shared read-only ⇒ cheap per-page clone,
+    /// data-race-free. `None`/empty when the `discover` feature is off.
+    #[cfg(feature = "discover")]
+    adapters: Arc<Vec<Arc<dyn crate::protocol::ProtocolAdapter>>>,
+    /// v15.0 DISCOVER-10 (P85): the scan-wide discovery policy (active-probe gate + reserved budget
+    /// ceiling). Copy.
+    #[cfg(feature = "discover")]
+    discovery_policy: crate::protocol::DiscoveryPolicy,
+    /// v15.0 DISCOVER-10 (P85): the SCAN-SCOPED shared reserved discovery budget. One
+    /// [`crate::evo::DiscoveryBudget`] built at the coordinator, CLONED into every per-page executor
+    /// — because it wraps `Arc<AtomicUsize>`, all clones decrement the SAME counter, so probe volume
+    /// is bounded ACROSS the concurrent `JoinSet` (red-team M5). Never draws from the detect budget.
+    #[cfg(feature = "discover")]
+    discovery_budget: crate::evo::DiscoveryBudget,
 }
 
 /// One ESM task's buffered result — folded into the frontier + surface at the coordinator's
@@ -449,6 +476,10 @@ struct EsmOutput {
     /// Confirmed source→sink taint flows from the opt-in Tier-5 sidecar surfaced as `xss: taint`
     /// findings (TAINT-02); empty on the DEFAULT no-browser path.
     taint_flows: Vec<TaintFlowRecord>,
+    /// v15.0 DISCOVER-10 (P85): ops recovered from live realization this page, folded into the
+    /// detect-engine surface (`rest_operations`) + frontier (concrete GET endpoints) at the barrier.
+    #[cfg(feature = "discover")]
+    discovered_ops: Vec<crate::protocol::RecoveredOperation>,
     /// Snapshot of this page's completed evo engine (config/generation/population/ChaCha position)
     /// for crash-safe checkpointing (PERSIST-01/03). Populated only under the `persist` feature.
     #[cfg(feature = "persist")]
@@ -460,7 +491,14 @@ struct EsmOutput {
 /// follow-up, wired via [`crate::evo::Engine::run`]'s `observed_reveal` precedence), then distil
 /// the discovered URLs + provenance. ALL egress goes through the shared harness (`submit_form_multi`
 /// send-monopoly); a gate-denied submit is neutral and sends nothing.
-async fn run_esm(evo: EvoCtx, forms: Vec<Form>, page_url: String, depth: usize) -> EsmOutput {
+#[cfg_attr(not(feature = "discover"), allow(unused_variables))]
+async fn run_esm(
+    evo: EvoCtx,
+    forms: Vec<Form>,
+    page_url: String,
+    depth: usize,
+    endpoints: Vec<DiscoveredEndpoint>,
+) -> EsmOutput {
     let mut out = EsmOutput {
         page_url: page_url.clone(),
         depth,
@@ -469,6 +507,8 @@ async fn run_esm(evo: EvoCtx, forms: Vec<Form>, page_url: String, depth: usize) 
         reveal_edges: Vec::new(),
         execution_xss: Vec::new(),
         taint_flows: Vec::new(),
+        #[cfg(feature = "discover")]
+        discovered_ops: Vec::new(),
         #[cfg(feature = "persist")]
         engine_snapshot: None,
     };
@@ -560,11 +600,47 @@ async fn run_esm(evo: EvoCtx, forms: Vec<Form>, page_url: String, depth: usize) 
         }
     }
 
-    // Default no-browser path (byte-identical to pre-P19 behavior).
+    // Default no-browser path (byte-identical to pre-P19 behavior when `discover` is off).
     let mut exec = DefaultExecutor::new(evo.harness, forms);
-    let pool = exec.gene_pool(&[]);
+
+    // v15.0 DISCOVER-10 (P85): hand the coordinator-owned adapter registry + the SCAN-SCOPED shared
+    // reserved discovery budget to this per-page executor. The budget clone shares the same
+    // `Arc<AtomicUsize>`, so realized-Invoke probe volume is bounded ACROSS the concurrent JoinSet.
+    #[cfg(feature = "discover")]
+    for adapter in evo.adapters.iter() {
+        exec.register_adapter(adapter.clone());
+    }
+    #[cfg(feature = "discover")]
+    exec.set_discovery_budget(evo.discovery_budget.clone());
+
+    #[cfg_attr(not(feature = "discover"), allow(unused_mut))]
+    let mut pool = exec.gene_pool(&[]);
+
+    // v15.0 DISCOVER-10 (P85, red-team M3): seed PRODUCER `Invoke` genes so `Engine::run`'s op-pass
+    // can fire. Recovered ops come from each registered adapter's pure `discover` over a minimal
+    // per-page surface (this page's URL + its ladder-discovered endpoints). No I/O here — the
+    // realization sends happen in the executor's metered path during `engine.run`.
+    #[cfg(feature = "discover")]
+    {
+        let mut mini = CrawlReport::new(&page_url);
+        mini.fetched.push(FetchedPage {
+            url: page_url.clone(),
+            status: 200,
+            depth,
+            discovered: 0,
+            auth_state: String::new(),
+        });
+        mini.discovered_endpoints = endpoints;
+        let surface = crate::report::AttackSurface::from_report(&mini);
+        let mut candidates: Vec<crate::protocol::RecoveredOperation> = Vec::new();
+        for adapter in evo.adapters.iter() {
+            candidates.extend(adapter.discover(&surface, &evo.discovery_policy));
+        }
+        pool.extend(crate::evo::seed_op_genes(&candidates));
+    }
+
     if pool.is_empty() {
-        return out; // no submittable fields on this page
+        return out; // no submittable fields AND no discoverable ops on this page
     }
 
     let fitness = WeightedFitness::new(evo.engine.weights);
@@ -609,6 +685,13 @@ async fn run_esm(evo: EvoCtx, forms: Vec<Form>, page_url: String, depth: usize) 
             revealed: revealed.iter().map(|r| r.as_str().to_string()).collect(),
         })
         .collect();
+    // v15.0 DISCOVER-10 (P85): the ops recovered from live realization this page. Folded into the
+    // detect-engine surface + frontier at the coordinator's determinism barrier (`apply_esm_batch`),
+    // NOT here — so scheduling order cannot leak into surface/frontier order.
+    #[cfg(feature = "discover")]
+    {
+        out.discovered_ops = exec.recovered_operations().to_vec();
+    }
     out
 }
 
@@ -710,6 +793,35 @@ fn apply_esm_batch(
         for tf in esm.taint_flows {
             if !report.evo.taint_flows.contains(&tf) {
                 report.evo.taint_flows.push(tf);
+            }
+        }
+        // v15.0 DISCOVER-10 (P85, part d): fold this page's discovered ops into the detect-engine
+        // surface (`report.rest_operations`, deduped) and enqueue their concrete reachable-GET
+        // endpoints as scored frontier seeds (through the SAME content-dedup + scope/depth gates the
+        // evo reveal seeds use). Deterministic — the batch is already `page_url`-sorted above.
+        #[cfg(feature = "discover")]
+        for op_url in crate::evo::fold_ops_into_surface(
+            &esm.discovered_ops,
+            &mut report.rest_operations,
+        ) {
+            if !evo_seen.insert(idor::normalize(&op_url)) {
+                continue;
+            }
+            let normalized = base
+                .as_ref()
+                .and_then(|b| normalize(b, &op_url))
+                .or_else(|| Url::parse(&op_url).ok().and_then(|u| normalize(&u, u.as_str())));
+            if let Some(n) = normalized {
+                enqueue_candidate(
+                    n,
+                    child_depth,
+                    0,
+                    EVO_SEED_SCORE,
+                    frontier,
+                    report,
+                    opts,
+                    scope,
+                );
             }
         }
     }
@@ -991,10 +1103,34 @@ async fn crawl_core(
                     rate_per_sec: opts.rate_per_sec,
                 },
             });
+            // v15.0 DISCOVER-10 (P85): the coordinator builds + OWNS the adapter registry and the
+            // SCAN-SCOPED shared reserved discovery budget ONCE here; both are handed to every
+            // per-page executor (registry Arc-cloned; budget clone shares the same Arc<AtomicUsize>
+            // so probe volume is bounded across the concurrent JoinSet — red-team M5). The reserved
+            // partition ceiling reuses the evo egress sub-ceiling (`max_requests`); it never draws
+            // from the shared detect budget (RT-13). `allow_active_probe` follows the egress gate.
+            #[cfg(feature = "discover")]
+            let adapters: Arc<Vec<Arc<dyn crate::protocol::ProtocolAdapter>>> = Arc::new(vec![
+                Arc::new(crate::protocol::openapi::OpenApiAdapter::new())
+                    as Arc<dyn crate::protocol::ProtocolAdapter>,
+            ]);
+            #[cfg(feature = "discover")]
+            let discovery_policy = crate::protocol::DiscoveryPolicy {
+                allow_active_probe: evo_cfg.egress.submit_forms,
+                enum_budget: evo_cfg.egress.max_requests,
+            };
+            #[cfg(feature = "discover")]
+            let discovery_budget = crate::evo::DiscoveryBudget::new(evo_cfg.egress.max_requests);
             Some(EvoCtx {
                 harness,
                 engine: evo_cfg.engine,
                 sidecar,
+                #[cfg(feature = "discover")]
+                adapters,
+                #[cfg(feature = "discover")]
+                discovery_policy,
+                #[cfg(feature = "discover")]
+                discovery_budget,
             })
         }
         None => None,
@@ -1172,15 +1308,21 @@ async fn crawl_core(
                 // the forms + url + depth off the output BEFORE `absorb` consumes it.
                 if let Some(evo) = &evo_ctx
                     && let WorkerOutput::Fetched {
-                        url, depth, forms, ..
+                        url,
+                        depth,
+                        forms,
+                        endpoints,
+                        ..
                     } = &out
                     && !forms.is_empty()
                 {
                     let forms = forms.clone();
                     let page_url = url.to_string();
                     let depth = *depth;
+                    let endpoints = endpoints.clone();
                     let evo = evo.clone();
-                    esm_set.spawn(async move { run_esm(evo, forms, page_url, depth).await });
+                    esm_set
+                        .spawn(async move { run_esm(evo, forms, page_url, depth, endpoints).await });
                 }
                 absorb(out, &mut frontier, &mut report, &opts, &scope);
                 // PERSIST: count this fetched page toward the ~50-URL checkpoint interval.
