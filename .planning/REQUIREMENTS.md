@@ -304,7 +304,7 @@ ASYNCAPI (from ASYNCAPI-02, v10), OUT (from OUT-17, v14), SEC (from SEC-16, v14)
 
 ### OUT — honest discovery output & coverage (1)
 
-- [ ] **OUT-18**: cross-format serialization + honest rendering of the v15 discovered-op surface (adapter,
+- [x] **OUT-18**: cross-format serialization + honest rendering of the v15 discovered-op surface (adapter,
   id, method, endpoint, `DiscoveryProvenance`, reachability) + the per-family two-axis coverage table
   (SOURCING × EVIDENCE-STATUS) across **JSON / NDJSON / SARIF 2.1.0**. **The per-family §9.3
   `discovery_coverage_table` ROW edits (`discover.rs:1147`, today trio-hardcoded + a comment marking
@@ -318,7 +318,7 @@ ASYNCAPI (from ASYNCAPI-02, v10), OUT (from OUT-17, v14), SEC (from SEC-16, v14)
 
 ### SEC — send-monopoly, hygiene & destructive honesty (1)
 
-- [ ] **SEC-17**: (a) the recursive `tests/sec_regression.rs` scan covers the three adapters' discovery
+- [x] **SEC-17**: (a) the recursive `tests/sec_regression.rs` scan covers the three adapters' discovery
   paths + the runtime realization path (`default_executor` Invoke) + `src/evo/discover.rs` path-aware and
   FIRES under `test-bypass` (adapters' `_bypass_direct_send` controls); (b) **door-body-scoped no-new-egress
   assertion** for BOTH new metered doors (interrogator F6 — `inject_proto_metered` must route through
@@ -330,7 +330,7 @@ ASYNCAPI (from ASYNCAPI-02, v10), OUT (from OUT-17, v14), SEC (from SEC-16, v14)
 
 ### BUILD — feature gating, byte-unchanged default, determinism & release (2)
 
-- [ ] **BUILD-29**: `discover` extended to `["proto-openapi","proto-graphql","proto-ws","proto-soap",
+- [x] **BUILD-29**: `discover` extended to `["proto-openapi","proto-graphql","proto-ws","proto-soap",
   "proto-grpcweb","proto-asyncapi"]` with **zero new crate declarations** (`quick-xml`/`base64`/
   `serde_norway` already v10 optional deps); the byte-unchanged gate runs the EXACT command **`cargo tree -e
   no-dev`** (no features) and asserts the **FULL** sha256 ==
@@ -344,7 +344,7 @@ ASYNCAPI (from ASYNCAPI-02, v10), OUT (from OUT-17, v14), SEC (from SEC-16, v14)
   into `discover` fails the gate (the full-hash byte gate is deliberately blind to the discover graph, so the
   negative banned-class guard alone is insufficient). The honesty distinction (constraint 1 — discover graph
   gains 3 already-vetted crates) is documented.
-- [ ] **BUILD-30**: net-free deterministic suite over every new path (pure `normalize`/`correlate`/
+- [x] **BUILD-30**: net-free deterministic suite over every new path (pure `normalize`/`correlate`/
   `synthesize` byte-identical under fixed observation vectors; `reachability_verdict` + runtime realization
   deterministic over recorded outcomes; the DISCOVER-10 end-to-end witness `calibrated_ops>0` deterministic
   on the fixture; seeded `ChaCha`). **Per-family firing negative controls ship in each family's OWN phase**

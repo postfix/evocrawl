@@ -1,15 +1,15 @@
 ---
 gsd_state_version: 1.0
-status: "v15.0 IN PROGRESS. Phases 84-89 COMPLETE + lead-verified (2026-07-21). P89 = gRPC-Web observe-only Degraded parity: TRAIT normalize (grpc-status:0→Observed) / correlate (honestly empty), NO synthesize override ⇒ op-loop gets None ⇒ no protobuf body built/sent (source-scoped assertion), §9.3 row Degraded, malformed-framing panic-free, positive protobuf-class-absence gate (GRPCWEB-03/04). All 3 v10 families now at honest parity. Default 375/0 byte-unchanged (sha a7753795…, Cargo.lock empty — proto-grpcweb pulls only already-present base64); discover 609/0; cfg-coverage 2/2; banned-dep clean; send-monopoly fires; clippy 0 new. NEXT: /anvil-discuss-phase 90 (honest output, safety, determinism, release & close)."
-stopped_at: "v15.0 phases 84-89 complete + independently verified. 6/7 done — loop proven + all 3 families (SOAP/AsyncAPI/gRPC-Web) at honest parity. NEXT: phase 90 — honest output (OUT-18 cross-format serialization), SEC-17 final, BUILD-29 positive discover-graph membership, BUILD-30 aggregate + determinism + musl release; THEN milestone close (independent security review + docs + MILESTONE-AUDIT)."
-last_updated: "2026-07-21T19:30:00.000Z"
-last_activity: 2026-07-21 - Phase 89 built + lead-verified: gRPC-Web observe-only Degraded (GRPCWEB-03/04); protobuf-class-absence gate; all invariants held.
+status: "v15.0 BUILD COMPLETE — all 7 phases (84-90) + all 15 requirements lead-verified (2026-07-21). P90 = honest cross-format output (OUT-18: JSON/NDJSON/SARIF round-trip, run-reachability separate from static caps), SEC-17 final (both metered-door body no-new-egress + PII redaction + gate denial), BUILD-29 (positive discover-graph membership: 6 proto-*, zero new crate — Cargo.lock empty across all v15), BUILD-30 (determinism + aggregate firing controls + musl static-PIE release default+discover, ldd-clean). Default 375/0 byte-unchanged (sha a7753795…); discover 615/0; clippy 0 new. NEXT: milestone CLOSE — independent security review + MILESTONE-AUDIT + docs + spine rotation."
+stopped_at: "v15.0 build complete + fully lead-verified (7/7 phases, 15/15 reqs). Entering milestone close: security review + MILESTONE-AUDIT + docs + complete-milestone. HTTP/2 transport + gRPC-Web-Degraded-revisit recorded to PROJECT.md backlog (co-driver-approved next milestone)."
+last_updated: "2026-07-21T21:00:00.000Z"
+last_activity: 2026-07-21 - Phase 90 built + lead-verified: OUT-18/SEC-17/BUILD-29/BUILD-30; musl static-PIE release; all 15 reqs green. Entering close.
 progress:
   total_phases: 7
-  completed_phases: 6
-  total_plans: 6
-  completed_plans: 6
-  percent: 86
+  completed_phases: 7
+  total_plans: 7
+  completed_plans: 7
+  percent: 100
 ---
 
 # Project State
