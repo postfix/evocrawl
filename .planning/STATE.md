@@ -1,9 +1,9 @@
 ---
 gsd_state_version: 1.0
-status: "v16.0 KICKOFF COMPLETE — milestone LOCKED (Honest HTTP/2 transport + safe h2 detection); 11 reqs (H2 ×3, H2DESYNC ×4, OUT ×1, SEC ×1, BUILD ×2), 5 phases (91–95). Reshaped by 4-dim research [FORK 0]; tunnelling oracle P0-gated [FORK 1]. Roadmap-red-team ran (code-verified HEAD 944406d) — 1 BLOCKER + 3 MAJOR + 3 MINOR ALL FOLDED (ROADMAP-REDTEAM-v16.md). v15.0 SHIPPED+CLOSED. debt=0. NEXT: `/anvil-discuss-phase 91`."
-stopped_at: "v16.0 PROJECT/REQUIREMENTS/ROADMAP authored + red-team folded + committed; ready to build. NEXT: `/anvil-discuss-phase 91`."
-last_updated: "2026-07-21T23:55:00.000Z"
-last_activity: 2026-07-21 - v16.0 kickoff complete: artifacts authored, roadmap-red-team folded (BLOCKER-1 h2probe pulls inject; MAJOR-1 ALPN-TLS test split; MAJOR-2 client-pair; MAJOR-3 builder inventory).
+status: "v16.0 KICKOFF COMPLETE — milestone LOCKED (Honest HTTP/2 transport + safe h2 detection); 11 reqs (H2 ×3, H2DESYNC ×4, OUT ×1, SEC ×1, BUILD ×2), 5 phases (91–95). Reshaped by 4-dim research [FORK 0]; tunnelling oracle P0-gated [FORK 1]. Roadmap-red-team ran (code-verified HEAD 944406d) — 1 BLOCKER + 3 MAJOR + 3 MINOR ALL FOLDED (ROADMAP-REDTEAM-v16.md). v15.0 SHIPPED+CLOSED. debt=0. NEXT: /anvil-discuss-phase 91."
+stopped_at: "v16.0 milestone LOCKED (artifacts + red-team folded + committed); ready to build. NEXT: `/anvil-discuss-phase 91`."
+last_updated: "2026-07-22T17:53:41.748Z"
+last_activity: "2026-07-21 - v16.0 kickoff complete — artifacts authored + roadmap-red-team folded + committed; milestone LOCKED, ready to build."
 progress:
   total_phases: 0
   completed_phases: 0
@@ -20,7 +20,7 @@ See: .planning/PROJECT.md (updated 2026-07-21)
 
 **Core value:** Reach the surface other crawlers can't — authenticated + JS-derived — as one fast static Rust binary.
 **Current focus:** v16.0 KICKOFF — Honest HTTP/2 transport + safe h2 detection. Enable reqwest `http2` on the ONE gated client (off-by-default `h2probe`; pure-Rust `h2 0.4`, NO aws-lc; cfg-gated ALPN) + hidden-h2 discovery + downgrade fingerprint + a P0-gated tunnelling oracle + honest `Unavailable` for the malformed suite. Reshaped by 4-dim research [FORK 0].
-**Status:** v16.0 KICKOFF — artifacts authored; roadmap-red-team running. v15.0 SHIPPED+CLOSED. debt=0.
+**Status:** v16.0 KICKOFF COMPLETE — milestone LOCKED (artifacts authored + roadmap-red-team folded + committed 8725a94); ready to build → `/anvil-discuss-phase 91`. v15.0 SHIPPED+CLOSED. debt=0.
 
 ## Current Position
 
@@ -28,7 +28,7 @@ Phase: **v16.0 KICKOFF COMPLETE — milestone LOCKED.** PROJECT/REQUIREMENTS/ROA
 Plan: -
 Milestone: **v16.0 Honest HTTP/2 transport + safe h2 detection.** 11 reqs (H2 ×3, H2DESYNC ×4, OUT ×1, SEC ×1, BUILD ×2) across 5 phases: P91 transport enablement + feasibility resolution (FORK 1/2 decider); P92 hidden-h2 discovery + downgrade fingerprint; P93 P0-gated tunnelling oracle; P94 rapid-reset resilience + malformed-suite honest `Unavailable`; P95 output/safety/determinism/release/close.
 Status: **LOCKED — roadmap-red-team folded; ready to build.**
-Last activity: 2026-07-21 - v16.0 kickoff: milestone artifacts authored, roadmap-red-team dispatched.
+Last activity: 2026-07-21 - v16.0 kickoff complete — artifacts authored + roadmap-red-team folded + committed; milestone LOCKED.
 
 Total Phases: v1.0=8 (1-8), v2.0=5 (9-13), v3.0=7 (14-20), v4.0=6 (21-26), v5.0=6 (27-32), v6.0=7 (33-39), v7.0=6 (40-45), v8.0=7 (46-52), v9.0=7 (53-59), v10.0=5 (60-64), v11.0=5 (65-69), v12.0=4 (70-73), v13.0=6 (74-79), v14.0=4 (80-83), v15.0=7 (84-90). **v16.0 = 5 (91-95).**
 Completed Phases (all milestones): 1-90. **v15.0 SHIPPED+CLOSED.** v16.0 = 91-95 (kickoff).
