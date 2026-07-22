@@ -1034,6 +1034,19 @@ async fn main() -> Result<()> {
                     registry.register(d);
                 }
             }
+            // v16.0 h2desync (H2-03, H2DESYNC-01, honesty spine): the two well-formed read-safe
+            // discovery oracles that survive the P91 wall — hidden-h2 (DiscoveryOnly) + downgrade
+            // (DiscoveryOnly/Degraded) — plus the reserved honest-`Unavailable` detector for every
+            // remaining family name, so all ten h2desync families are `--scan`-selectable and render
+            // in the §9.3 coverage table. Gated ⇒ the default build does not compile this path.
+            #[cfg(feature = "h2probe")]
+            {
+                registry.register(Box::new(crate::detect::h2desync::HiddenH2Detector::new()));
+                registry.register(Box::new(crate::detect::h2desync::DowngradeDetector::new()));
+                for d in crate::detect::h2desync::reserved_detectors() {
+                    registry.register(d);
+                }
+            }
             if let Some(scan_list) = scan {
                 let names: Vec<&str> = scan_list.split(',').map(str::trim).collect();
                 registry = registry.filter_by_names(&names);

@@ -24,6 +24,11 @@ const H2PROBE_MARKERS: &[&str] = &[
     "build_h2_client",
     "build_h1_pinned_client",
     "anonymous_with_client",
+    // v16.0 P92 (H2-03 / H2DESYNC-01): the h2desync-gated symbols must be ABSENT from the default
+    // rlib and PRESENT in the --features h2probe rlib (the prior-knowledge builder + the pure
+    // downgrade verdict fn are pub, non-generic, and referenced ⇒ nm emits them).
+    "build_h2_prior_knowledge_client",
+    "downgrade_verdict",
 ];
 
 /// The pinned HEAD `cargo tree -e no-dev` default-graph sha256 (BUILD-31 / constraint 1). The
@@ -32,11 +37,17 @@ const H2PROBE_MARKERS: &[&str] = &[
 const HEAD_CARGO_TREE_SHA256: &str =
     "a7753795b130fcedf4d01ed4c55d0acccba70f739664c5faa04910406e0c6f34";
 
-/// Always-compiled files this phase edited: every P91 hunk in them MUST be
+/// Always-compiled files edited across the h2probe milestone: every hunk in them MUST be
 /// `#[cfg(feature="h2probe")]`-gated. The source-diff guard strips the h2probe regions and proves
-/// nothing else changed.
-const ALWAYS_COMPILED_EDITED: &[&str] =
-    &["src/fetch.rs", "src/detect/harness.rs", "src/detect/idor.rs"];
+/// nothing else changed. P91: fetch.rs/harness.rs/idor.rs. P92 adds the gated `h2desync` parent-mod
+/// declaration (`src/detect/mod.rs`) + the gated detector registration (`src/main.rs`).
+const ALWAYS_COMPILED_EDITED: &[&str] = &[
+    "src/fetch.rs",
+    "src/detect/harness.rs",
+    "src/detect/idor.rs",
+    "src/detect/mod.rs",
+    "src/main.rs",
+];
 
 // ── nm cfg-coverage gate ────────────────────────────────────────────────────────
 

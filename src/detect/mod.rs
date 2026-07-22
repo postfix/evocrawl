@@ -95,6 +95,16 @@ pub mod bizlogic;
 pub mod multistep;
 #[cfg(feature = "race")]
 pub mod race;
+/// v16.0 HTTP/2 safe-detection family (H2-03, H2DESYNC-01, SEC-18): the `h2desync` module skeleton +
+/// honesty spine. Everything here is `h2probe`-gated (the parent `pub mod h2desync` is
+/// `#[cfg(feature = "h2probe")]`), so the default single-static-musl binary neither compiles nor links
+/// any of it (nm cfg-coverage gate + no-source-diff guard prove it). Ships the two well-formed
+/// read-safe discovery oracles that survive the P91 wall — [`h2desync::HiddenH2Detector`] (hidden-h2
+/// surface, `DiscoveryOnly`) + [`h2desync::DowngradeDetector`] (h2-vs-h1 downgrade fingerprint,
+/// `DiscoveryOnly`/`Degraded`) — the reserved honest-`Unavailable` detector for every remaining family
+/// name, and the `_h2desync_bypass_direct_send` grandchild send-monopoly control.
+#[cfg(feature = "h2probe")]
+pub mod h2desync;
 
 use self::candidate::Candidate;
 use self::findings::Finding;

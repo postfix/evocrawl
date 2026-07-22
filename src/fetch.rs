@@ -122,6 +122,23 @@ pub fn build_h2_client() -> Result<reqwest::Client> {
     Ok(client)
 }
 
+/// v16.0 H2-03: the **prior-knowledge** half used by the hidden-h2 discovery probe. Forces the h2
+/// codec WITHOUT ALPN (`http2_prior_knowledge`) so a benign GET over cleartext h2c — or a
+/// prior-knowledge origin — negotiates h2 and `HarnessResult.version` reads back `HTTP/2.0`.
+/// `use_preconfigured_tls` supplies the ring provider from the shared [`rustls_config`] (no
+/// process-default install side effect). Routes through the SAME gated door
+/// (`Harness::inject_as_gated`) as every other pinned client — an extension, never a 2nd egress.
+#[cfg(feature = "h2probe")]
+pub fn build_h2_prior_knowledge_client() -> Result<reqwest::Client> {
+    let tls = rustls_config()?;
+    let client = reqwest::Client::builder()
+        .use_preconfigured_tls(tls)
+        .http2_prior_knowledge()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    Ok(client)
+}
+
 /// v16.0 H2-02: the HTTP/1.1-pinned twin of the version-pinned PAIR. `http1_only()` forces every
 /// request onto HTTP/1.1 regardless of the shared-config ALPN — red-team MAJOR-2: reqwest routes all
 /// non-H3 versions over ONE pooled hyper connection, so an ALPN-negotiated h2 connection carries

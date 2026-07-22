@@ -327,6 +327,13 @@ fn review03_send_monopoly_no_direct_reqwest_in_detect() {
         "race/limit_overrun.rs",
         "race/redact.rs",
         "race/reserved.rs",
+        // v16.0 P92 (SEC-18 spine): the h2desync substrate grandchild tree — silent deletion of any
+        // h2desync file would fail this path-aware tripwire.
+        "h2desync/mod.rs",
+        "h2desync/coverage.rs",
+        "h2desync/reserved.rs",
+        "h2desync/hidden.rs",
+        "h2desync/downgrade.rs",
     ] {
         assert!(
             scanned.contains(required),
@@ -392,6 +399,26 @@ fn review03_send_monopoly_no_direct_reqwest_in_detect() {
         race_control_present,
         "send-monopoly per-module control missing: `_race_bypass_direct_send` not found in any \
          scanned src/detect/race/** file"
+    );
+
+    // v16.0 P92 (SEC-18 spine): the h2desync grandchild `_h2desync_bypass_direct_send` control MUST
+    // be present in the scanned h2desync tree (the global + bizlogic + multistep + race controls do
+    // not cover silent deletion of the h2desync control). Reads SOURCE text (the cfg-gated control is
+    // on disk regardless of feature flags).
+    let h2desync_control_present = files.iter().any(|p| {
+        let under_h2desync = p
+            .strip_prefix(&detect_dir)
+            .map(|r| r.starts_with("h2desync"))
+            .unwrap_or(false);
+        under_h2desync
+            && std::fs::read_to_string(p)
+                .map(|src| src.contains("_h2desync_bypass_direct_send"))
+                .unwrap_or(false)
+    });
+    assert!(
+        h2desync_control_present,
+        "send-monopoly per-module control missing: `_h2desync_bypass_direct_send` not found in any \
+         scanned src/detect/h2desync/** file"
     );
 
     let mut real: Vec<String> = Vec::new();
