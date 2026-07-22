@@ -31,20 +31,30 @@ structured attack-surface inventory of a target app, as a single static Rust bin
 evolutionary state-exploration and the active vuln detectors (XSS/IDOR) are the product
 vision built ON this foundation — later milestones.
 
-## Current Milestone: none — v14.0 SHIPPED+CLOSED (2026-07-21)
+## Current Milestone: v15.0 — Evolutionary discovery: runtime loop closure + protocol-family parity
 
-**Status:** ✅ v14.0 (Race / TOCTOU business-logic detection) SHIPPED+CLOSED 2026-07-21 — 10/10 reqs
-validated, independent security review PASSED (0 High/Critical; 2 Info accepted), MILESTONE-AUDIT-v14 =
-PASS (HIGH grounding), default single-static-musl binary byte-unchanged, `debt=0`. See Validated below +
-MILESTONE-AUDIT-v14.md / SECURITY-REVIEW-v14.md. HEAD `fff4bf7`. **Business-logic cluster complete**
-(v11 typed-invariant + v12 workflow/source-sink + v14 race).
+**Goal:** Make v13's evolutionary active-discovery loop actually run at runtime (it shipped DORMANT —
+`Action::Invoke` is a no-op in the real executor, `observed_op_reveal` is never fed, `calibrated_ops` is
+hardcoded 0, `crawl.rs` has no discovery dispatch), proven end-to-end on the openapi/graphql/ws trio
+(`calibrated_ops > 0` in a real scan), THEN bring the three v10 protocol families to discovery parity on
+that now-real loop — honest at each ceiling.
 
-**NEXT:** no milestone defined yet — run `/anvil-new-milestone` to scope the next one. Standing deferred
-backlog (see MILESTONES.md "Deferred beyond v14.0"): HTTP/2 single-packet / last-byte-sync races (need
-`h2` + a second egress that breaks the one-chokepoint invariant); CWE-841 multi-step race as a firing
-family (v14 ships it as Degraded coverage only); spec-free grammar inference; soap/grpcweb/asyncapi
-discovery `normalize`/`correlate`; secret-in-JS-bundle static scan; Firm-witness persistence readback;
-non-Linux release engineering.
+**Target features:**
+- **Runtime loop closure** — realize `Action::Invoke` (realize→trait-synthesize→execute_for_discovery→
+  Harness), feed `observed_op_reveal` into `Engine::run`'s op-pass, dispatch discovery from the crawl
+  coordinator; `w_discover` fitness effective (ablation delta>0). Proven on the trio first.
+- **SOAP** — trait normalize/correlate + trait synthesize + active loop (new `inject_proto_metered`,
+  destructive-gated).
+- **gRPC-Web** — trait normalize/correlate (observe-only); synthesis/active honestly `Degraded` (no
+  descriptor; protobuf crate banned).
+- **AsyncAPI** — trait normalize/correlate; http-channel leg ≥2-of-3 probeable; ws-publish structurally
+  unconfirmable (never `Confirmed`); broker channels first-class `Unavailable`.
+- Honest two-axis coverage per family; run-reachability only from executed probes; off-by-default
+  `discover` feature extended (zero new crate *declarations*; default binary byte-unchanged).
+
+**Status:** DRAFT — kickoff 2026-07-21. 15 requirements (DISCOVER ×4, FIT ×1, SOAP ×2, GRPCWEB ×2,
+ASYNCAPI ×2, OUT ×1, SEC ×1, BUILD ×2). Requirements-interrogator ran at intake (code-verified) and
+RESHAPED the milestone (BLOCKER F1: dormant runtime loop). See REQUIREMENTS.md. Roadmap next.
 
 
 ## Product Constraints (locked)
@@ -255,6 +265,7 @@ MILESTONE-AUDIT-v14.md.
 | **Planned milestone — evolutionary protocol reconstruction** (not v7) | Audit finding (co-driver, 2026-07-17): v6's spec-free/introspection-free API recovery is **deterministic evidence-fusion + bounded probing** (`openapi.rs`/`graphql.rs::recover_from_surface`, `probe_fallback`), NOT the evolutionary search algorithm — which was correct per v6's OPENAPI-02/GRAPHQL-02 + the north-star's evidence-fusion framing for API recovery (the evo engine reconstructs STATE/sequences, shipped v3). GA-driven API/schema **operation discovery** (north-star §8 cooperative loop, evolved candidate ops/fields ↔ protocol recovery) is a genuine deferred capability | Scoped as a planned future milestone (ROADMAP trajectory table); NOT part of v7 injection suite |
 | v11.0 = typed-invariant business-logic detection: black-box oracles for numeric-bounds / non-negative money/quantity / enum-role-gated / cross-field invariants over the shipped + recovered protocol surface, reusing the v2 detect engine + one gated Harness + v5 identities | Next detection-depth increment — business-logic is the least-automatable class (CWE-840 mapping-prohibited; OWASP WSTG-BUSL manual), but typed invariants are the one subclass with an app-independent oracle shape ("a value the API's own contract forbids was accepted"). Sourcing honesty: Declared \| SpecDerived ONLY — trace-inferred/Daikon-style invariants are an explicit anti-feature (type-level guard). Acceptance-only ⇒ Tentative/Degraded; Firm deferred to v11.x. Feature-composition only (zero new crate); default byte-unchanged | Accepted (v11.0 kickoff 2026-07-20, co-driver) — scoped to typed invariants only (workflow bypass / source-to-sink / race-TOCTOU OUT) |
 | v14.0 = race / TOCTOU business-logic detection: naive-concurrent-burst (HTTP/1.1) black-box oracles for limit-overrun (CWE-367) + duplicate-resource (CWE-362) over the shipped + recovered surface, through the ONE gated Harness, reusing the v2 detect engine + v5 identities + v8 statistical discipline | Completes the business-logic cluster (v11 typed-invariant + v12 workflow/source-sink → v14 race, the hardest/last oracle). Structurally capped: HTTP/2 single-packet is banned (no h2, reqwest has no HTTP/2) and last-byte-sync is rejected (needs a raw-socket egress that breaks the one-chokepoint invariant) ⇒ naive burst via join_all through the existing gate, reliable only for coarse multi-ms races; tight/sub-ms/multi-endpoint honestly Degraded. Off-by-default `race = ["inject"]` (zero new crates) ⇒ default byte-unchanged; the concurrency proof is a logical rendezvous fixture (never wall-clock); destructive ⇒ `--allow-destructive` (PolicyBlocked else) | Accepted (v14.0 kickoff 2026-07-21, co-driver) — north-star business-logic cluster complete |
+| v15.0 = evolutionary discovery: runtime loop closure + protocol-family parity. FIRST wire v13's dormant active-discovery loop (realize `Action::Invoke` + feed `observed_op_reveal` + coordinator dispatch), proven end-to-end on the openapi/graphql/ws trio (`calibrated_ops>0` in a real scan); THEN bring SOAP/gRPC-Web/AsyncAPI to parity on it | Requirements-interrogator (code-verified) found v13 shipped the discovery MACHINERY + static recovery + unit tests but never wired the active loop into a scan — `default_executor.rs:594 Action::Invoke => {}`, `observed_op_reveal` never overridden in src, `calibrated_ops` hardcoded 0, `crawl.rs` has no dispatch ⇒ `w_discover` moot at runtime for ALL families. 'Parity' can't extend a loop that doesn't run. Ceilings: gRPC-Web synthesis `Degraded` (no descriptor; protobuf banned); AsyncAPI ws-publish unconfirmable (fire-and-forget, no echo) + broker `Unavailable`; SOAP/AsyncAPI-http active leg destructive-gated. Extends off-by-default `discover` (zero new crate declaration; default byte-unchanged; discover graph gains 3 already-vetted v10 crates) | Accepted (v15.0 kickoff 2026-07-21, co-driver ruling FORK 0 on interrogator BLOCKER F1) |
 
 ## Context
 
@@ -275,4 +286,4 @@ invalidated → Out of Scope with reason; new ones → Active; decisions → Key
 **After each milestone:** full review; Core Value still right?; audit Out of Scope; update Context.
 
 ---
-*Last updated: 2026-07-21 — v14.0 (Race / TOCTOU business-logic detection) SHIPPED+CLOSED: 10/10 reqs (RACE ×6, OUT-17, SEC-16, BUILD-27/28), 4 phases (80–83); default 375/0 byte-unchanged (sha a7753795, Cargo.lock diff empty — zero new crates), race 520/0, race,proto 539/0; send-monopoly fires under race,test-bypass; independent security review PASSED (0 High/Critical/Medium; 2 Info accepted); MILESTONE-AUDIT-v14 = PASS (HIGH grounding); debt=0. Business-logic cluster complete (v11 typed-invariant + v12 workflow/source-sink + v14 race). Autonomous 5-peer driver-loop (phase-runner → independent qa verifier → driver commit). HEAD fff4bf7. NEXT: /anvil-new-milestone.*
+*Last updated: 2026-07-21 — v15.0 (Evolutionary discovery: runtime loop closure + protocol-family parity) KICKOFF. 15 requirements (DISCOVER ×4, FIT ×1, SOAP ×2, GRPCWEB ×2, ASYNCAPI ×2, OUT ×1, SEC ×1, BUILD ×2). Primary goal: wire v13's DORMANT runtime discovery loop (Action::Invoke no-op, observed_op_reveal unfed, calibrated_ops=0, no coordinator dispatch — found code-verified by the requirements-interrogator), proven end-to-end on the openapi/graphql/ws trio (calibrated_ops>0 in a real scan), THEN SOAP/gRPC-Web/AsyncAPI parity at honest ceilings. Off-by-default `discover` extended (zero new crate declaration; default binary byte-unchanged sha a7753795). Requirements-interrogator ran at intake + reshaped the milestone (BLOCKER F1, co-driver FORK 0). v14.0 SHIPPED+CLOSED; business-logic cluster complete. HEAD fff4bf7. NEXT: /anvil-discuss-phase 84.*
