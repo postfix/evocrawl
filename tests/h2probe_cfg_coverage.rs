@@ -29,6 +29,11 @@ const H2PROBE_MARKERS: &[&str] = &[
     // downgrade verdict fn are pub, non-generic, and referenced ⇒ nm emits them).
     "build_h2_prior_knowledge_client",
     "downgrade_verdict",
+    // v16.0 P94 (H2DESYNC-03): the rapid-reset burst twin (a pub Harness method) + the pure
+    // resilience verdict fn are h2probe-only, pub, non-generic, and referenced ⇒ nm emits them; they
+    // must be ABSENT from the default rlib.
+    "rapid_reset_burst",
+    "rapid_reset_verdict",
 ];
 
 /// The pinned HEAD `cargo tree -e no-dev` default-graph sha256 (BUILD-31 / constraint 1). The

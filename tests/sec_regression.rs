@@ -541,6 +541,98 @@ fn race_burst_body_no_direct_egress() {
 }
 
 // ---------------------------------------------------------------------------
+// SEC-18 (b) / P94: the rapid_reset_burst-BODY-SCOPED no-new-egress assertion.
+//
+// The recursive `src/detect/**` scan (`review03_…`) EXEMPTS harness.rs (`is_harness`), so it is
+// BLIND to a second egress introduced INSIDE the H2DESYNC-03 burst twin `Harness::rapid_reset_burst`.
+// This assertion closes that gap: extract the `rapid_reset_burst` fn body and assert it reaches no
+// HTTP client directly — no `reqwest::Client` / `TcpStream` / `.connect(` / `.send(` / `.execute(` on
+// any non-control line; the burst delegates K times to the private `inject_as_gated` and nothing else
+// (the open+immediate-cancel storm is a future-drop of the same gated send — NO raw codec).
+//
+// Genuinely fireable: rapid_reset_burst carries an in-body `#[cfg(feature = "test-bypass")]`
+// `reqwest::Client::new()` NEGATIVE CONTROL, which this scan counts ONLY under `--features
+// test-bypass`. Mirrors `race_burst_body_no_direct_egress`.
+// ---------------------------------------------------------------------------
+
+/// SEC-18 (b): the `rapid_reset_burst` fn body reaches no HTTP client directly (harness.rs-exempt
+/// method) — it delegates to the sanctioned private `inject_as_gated` chain only.
+#[test]
+fn rapid_reset_burst_body_no_direct_egress() {
+    let harness = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/detect/harness.rs");
+    let src = std::fs::read_to_string(&harness).expect("read harness.rs");
+    let lines: Vec<&str> = src.lines().collect();
+
+    let start = lines
+        .iter()
+        .position(|l| l.contains("async fn rapid_reset_burst"))
+        .expect("rapid_reset_burst must be present in harness.rs");
+    // Brace-balance from the signature line to the end of the fn body.
+    let mut depth: i32 = 0;
+    let mut saw_brace = false;
+    let mut end = start;
+    for (i, l) in lines.iter().enumerate().skip(start) {
+        depth += l.matches('{').count() as i32 - l.matches('}').count() as i32;
+        if l.contains('{') {
+            saw_brace = true;
+        }
+        if saw_brace && depth <= 0 {
+            end = i;
+            break;
+        }
+    }
+    assert!(end > start, "could not delimit the rapid_reset_burst body");
+
+    let banned = |t: &str| {
+        t.contains("reqwest::Client")
+            || t.contains("TcpStream")
+            || t.contains(".connect(")
+            || t.contains(".send(")
+            || t.contains(".execute(")
+    };
+    let mut real: Vec<String> = Vec::new();
+    let mut control: Vec<String> = Vec::new();
+    let mut pending_control = false;
+    for l in &lines[start..=end] {
+        let t = l.trim();
+        if t.starts_with("//") {
+            continue;
+        }
+        if t == "#[cfg(feature = \"test-bypass\")]" {
+            pending_control = true;
+            continue;
+        }
+        let is_control = pending_control;
+        pending_control = false;
+        if t.contains("inject_as_gated") {
+            continue;
+        }
+        if banned(t) {
+            if is_control {
+                control.push(t.to_string());
+            } else {
+                real.push(t.to_string());
+            }
+        }
+    }
+
+    assert!(
+        !control.is_empty(),
+        "expected the `#[cfg(feature = \"test-bypass\")]` reqwest::Client control inside rapid_reset_burst"
+    );
+
+    let mut violations = real;
+    if cfg!(feature = "test-bypass") {
+        violations.extend(control);
+    }
+    assert!(
+        violations.is_empty(),
+        "rapid_reset_burst body reaches an HTTP client directly (must delegate to inject_as_gated):\n{}",
+        violations.join("\n")
+    );
+}
+
+// ---------------------------------------------------------------------------
 // SEC-17 (b) / P87: the inject_proto_metered-BODY-SCOPED no-new-egress assertion.
 //
 // The recursive `src/detect/**` scan (`review03_…`) EXEMPTS harness.rs (`is_harness`), so it is

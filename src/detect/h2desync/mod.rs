@@ -23,16 +23,25 @@
 //! scope, the shipped recursive `sec_regression.rs` source-scan covers it path-aware; the
 //! [`_h2desync_bypass_direct_send`] grandchild control below proves it empirically under `test-bypass`.
 
+pub mod budget;
+pub mod contract;
 pub mod coverage;
 pub mod downgrade;
 pub mod hidden;
+pub mod knobs;
+pub mod rapid_reset;
 pub mod reserved;
 
+pub use budget::{RapidResetBudget, RAPID_RESET_BURST_CAP};
+pub use contract::{rapid_reset_verdict, ProbeOutcome, RapidResetContract, RapidResetVerdict};
 pub use coverage::{downgrade_status, hidden_h2_status, FamilyCoverage};
 pub use downgrade::{downgrade_verdict, DowngradeDetector, DowngradeSignals, DowngradeVerdict, FAMILY_DOWNGRADE};
 pub use hidden::{hidden_h2_verdict, HiddenH2Detector, FAMILY_HIDDEN_H2};
+pub use knobs::RapidResetKnobs;
+pub use rapid_reset::{RapidResetResilienceDetector, FAMILY_RAPID_RESET};
 pub use reserved::{
-    reserved_detectors, H2desyncReservedDetector, H2DESYNC_FAMILY_CWES, RESERVED_H2DESYNC_FAMILIES,
+    passive_dos_fingerprint_ceiling, reserved_detectors, H2desyncReservedDetector,
+    H2DESYNC_FAMILY_CWES, RESERVED_H2DESYNC_FAMILIES,
 };
 
 // ── Negative control (test-bypass feature only) ────────────────────────────────

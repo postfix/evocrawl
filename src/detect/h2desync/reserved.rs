@@ -44,12 +44,13 @@ pub const H2DESYNC_FAMILY_CWES: &[(&str, u32)] = &[
     ("rapid-reset-vuln-confirm", 400),
 ];
 
-/// The h2desync families whose real oracle has NOT landed this phase and are therefore served by the
-/// reserved honest-`Unavailable` [`H2desyncReservedDetector`]. `hidden-h2` + `downgrade` are REAL
-/// oracles (P92) and are NOT listed here. Every entry has a matching [`H2DESYNC_FAMILY_CWES`] record.
+/// The h2desync families whose real oracle has NOT landed and are therefore served by the reserved
+/// honest-`Unavailable` [`H2desyncReservedDetector`]. `hidden-h2` + `downgrade` (P92) and `rapid-reset`
+/// (P94 — the destructive-gated `Degraded` resilience observation) are REAL oracles and are NOT listed
+/// here. Every entry has a matching [`H2DESYNC_FAMILY_CWES`] record. `rapid-reset-vuln-confirm` stays
+/// reserved (a bounded probe cannot confirm the vuln — H2DESYNC-04).
 pub const RESERVED_H2DESYNC_FAMILIES: &[&str] = &[
     "tunnelling",
-    "rapid-reset",
     "h2.CL",
     "h2.TE",
     "h2-header-injection",
@@ -67,9 +68,6 @@ fn reserved_note(name: &str, cwe: u32) -> String {
              rejects CRLF in header values, pseudo-headers/content-length are derived from the \
              Request, and the self-canary is observable only as inert h2 DATA-frame body bytes; wall \
              proof tests/h2probe_feasibility.rs. P93 renders Unavailable, NO oracle path built"
-        }
-        "rapid-reset" => {
-            "bounded rapid-reset resilience observation (Degraded) lands in P94; reserved here"
         }
         "rapid-reset-vuln-confirm" => {
             "vuln-confirmation is not attempted — a bounded probe cannot distinguish vulnerable from \
@@ -140,7 +138,7 @@ impl Detector for H2desyncReservedDetector {
 }
 
 /// Build the reserved h2desync family detectors for every family whose real oracle has NOT landed
-/// ([`RESERVED_H2DESYNC_FAMILIES`]) — so all eight render honestly in §9.3 from the first file.
+/// ([`RESERVED_H2DESYNC_FAMILIES`]) — so all seven render honestly in §9.3 from the first file.
 pub fn reserved_detectors() -> Vec<Box<dyn Detector>> {
     RESERVED_H2DESYNC_FAMILIES
         .iter()
@@ -153,17 +151,34 @@ pub fn reserved_detectors() -> Vec<Box<dyn Detector>> {
         .collect()
 }
 
+/// **H2DESYNC-04 passive-fingerprint ceiling (a behaviour assertion, NOT a network test).** For the
+/// DoS families (`continuation-flood`, `rapid-reset-vuln-confirm`) the ABSOLUTE safe ceiling of what a
+/// black-box scanner could observe is a *passive* version fingerprint (e.g. a `Server` header matched
+/// against a known-vulnerable build) — which tops out at [`CapabilityStatus::NotObserved`], NEVER an
+/// active flood. EvoCrawl emits NO such flood and builds NO active DoS oracle (those families render
+/// `Unavailable` above), so this ceiling documents the honest maximum and is asserted as a pure
+/// behaviour (no `h2` frame control, no network). CWE-400.
+pub fn passive_dos_fingerprint_ceiling() -> CapabilityStatus {
+    CapabilityStatus::NotObserved
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn eight_families_reserved_this_phase() {
-        // hidden-h2 + downgrade are REAL oracles; the other eight are reserved (Unavailable).
-        assert_eq!(RESERVED_H2DESYNC_FAMILIES.len(), 8);
+    fn seven_families_reserved_after_p94() {
+        // hidden-h2 + downgrade (P92) + rapid-reset (P94 real Degraded oracle) are NOT reserved; the
+        // remaining seven malformed/DoS families stay reserved (Unavailable).
+        assert_eq!(RESERVED_H2DESYNC_FAMILIES.len(), 7);
         assert!(!RESERVED_H2DESYNC_FAMILIES.contains(&"hidden-h2"));
         assert!(!RESERVED_H2DESYNC_FAMILIES.contains(&"downgrade"));
-        assert_eq!(reserved_detectors().len(), 8);
+        assert!(
+            !RESERVED_H2DESYNC_FAMILIES.contains(&"rapid-reset"),
+            "rapid-reset is a REAL Degraded oracle after P94, no longer reserved"
+        );
+        assert!(RESERVED_H2DESYNC_FAMILIES.contains(&"rapid-reset-vuln-confirm"));
+        assert_eq!(reserved_detectors().len(), 7);
     }
 
     #[test]
@@ -210,5 +225,33 @@ mod tests {
         );
         assert!(note.contains("NO oracle path built"), "note must state no oracle built: {note}");
         assert!(note.contains("CWE-444"), "note must carry the smuggling CWE: {note}");
+    }
+
+    #[test]
+    fn passive_dos_fingerprint_ceiling_is_not_observed() {
+        // H2DESYNC-04 behaviour: the passive ceiling for the DoS families tops out at NotObserved —
+        // never an active flood, never a higher status.
+        assert_eq!(
+            passive_dos_fingerprint_ceiling(),
+            CapabilityStatus::NotObserved
+        );
+    }
+
+    #[test]
+    fn malformed_family_notes_cite_the_raw_frame_wall() {
+        // H2DESYNC-04: each malformed/DoS family's Unavailable note is precise + source-cited (raw h2
+        // frame control required; a raw codec = a banned second egress) and carries its CWE.
+        for &(name, cwe) in H2DESYNC_FAMILY_CWES {
+            if name == "tunnelling" || name == "rapid-reset" {
+                continue; // tunnelling cites P91; rapid-reset is a real oracle (not reserved).
+            }
+            let note = reserved_note(name, cwe);
+            assert!(
+                note.contains("raw") || note.contains("flood") || name == "rapid-reset-vuln-confirm",
+                "{name} note must cite the raw-frame / no-flood wall: {note}"
+            );
+            assert!(note.contains("Unavailable"), "{name} note must state Unavailable: {note}");
+            assert!(note.contains(&format!("CWE-{cwe}")), "{name} note must carry its CWE: {note}");
+        }
     }
 }

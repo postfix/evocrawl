@@ -1043,6 +1043,13 @@ async fn main() -> Result<()> {
             {
                 registry.register(Box::new(crate::detect::h2desync::HiddenH2Detector::new()));
                 registry.register(Box::new(crate::detect::h2desync::DowngradeDetector::new()));
+                // v16.0 P94 (H2DESYNC-03): the REAL rapid-reset resilience oracle (CWE-400,
+                // destructive-gated, honestly Degraded) replaces its P92 reserved Unavailable no-op.
+                registry.register(Box::new(
+                    crate::detect::h2desync::RapidResetResilienceDetector::new(
+                        crate::detect::h2desync::RapidResetKnobs::default(),
+                    ),
+                ));
                 for d in crate::detect::h2desync::reserved_detectors() {
                     registry.register(d);
                 }

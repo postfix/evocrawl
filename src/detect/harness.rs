@@ -267,6 +267,21 @@ pub struct RaceResponse {
     pub result: Result<HarnessResult, HarnessError>,
 }
 
+/// Per-response record from a COMPLETED [`Harness::rapid_reset_burst`] measurement burst
+/// (H2DESYNC-03), reduced to the reqwest-observable oracle proxies. `errored` captures a transport
+/// failure / connection reset; `latency_ms` is wall-clock RUNTIME evidence fed to the PURE
+/// [`crate::detect::h2desync::contract`] only as a relative magnitude (never absolute-asserted —
+/// red-team MI-3 / MINOR-2: GOAWAY is unreadable through reqwest, so the burst keys on error-rate /
+/// latency-climb alone). Cancel bursts return no samples (the storm IS the perturbation).
+#[cfg(feature = "h2probe")]
+#[derive(Debug, Clone, Copy)]
+pub struct RapidResetSample {
+    /// The completed send errored (transport failure / connection reset) — the rapid-reset proxy.
+    pub errored: bool,
+    /// Round-trip latency in milliseconds (a relative magnitude, never absolute-asserted).
+    pub latency_ms: u64,
+}
+
 /// The resolved outcome of a [`Harness::replay_flow`] attempt (MULTISTEP-02). Records the
 /// `gate_result` for EACH step — GET-login-page then POST-creds — so the caller knows exactly which
 /// gate fired and whether session state was established. Both steps route through the EXISTING
@@ -1439,6 +1454,77 @@ impl Harness {
                     identity_label: identity.label.clone(),
                     result,
                 }
+            }
+        });
+        futures::future::join_all(futs).await
+    }
+
+    /// **H2DESYNC-03** — a bounded rapid-reset resilience burst: the h2 reset-storm TWIN of the v14
+    /// race-family burst primitive (RACE-01 precedent). Drives `k` borrows of `&self` through the
+    /// EXISTING private
+    /// [`Harness::inject_as_gated`] gate chain via [`futures::future::join_all`] — **NO new egress
+    /// door, NO new send-class, NO raw h2 codec**. Single connection: every branch reuses
+    /// `self.identity` (no identity fan-out), so reqwest pools the concurrent h2 streams onto ONE
+    /// connection. `k` is hard-capped in
+    /// [`crate::detect::h2desync::knobs::RapidResetKnobs`] (~5-10) — NEVER a flood.
+    ///
+    /// Two modes:
+    /// - `cancel = true` (the RESET STORM): each of the `k` concurrent sends is polled once to kick
+    ///   off the h2 stream, then ABANDONED —
+    ///   [`futures::future::select`] against an immediately-ready future makes the ready side win, so
+    ///   the in-flight send future is DROPPED. A future-drop cancels the in-flight h2 request, which
+    ///   reqwest/h2 surfaces on the wire as `RST_STREAM`. No response is measured (the storm IS the
+    ///   perturbation). Returns an empty vec.
+    /// - `cancel = false` (a COMPLETED measurement burst): `k` concurrent sends run to completion,
+    ///   each reduced to a [`RapidResetSample`] (`errored` + wall-clock `latency_ms`, runtime evidence
+    ///   fed to the PURE contract only — never asserted directly, MI-3).
+    ///
+    /// Both modes meter the RESERVED `budget` partition
+    /// ([`crate::detect::h2desync::budget::RapidResetBudget`]) at gate 4 — they can NEVER decrement the
+    /// shared detect budget (`ScanConfig::budget`), so the burst cannot starve the XSS/IDOR/injection
+    /// oracles (non-starvation). GET is non-destructive so gate 2 passes; the DETECTOR enforces the
+    /// `--allow-destructive` policy BEFORE ever calling this (a reset storm is destructive-gated ⇒
+    /// `PolicyBlocked`).
+    #[cfg(feature = "h2probe")]
+    pub async fn rapid_reset_burst(
+        &self,
+        candidate: &Candidate,
+        k: usize,
+        cancel: bool,
+        budget: &EnumBudget,
+    ) -> Vec<RapidResetSample> {
+        // NEGATIVE CONTROL (SEC-18 / MA-1): the recursive send-monopoly scan EXEMPTS harness.rs, so
+        // the `rapid_reset_burst`-body-scoped assertion (`tests/sec_regression.rs`) is the only guard
+        // on this method. This `#[cfg(feature = "test-bypass")]` direct-client construction lets that
+        // body-scan FIRE under `--features test-bypass`, proving it is not vacuous. Never compiled in
+        // production/regular builds.
+        #[cfg(feature = "test-bypass")]
+        let _rapid_reset_bypass = reqwest::Client::new();
+
+        if cancel {
+            // The reset storm: k concurrent sends, each polled once to open the h2 stream then dropped
+            // (future-drop ⇒ RST_STREAM). No raw frame control — the drop IS the cancel primitive.
+            let storm = (0..k).map(|_| async move {
+                let send = self.inject_as_gated(&self.identity, candidate, "", true, Some(budget));
+                futures::pin_mut!(send);
+                // Poll the send once to kick off the stream, then abandon it (the ready() side wins
+                // and `send` is dropped ⇒ the in-flight h2 request resets).
+                let _ = futures::future::select(send, futures::future::ready(())).await;
+            });
+            futures::future::join_all(storm).await;
+            return Vec::new();
+        }
+
+        // A completed measurement burst: k concurrent sends to completion, reduced to the oracle
+        // signal (transport error + wall-clock latency).
+        let futs = (0..k).map(|_| async move {
+            let started = std::time::Instant::now();
+            let result = self
+                .inject_as_gated(&self.identity, candidate, "", true, Some(budget))
+                .await;
+            RapidResetSample {
+                errored: result.is_err(),
+                latency_ms: started.elapsed().as_millis() as u64,
             }
         });
         futures::future::join_all(futs).await
