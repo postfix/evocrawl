@@ -1,15 +1,15 @@
 ---
 gsd_state_version: 1.0
-status: "v15.0 IN PROGRESS. Phases 84-85 COMPLETE + lead-verified (2026-07-21). P85 = coordinator discovery dispatch + scan-scoped shared reserved DiscoveryBudget (red-team M5 fix, thread-safe Arc<AtomicUsize> CAS) + op-seeding + detect-surface fold-back (DISCOVER-10 dispatch half). Default 375/0 byte-unchanged (sha a7753795…, Cargo.lock empty); discover 544/0; cfg-coverage 2/2; send-monopoly fires under test-bypass; clippy 0 new. NEXT: /anvil-discuss-phase 86 (end-to-end trio witness)."
-stopped_at: "v15.0 phases 84-85 complete + independently verified. 2/7 done. NEXT: phase 86 — end-to-end trio witness + fitness + runtime honesty (proves loop no longer dormant). CARRY: P85 dispatch rides the !forms.is_empty() ESM guard, so P86 trio fixture must include a form OR P86 widens dispatch to form-free pages."
-last_updated: "2026-07-21T14:30:00.000Z"
-last_activity: 2026-07-21 - Phase 85 built + lead-verified: DISCOVER-10 dispatch half; scan-scoped budget bounds probes across concurrent pages; all invariants held.
+status: "v15.0 IN PROGRESS. Phases 84-86 COMPLETE + lead-verified (2026-07-21). P86 = end-to-end trio witness (PRODUCTION OpenApiAdapter over the real gated door, net-free loopback fixture) reaches Confirmed via executed ≥2-of-3 probe ⇒ calibrated_ops>0 (DISCOVER-10 witness); FIT-02 ablation delta=25 attributable; DISCOVER-11 two-axis honesty. THE LOOP IS PROVEN NO LONGER DORMANT. Honest scoping (red-team m7): only openapi leg Confirmed; graphql (field-name binding)/ws (Mutating→PolicyBlocked) dropped. Default 375/0 byte-unchanged; discover 548/0; cfg-coverage 2/2; send-monopoly fires; clippy 0 new. NEXT: /anvil-discuss-phase 87 (SOAP parity)."
+stopped_at: "v15.0 phases 84-86 complete + independently verified. 3/7 done — the acceptance witness is landed, loop proven non-dormant. NEXT: phase 87 — SOAP discovery parity (trait normalize/correlate/synthesize + inject_proto_metered door, destructive-gated). Family phases (87-89) ride the now-proven loop."
+last_updated: "2026-07-21T15:45:00.000Z"
+last_activity: 2026-07-21 - Phase 86 built + lead-verified (build-agent errored post-tests; lead re-ran full gate battery + authored artifacts): DISCOVER-10 witness + DISCOVER-11 + FIT-02; loop proven non-dormant.
 progress:
   total_phases: 7
-  completed_phases: 2
-  total_plans: 2
-  completed_plans: 2
-  percent: 29
+  completed_phases: 3
+  total_plans: 3
+  completed_plans: 3
+  percent: 43
 ---
 
 # Project State
@@ -20,20 +20,20 @@ See: .planning/PROJECT.md (updated 2026-07-21)
 
 **Core value:** Reach the surface other crawlers can't — authenticated + JS-derived — as one fast static Rust binary.
 **Current focus:** v15.0 KICKOFF — make v13's DORMANT evolutionary active-discovery loop actually run at runtime (proven on the openapi/graphql/ws trio), then bring SOAP/gRPC-Web/AsyncAPI to discovery parity at honest ceilings.
-**Status:** v15.0 IN PROGRESS — phases 84-85/90 complete + verified. v14.0 SHIPPED+CLOSED. debt=0.
+**Status:** v15.0 IN PROGRESS — phases 84-86/90 complete + verified (runtime loop PROVEN non-dormant). v14.0 SHIPPED+CLOSED. debt=0.
 
 ## Current Position
 
-Phase: **85 COMPLETE + lead-verified** — coordinator dispatch + scan-scoped budget + op-seeding + fold-back (DISCOVER-10 dispatch half). NEXT: phase 86 — end-to-end trio witness + fitness + runtime honesty. `/anvil-discuss-phase 86`. CARRY: dispatch rides !forms.is_empty() guard (P86 fixture needs a form or a guard-widen).
+Phase: **86 COMPLETE + lead-verified** — end-to-end trio witness (loop proven non-dormant: openapi Confirmed via executed probe, calibrated_ops>0) + FIT-02 + DISCOVER-11. NEXT: phase 87 — SOAP discovery parity. `/anvil-discuss-phase 87`.
 Plan: -
 Milestone: **v15.0 Evolutionary discovery: runtime loop closure + protocol-family parity.** Primary goal: wire v13's dormant runtime discovery loop (realize `Action::Invoke` + feed `observed_op_reveal` + coordinator dispatch), proven end-to-end on the trio (`calibrated_ops>0` in a real scan), THEN SOAP/gRPC-Web/AsyncAPI parity. Interrogator RESHAPED at intake (BLOCKER F1, co-driver FORK 0).
-Status: **Phases 84-85 complete + verified; building phase 86 next.**
-Last activity: 2026-07-21 - Phase 85 built + verified (DISCOVER-10 dispatch half).
+Status: **Phases 84-86 complete + verified; building phase 87 (family parity) next.**
+Last activity: 2026-07-21 - Phase 86 built + verified (DISCOVER-10 witness + DISCOVER-11 + FIT-02).
 
 Total Phases: v1.0=8 (1-8), v2.0=5 (9-13), v3.0=7 (14-20), v4.0=6 (21-26), v5.0=6 (27-32), v6.0=7 (33-39), v7.0=6 (40-45), v8.0=7 (46-52), v9.0=7 (53-59), v10.0=5 (60-64), v11.0=5 (65-69), v12.0=4 (70-73), v13.0=6 (74-79), v14.0=4 (80-83). **v15.0 = 7 (84-90).**
-Completed Phases (all milestones): 1-85. NEXT: v15.0 phase 86 → `/anvil-discuss-phase 86`.
+Completed Phases (all milestones): 1-86. NEXT: v15.0 phase 87 → `/anvil-discuss-phase 87`.
 
-Progress (v15.0): [██░░░░░░░░] 29% — phases 84-85/90 complete + verified (runtime loop realized + coordinator dispatch); 5 phases remain (86-90).
+Progress (v15.0): [████░░░░░░] 43% — phases 84-86/90 complete + verified (runtime loop realized, dispatched, and PROVEN non-dormant); 4 phases remain (87-90).
 
 ## Performance Metrics
 

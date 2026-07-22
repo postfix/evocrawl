@@ -217,7 +217,7 @@ ASYNCAPI (from ASYNCAPI-02, v10), OUT (from OUT-17, v14), SEC (from SEC-16, v14)
   NB (red-team M3): `dependency_ordered_op` inserts a consumer Invoke ONLY when a producer op gene is already
   present — the "emitted during a real scan" claim (which needs op-seeding into `gene_pool`) belongs to
   DISCOVER-10, not here.
-- [ ] **DISCOVER-10** (coordinator dispatch + scan-scoped budget + end-to-end witness): the discovery loop
+- [x] **DISCOVER-10** (coordinator dispatch + scan-scoped budget + end-to-end witness): the discovery loop
   runs inside an actual scan (`crawl.rs run_esm`, which today builds `DefaultExecutor::new(harness, forms)`
   with `gene_pool(&[])` per page in a concurrent `JoinSet` — `crawl.rs:564,1003`). The coordinator (a)
   builds + owns the adapter registry and hands it to the per-page executors; (b) **seeds producer `Invoke`
@@ -234,7 +234,7 @@ ASYNCAPI (from ASYNCAPI-02, v10), OUT (from OUT-17, v14), SEC (from SEC-16, v14)
   in the default gate; the graphql leg counts toward the witness ONLY if `synthesize` embeds `_disc` into
   the query (red-team m7 — else openapi-alone satisfies `calibrated_ops > 0`, graphql dropped from the
   Confirmed-leg claim).
-- [ ] **DISCOVER-11** (two-axis honesty at runtime): reachability reaches `Probed`/`Confirmed` ONLY via an
+- [x] **DISCOVER-11** (two-axis honesty at runtime): reachability reaches `Probed`/`Confirmed` ONLY via an
   actually-executed ≥2-of-3 probe (never surface-inferred, never a fixture short-circuit); unprobed ops
   retained `Unconfirmed`; SOURCING (`DiscoveryProvenance`, closed enum incl. `Inferred`/`Probed`, NO
   `TraceInferred`) rendered SEPARATELY from EVIDENCE-STATUS; anti-inference guard holds (a `TraceInferred`
@@ -244,7 +244,7 @@ ASYNCAPI (from ASYNCAPI-02, v10), OUT (from OUT-17, v14), SEC (from SEC-16, v14)
 
 ### FIT — discovery fitness effective at runtime (extends v13 FIT-01) (1)
 
-- [ ] **FIT-02**: `w_discover` contributes a NON-ZERO fitness term in a real scan (`fitness.rs:113`,
+- [x] **FIT-02**: `w_discover` contributes a NON-ZERO fitness term in a real scan (`fitness.rs:113`,
   `calibrated_ops > 0`), closing the v13 gap where it was moot. Proven by a **pre-registered ablation** —
   discovery-on vs discovery-off delta > 0 — over a net-free fixture with a discoverable operation; seeded,
   single-reading gate. Test asserts the fitness contribution is attributable to realized discoveries, not to
