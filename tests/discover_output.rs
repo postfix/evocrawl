@@ -289,14 +289,42 @@ fn discovery_coverage_table_renders_every_9_3_status_in_every_format() {
         );
     }
 
-    // Feature-off / not-yet-implemented families are PRESENT as `unavailable` rows, never silently
-    // omitted. v15.0 P87: SOAP reaches discovery parity; P88: AsyncAPI reaches parity (leg split).
-    // grpcweb remains not-yet-implemented Unavailable (its own phase, P89).
+    // Feature-off / not-yet-implemented families are PRESENT (never silently omitted). v15.0 P87:
+    // SOAP reaches parity; P88: AsyncAPI (leg split); P89: gRPC-Web reaches its observe-only Degraded
+    // ceiling (FORK:grpcweb-ceiling) — normalize Supported, synthesize/active-probe Degraded (no
+    // descriptor + protobuf crate banned ⇒ no message synthesizable), correlate Degraded (opaque
+    // bodies). NO grpcweb Unavailable row remains.
     assert!(
         table
             .iter()
-            .any(|r| r["adapter"] == "grpcweb" && r["status"] == "unavailable"),
-        "SARIF discovery_coverage missing an unavailable row for grpcweb"
+            .any(|r| r["adapter"] == "grpcweb" && r["capability"] == "normalize" && r["status"] == "supported"),
+        "SARIF discovery_coverage missing the gRPC-Web Supported normalize row (P89 observe-only)"
+    );
+    assert!(
+        table
+            .iter()
+            .any(|r| r["adapter"] == "grpcweb" && r["capability"] == "synthesize" && r["status"] == "degraded"),
+        "SARIF discovery_coverage missing the gRPC-Web Degraded synthesize row (GRPCWEB-04)"
+    );
+    assert!(
+        table
+            .iter()
+            .any(|r| r["adapter"] == "grpcweb" && r["capability"] == "active-probe" && r["status"] == "degraded"),
+        "SARIF discovery_coverage missing the gRPC-Web Degraded active-probe row (GRPCWEB-04)"
+    );
+    assert!(
+        !table.iter().any(|r| r["adapter"] == "grpcweb" && r["status"] == "unavailable"),
+        "gRPC-Web is no longer unavailable — it reaches its observe-only Degraded ceiling (P89)"
+    );
+    // THE OBSERVE-ONLY NEGATIVE CONTROL rendered: gRPC-Web synth/active-probe NEVER render
+    // supported/confirmed (no descriptor ⇒ no message synthesizable — GRPCWEB-04).
+    assert!(
+        !table.iter().any(|r| {
+            r["adapter"] == "grpcweb"
+                && (r["capability"] == "synthesize" || r["capability"] == "active-probe")
+                && (r["status"] == "supported" || r["status"] == "confirmed")
+        }),
+        "gRPC-Web synth/active-probe must NEVER render Confirmed/Supported (observe-only ceiling)"
     );
     // SOAP renders its two-axis parity rows (SOAP-03/04, OUT-18): normalize/correlate Supported +
     // a destructive-gated active-probe PolicyBlocked row; NO unavailable soap row remains.

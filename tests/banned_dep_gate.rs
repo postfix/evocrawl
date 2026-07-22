@@ -329,19 +329,21 @@ fn build19_v10_family_graphs_carry_no_banned_dependency_class() {
     );
 }
 
-// ── BUILD-25 (v13.0; EXTENDED v15.0 P87): the banned-dep-class gate for the discover feature graph ─
+// ── BUILD-25 (v13.0; EXTENDED v15.0 P87-89): the banned-dep-class gate for the discover feature graph ─
 //
 // v13 `discover = ["proto-openapi","proto-graphql","proto-ws"]` was COMPOSITION-ONLY and added ZERO
 // crate to ANY graph. v15.0 EXTENDS `discover` to bring the v10 families to discovery parity; P87
-// adds `proto-soap`, so the `discover` graph now ALSO composes `proto-soap` (⇒ it pulls `quick-xml`
-// / `base64`, ALREADY v10 optional deps — banned-dep-class-clean + musl-clean since v10). Honesty
+// adds `proto-soap`, P88 adds `proto-asyncapi`, P89 adds `proto-grpcweb` (observe-only Degraded), so
+// the `discover` graph now ALSO composes them (⇒ it pulls `quick-xml` / `base64` / `serde_norway`,
+// ALREADY v10 optional deps — banned-dep-class-clean + musl-clean since v10; proto-grpcweb pulls
+// only `base64`, ALREADY in the default graph ⇒ zero new crate even into discover). Honesty
 // distinction (v15 locked-constraint 1): "zero new crate in ANY graph" NO LONGER holds; "ZERO new
 // crate DECLARATION + default byte-unchanged + extended `discover` graph banned-class-clean" DOES.
 // So the `--features discover` `-e no-dev` graph must (1) carry NO banned dependency CLASS (incl. the
-// grammar-codegen block nom/pest/lalrpop — the schema inference is hand-rolled, never a grammar),
-// and (2) add ZERO crate over the union of the proto features it NOW composes (the composition is
-// still free — no crate DECLARATION). The default byte-unchanged guarantee is proven at the crate
-// level here + intra-crate by the nm cfg-coverage gate (tests/discover_cfg_coverage.rs).
+// grammar-codegen block pest/lalrpop AND the protobuf class — the gRPC-Web codec is hand-rolled,
+// GRPCWEB-04), and (2) add ZERO crate over the union of the proto features it NOW composes (the
+// composition is still free — no crate DECLARATION). The default byte-unchanged guarantee is proven
+// at the crate level here + intra-crate by the nm cfg-coverage gate (tests/discover_cfg_coverage.rs).
 #[test]
 fn build25_discover_graph_carries_no_banned_dependency_class() {
     let names = crate_names(&["--features", "discover"]);
@@ -365,10 +367,24 @@ fn build25_discover_graph_carries_no_banned_dependency_class() {
         );
     }
 
+    // GRPCWEB-04 (v15.0 P89): NO protobuf crate in the discover graph — the gRPC-Web frame codec is
+    // hand-rolled; message bodies are NEVER decoded (no descriptor + protobuf crate class banned,
+    // FORK:grpcweb-ceiling). Assert the whole protobuf class is absent from the discover graph.
+    for banned in [
+        "protobuf", "protobuf-codegen", "prost", "prost-build", "prost-types", "protoc",
+        "tonic", "tonic-build",
+    ] {
+        assert!(
+            !names.iter().any(|n| n == banned),
+            "GRPCWEB-04: banned protobuf-class crate `{banned}` in the --features discover graph"
+        );
+    }
+
     // Composition-only: discover adds NO crate over the union of the proto features it composes
-    // (v15.0 P87: proto-soap; P88: proto-asyncapi — `quick-xml`/`base64` are pulled by proto-soap and
-    // `serde_norway` by proto-asyncapi, NOT declared anew by discover; so the delta stays empty).
-    let proto = crate_names(&["--features", "proto-openapi,proto-graphql,proto-ws,proto-soap,proto-asyncapi"]);
+    // (v15.0 P87: proto-soap; P88: proto-asyncapi; P89: proto-grpcweb — `quick-xml`/`base64` pulled by
+    // proto-soap/proto-grpcweb + `serde_norway` by proto-asyncapi, NOT declared anew by discover; so
+    // the delta stays empty).
+    let proto = crate_names(&["--features", "proto-openapi,proto-graphql,proto-ws,proto-soap,proto-asyncapi,proto-grpcweb"]);
     let discover_new: Vec<&String> = names.iter().filter(|n| !proto.contains(n)).collect();
     assert!(
         discover_new.is_empty(),
