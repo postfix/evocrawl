@@ -657,7 +657,7 @@ burst is already a direct+default dep). It runs over the same frozen HTTP + v6/v
 through the same one gated `Harness` (scope → method → destructive → budget → rate):
 `Harness::race_burst` drives **K concurrent** borrows of `&self` through the EXISTING private
 `inject_as_gated` 7-gate chain via `join_all` — **no new egress door, no new send-class** (the
-concurrent sibling of v12's `replay_flow`) — metered by a **reserved `RaceBudget`** partition that
+concurrent sibling of v12's `replay_flow`) — metered by a **reserved `RaceBudgets`** partition that
 never draws from the shared detect budget. The default single-static-musl binary stays byte-unchanged
 (nm cfg-coverage gate + `cargo tree -e no-dev` sha256 `a7753795…`). Build with `--features race`.
 

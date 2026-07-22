@@ -1,0 +1,6 @@
+---
+slug: architect-v14-close
+created_at: 2026-07-22T08:05:42Z
+modified_at: 2026-07-22T08:05:42Z
+---
+v14.0 (race/TOCTOU) CLOSED. Autonomous 5-peer driver-loop over OMP task subagents (not standing teammates): per phase = phase-runner (discuss+plan+execute) -> INDEPENDENT qa verifier re-runs every gate -> driver commits. This independence caught the real P82 seam: the Declared balance-TOCTOU --invariants carrier (surface.declared_invariants) is proto-gated at the TYPE level, so the balance leg MUST be #[cfg(feature=proto)] (full behavior under race,proto; dormant+anti-inference-safe under bare race) or byte-unchanged-default + locked race=[inject] break. race=[inject] adds ZERO crates (futures already direct+default). Keystone invariant held every phase: default cargo-tree sha a7753795, Cargo.lock diff empty, nm cfg-coverage, send-monopoly fires under race,test-bypass (race_burst body-scan since harness.rs is scan-exempt). Business-logic cluster COMPLETE (v11 typed-invariant + v12 workflow/source-sink + v14 race). Close totals: default 375/0, race 520/0, race,proto 539/0, security PASS 0 High/Critical (2 accepted Info). Convention reminder: this repo does NOT tag and has no milestones/ archive dir — rotate STATE/MILESTONES/PROJECT/REQUIREMENTS/MAP in place, one docs-close commit.

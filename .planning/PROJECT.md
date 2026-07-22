@@ -31,53 +31,20 @@ structured attack-surface inventory of a target app, as a single static Rust bin
 evolutionary state-exploration and the active vuln detectors (XSS/IDOR) are the product
 vision built ON this foundation — later milestones.
 
-## Current Milestone: v14.0 — Race / TOCTOU business-logic detection (DEFINED)
+## Current Milestone: none — v14.0 SHIPPED+CLOSED (2026-07-21)
 
-**Status:** 🔵 DEFINED 2026-07-21. 10 requirements (RACE ×6, OUT-17, SEC-16, BUILD-27/28), 4 phases
-(80–83). REQUIREMENTS.md + ROADMAP.md co-driver-approved after BOTH independence gates
-(requirements-interrogator + roadmap-red-team) fired + folded. Research-grounded (`.planning/research/v14/`).
-NEXT: `/anvil-discuss-phase 80`.
+**Status:** ✅ v14.0 (Race / TOCTOU business-logic detection) SHIPPED+CLOSED 2026-07-21 — 10/10 reqs
+validated, independent security review PASSED (0 High/Critical; 2 Info accepted), MILESTONE-AUDIT-v14 =
+PASS (HIGH grounding), default single-static-musl binary byte-unchanged, `debt=0`. See Validated below +
+MILESTONE-AUDIT-v14.md / SECURITY-REVIEW-v14.md. HEAD `fff4bf7`. **Business-logic cluster complete**
+(v11 typed-invariant + v12 workflow/source-sink + v14 race).
 
-**v14.0 goal:** add the **last-remaining oracle in the business-logic cluster** — concurrent-request
-**race / TOCTOU** detection (limit-overrun: coupon/voucher/gift-card reuse, double-spend, rate-limit
-bypass; duplicate-resource TOCTOU) — over the shipped HTTP + v6/v10-recovered protocol surface, through
-the ONE gated `Harness`, reusing the v2 detect engine, the v8 statistical-confidence discipline, and the
-v5 relational identities. Completes the cluster after v11 (typed-invariant) + v12 (workflow + source-sink).
-
-**v14.0 target features:**
-- **`Harness::race_burst`** — a concurrent-orchestration primitive: K borrows of `&Harness` via
-  `futures::future::join_all`, each routing through the EXISTING `inject_as_gated` gate chain (no new
-  egress door, no new send-class; precedent v12 `replay_flow`), from a reserved `RaceBudget` partition.
-- **Statistical differential oracle** — a pure `RaceContract::verdict` (mirrors v8 time-based blind):
-  sequential baseline vs concurrent burst, hard threshold (`accepted_count ≥ limit + margin` / duplicate
-  IDs), ≥2-of-N reproducibility, a discriminating firing negative control.
-- **Two firing families** — limit-overrun / TOCTOU (**CWE-367**) + duplicate-resource (**CWE-362**);
-  balance-TOCTOU only behind Declared `--invariants` (never inferred); CWE-840 PROHIBITED.
-- **Honesty** — the §9.3 7-status lattice covers race with no new status; multi-endpoint/sub-state
-  (CWE-841), sub-ms, deferred races are Degraded/Unavailable **by construction** (HTTP/1.1 ceiling);
-  shared-identity / rate-limited bursts report `Degraded` via observable proxies.
-- **Held invariants:** single-static-musl default byte-unchanged (off-by-default `race = ["inject"]`,
-  ZERO new crates — `futures` already direct+default; `nm` + source-diff byte-proofs) + ONE gated send
-  chokepoint (extend-never-bypass; a NEW `race_burst`-body-scoped assertion closes the `harness.rs`
-  scan-exemption blind spot) + black-box + honest coverage + deterministic net-free tests (pure verdict
-  + a concurrency-STRUCTURE rendezvous fixture, never wall-clock).
-
-**Defining scope ceiling (research-locked):** the HTTP/2 single-packet attack is banned by construction
-(`reqwest` has no HTTP/2; `h2` banned) and even last-byte-sync is rejected (needs a raw-socket egress
-that breaks the one-chokepoint invariant). v14 ships **naive concurrent burst over HTTP/1.1**, reliable
-only for coarse (multi-ms) single-endpoint races.
-
-**Resolved design forks (recorded):** `[FORK:race-burst-mechanism]` → naive-concurrent-burst-through-
-existing-chokepoint (last-byte-sync + single-packet rejected); `[FORK:race-identity-model]` → **Option A**
-reuse-supplied-identities-else-Degraded (co-driver); `[FORK:race-feature-composition]` → `race = ["inject"]`.
-
-**Explicitly OUT of v14.0 (co-driver, LOCKED at kickoff):** HTTP/2 single-packet + any raw-socket /
-last-byte-sync egress path; sub-state/multi-step race as a firing family (CWE-841 — Degraded coverage
-only); deferred/background-thread races; balance inconsistency via inference (Declared-only);
-destructive-residue cleanup/rollback (operators own residue, RoE-documented).
-
-**Previous milestone:** v13.0 (Evolutionary API/schema operation discovery) SHIPPED+CLOSED 2026-07-21 —
-see Validated below + MILESTONE-AUDIT-v13.md / SECURITY-REVIEW-v13.md. HEAD `3b688b9`.
+**NEXT:** no milestone defined yet — run `/anvil-new-milestone` to scope the next one. Standing deferred
+backlog (see MILESTONES.md "Deferred beyond v14.0"): HTTP/2 single-packet / last-byte-sync races (need
+`h2` + a second egress that breaks the one-chokepoint invariant); CWE-841 multi-step race as a firing
+family (v14 ships it as Degraded coverage only); spec-free grammar inference; soap/grpcweb/asyncapi
+discovery `normalize`/`correlate`; secret-in-JS-bundle static scan; Firm-witness persistence readback;
+non-Linux release engineering.
 
 
 ## Product Constraints (locked)
@@ -246,6 +213,26 @@ default byte-unchanged (sha `a7753795…`); default `cargo test` 370/0, `--featu
 High/Critical/Medium; 2 Info accepted); MILESTONE-AUDIT-v13 = **PASS** (HIGH grounding). Autonomous run.
 See MILESTONES.md / MILESTONE-AUDIT-v13.md.
 
+### Validated (v14.0 — Race / TOCTOU business-logic detection, SHIPPED 2026-07-21)
+
+**v14.0 (4 phases, 80–83; 10 requirements)** — all validated (RACE-01..06 / OUT-17 / SEC-16 /
+BUILD-27/28): added the last-remaining oracle in the business-logic cluster — concurrent-request race /
+TOCTOU detection over the shipped + recovered surface, through the ONE gated `Harness`, reusing the v2
+detect engine, the v8 pure-statistical-verdict discipline, and the v5 relational identities.
+`Harness::race_burst` (K concurrent sends via `futures::join_all` through the EXISTING `inject_as_gated`;
+reserved `RaceBudgets` non-starvation; round-robin distinct identities), pure `RaceContract::verdict →
+RaceVerdict{Firm,Tentative,NotObserved}`, `is_race_candidate` FP spine; `race-limit-overrun` (CWE-367) +
+`race-duplicate-resource` (CWE-362) firing oracles with discriminating rendezvous negative controls;
+Declared-only balance-TOCTOU leg (reuses the v11 `--invariants` carrier, Tentative, anti-inference,
+proto-gated); honest §9.3 coverage (Degraded on observable proxies only; distinct-connection count
+declared non-observable; CWE {362,367} never 840); `--race-*` knobs + `--allow-destructive` gate +
+PII/secret redaction. Off-by-default `race = ["inject"]` (ZERO new crates — `futures` already
+direct+default) ⇒ default byte-unchanged (sha `a7753795…`); default `cargo test` 375/0, `--features
+race` 520/0, `--features race,proto` 539/0; send-monopoly fires under `race,test-bypass`; clippy 0 new;
+musl static-PIE release default+race. Independent security review **PASSED** (0 High/Critical/Medium; 2
+Info accepted); MILESTONE-AUDIT-v14 = **PASS** (HIGH grounding). Autonomous run. See MILESTONES.md /
+MILESTONE-AUDIT-v14.md.
+
 ## Key Decisions
 
 | Decision | Rationale | Outcome |
@@ -288,4 +275,4 @@ invalidated → Out of Scope with reason; new ones → Active; decisions → Key
 **After each milestone:** full review; Core Value still right?; audit Out of Scope; update Context.
 
 ---
-*Last updated: 2026-07-21 — v14.0 (Race / TOCTOU business-logic detection) MILESTONE DEFINED: 10 reqs (RACE ×6, OUT-17, SEC-16, BUILD-27/28), 4 phases (80–83); REQUIREMENTS.md + ROADMAP.md co-driver-approved after both independence gates (requirements-interrogator PLAN-READY-AFTER-FIXES + roadmap-red-team APPROVE-AFTER-FIXES) fired + fully folded (rendezvous-fixture concurrency proof, harness.rs body-scan, observable-proxy Degraded, distinct-auth SC, binary byte-proof, early redaction). v13.0 (Evolutionary API/schema operation discovery) SHIPPED+CLOSED 2026-07-21 (phases 74–79, 12/12 reqs, security review PASSED, default 370/0 byte-unchanged).*
+*Last updated: 2026-07-21 — v14.0 (Race / TOCTOU business-logic detection) SHIPPED+CLOSED: 10/10 reqs (RACE ×6, OUT-17, SEC-16, BUILD-27/28), 4 phases (80–83); default 375/0 byte-unchanged (sha a7753795, Cargo.lock diff empty — zero new crates), race 520/0, race,proto 539/0; send-monopoly fires under race,test-bypass; independent security review PASSED (0 High/Critical/Medium; 2 Info accepted); MILESTONE-AUDIT-v14 = PASS (HIGH grounding); debt=0. Business-logic cluster complete (v11 typed-invariant + v12 workflow/source-sink + v14 race). Autonomous 5-peer driver-loop (phase-runner → independent qa verifier → driver commit). HEAD fff4bf7. NEXT: /anvil-new-milestone.*

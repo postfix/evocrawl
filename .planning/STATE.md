@@ -1,15 +1,15 @@
 ---
 gsd_state_version: 1.0
-status: "v14.0 — DEFINED (2026-07-21). Race / TOCTOU business-logic detection. 10 requirements (RACE ×6, OUT-17, SEC-16, BUILD-27/28), 4 phases (80–83). REQUIREMENTS.md + ROADMAP.md co-driver-approved after BOTH independence gates fired + folded. debt=0. NEXT: /anvil-discuss-phase 80."
-stopped_at: "v14.0 milestone DEFINED + committed (research + REQUIREMENTS + ROADMAP + spine rotation). Ready to build. NEXT: /anvil-discuss-phase 80 (Race substrate & honesty spine)."
-last_updated: "2026-07-21T00:00:00.000Z"
-last_activity: 2026-07-21 - v14.0 milestone DEFINED — race/TOCTOU scope chosen by co-driver from the v13 deferred list; research (prior-art + substrate) done; requirements-interrogator + roadmap-red-team gates fired + fully folded.
+status: "v14.0 — SHIPPED+CLOSED (2026-07-21). Race / TOCTOU business-logic detection. 10/10 reqs (RACE ×6, OUT-17, SEC-16, BUILD-27/28), 4 phases (80–83). Independent security review PASSED (0 High/Critical; 2 Info accepted); MILESTONE-AUDIT-v14 = PASS. Business-logic cluster complete. debt=0. NEXT: milestone not yet defined — /anvil-new-milestone."
+stopped_at: "v14.0 milestone SHIPPED + CLOSED (phases 80–83 built + independently verified; security review + docs/map refresh + MILESTONE-AUDIT + spine rotation). HEAD fff4bf7. NEXT: /anvil-new-milestone."
+last_updated: "2026-07-21T04:00:00.000Z"
+last_activity: 2026-07-21 - v14.0 SHIPPED+CLOSED — race/TOCTOU (phases 80–83); autonomous driver-loop (phase-runner → independent qa verifier → driver commit per phase); default 375/0, race 520/0, race,proto 539/0, byte-unchanged; security review PASSED; MILESTONE-AUDIT-v14 PASS.
 progress:
   total_phases: 4
-  completed_phases: 0
-  total_plans: 0
-  completed_plans: 0
-  percent: 0
+  completed_phases: 4
+  total_plans: 4
+  completed_plans: 4
+  percent: 100
 ---
 
 # Project State
@@ -19,33 +19,33 @@ progress:
 See: .planning/PROJECT.md (updated 2026-07-21)
 
 **Core value:** Reach the surface other crawlers can't — authenticated + JS-derived — as one fast static Rust binary.
-**Current focus:** v14.0 DEFINED — Race / TOCTOU business-logic detection (completes the business-logic cluster: v11 typed-invariant + v12 workflow/source-sink → v14 race).
-**Status:** v14.0 DEFINED (2026-07-21). v13.0 SHIPPED+CLOSED. debt=0.
+**Current focus:** v14.0 SHIPPED+CLOSED — Race / TOCTOU business-logic detection completes the business-logic cluster (v11 typed-invariant + v12 workflow/source-sink → v14 race). Next milestone not yet defined.
+**Status:** v14.0 SHIPPED+CLOSED (2026-07-21). debt=0.
 
 ## Current Position
 
-Phase: **Not started** — v14.0 DEFINED, ready to build. NEXT: `/anvil-discuss-phase 80`.
+Phase: **Complete** — v14.0 SHIPPED+CLOSED (phases 80–83). NEXT: `/anvil-new-milestone`.
 Plan: -
-Milestone: **v14.0 Race / TOCTOU business-logic detection** — 4 phases (80–83): P80 race substrate & honesty spine (rendezvous concurrency spike + `race_burst` + pure `RaceContract::verdict` + candidate exclusion + byte-proofs + send-monopoly); P81 limit-overrun/TOCTOU oracle (CWE-367) + destructive gate + knobs + early redaction; P82 duplicate-resource oracle (CWE-362) + Declared balance; P83 honest output, safety, determinism & close.
-Status: **DEFINING → ready to discuss phase 80.**
-Last activity: 2026-07-21 - v14.0 milestone DEFINED.
+Milestone: **v14.0 Race / TOCTOU business-logic detection** — SHIPPED. P80 substrate & honesty spine; P81 limit-overrun/TOCTOU oracle (CWE-367); P82 duplicate-resource oracle (CWE-362) + Declared balance; P83 honest output/safety/determinism/close. 10/10 reqs, security review PASSED, MILESTONE-AUDIT-v14 = PASS.
+Status: **SHIPPED+CLOSED.**
+Last activity: 2026-07-21 - v14.0 milestone SHIPPED+CLOSED.
 
 Total Phases: v1.0=8 (1-8), v2.0=5 (9-13), v3.0=7 (14-20), v4.0=6 (21-26), v5.0=6 (27-32), v6.0=7 (33-39), v7.0=6 (40-45), v8.0=7 (46-52), v9.0=7 (53-59), v10.0=5 (60-64), v11.0=5 (65-69), v12.0=4 (70-73), v13.0=6 (74-79), **v14.0=4 (80-83)**.
-Completed Phases (all milestones): 1-79. NEXT: phase 80.
+Completed Phases (all milestones): 1-83. NEXT: next milestone (undefined) — `/anvil-new-milestone`.
 
-Progress (v14.0): [          ] 0% — 0/4 phases; milestone DEFINED, not started.
+Progress (v14.0): [██████████] 100% — 4/4 phases; SHIPPED+CLOSED.
 
 ## Performance Metrics
 
 - v1.0-v12.0: see prior STATE.md entries / MILESTONES.md.
 - v13.0 close: 12/12 reqs; default 370/0 (byte-unchanged, sha `a7753795…`); `--features discover` 528–529/0; security review PASSED (0 High/Critical/Medium, 2 Info); MILESTONE-AUDIT-v13 = PASS (HIGH grounding). HEAD `3b688b9`.
-- v14.0: DEFINED — no build metrics yet.
+- v14.0 close: 10/10 reqs; default 375/0 (byte-unchanged, sha `a7753795…`, Cargo.lock diff empty — zero new crates); `--features race` 520/0; `--features race,proto` 539/0; send-monopoly fires under `race,test-bypass`; clippy 0 new; musl static-PIE release default+race. Security review PASSED (0 High/Critical/Medium, 2 Info accepted); MILESTONE-AUDIT-v14 = PASS (HIGH grounding). HEAD `fff4bf7`.
 
 ## Accumulated Context
 
 ### Decisions
 
-Full log in PROJECT.md. v1.0–v13.0 as before. **v14.0 (defined):**
+Full log in PROJECT.md. v1.0–v13.0 as before. **v14.0 (shipped+closed):**
 - **Scope:** race / TOCTOU business-logic detection — chosen by co-driver from the v13 deferred list; the last/hardest oracle in the business-logic cluster.
 - **[FORK:race-burst-mechanism] → naive-concurrent-burst-through-existing-chokepoint:** K borrows via `futures::future::join_all` through the existing `inject_as_gated` chain (no new egress door). HTTP/2 single-packet BANNED (no h2); last-byte-sync REJECTED (needs a raw-socket egress that breaks the one-chokepoint invariant). Reliable only for coarse (multi-ms) HTTP/1.1 races.
 - **[FORK:race-identity-model] → Option A (co-driver):** reuse supplied v5 identities round-robin; distinct-token defeat when ≥K supplied, else shared-identity burst + honest `Degraded` (session-lock false-negative note).
@@ -62,7 +62,7 @@ Full log in PROJECT.md. v1.0–v13.0 as before. **v14.0 (defined):**
 
 ### Pending Todos
 
-None. v14.0 DEFINED, ready to build. Deferred cluster (post-v14) in PROJECT.md: spec-free grammar inference; soap/grpcweb/asyncapi discovery `normalize`/`correlate`; secret-in-JS-bundle scan; Firm-witness persistence tier; non-Linux release engineering; full gRPC/HTTP2; broker transports.
+None. v14.0 SHIPPED+CLOSED. Next milestone not yet defined (`/anvil-new-milestone`). Deferred cluster (post-v14, in PROJECT.md + MILESTONES.md): HTTP/2 single-packet / last-byte-sync races; CWE-841 multi-step race as a firing family; spec-free grammar inference; soap/grpcweb/asyncapi discovery `normalize`/`correlate`; secret-in-JS-bundle scan; Firm-witness persistence tier; non-Linux release.
 
 ### Blockers/Concerns
 
@@ -70,8 +70,8 @@ None blocking. Substrate note: SMTC LSP may be cold — cap cert tiers at Struct
 
 ## Session Continuity
 
-Last session: 2026-07-21 (v14.0 milestone kickoff — scope pick, research, requirements + roadmap with both independence gates folded, spine rotation).
-Stopped at: v14.0 milestone DEFINED + committed. NEXT: `/anvil-discuss-phase 80`.
+Last session: 2026-07-21 (v14.0 build + close — autonomous driver-loop over phases 80–83, independent qa per phase, security review + docs/map + MILESTONE-AUDIT + spine rotation).
+Stopped at: v14.0 SHIPPED+CLOSED. NEXT: `/anvil-new-milestone`.
 
 ---
-*Project state — v14.0 DEFINED (race/TOCTOU). Last updated: 2026-07-21.*
+*Project state — v14.0 SHIPPED+CLOSED (race/TOCTOU). Last updated: 2026-07-21.*

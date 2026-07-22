@@ -556,3 +556,137 @@ Every discovery send rides the shipped adapter→`Harness` doors (`replay_as[_me
 (P79 OUT-16/SEC-15), `tests/discover_cfg_coverage.rs` (nm cfg-coverage 2/2, runs on default),
 `tests/banned_dep_gate.rs` (grammar-generator block + discover zero-crate-delta). Default 370 /
 `--features discover` 528 / `persist,discover` 539.
+
+---
+
+# v14.0 addendum — Race / TOCTOU business-logic detection (`src/detect/race/`, phases 80–83)
+
+> Map note: this addendum covers only the v14.0 race subsystem; `docs/ARCHITECTURE.md` (§ "v14.0 —
+> Race / TOCTOU business-logic detection") + `README.md` carry the full prose section. HEAD
+> `fff4bf7`. Harness self-audit (`anvil-cc self-audit`) at close: **clean** — 0 probes, 0 findings
+> (the evocrawl repo is a product tree, not an anvil deployed/source substrate, so the harness
+> battery finds nothing applicable to probe; no harness rot).
+
+## One-paragraph orientation
+v14.0 lands the last business-logic oracle: concurrent-request **race / TOCTOU** detection. The GA
+and every prior family fuzzed a surface one request at a time; race issues **K concurrent** sends and
+decides on the accepted-count differential. Everything is behind the off-by-default `race =
+["inject"]` feature (composition-only, **zero new crates** — `futures::future::join_all` is already a
+direct+default dep; `RACE_EXTRA_BANNED` in `banned-dep-gate.sh` additionally forbids `h2`, keeping
+HTTP/2 off the table by construction). Every v14 line in an always-compiled file is wholly
+`#[cfg(feature = "race")]`-gated, so the default single-static-musl binary compiles/links NONE of it
+(nm cfg-coverage gate `tests/race_cfg_coverage.rs` + no-always-compiled-source-diff guard;
+`cargo tree -e no-dev` default graph byte-identical to v13, sha256 `a7753795…`). Test baseline after
+v14: **default 375 / `--features race` 520 / `race,proto` 539**, all 0-fail (`cargo check --features
+race` clean at HEAD).
+
+## The race subsystem (`src/detect/race/**`, race-gated — parent `pub mod race` in `detect/mod.rs`)
+The whole tree lives INSIDE the `detect::` send-monopoly scope, so the recursive `sec_regression.rs`
+source-scan covers it path-aware; the concurrent burst primitive itself lives in `harness.rs` (below).
+- `contract.rs` — the PURE differential decision (RACE-02; mirrors `oast::timing`): `Outcome{accepted}`,
+  `RaceContract{margin≥1, min_rounds≥2}::verdict` + `duplicate_verdict` → the **distinct**
+  `RaceVerdict::{Firm, Tentative, NotObserved}` enum (deliberately NOT `findings::Confidence`;
+  `NotObserved` = "no finding emitted", ≠ clean). Firm iff the over-limit / duplicate-id anomaly
+  recurs in ≥ `min_rounds` of the N rounds; a single anomalous batch is Tentative. Wall-clock-free
+  (MI-3), unit-tested on synthetic vectors (BUILD-28 determinism spine).
+- `candidate.rs` — the RACE-05 candidate-exclusion FP spine: `EndpointTraits{method, append_only,
+  distinct_record_keyed}` + `is_race_candidate` drops read-only/idempotent safe methods
+  (`GET/HEAD/OPTIONS/TRACE`), append-only, and distinct-record-keyed endpoints (constraint 5(a),
+  "predict collisions first"). `append_only`/`distinct_record_keyed` come from spec/declared traits,
+  never inferred from a live response (anti-inference, mirrors v11/v12).
+- `budget.rs` — reserved per-family BURST partition (MI-4 non-starvation; mirrors `multistep::budget`):
+  `RACE_FAMILIES` (`["race-limit-overrun","race-duplicate-resource"]`), `RaceFamilyPartition{burst:
+  EnumBudget}`, `RaceBudgets`, `DEFAULT_PER_FAMILY_BURST = 256`. `Harness::race_burst` meters this
+  partition — NEVER `ScanConfig::budget` — so a burst cannot starve the XSS/IDOR/injection/etc oracles.
+  Distinctive symbol names so the `nm` cfg-coverage gate can match a race-only symbol absent from the
+  default rlib.
+- `knobs.rs` — `RaceKnobs{k, rounds, margin, warm}` + `RaceKnobs::clamped` applying the RACE-06 honesty
+  clamps: `k` HARD-CAPPED at `RACE_K_CAP = 30`, `rounds` FLOORED at `RACE_ROUNDS_FLOOR = 2`, `margin`
+  floored at 1. `warm = DEFAULT_RACE_WARM = 2` (connection-warming count, FP-mode c — not a CLI knob).
+  Defaults `k=8`, `rounds=3`, `margin=1`.
+- `redact.rs` — before/after-diff evidence scrubber (MA-5 credential/PII hygiene): the oracle's
+  `Finding.evidence` may quote a response-body slice; `ReproducibleRequest` only scrubs REQUEST
+  headers, so `redact_evidence` scrubs Set-Cookie/session/token/csrf/auth/password/secret/api-key/
+  Bearer/email substrings (case-insensitive) and bounds the snippet to `EVIDENCE_MAX = 200`. Applied
+  to EVERY body snippet before it enters evidence (landed with the first emitting oracle, P81).
+- `coverage.rs` — reuses the shipped `inject::coverage::FamilyCoverage` row + the §9.3
+  `capability::CapabilityStatus` lattice + shared `honest_status` VERBATIM (no new status; mirrors
+  `multistep::coverage`). `race_burst_degraded(identity_count, k, rate_limited)` keys `Degraded` ONLY
+  on OBSERVABLE proxies — `< K` supplied identities (shared-identity/session-lock false-negative risk)
+  or a live `--rate-limit` spacing the burst (MA-2). The actual distinct-connection count is declared
+  **non-observable** (reqwest exposes no connection-reuse introspection) and is NEVER a status trigger.
+- `limit_overrun.rs` — the **`race-limit-overrun`** firing oracle (RACE-03, **CWE-367** TOCTOU;
+  `FAMILY_LIMIT_OVERRUN`). Coupon/voucher reuse, redeem-once-twice, double-spend, rate-limit bypass:
+  warm → spaced sequential baseline (establishes the enforced limit) → `--race-rounds` burst rounds
+  via `Harness::race_burst` → the pure `RaceContract::verdict`. The redeem token rides a
+  `Locus::FormField` (genuine POST body); `_evo_rv` is a benign rendezvous-cohort hint the VERDICT
+  never reads. `RaceLimitOverrunDetector::new(RaceKnobs, identities)`.
+- `duplicate_resource.rs` — the **`race-duplicate-resource`** firing oracle (RACE-04, **CWE-362**
+  shared-resource-improper-sync; `FAMILY_DUPLICATE_RESOURCE`) + the Declared-only balance-TOCTOU leg.
+  Firm leg: baseline (unique id per request) → burst → `duplicate_verdict` (colliding ids ⇒ Firm).
+  Balance leg (**`#[cfg(feature = "proto")]`**, Tentative-only, anti-inference): reads a Declared
+  numeric-bounds ceiling from the v11 `--invariants` carrier (`AttackSurface::declared_invariants`,
+  `InvariantSource::Declared` only — no parallel flag); a concurrent over-draw ⇒ Tentative. WITHOUT a
+  Declared source the leg is never emitted (`balance_decls` empty). Under bare `race` the leg is
+  dormant. `RaceDuplicateResourceDetector::new(RaceKnobs, identities)`.
+- `reserved.rs` — `RaceDetector` (honest-`Unavailable` reserved-name detector for both families,
+  landed P80 before the real oracles), `reserved_detectors()` (empty after P82), `RACE_FAMILY_CWES`.
+- `mod.rs` — re-exports the above; hosts `#[cfg(feature = "test-bypass")] _race_bypass_direct_send`
+  (SEC-16 grandchild negative control proving the recursive scan reaches `src/detect/race/`).
+
+## `Harness::race_burst` (`src/detect/harness.rs`, race-gated) — RACE-01
+The ONE new concurrent primitive, in the sanctioned sender. `race_burst(&self, identities, candidate,
+payload, k, warm, race_budget: &EnumBudget) -> Vec<RaceResponse>`:
+- Drives K borrows of `&self` through `futures::future::join_all`, each routing through the EXISTING
+  private `inject_as_gated` chain (scope → method → destructive → budget → rate → send) — **no new
+  egress door, no new send-class** (the concurrent sibling of v12's `replay_flow`; sequential →
+  `join_all`). No task spawn, no `'static` requirement.
+- K distribute **round-robin** over the supplied slice (≥2 identities ⇒ distinct `auth_ctx`/cookie
+  jars, FORK 2 Option A, defeats per-session serialization false-negatives, MA-3); empty slice ⇒
+  `self.identity` (single-identity burst — caller flags `Degraded`).
+- Both the burst AND the `warm` connection-warming GET reads meter the reserved `race_budget`
+  partition at gate 4 (never `ScanConfig::budget`). Warming stops neutrally on `BudgetExhausted`.
+- Method-gated (gate 2): a destructive POST is `MethodDenied` (no send, budget intact) unless
+  `--allow-destructive` ⇒ the burst is `PolicyBlocked`, never a false clean (MI-2).
+- `RaceResponse{started: Instant, identity_label, result}` — the `Instant` is runtime EVIDENCE only,
+  NEVER fed to the pure verdict (MI-3), so no default-gate test depends on wall-clock timing.
+- `#[cfg(feature = "test-bypass")]` constructs a bare `reqwest::Client` in-body so the NEW
+  `race_burst`-body-scoped assertion in `sec_regression.rs` (the only guard on this `harness.rs`-exempt
+  method, MA-1) FIRES under `--features test-bypass`, proving it is not vacuous.
+
+## Feature, CLI, and how race composes
+- **Feature (`Cargo.toml`):** `race = ["inject"]` — pulls `inject` ONLY (Locus::Header + per-family
+  coverage/budget substrate + the §9.3 capability lattice). No `race,multistep` leg (CWE-841 scoped
+  OUT, FORK 3). Zero new dep declarations, zero new crates in ANY graph.
+- **CLI (`src/cli.rs`, `Command::Scan`, all `#[cfg(feature = "race")]`):** `--race-k` (default 8, cap
+  30), `--race-rounds` (default 3, floor 2), `--race-margin` (default 1). Destructive-gating reuses the
+  EXISTING `--allow-destructive` (else the burst is `PolicyBlocked`); a non-trivial `--rate-limit` ⇒
+  `Degraded`. No new global flags.
+- **Wiring (`src/main.rs`, `Command::Scan` arm, race-gated):** collects the v5 relational identities
+  (`identity` + `idor_second` + `idor_userc`) into `race_identities` for the round-robin burst BEFORE
+  they are consumed; builds `RaceKnobs::clamped(race_k, race_rounds, race_margin)`; registers
+  `RaceLimitOverrunDetector` + `RaceDuplicateResourceDetector` (both default-on-`race`, `--scan`
+  narrows) alongside the XSS/IDOR/inject/etc detectors; `reserved_detectors()` (empty post-P82) is
+  registered for completeness. Race reuses the v2 `Detector`/`run_scan` engine, the v5 identities, and
+  the one gated `Harness` unchanged — it adds a family + one concurrent send primitive, not a new
+  engine or a new egress.
+- **Output:** both families always render a §9.3 `FamilyCoverage` row via `honest_status` on the
+  `ScanReport` coverage table across JSON, NDJSON (`kind:"family_coverage"`), and SARIF
+  (`runs[0].properties["evocrawl/family_coverage"]`); SARIF rules auto-derive from `kind` + CWE
+  (CWE-362/367 only — never CWE-840, never CWE-841). Default (race-off) output byte-identical.
+
+## Send-monopoly + safety (unchanged invariants, re-verified)
+Every race send rides `Harness::race_burst` → the private `inject_as_gated` chain — no new send-class,
+no new door. `sec_regression.rs`'s recursive monopoly scan covers `src/detect/race/**` path-aware;
+`_race_bypass_direct_send` (mod.rs) + the `race_burst`-body construction fire under
+`race,test-bypass`. `banned-dep-gate.sh` asserts the `--features race` and `--features race,proto`
+graphs carry no banned CLASS and none of `h2`/`tonic`/`prost`/`protoc`/`libxml`/`serde_yaml`/`aws-lc`
+(`RACE_EXTRA_BANNED`, with a `race_synthetic_control` firing control on a fabricated h2/tonic/prost
+line); NO `race,multistep` graph (FORK 3).
+
+## v14 test surface
+`tests/race_burst.rs` (RACE-01 concurrent primitive + gate chain), `tests/race_limit_overrun.rs`
+(P81 CWE-367 oracle), `tests/race_duplicate_resource.rs` (P82 CWE-362 oracle + Declared balance leg),
+`tests/race_output.rs` (JSON/NDJSON/SARIF §9.3 round-trip), `tests/race_cfg_coverage.rs` (nm
+cfg-coverage — default rlib carries no race symbol), plus the `race_burst`-body + grandchild
+send-monopoly controls in `tests/sec_regression.rs`. Default 375 / `race` 520 / `race,proto` 539.

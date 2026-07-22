@@ -556,3 +556,53 @@ schema + dependency edges); soap/grpcweb/asyncapi discovery `normalize`/`correla
 openapi/graphql/ws); protocol mutation/fuzzing campaigns behind `--allow-destructive`; full gRPC over
 HTTP/2; non-HTTP broker transports; secret-in-JS-bundle static scan; Firm-witness persistence readback;
 multi-identity userC-triad mass-assignment witness; non-Linux release engineering.
+
+## ✅ v14.0 — Race / TOCTOU business-logic detection (SHIPPED 2026-07-21)
+
+**Goal:** add the **last-remaining oracle in the business-logic cluster** — concurrent-request **race /
+TOCTOU** detection (limit-overrun: coupon/voucher reuse, double-spend, rate-limit bypass;
+duplicate-resource TOCTOU) — over the shipped HTTP + recovered-protocol surface, through the ONE gated
+`Harness`, reusing the v2 detect engine, the v8 pure-statistical-verdict discipline, and the v5
+relational identities. Completes the cluster after v11 (typed-invariant) + v12 (workflow + source-sink).
+Off-by-default `race = ["inject"]` (composition-only — ZERO new crates; `futures` already
+direct+default); single-static-musl default byte-unchanged; honest §9.3 coverage + firing negative
+controls. **Structural ceiling (research-locked):** naive concurrent burst over HTTP/1.1 only (HTTP/2
+single-packet banned — no `h2`; last-byte-sync rejected — would need a second raw-socket egress that
+breaks the one-chokepoint invariant); reliable only for coarse (multi-ms) single-endpoint races.
+
+**Shipped (Phases 80–83, autonomous run):**
+- P80 Race substrate & honesty spine (`70c4f8f`) — `Harness::race_burst` (K concurrent sends via
+  `futures::join_all` through the EXISTING gated `inject_as_gated`; reserved `RaceBudgets`
+  non-starvation; round-robin distinct identities + single-identity `Degraded` note); pure
+  `RaceContract::verdict → RaceVerdict{Firm,Tentative,NotObserved}`; `is_race_candidate` FP spine;
+  net-free rendezvous concurrency spike (concurrent passes / serialized deadlock→FAIL, logical count).
+- P81 Limit-overrun / TOCTOU oracle CWE-367 (`c1e2d75`) — `race-limit-overrun` firing detector (warm →
+  spaced baseline → N burst rounds → verdict); Firm on reproducible `accepted_count > limit`
+  (deterministic redeem-once rendezvous); locked-endpoint control no-fire; spaced control == baseline.
+  `--race-k`(cap 30)/`--race-rounds`(floor 2)/`--race-margin`; `PolicyBlocked` without
+  `--allow-destructive`; `--rate-limit`→`Degraded` + MI-1 no-stall; `redact.rs` PII/secret redaction.
+- P82 Duplicate-resource oracle CWE-362 + Declared balance (`fff1e4f`) — `race-duplicate-resource` Firm
+  on duplicate ids (create-unique rendezvous); unique-per-request control no-fire; Declared-only
+  balance-TOCTOU leg reuses the v11 `--invariants` carrier (Tentative, anti-inference guard;
+  `#[cfg(feature="proto")]` because the carrier is proto-gated at the type level). `RESERVED_RACE_FAMILIES`
+  now empty (both v14 families real oracles).
+- P83 Honest output, safety, determinism & close (`fff4bf7`) — OUT-17 finding classes + §9.3 race
+  coverage row round-trip across JSON/NDJSON/SARIF 2.1.0 (Degraded on observable proxies; distinct-conn
+  count declared non-observable; CWE {362,367} never 840; `Unavailable` when race off; secret never
+  reaches output); `banned-dep-gate.sh` +`race`/`race,proto` (not `race,multistep`) + firing control;
+  net-free deterministic suite; musl static-PIE release default+race; README + ARCHITECTURE refreshed.
+
+**Evidence:** 10/10 requirements (RACE-01..06 / OUT-17 / SEC-16 / BUILD-27/28) validated; default
+`cargo test` **375/0** (byte-unchanged, sha `a7753795…`, Cargo.lock diff empty — zero new crates),
+`--features race` **520/0**, `--features race,proto` **539/0**; send-monopoly fires under
+`race,test-bypass`; clippy 0 new. Independent security review **PASSED** (0 High/Critical/Medium; 2 Info
+accepted: RoE residue, token-literal send-monopoly grep completeness); MILESTONE-AUDIT-v14 = **PASS**
+(HIGH grounding, driver re-read + full battery re-run). `debt=0`. Autonomous 5-peer driver-loop
+(phase-runner → independent qa verifier → driver commit per phase). **Business-logic cluster COMPLETE**
+(v11 + v12 + v14). HEAD `fff4bf7`.
+
+**Deferred beyond v14.0 (honest):** HTTP/2 single-packet / last-byte-sync races (need `h2` + a second
+egress); sub-state/multi-step race as a firing family (CWE-841 — Degraded coverage only); deferred /
+background-thread races; balance inconsistency via inference (v14 is Declared-only); tight sub-ms races;
+plus the standing post-v13 cluster (spec-free grammar inference; soap/grpcweb/asyncapi discovery
+`normalize`/`correlate`; secret-in-JS-bundle scan; Firm-witness persistence tier; non-Linux release).

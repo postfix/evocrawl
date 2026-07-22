@@ -1,5 +1,12 @@
 # Requirements: EvoCrawl (Rust) — v14.0 Race / TOCTOU business-logic detection
 
+> **STATUS: ✅ SHIPPED+CLOSED 2026-07-21.** All 10 requirements (RACE-01..06 / OUT-17 / SEC-16 /
+> BUILD-27/28) validated across phases 80–83. Default `cargo test` 375/0 (byte-unchanged, sha
+> `a7753795…`, zero new crates), `--features race` 520/0, `--features race,proto` 539/0; send-monopoly
+> fires under `race,test-bypass`; clippy 0 new; musl static-PIE release default+race. Independent
+> security review PASSED (0 High/Critical/Medium; 2 Info accepted); MILESTONE-AUDIT-v14 = PASS (HIGH
+> grounding). HEAD `fff4bf7`. See MILESTONES.md / MILESTONE-AUDIT-v14.md / SECURITY-REVIEW-v14.md.
+
 Milestone type: **brownfield build** on the shipped v1.0–v13.0 foundation. Add the **last-remaining
 oracle in the business-logic cluster** — concurrent-request **race / TOCTOU** detection (limit-overrun:
 coupon/voucher/gift-card reuse, double-spend, rate-limit bypass; duplicate-resource TOCTOU) — over the
