@@ -42,6 +42,10 @@ const DISCOVER_MARKERS: &[&str] = &[
     "DiscoveryEvidence",
     // P77 op-level loop-closure symbol (ObservedOpRevealMap — impl-bearing type emits nm).
     "ObservedOpRevealMap",
+    // P85 coordinator-dispatch symbols (pub fns emit nm symbols — proves the crawl.rs dispatch
+    // path's helpers are absent from the default rlib / present under discover).
+    "fold_ops_into_surface",
+    "seed_op_genes",
 ];
 
 /// Build the `evocrawl` lib rlib for the given features into `target_subdir` and return its path.

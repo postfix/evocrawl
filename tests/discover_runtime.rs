@@ -32,8 +32,10 @@ use evocrawl::detect::harness::{EnumBudget, Harness, Identity, ScanConfig};
 use evocrawl::evo::discover::ObservedOpRevealMap;
 use evocrawl::evo::{
     Action, DefaultExecutor, DiscoveryBudget, ElementRef, Engine, EngineConfig, Executor, Gene,
-    NoReveal, RunLog, Sequence, SequenceOutcome, WeightedFitness, Weights,
+    NoReveal, RunLog, Sequence, SequenceOutcome, WeightedFitness, Weights, fold_ops_into_surface,
+    seed_op_genes,
 };
+use evocrawl::surface::RestOperation;
 use evocrawl::protocol::{
     DiscoveryEvidence, DiscoveryProvenance, EffectLink, ExecutableMessage, ProtocolAdapter,
     ProtocolObservation, RecoveredOperation,
@@ -176,7 +178,7 @@ impl ProtocolAdapter for EchoOpAdapter {
             method: "GET".to_string(),
             endpoint: observation.endpoint.clone(),
             evidence: vec!["observed".to_string()],
-            reachable: false,
+            reachable: true,
             provenance: DiscoveryProvenance::Observed,
             evidence_status: DiscoveryEvidence::Inferred,
             inferred_schema: Some("{\"fields\":[]}".to_string()),
@@ -467,4 +469,140 @@ async fn engine_run_absent_edge_byte_identical_to_no_reveal() {
         .flat_map(|s| s.item.genes().iter())
         .any(|g| g.element_ref.as_str() == "op:echo:GET /z");
     assert!(!inserted, "no consumer inserted when the producer is absent from the pool");
+}
+
+// ══ DISCOVER-10 (P85 dispatch half): coordinator seeding, scan-scoped budget, fold-back ═════════
+
+/// SC1 (part b): `seed_op_genes` converts recovered ops into PRODUCER `Invoke` genes — the pool
+/// entries the op-pass depends on (red-team M3). Deduped; empty input → empty.
+#[test]
+fn seed_op_genes_builds_producer_invoke_genes() {
+    let op = RecoveredOperation {
+        adapter: "echo".to_string(),
+        id: "GET /users".to_string(),
+        method: "GET".to_string(),
+        endpoint: "http://ex.test/users".to_string(),
+        evidence: vec!["observed".to_string()],
+        reachable: true,
+        provenance: DiscoveryProvenance::Observed,
+        evidence_status: DiscoveryEvidence::Inferred,
+        inferred_schema: None,
+    };
+    let genes = seed_op_genes(std::slice::from_ref(&op));
+    assert_eq!(genes.len(), 1, "one recovered op → one producer Invoke gene");
+    assert_eq!(genes[0].action, Action::Invoke);
+    assert_eq!(genes[0].element_ref.as_str(), "op:echo:GET /users");
+
+    // Dedup by element_ref: the same op twice still yields one gene.
+    let dup = seed_op_genes(&[op.clone(), op.clone()]);
+    assert_eq!(dup.len(), 1, "duplicate ops dedupe to one producer gene");
+    assert!(seed_op_genes(&[]).is_empty(), "empty input → empty");
+}
+
+/// SC2 (part c): the scan-scale non-starvation invariant. ONE reserved `DiscoveryBudget::new(M)` is
+/// CLONED into N concurrent per-page executors (sharing the same `Arc<AtomicUsize>`); after all
+/// pages run, TOTAL reserved spend across the whole `JoinSet` is bounded by M (NOT N×M — the
+/// red-team M5 per-call-partition bug), and the shared DETECT budget is UNTOUCHED. Net-free.
+#[tokio::test]
+async fn scan_scoped_budget_bounds_probes_across_concurrent_pages() {
+    const M: usize = 4; // scan-wide reserved discovery partition
+    const N: usize = 8; // concurrent pages
+    const GENES_PER_PAGE: usize = 3; // N*GENES_PER_PAGE = 24 realization attempts >> M
+
+    let port = spawn_echo_server().await;
+    let base = format!("http://127.0.0.1:{port}/");
+    let harness = Arc::new(harness_for(&base, 1000));
+    let detect_handle = Arc::clone(&harness.config.budget);
+    let detect_before = detect_handle.load(Ordering::Acquire);
+
+    // The SCAN-SCOPED shared reserved budget — ONE instance, cloned into every page.
+    let shared = DiscoveryBudget::new(M);
+
+    let mut set: tokio::task::JoinSet<usize> = tokio::task::JoinSet::new();
+    for page in 0..N {
+        let harness = Arc::clone(&harness);
+        let budget = shared.clone(); // clone shares the same Arc<AtomicUsize>
+        let base = base.clone();
+        set.spawn(async move {
+            let mut exec = DefaultExecutor::new(harness, vec![]);
+            exec.register_adapter(Arc::new(EchoOpAdapter::new()));
+            exec.set_discovery_budget(budget);
+            let genes: Vec<Gene> = (0..GENES_PER_PAGE)
+                .map(|g| {
+                    let url = format!("{base}p{page}_{g}");
+                    invoke_gene(&url, &format!("esm{page}{g}"))
+                })
+                .collect();
+            let out = exec.evaluate(&Sequence::new(genes)).await;
+            out.calibrated_ops // observability only
+        });
+    }
+    while let Some(res) = set.join_next().await {
+        res.expect("page task joined");
+    }
+
+    assert_eq!(
+        shared.remaining(),
+        0,
+        "the shared reserved partition is EXHAUSTED — total probe spend across N concurrent pages \
+         is bounded by M, NOT N×M (red-team M5: a per-page fresh DiscoveryBudget::new(M) would allow \
+         up to N*M={})",
+        N * M
+    );
+    assert_eq!(
+        detect_handle.load(Ordering::Acquire),
+        detect_before,
+        "discovery NEVER deducts from the shared detect budget (RT-13) — even under concurrent \
+         scan-wide contention"
+    );
+}
+
+/// SC3 (part d): a discovered op folds into the detect-engine surface (`rest_operations`) AND the
+/// frontier (`concrete_get_endpoints`). Drives the REAL executor path: seed a producer Invoke,
+/// `evaluate` (realizes it through the metered door against the echo fixture), collect
+/// `recovered_operations()`, then `fold_ops_into_surface`. Net-free.
+#[tokio::test]
+async fn coordinator_folds_discovered_op_into_detect_surface() {
+    let port = spawn_echo_server().await;
+    let base = format!("http://127.0.0.1:{port}/");
+    let harness = Arc::new(harness_for(&base, 1000));
+    let mut exec = DefaultExecutor::new(Arc::clone(&harness), vec![]);
+    exec.register_adapter(Arc::new(EchoOpAdapter::new()));
+    exec.set_discovery_budget(DiscoveryBudget::new(10));
+
+    // Seed a producer Invoke for a live fixture GET (op id = "GET <url>", the echo adapter's shape).
+    let url = format!("http://127.0.0.1:{port}/users");
+    let seed = RecoveredOperation {
+        adapter: "echo".to_string(),
+        id: format!("GET {url}"),
+        method: "GET".to_string(),
+        endpoint: url.clone(),
+        evidence: vec!["observed".to_string()],
+        reachable: false, // pre-realization; the executor's normalize confirms it live
+        provenance: DiscoveryProvenance::Observed,
+        evidence_status: DiscoveryEvidence::Unconfirmed,
+        inferred_schema: None,
+    };
+    let pool = seed_op_genes(std::slice::from_ref(&seed));
+    assert_eq!(pool.len(), 1, "one producer Invoke seed");
+    let _ = exec.evaluate(&Sequence::new(pool)).await;
+
+    // The executor accumulated the live-observed op (reachable, from a real 200 echo).
+    let ops = exec.recovered_operations().to_vec();
+    assert!(!ops.is_empty(), "the executor recovered ≥1 op from live realization");
+
+    // Fold into the detect-engine surface + frontier.
+    let mut rest: Vec<RestOperation> = Vec::new();
+    let seeds = fold_ops_into_surface(&ops, &mut rest);
+
+    let folded = rest
+        .iter()
+        .find(|r| r.method == "GET" && r.path == "/users")
+        .expect("the discovered GET /users op appears in the detect-engine surface (rest_operations)");
+    assert!(folded.reachable, "the folded op is reachable (live-observed)");
+    assert!(!folded.mutating, "a GET op is non-mutating (read-safe)");
+    assert!(
+        seeds.iter().any(|u| u.contains("/users")),
+        "the discovered concrete-GET endpoint folds into the frontier seeds: {seeds:?}"
+    );
 }
