@@ -405,6 +405,9 @@ fn build25_discover_graph_carries_no_banned_dependency_class() {
 //       unsafe-libyaml-norway}: quick-xml (proto-soap), serde_norway + its libyaml backend
 //       (proto-asyncapi), and proto-grpcweb's base64 adds NOTHING (already in the default graph). A
 //       silent 4th declared crate would enlarge this set and FAIL.
+// Gated on `discover` (unlike the ungated build07/build25 cargo-tree checks) so the DEFAULT
+// `cargo test` count stays 375/0 — this positive-membership assertion belongs to the discover suite.
+#[cfg(feature = "discover")]
 #[test]
 fn build29_discover_graph_positive_membership() {
     // (1) Cargo.toml `discover` = EXACTLY the 6 proto-* features (no silent 7th).
