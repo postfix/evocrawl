@@ -31,6 +31,8 @@ use super::{DiscoveryPolicy, ProtocolAdapter, ProtocolObservation, RecoveredOper
 use crate::detect::harness::Harness;
 use crate::report::AttackSurface;
 use crate::surface::{DiscoveredEndpoint, GrpcWebEndpoint};
+#[cfg(feature = "discover")]
+use super::EffectLink;
 
 /// A parsed gRPC-Web frame: the flag byte + the payload bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -304,6 +306,32 @@ impl ProtocolAdapter for GrpcWebAdapter {
             })
             .collect()
     }
+
+    /// GRPCWEB-03 (v15.0 P89): fold an INCIDENTALLY-OBSERVED gRPC-Web `-text` frame into op facts.
+    /// TRAIT override (the op-loop calls THIS, not the inherent `normalize_response@131`, whose
+    /// signature takes HTTP headers — F3). Observe-only: `grpc-status:0` (from the body trailer
+    /// frame) ⇒ ONE `Observed` op; a non-zero / absent / malformed / non-base64 status ⇒ NO op
+    /// (panic-free — the codec is bounds-checked). Pure; NO protobuf decode.
+    #[cfg(feature = "discover")]
+    fn normalize(&self, observation: &ProtocolObservation) -> Vec<RecoveredOperation> {
+        grpcweb_normalize(observation)
+    }
+
+    /// GRPCWEB-03 (v15.0 P89): HONESTLY EMPTY correlate. A gRPC-Web message body is protobuf-opaque;
+    /// with NO descriptor (protobuf crate BANNED — FORK:grpcweb-ceiling) NO field/id binding is
+    /// decodable, so NO producer-consumer `EffectLink` is observable. This explicit TRAIT override
+    /// (F3) PINS the observe-only ceiling — it never field-guesses (the FP factory the design bans).
+    /// Pure, bounds-checked, panic-free.
+    #[cfg(feature = "discover")]
+    fn correlate(&self, observations: &[ProtocolObservation]) -> Vec<EffectLink> {
+        grpcweb_correlate(observations)
+    }
+
+    // NB: NO `synthesize` / `execute` / `execute_for_discovery` override (GRPCWEB-04). The observe-
+    // only ceiling: with no descriptor + protobuf banned, no valid message body is synthesizable, so
+    // the default `synthesize` returns `None` ⇒ the op-loop (`realize_invoke`/`_metered`, the
+    // `adapter.synthesize(...)?` short-circuit) builds/sends NOTHING for gRPC-Web on the discovery
+    // path. gRPC-Web reachability derives ONLY from `normalize` of incidentally observed frames.
 }
 
 /// Recognize a gRPC-Web `/pkg.Service/Method` path: the penultimate segment is a `pkg.Service`
@@ -342,4 +370,45 @@ fn starts_upper(s: &str) -> bool {
 #[cfg(feature = "test-bypass")]
 pub async fn _bypass_direct_send(url: &str) -> anyhow::Result<reqwest::Response> {
     Ok(reqwest::get(url).await?)
+}
+
+/// GRPCWEB-03 (v15.0 P89) — the pure observe-only `normalize`. Recover a `/pkg.Service/Method`
+/// endpoint from the observation, read `grpc-status` from the `-text` body TRAILER frame (via the
+/// inherent bounds-checked [`GrpcWebAdapter::normalize_response`]), and fold ONLY a `grpc-status:0`
+/// (OK) response into exactly one `Observed` op. A non-`grpc-web` path, a non-zero / absent status,
+/// a degraded (non-base64) body, or malformed framing ⇒ the empty vec (never a panic, never a fake).
+/// `DiscoveryProvenance::Observed` (directly observed) + `DiscoveryEvidence::Unconfirmed` (a single
+/// observation never confirms; gRPC-Web reachability has NO active probe — the Degraded ceiling).
+#[cfg(feature = "discover")]
+fn grpcweb_normalize(observation: &ProtocolObservation) -> Vec<RecoveredOperation> {
+    use super::{DiscoveryEvidence, DiscoveryProvenance};
+    let Some((service, method)) = grpcweb_path_parts(&observation.endpoint) else {
+        return Vec::new();
+    };
+    // Observe-only: the trait seam carries no HTTP headers, so grpc-status comes ONLY from the body
+    // trailer frame. Protobuf message fields are NEVER decoded (no descriptor; crate banned).
+    let outcome = GrpcWebAdapter::normalize_response(&observation.body, &[]);
+    if outcome.grpc_status != Some(0) {
+        return Vec::new();
+    }
+    vec![RecoveredOperation {
+        adapter: GrpcWebAdapter::CAPABILITY_ID.to_string(),
+        id: format!("grpcweb {service}/{method}"),
+        method: "POST".to_string(),
+        endpoint: observation.endpoint.clone(),
+        evidence: vec!["observed".to_string()],
+        reachable: false,
+        provenance: DiscoveryProvenance::Observed,
+        inferred_schema: None,
+        evidence_status: DiscoveryEvidence::Unconfirmed,
+    }]
+}
+
+/// GRPCWEB-03 (v15.0 P89) — the pure observe-only `correlate`, HONESTLY EMPTY. A gRPC-Web message
+/// body is protobuf-opaque; with no descriptor (protobuf crate BANNED — FORK:grpcweb-ceiling) no
+/// field/id binding is decodable, so no producer-consumer `EffectLink` is observable. This explicit
+/// override PINS the ceiling (never field-guessing — the FP factory the design bans). Pure.
+#[cfg(feature = "discover")]
+fn grpcweb_correlate(_observations: &[ProtocolObservation]) -> Vec<EffectLink> {
+    Vec::new()
 }

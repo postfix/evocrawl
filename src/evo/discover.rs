@@ -1294,8 +1294,10 @@ pub fn fold_ops_into_surface(
 /// - soap (P87) reaches parity (normalize/correlate Supported, discover DiscoveryOnly, active-probe
 ///   PolicyBlocked); asyncapi (P88) reaches parity with a leg split (normalize/correlate Supported,
 ///   discover DiscoveryOnly, active-probe-http PolicyBlocked, ws-publish + broker-binding
-///   `Unavailable` — the fire-and-forget ws leg is structurally unconfirmable, F2). grpcweb × discover
-///   ⇒ `Unavailable` (P89 — present, not omitted).
+///   `Unavailable` — the fire-and-forget ws leg is structurally unconfirmable, F2). grpcweb (P89)
+///   reaches its HONEST ceiling: normalize `Supported` (observed frames), correlate/synthesize/
+///   active-probe `Degraded` (no descriptor + protobuf crate banned ⇒ no message synthesizable),
+///   discover `DiscoveryOnly` — FORK:grpcweb-ceiling.
 #[allow(clippy::vec_init_then_push)]
 pub fn discovery_coverage_table() -> Vec<crate::capability::AdapterCapability> {
     use crate::capability::AdapterCapability as Cap;
@@ -1412,12 +1414,42 @@ pub fn discovery_coverage_table() -> Vec<crate::capability::AdapterCapability> {
         Unavailable,
         "kafka/mqtt/amqp/nats have no transport in a black-box HTTP/WS crawler => never probed (present, not omitted; ASYNCAPI-04)",
     ));
-    // grpcweb remains Unavailable (its own phase, P89 — present, not omitted).
+    // v15.0 P89 (GRPCWEB-03/04, OUT-18, red-team M4): gRPC-Web reaches its HONEST ceiling —
+    // OBSERVE-ONLY Degraded (FORK:grpcweb-ceiling). normalize folds an observed grpc-web frame
+    // (grpc-status:0) into an Observed op; correlate is honestly empty (opaque protobuf bodies);
+    // discover recovers schema-free /pkg.Service/Method endpoints; synthesize/active-probe are
+    // Degraded — no descriptor + protobuf crate banned ⇒ no valid message body synthesizable ⇒ NO
+    // trait synthesize override ⇒ the op-loop gets None ⇒ nothing is built or sent. NOT PolicyBlocked
+    // (SOAP/AsyncAPI-http CAN synthesize but are destructive-gated; gRPC-Web CANNOT synthesize).
+    caps.push(Cap::new(
+        "grpcweb",
+        "normalize",
+        Supported,
+        "observed grpc-web-text frame (grpc-status:0) folded into op facts; opaque protobuf bodies never field-decoded (GRPCWEB-03)",
+    ));
+    caps.push(Cap::new(
+        "grpcweb",
+        "correlate",
+        Degraded,
+        "no id binding observable in an opaque protobuf body without a descriptor => no EffectLink (GRPCWEB-03)",
+    ));
     caps.push(Cap::new(
         "grpcweb",
         "discover",
-        Unavailable,
-        "discovery not implemented for this family yet (present, not omitted)",
+        DiscoveryOnly,
+        "schema-free /pkg.Service/Method endpoints recovered; Firm reachability needs an active probe (GRPCWEB-03)",
+    ));
+    caps.push(Cap::new(
+        "grpcweb",
+        "synthesize",
+        Degraded,
+        "no protobuf descriptor + protobuf crate banned => no valid message body synthesizable; NO trait synthesize override => the op-loop gets None (GRPCWEB-04, FORK:grpcweb-ceiling)",
+    ));
+    caps.push(Cap::new(
+        "grpcweb",
+        "active-probe",
+        Degraded,
+        "synthesis Degraded => no message to send => reachability derives ONLY from incidentally observed frames, never an active probe (GRPCWEB-04)",
     ));
     caps
 }

@@ -153,12 +153,16 @@ if [ -n "$V10_BANNED" ]; then
 fi
 echo "  OK: v10 graphs carry neither serde_yaml/serde_yml nor libxml (quick-xml + serde_norway)."
 
-# v15.0 (BUILD-29 partial / P87): the `discover` feature is EXTENDED to compose the v10 families
-# (P87 adds proto-soap; proto-grpcweb/proto-asyncapi land in later phases), so the resolved
-# `discover` graph now pulls quick-xml/base64 (already v10 optional deps). Feature unification can
-# differ from the per-feature graphs, so assert the `--features discover` graph carries NO banned
-# dependency CLASS AND none of the v10 forbidden pure-Rust crates. (The FULL positive discover-graph
-# membership assertion — EXACTLY the expected proto-* + 3 crates — is BUILD-29, P90.)
+# v15.0 (BUILD-29 partial / P87-89): the `discover` feature is EXTENDED to compose the v10 families
+# (P87 adds proto-soap; P88 adds proto-asyncapi; P89 adds proto-grpcweb — observe-only Degraded), so
+# the resolved `discover` graph now pulls quick-xml/base64/serde_norway (all already v10 optional
+# deps; proto-grpcweb pulls only base64, ALREADY in the default graph ⇒ zero new crate). Feature
+# unification can differ from the per-feature graphs, so assert the `--features discover` graph
+# carries NO banned dependency CLASS, none of the v10 forbidden pure-Rust crates, AND — the
+# GRPCWEB-04 invariant — NO protobuf-class crate (the gRPC-Web frame codec is hand-rolled; message
+# bodies are never decoded). (The FULL positive discover-graph membership assertion — EXACTLY the
+# expected proto-* + 3 crates — is BUILD-29, P90.)
+PROTOBUF_BANNED='\b(protobuf|protobuf-codegen|prost|prost-build|prost_build|prost-types|protoc|tonic|tonic-build)\b'
 echo "== v15.0 discover graph (${TARGET}, -e no-dev, --features discover) =="
 DISCOVER_HITS="$(cargo tree -p "$PKG" --target "$TARGET" -e no-dev --features discover 2>/dev/null \
   | grep -ioE "$BANNED" | sort -u || true)"
@@ -174,7 +178,17 @@ if [ -n "$DISCOVER_PURE_HITS" ]; then
   printf '  %s\n' $DISCOVER_PURE_HITS
   exit 1
 fi
-echo "  OK: --features discover graph carries no banned class and no serde_yaml/serde_yml/libxml (quick-xml + base64)."
+# GRPCWEB-04: NO protobuf crate in the proto-grpcweb / discover graphs (message bodies never decoded).
+for f in proto-grpcweb discover; do
+  PB_HITS="$(cargo tree -p "$PKG" --target "$TARGET" -e no-dev --features "$f" 2>/dev/null \
+    | grep -ioE "$PROTOBUF_BANNED" | sort -u || true)"
+  if [ -n "$PB_HITS" ]; then
+    echo "FAIL: banned protobuf-class crate in the --features $f graph (GRPCWEB-04 — codec is hand-rolled):"
+    printf '  %s\n' $PB_HITS
+    exit 1
+  fi
+done
+echo "  OK: --features discover graph carries no banned class, no serde_yaml/serde_yml/libxml, and no protobuf class (quick-xml + base64 + serde_norway)."
 
 # v12 (P73, [RT:banned-dep-gate-not-extended]): the multistep feature is the union of bizlogic +
 # authvuln, but feature unification can change the resolved graph. Assert the `--features multistep`
