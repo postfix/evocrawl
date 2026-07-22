@@ -51,3 +51,27 @@ deliverables + docs. The independent milestone-close security review + MILESTONE
 - [ ] Independent milestone-close security review + MILESTONE-AUDIT — **driver-run, out of this phase's scope.**
 
 **Verdict: passed** (BUILD + automated-gate deliverables complete; milestone-close audit deferred to the driver).
+
+## Records
+
+```yaml
+gate_result:
+  record_author: architect
+  accountable_owner: architect
+  id: G95-VERIFY
+  kind: phase_verification
+  gates_subject: phase-95-out19-serialization-final-gates-release-docs
+  evaluator: Phase95Runner
+  verdict: pass
+  status: accepted
+  method:
+    - "OUT-19: h2desync_serialize 4/0 — JSON/NDJSON/SARIF 2.1.0 round-trip; run-level results separate from static build-capability table; DiscoveryOnly present, Supported unreachable; Unavailable when h2probe off; CWE {400,444}"
+    - "byte-unchanged: cargo tree -e no-dev sha a7753795… MATCH; default output byte-identical (no always-compiled source touched)"
+    - "nm cfg-coverage: h2probe_cfg_coverage 4/0 (2/2)"
+    - "BUILD-31: banned-dep-gate.sh PASS — h2probe graph adds EXACTLY {fnv,h2,tokio-util}, aws-lc/*-sys/native-tls/gRPC absent; inverse firing control fires on aws-lc-sys; banned_dep_gate 11/0"
+    - "SEC-18 final: sec_regression 10/0 green; _h2_bypass/_h2desync_bypass + burst controls FIRE under h2probe,test-bypass; destructive gating + PII hygiene + per-request gate denial verified"
+    - "BUILD-32 determinism: full cargo test --features h2probe every suite 0-failed; pure verdict/contract fns byte-identical; fixed timing seam; server-side h2 fixture codec dev-dependency only"
+    - "musl release: default AND --features h2probe both built exit 0; ldd statically linked; file static-pie stripped; h2probe release graph aws-lc/*-sys=0. Verified locally; reproducible-byte-hash cross-check remains CI (carried v4–v15 caveat)"
+    - "docs: README + docs/ARCHITECTURE.md refreshed (v16 HTTP/2 transport, honest ceilings, h2probe-graph dep note; stale race 'h2 is banned' line corrected); clippy 0 new (inject baseline)"
+    - "driver independent re-verification: dep sha + banned-dep-gate.sh + full h2probe suite re-run green at close"
+```

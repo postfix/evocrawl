@@ -67,3 +67,25 @@ resolved by committing (the h2probe lines ARE fully h2probe-gated — proven byt
 dep-sha + the h2probe source-diff guard, which now also covers mod.rs/main.rs). Verified GREEN post-commit.
 
 ## Verdict: **passed** — all three SCs met, byte-unchanged held, SEC-18 fires, firing controls discriminate.
+
+## Records
+
+```yaml
+gate_result:
+  record_author: architect
+  accountable_owner: architect
+  id: G92-VERIFY
+  kind: phase_verification
+  gates_subject: phase-92-hidden-h2-discovery-downgrade
+  evaluator: Phase92Runner
+  verdict: pass
+  status: accepted
+  method:
+    - "default cargo build green; default dep sha a7753795… UNCHANGED (byte-unchanged invariant)"
+    - "cargo build --features h2probe + cargo test --features h2probe: 488/0 (h2desync unit 21/0)"
+    - "nm cfg-coverage: h2probe_cfg_coverage 4/0 (2/2; source-diff guard)"
+    - "SEC-18 discovery scan: sec_regression review03 1/0 green; FIRES on h2desync/mod.rs raw-call control under h2probe,test-bypass"
+    - "firing controls: h2desync_detect 3/0 — hidden-h2 fires on h2c fixture / not on h1; downgrade Diverges on real HTTP/2-vs-HTTP/1.1, NotObserved negative"
+    - "banned-dep h2probe graph clean (aws-lc/-sys empty); clippy 0 new (inject baseline)"
+    - "driver independent re-verification: dep sha + full h2probe suite re-run green at close"
+```

@@ -675,3 +675,41 @@ revisit of the gRPC-Web `Degraded` ceiling (HTTP/2 + gRPC reflection could suppl
 for a pure-Rust `prost`-runtime decode of specific methods — the ceiling is descriptor-opacity, not the
 dep ban). `tonic` stays banned (2nd egress stack: hyper+h2+aws-lc, can't share the one gated client).
 See PROJECT.md backlog.
+
+## ✅ v16.0 — Honest HTTP/2 transport + safe h2 detection (SHIPPED 2026-07-21)
+
+**Scope:** enable HTTP/2 on the ONE gated client (off-by-default `h2probe`) and ship the h2 detection
+capabilities a well-behaved reqwest→hyper→h2 client can HONESTLY deliver — nothing it cannot. Reshaped at
+intake by 4-dim source-verified research [FORK 0, co-driver-locked]: the named malformed-frame h2-desync
+smuggling suite is architecturally unreachable through the single-chokepoint well-behaved client (h2
+`check_headers` rejects transfer-encoding; the `http` crate rejects CRLF; pseudo-headers derived from the
+Request; a raw codec = a banned 2nd egress). 5 phases (91–95), 11 requirements.
+
+**Delivered:** `h2probe = ["inject","reqwest/http2"]` OFF by default (pure-Rust `h2 0.4`, ring provider, NO
+aws-lc); `#[cfg]`-gated ALPN in the shared `rustls_config()`; version-pinned client PAIR through the ONE
+gated door; `#[cfg]`-gated `HarnessResult.version` readback. Detection at honest ceilings: hidden-h2
+surface = `DiscoveryOnly`; h2→h1 downgrade fingerprint = `DiscoveryOnly`/`Degraded`; h2→h1 tunnelling =
+`Unavailable` (P91 net-free feasibility spike recorded `gate_result: infeasible` [FORK 1] → Branch B, no
+oracle code path built); rapid-reset bounded resilience = `Degraded` (destructive-gated, error-rate/latency
+proxy not GOAWAY, reserved-EnumBudget non-starvation); malformed suite (h2.CL/h2.TE/CRLF/pseudo/
+CONTINUATION-flood/rapid-reset-vuln-confirm) = `Unavailable` with source-cited notes + the empirical wall
+proof; passive DoS fingerprint `NotObserved`. OUT-19 JSON/NDJSON/SARIF 2.1.0 round-trip; SEC-18
+send-monopoly + no-new-egress + safe-by-construction; BUILD-31/32 byte-unchanged + banned-dep + release.
+CWE-444 (smuggling) / CWE-400 (DoS), never CWE-840.
+
+**Evidence:** 11/11 requirements (H2-01/02/03 · H2DESYNC-01/02/03/04 · OUT-19 · SEC-18 · BUILD-31/32)
+validated; default `cargo tree -e no-dev` sha **`a7753795…` byte-unchanged** across all 5 phases; `--features
+h2probe` suite green (lib 236/0 + every integration suite 0-failed; security-review reproduced default 382/0,
+h2probe 516/0); h2probe graph adds **exactly {fnv, h2, tokio-util}** (banned-dep gate + inverse firing
+control PASS; aws-lc/`*-sys` empty); nm cfg-coverage 2/2; per-family firing negative controls discriminate;
+`_h2_bypass`/`_h2desync_bypass` + burst controls FIRE under `h2probe,test-bypass`; musl static-PIE release
+(default + h2probe) ldd-clean (reproducible-hash leg CI-only, carried caveat); clippy 0 new. Independent
+security review **PASSED** (0 Critical/High/Medium/Low; 3 Info accepted); MILESTONE-AUDIT-v16 = **PASS**
+(HIGH grounding — driver re-ran the gate battery + full suite firsthand + code re-read). `debt=0`.
+Autonomous driver-loop (fresh isolated per-phase runner → independent driver gate re-verification → driver
+commit). **The malformed smuggling suite is honestly `Unavailable` by construction — the milestone's thesis,
+proven not faked.** HEAD `85c40aa` (+ close artifacts).
+
+**Deferred beyond v16.0:** a genuine h2-desync tunnelling oracle would require a 2nd raw-framing egress
+stack (h2 `SendStream`) — a hard single-chokepoint violation; remains architecturally out of scope while
+the one-gated-client invariant holds. See PROJECT.md backlog.

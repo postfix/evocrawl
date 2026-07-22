@@ -48,3 +48,26 @@ backed by an executed command (cargo authoritative; SMTC LSP not relied on).
 - [x] Full non-h2 suite NOT run (per acceptance).
 
 **Verdict: passed.**
+
+## Records
+
+```yaml
+gate_result:
+  record_author: architect
+  accountable_owner: architect
+  id: G94-VERIFY
+  kind: phase_verification
+  gates_subject: phase-94-rapid-reset-resilience-malformed-unavailable
+  evaluator: Phase94Runner
+  verdict: pass
+  status: accepted
+  method:
+    - "default cargo build green; default dep sha a7753795… UNCHANGED"
+    - "cargo test --features h2probe: --lib h2desync 36/0; h2desync_rapid_reset 3/0; h2desync_malformed 4/0"
+    - "nm cfg-coverage: h2probe_cfg_coverage 4/0 (2/2)"
+    - "rapid-reset: Degraded (never Supported); PolicyBlocked without --allow-destructive; reserved-EnumBudget non-starvation; keys on error-rate/latency not GOAWAY"
+    - "malformed suite: 7 reserved families Unavailable with source-cited notes; CL+TE wall proof fires; passive DoS fingerprint NotObserved (no active flood); CWE-444/400 never 840"
+    - "banned_dep_gate 11/0 (aws-lc/-sys empty in h2probe graph); clippy 0 new (inject baseline)"
+    - "SEC-18: sec_regression 10/0 green; burst-body + monopoly controls FIRE under h2probe,test-bypass"
+    - "driver independent re-verification: dep sha + full h2probe suite re-run green at close"
+```
