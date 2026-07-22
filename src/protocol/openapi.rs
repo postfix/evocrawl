@@ -854,10 +854,24 @@ fn openapi_synthesize(
         map.insert(k.clone(), serde_json::Value::String(v.clone()));
     }
     let body = serde_json::to_string(&serde_json::Value::Object(map)).ok()?;
+    // v15.0 P86 (DISCOVER-10 witness / FIT-02): a schema-blind realization stub
+    // (`realize_invoke_metered`, `discover.rs`) carries the operation ONLY as its op-id
+    // ("METHOD url") — its `endpoint`/`method` fields are empty. Fall back to parsing the op-id so
+    // the PRODUCTION adapter realizes a seeded `Action::Invoke` gene into a CONCRETE metered probe
+    // (⇒ a canary-echoed realization sets `calibrated_ops > 0`, closing v13's moot-fitness gap).
+    // The `discover_active` probe path always supplies a populated `endpoint` (its ops come from
+    // `discover` → `to_recovered`), so that path is unaffected — this only lights the empty-stub
+    // executor-realize path that was silently synthesizing an empty-endpoint (gate-denied) message.
+    let (method, endpoint) = if operation.endpoint.is_empty() {
+        let (m, p) = split_method_path(&operation.id);
+        (m.to_string(), p.to_string())
+    } else {
+        (operation.method.clone(), operation.endpoint.clone())
+    };
     Some(ExecutableMessage {
         adapter: operation.adapter.clone(),
-        endpoint: operation.endpoint.clone(),
-        method: operation.method.clone(),
+        endpoint,
+        method,
         body: Some(body),
     })
 }
