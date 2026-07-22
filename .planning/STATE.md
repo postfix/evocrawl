@@ -1,15 +1,15 @@
 ---
 gsd_state_version: 1.0
-status: "v15.0 IN PROGRESS. Phases 84-88 COMPLETE + lead-verified (2026-07-21). P88 = AsyncAPI discovery parity (leg-split, BLOCKER F2): TRAIT normalize/correlate + http-leg reaches Confirmed under --allow-destructive (NEW classify_probe http arm) + ws-publish STRUCTURALLY never-Confirmed (fire-and-forget, no echo — the F2 negative control) + broker Unavailable + NEW Harness::ws_send_metered (door-body no-new-egress fires) (ASYNCAPI-03/04). Default 375/0 byte-unchanged (sha a7753795…, Cargo.lock empty — proto-asyncapi pulls already-declared proto-ws/serde_norway); discover 590/0; cfg-coverage 2/2; banned-dep clean; send-monopoly fires; clippy 0 new. NEXT: /anvil-discuss-phase 89 (gRPC-Web observe-only Degraded)."
-stopped_at: "v15.0 phases 84-88 complete + independently verified. 5/7 done. NEXT: phase 89 — gRPC-Web observe-only Degraded parity (trait normalize/correlate observe-only; NO synthesize ⇒ no message built/sent; honest Degraded ceiling; no-protobuf-body assertion). Low risk."
-last_updated: "2026-07-21T18:15:00.000Z"
-last_activity: 2026-07-21 - Phase 88 built + lead-verified: AsyncAPI leg-split parity (ASYNCAPI-03/04); ws-publish-never-Confirmed F2 control + ws_send_metered door-body fire; all invariants held.
+status: "v15.0 IN PROGRESS. Phases 84-89 COMPLETE + lead-verified (2026-07-21). P89 = gRPC-Web observe-only Degraded parity: TRAIT normalize (grpc-status:0→Observed) / correlate (honestly empty), NO synthesize override ⇒ op-loop gets None ⇒ no protobuf body built/sent (source-scoped assertion), §9.3 row Degraded, malformed-framing panic-free, positive protobuf-class-absence gate (GRPCWEB-03/04). All 3 v10 families now at honest parity. Default 375/0 byte-unchanged (sha a7753795…, Cargo.lock empty — proto-grpcweb pulls only already-present base64); discover 609/0; cfg-coverage 2/2; banned-dep clean; send-monopoly fires; clippy 0 new. NEXT: /anvil-discuss-phase 90 (honest output, safety, determinism, release & close)."
+stopped_at: "v15.0 phases 84-89 complete + independently verified. 6/7 done — loop proven + all 3 families (SOAP/AsyncAPI/gRPC-Web) at honest parity. NEXT: phase 90 — honest output (OUT-18 cross-format serialization), SEC-17 final, BUILD-29 positive discover-graph membership, BUILD-30 aggregate + determinism + musl release; THEN milestone close (independent security review + docs + MILESTONE-AUDIT)."
+last_updated: "2026-07-21T19:30:00.000Z"
+last_activity: 2026-07-21 - Phase 89 built + lead-verified: gRPC-Web observe-only Degraded (GRPCWEB-03/04); protobuf-class-absence gate; all invariants held.
 progress:
   total_phases: 7
-  completed_phases: 5
-  total_plans: 5
-  completed_plans: 5
-  percent: 71
+  completed_phases: 6
+  total_plans: 6
+  completed_plans: 6
+  percent: 86
 ---
 
 # Project State
@@ -20,20 +20,20 @@ See: .planning/PROJECT.md (updated 2026-07-21)
 
 **Core value:** Reach the surface other crawlers can't — authenticated + JS-derived — as one fast static Rust binary.
 **Current focus:** v15.0 KICKOFF — make v13's DORMANT evolutionary active-discovery loop actually run at runtime (proven on the openapi/graphql/ws trio), then bring SOAP/gRPC-Web/AsyncAPI to discovery parity at honest ceilings.
-**Status:** v15.0 IN PROGRESS — phases 84-88/90 complete + verified (loop proven + SOAP + AsyncAPI parity). v14.0 SHIPPED+CLOSED. debt=0.
+**Status:** v15.0 IN PROGRESS — phases 84-89/90 complete + verified (loop proven + all 3 families at honest parity). v14.0 SHIPPED+CLOSED. debt=0.
 
 ## Current Position
 
-Phase: **88 COMPLETE + lead-verified** — AsyncAPI leg-split parity (http Confirmed-under-destructive, ws-publish never-Confirmed F2, broker Unavailable, ws_send_metered; ASYNCAPI-03/04). NEXT: phase 89 — gRPC-Web observe-only Degraded. `/anvil-discuss-phase 89`.
+Phase: **89 COMPLETE + lead-verified** — gRPC-Web observe-only Degraded (GRPCWEB-03/04; NO synthesize, no-proto-body, protobuf-class gate). NEXT: phase 90 — honest output, safety, determinism, release & close. `/anvil-discuss-phase 90`.
 Plan: -
 Milestone: **v15.0 Evolutionary discovery: runtime loop closure + protocol-family parity.** Primary goal: wire v13's dormant runtime discovery loop (realize `Action::Invoke` + feed `observed_op_reveal` + coordinator dispatch), proven end-to-end on the trio (`calibrated_ops>0` in a real scan), THEN SOAP/gRPC-Web/AsyncAPI parity. Interrogator RESHAPED at intake (BLOCKER F1, co-driver FORK 0).
-Status: **Phases 84-88 complete + verified; building phase 89 (gRPC-Web Degraded) next.**
-Last activity: 2026-07-21 - Phase 88 built + verified (ASYNCAPI-03/04 leg-split parity).
+Status: **Phases 84-89 complete + verified; building phase 90 (output/safety/release) next, then milestone close.**
+Last activity: 2026-07-21 - Phase 89 built + verified (GRPCWEB-03/04 observe-only Degraded).
 
 Total Phases: v1.0=8 (1-8), v2.0=5 (9-13), v3.0=7 (14-20), v4.0=6 (21-26), v5.0=6 (27-32), v6.0=7 (33-39), v7.0=6 (40-45), v8.0=7 (46-52), v9.0=7 (53-59), v10.0=5 (60-64), v11.0=5 (65-69), v12.0=4 (70-73), v13.0=6 (74-79), v14.0=4 (80-83). **v15.0 = 7 (84-90).**
-Completed Phases (all milestones): 1-88. NEXT: v15.0 phase 89 → `/anvil-discuss-phase 89`.
+Completed Phases (all milestones): 1-89. NEXT: v15.0 phase 90 → `/anvil-discuss-phase 90`.
 
-Progress (v15.0): [███████░░░] 71% — phases 84-88/90 complete + verified (loop proven; SOAP + AsyncAPI parity); 2 phases remain (89-90).
+Progress (v15.0): [████████░] 86% — phases 84-89/90 complete + verified (loop proven; SOAP+AsyncAPI+gRPC-Web parity); 1 phase remains (90 = output/safety/release) + close.
 
 ## Performance Metrics
 

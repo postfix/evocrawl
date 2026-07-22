@@ -270,13 +270,13 @@ ASYNCAPI (from ASYNCAPI-02, v10), OUT (from OUT-17, v14), SEC (from SEC-16, v14)
 
 ### GRPCWEB — honest-Degraded discovery (extends v10 GRPCWEB-01/02) (2)
 
-- [ ] **GRPCWEB-03** (TRAIT normalize + correlate, observe-only): implement
+- [x] **GRPCWEB-03** (TRAIT normalize + correlate, observe-only): implement
   `GrpcWebAdapter::normalize(&ProtocolObservation) -> Vec<RecoveredOperation>` folding an observed grpc-web
   frame (via `normalize_response@131`: service/method/path + `grpc-status`) into op facts, and `correlate`
   where an observed frame exposes an id binding — both TRAIT overrides (F3), pure, bounds-checked, no
   protobuf crate. Tests: `grpc-status:0` confirms `Observed`; non-zero does not; malformed framing yields no
   op (panic-free).
-- [ ] **GRPCWEB-04** (honest ceiling — synthesis/active `Degraded`): NO TRAIT `synthesize` override — the
+- [x] **GRPCWEB-04** (honest ceiling — synthesis/active `Degraded`): NO TRAIT `synthesize` override — the
   op-loop gets `None` ⇒ no protobuf message is built or sent for gRPC-Web; the §9.3 row reports `Degraded`
   (descriptor-absent reason); gRPC-Web reachability derives ONLY from incidentally observed frames
   (`normalize`), never an active probe. Test: capability renders `Degraded` for gRPC-Web synth/discover-
