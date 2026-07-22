@@ -1245,7 +1245,12 @@ fn discovered_output_and_effectlink_redact_captured_secrets() {
 // gate 4 (budget) + the send, so the denial happens before any connection.
 // ---------------------------------------------------------------------------
 
-#[cfg(feature = "discover")]
+// Runtime test — NOT run under `test-bypass`: the metered doors' `#[cfg(feature="test-bypass")]`
+// negative control eagerly constructs a `reqwest::Client::new()` (to make the STATIC body-scans
+// above FIRE), which panics at runtime without a crypto provider. This runtime gate-denial assertion
+// belongs to normal builds; the door-body no-new-egress guarantee under test-bypass is covered by the
+// static scans (inject_proto_metered_body/ws_send_metered_body).
+#[cfg(all(feature = "discover", not(feature = "test-bypass")))]
 fn p90_harness(
     seed: &str,
     allow_destructive: bool,
@@ -1267,7 +1272,7 @@ fn p90_harness(
     evocrawl::detect::harness::Harness { config, identity }
 }
 
-#[cfg(feature = "discover")]
+#[cfg(all(feature = "discover", not(feature = "test-bypass")))]
 #[tokio::test]
 async fn discovery_probe_gate_denies_out_of_scope_and_blocklisted() {
     use evocrawl::detect::harness::{EnumBudget, HarnessError, Identity};
