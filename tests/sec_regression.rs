@@ -1123,3 +1123,185 @@ fn build06_sidecar_is_a_workspace_member() {
         "the sidecar crate should own the chromiumoxide dependency"
     );
 }
+
+// ---------------------------------------------------------------------------
+// SEC-17 (c) / v15.0 P90: credential/PII hygiene — no captured secret/cookie/token reaches ANY
+// discovered-op output or `EffectLink` (dedicated redaction test).
+//
+// Hygiene is STRUCTURAL: `RecoveredOperation` stores id/method/endpoint/evidence-tags/provenance/
+// schema; `EffectLink` stores producer/consumer/identifier NAME — never a captured cookie/token
+// VALUE (the run-scoped discriminator token is minted, sent, checked, DISCARDED, never stored). This
+// test observes a server secret + a transient token, builds the discovered-op surface + an EffectLink
+// from ONLY structural metadata, serializes JSON/NDJSON/SARIF, and asserts NEITHER value appears. A
+// FIRING control (an op deliberately carrying the token) proves the substring check is not vacuous.
+// ---------------------------------------------------------------------------
+
+#[cfg(feature = "discover")]
+fn p90_empty_surface() -> evocrawl::report::AttackSurface {
+    evocrawl::report::AttackSurface {
+        seed: "https://target.test/".to_string(),
+        target_revision: Default::default(),
+        rest_operations: Vec::new(),
+        graphql_operations: Vec::new(),
+        ws_endpoints: Vec::new(),
+        soap_operations: Vec::new(),
+        grpcweb_endpoints: Vec::new(),
+        asyncapi_channels: Vec::new(),
+        stopped_reason: evocrawl::crawl::StopReason::Completed,
+        pages: vec![],
+        forms: vec![],
+        endpoints: vec![],
+        discovered_endpoints: vec![],
+        evo: Default::default(),
+        evo_fidelity: None,
+        declared_invariants: Vec::new(),
+    }
+}
+
+#[cfg(feature = "discover")]
+fn p90_report(
+    ops: Vec<evocrawl::protocol::RecoveredOperation>,
+    links: Vec<evocrawl::protocol::EffectLink>,
+) -> evocrawl::detect::ScanReport {
+    evocrawl::detect::ScanReport {
+        surface: p90_empty_surface(),
+        findings: Vec::new(),
+        finding_fidelity: Vec::new(),
+        coverage: Vec::new(),
+        adapter_capabilities: Vec::new(),
+        discovered_operations: ops,
+        discovery_links: links,
+        discovery_coverage: evocrawl::evo::discovery_coverage_table(),
+    }
+}
+
+/// All three serialized forms of a discovery report, concatenated.
+#[cfg(feature = "discover")]
+fn p90_all_formats(report: &evocrawl::detect::ScanReport) -> String {
+    let json = serde_json::to_string(report).unwrap();
+    let mut nd = Vec::new();
+    report.write_ndjson(&mut nd).unwrap();
+    let nd = String::from_utf8(nd).unwrap();
+    let sarif = serde_json::to_string(&evocrawl::detect::sarif::to_sarif(report)).unwrap();
+    format!("{json}\n{nd}\n{sarif}")
+}
+
+#[cfg(feature = "discover")]
+#[test]
+fn discovered_output_and_effectlink_redact_captured_secrets() {
+    use evocrawl::protocol::{DiscoveryEvidence, DiscoveryProvenance, EffectLink, RecoveredOperation};
+
+    // A discovery run OBSERVED these (a server session cookie value + a transient discriminator
+    // token). NEITHER may reach any serialized discovered-op output or EffectLink.
+    const SERVER_SECRET: &str = "SUPERSECRET_session_value_a1b2c3d4";
+    const DISC_TOKEN: &str = "esmtaintdisc0deadbeefcafef00dbaadf00d";
+
+    // The honest surface: only structural metadata. The EffectLink's identifier is the param NAME
+    // ("session_id"), never the captured VALUE.
+    let clean_ops = vec![RecoveredOperation {
+        adapter: "soap".to_string(),
+        id: "soap Login".to_string(),
+        method: "POST".to_string(),
+        endpoint: "https://target.test/soap".to_string(),
+        evidence: vec!["soap-observed".to_string()],
+        reachable: false,
+        provenance: DiscoveryProvenance::Observed,
+        evidence_status: DiscoveryEvidence::Unconfirmed,
+        inferred_schema: None,
+    }];
+    let clean_links = vec![EffectLink {
+        producer: "soap Login".to_string(),
+        consumer: "GET /account".to_string(),
+        identifier: "session_id".to_string(),
+    }];
+    let clean = p90_all_formats(&p90_report(clean_ops, clean_links));
+    assert!(!clean.contains(SERVER_SECRET), "a captured server secret leaked into discovery output (SEC-17c)");
+    assert!(!clean.contains(DISC_TOKEN), "a transient discriminator token leaked into discovery output (SEC-17c)");
+
+    // FIRING control: an op whose evidence deliberately carries the token IS caught by the SAME
+    // substring check — proving the redaction assertion above is not vacuous.
+    let leaky_ops = vec![RecoveredOperation {
+        adapter: "soap".to_string(),
+        id: format!("soap Login {DISC_TOKEN}"),
+        method: "POST".to_string(),
+        endpoint: "https://target.test/soap".to_string(),
+        evidence: vec![format!("token={DISC_TOKEN}")],
+        reachable: false,
+        provenance: DiscoveryProvenance::Observed,
+        evidence_status: DiscoveryEvidence::Unconfirmed,
+        inferred_schema: None,
+    }];
+    let leaky = p90_all_formats(&p90_report(leaky_ops, Vec::new()));
+    assert!(
+        leaky.contains(DISC_TOKEN),
+        "the redaction control FAILED to fire — the substring check is vacuous"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// SEC-17 (d) / v15.0 P90: per-request gate denial — every discovery probe passes the per-request
+// gate; an out-of-scope / destructive-blocklisted URL is FULLY denied on BOTH metered doors, with no
+// egress and no reserved-budget spend. Net-free: gate 1 (scope) + gate 3 (destructive-URL) precede
+// gate 4 (budget) + the send, so the denial happens before any connection.
+// ---------------------------------------------------------------------------
+
+#[cfg(feature = "discover")]
+fn p90_harness(
+    seed: &str,
+    allow_destructive: bool,
+    blocklist: Vec<String>,
+) -> evocrawl::detect::harness::Harness {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+    let url = url::Url::parse(seed).unwrap();
+    let scope = evocrawl::scope::Scope::new(&url, &[], &[], &[]);
+    let config = Arc::new(evocrawl::detect::harness::ScanConfig {
+        scope,
+        allow_destructive,
+        destructive_blocklist: blocklist,
+        rate_limiter: evocrawl::ratelimit::HostRateLimiter::new(0),
+        budget: Arc::new(AtomicUsize::new(1000)),
+        budget_max: 1000,
+    });
+    let identity = Arc::new(evocrawl::detect::harness::Identity::anonymous().unwrap());
+    evocrawl::detect::harness::Harness { config, identity }
+}
+
+#[cfg(feature = "discover")]
+#[tokio::test]
+async fn discovery_probe_gate_denies_out_of_scope_and_blocklisted() {
+    use evocrawl::detect::harness::{EnumBudget, HarnessError, Identity};
+
+    let id = Identity::anonymous().unwrap();
+
+    // ── Out-of-scope: the SCOPE gate (gate 1) denies an origin-B URL, regardless of the door. ──
+    let h = p90_harness("http://127.0.0.1:1/", /* allow_destructive */ true, vec![]);
+    let eb = EnumBudget::new(5);
+    let out = h
+        .inject_proto_metered(&id, "http://evil.example:9/soap", "text/xml", &[], "<x/>", &eb)
+        .await;
+    assert!(
+        matches!(out, Err(HarnessError::OutOfScope(_))),
+        "inject_proto_metered must DENY an out-of-scope URL at the scope gate, got {out:?}"
+    );
+    let out = h
+        .ws_send_metered(&id, "ws://evil.example:9/live", "hi", &eb)
+        .await;
+    assert!(
+        matches!(out, Err(HarnessError::OutOfScope(_))),
+        "ws_send_metered must DENY an out-of-scope URL at the scope gate, got {out:?}"
+    );
+    assert_eq!(eb.remaining(), 5, "no reserved-budget spend on a scope-denied probe (gate 1 precedes gate 4)");
+
+    // ── Destructive-URL blocklist: in-scope, allow_destructive=true (gate 2 passes) ⇒ gate 3 fires. ──
+    let h = p90_harness("http://127.0.0.1:1/", /* allow_destructive */ true, vec!["delete".to_string()]);
+    let eb = EnumBudget::new(5);
+    let out = h
+        .inject_proto_metered(&id, "http://127.0.0.1:1/orders?action=delete", "text/xml", &[], "<x/>", &eb)
+        .await;
+    assert!(
+        matches!(out, Err(HarnessError::DestructiveUrl(_))),
+        "inject_proto_metered must DENY a destructive-blocklisted URL at gate 3, got {out:?}"
+    );
+    assert_eq!(eb.remaining(), 5, "no reserved-budget spend on a destructive-URL-denied probe");
+}

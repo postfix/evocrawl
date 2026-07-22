@@ -391,3 +391,78 @@ fn build25_discover_graph_carries_no_banned_dependency_class() {
         "BUILD-25: --features discover must add NO crate over its proto composition, but added: {discover_new:?}"
     );
 }
+
+// ── BUILD-29 (v15.0 P90; red-team m9): POSITIVE discover-graph membership ─────────────────────────
+//
+// The full-hash byte gate (`a7753795…`) hashes ONLY the DEFAULT `-e no-dev` graph — it is deliberately
+// BLIND to the `discover` graph. So a silent extra crate creeping into `discover` would pass every
+// byte gate. The negative banned-class guard (build25) catches a *banned-class* crate but not a benign
+// silent 4th. This POSITIVE membership gate pins the discover graph exactly:
+//   (1) the `discover` FEATURE composes EXACTLY the 6 expected proto-* features (parsed from Cargo.toml);
+//   (2) the 3 vetted crates (quick-xml / base64 / serde_norway) are PRESENT in the discover graph;
+//   (3) the v15 EXTENSION delta — `discover` graph MINUS the v13 trio graph
+//       (proto-openapi∪proto-graphql∪proto-ws) — is EXACTLY {quick-xml, serde_norway,
+//       unsafe-libyaml-norway}: quick-xml (proto-soap), serde_norway + its libyaml backend
+//       (proto-asyncapi), and proto-grpcweb's base64 adds NOTHING (already in the default graph). A
+//       silent 4th declared crate would enlarge this set and FAIL.
+#[test]
+fn build29_discover_graph_positive_membership() {
+    // (1) Cargo.toml `discover` = EXACTLY the 6 proto-* features (no silent 7th).
+    let manifest = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"),
+    )
+    .expect("read Cargo.toml");
+    let line = manifest
+        .lines()
+        .find(|l| l.trim_start().starts_with("discover") && l.contains('='))
+        .expect("a `discover = [...]` feature line");
+    let inner = line
+        .split_once('[')
+        .and_then(|(_, r)| r.split_once(']'))
+        .map(|(l, _)| l)
+        .expect("`discover = [ ... ]` list");
+    let mut got: Vec<String> = inner
+        .split(',')
+        .map(|t| t.trim().trim_matches('"').to_string())
+        .filter(|t| !t.is_empty())
+        .collect();
+    got.sort();
+    let mut want = [
+        "proto-openapi",
+        "proto-graphql",
+        "proto-ws",
+        "proto-soap",
+        "proto-asyncapi",
+        "proto-grpcweb",
+    ]
+    .map(String::from);
+    want.sort();
+    assert_eq!(
+        got,
+        want.to_vec(),
+        "BUILD-29: `discover` must compose EXACTLY the 6 proto-* families (no silent 7th feature)"
+    );
+
+    // (2) the 3 vetted crates are PRESENT in the discover graph (positive membership).
+    let discover = crate_names(&["--features", "discover"]);
+    for vetted in ["quick-xml", "base64", "serde_norway"] {
+        assert!(
+            discover.iter().any(|n| n == vetted),
+            "BUILD-29: the vetted crate `{vetted}` must be present in the --features discover graph"
+        );
+    }
+
+    // (3) the v15 EXTENSION delta over the v13 trio is EXACTLY the allowlisted set — no silent 4th.
+    let trio = crate_names(&["--features", "proto-openapi,proto-graphql,proto-ws"]);
+    let mut ext: Vec<&String> = discover.iter().filter(|n| !trio.contains(n)).collect();
+    ext.sort();
+    ext.dedup();
+    let ext: Vec<&str> = ext.iter().map(|s| s.as_str()).collect();
+    assert_eq!(
+        ext,
+        vec!["quick-xml", "serde_norway", "unsafe-libyaml-norway"],
+        "BUILD-29 (m9): the discover graph's v15 extension over the v13 trio must be EXACTLY \
+         {{quick-xml (proto-soap), serde_norway + unsafe-libyaml-norway (proto-asyncapi)}} — \
+         proto-grpcweb's base64 is already in the default graph; a silent 4th crate FAILS here"
+    );
+}

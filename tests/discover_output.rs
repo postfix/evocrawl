@@ -489,3 +489,197 @@ fn destructive_class_renders_policy_blocked() {
         "coverage table missing the destructive-probe policy_blocked row"
     );
 }
+
+// ── v15.0 Phase 90 (OUT-18): genuine cross-format ROUND-TRIP over the FULL 6-family composition ──
+//
+// The tests above assert forward RENDER (the surface serializes + every label appears). OUT-18 (the
+// milestone-close serialization requirement) wants a genuine ROUND-TRIP: serialize the FULL
+// discovered-op surface + the now-complete 6-family two-axis coverage table, deserialize it BACK, and
+// assert structural equality. `detect::ScanReport` derives Serialize/Deserialize (not PartialEq), so
+// the round-trip compares the individual vecs — `discovered_operations` (RecoveredOperation: Eq),
+// `discovery_links` (EffectLink: Eq), `discovery_coverage` (AdapterCapability: Eq, hand-rolled
+// Serialize/Deserialize via CapabilityStatus::{as_str,from_wire}). Net-free.
+
+/// A recovered op for an arbitrary adapter, carrying BOTH honesty axes explicitly.
+fn fam_op(
+    adapter: &str,
+    id: &str,
+    method: &str,
+    provenance: DiscoveryProvenance,
+    evidence_status: DiscoveryEvidence,
+    reachable: bool,
+) -> RecoveredOperation {
+    RecoveredOperation {
+        adapter: adapter.to_string(),
+        id: id.to_string(),
+        method: method.to_string(),
+        endpoint: format!("https://target.test/{adapter}"),
+        evidence: vec![format!("{adapter}-observed")],
+        reachable,
+        provenance,
+        evidence_status,
+        inferred_schema: None,
+    }
+}
+
+/// A ScanReport whose discovered-op surface spans ALL SIX adapters (openapi/graphql/websocket/soap/
+/// asyncapi/grpcweb) across both honesty axes, with one EffectLink and the complete 6-family static
+/// coverage table. This is the FULL v15 composition the milestone-close serialization must round-trip.
+fn full_family_discovery_report() -> ScanReport {
+    let ops = vec![
+        // openapi: Confirmed (has witness) — the ONLY leg that reaches Confirmed (P86 trio scoping).
+        fam_op("openapi", "GET /users/{id}", "GET", DiscoveryProvenance::Probed, DiscoveryEvidence::Confirmed, true),
+        // graphql: Inferred schema-only, not reachable.
+        fam_op("graphql", "query users", "POST", DiscoveryProvenance::Inferred, DiscoveryEvidence::Inferred, false),
+        // websocket: ghost-op — Unconfirmed, retained.
+        fam_op("websocket", "ws:/live", "WS", DiscoveryProvenance::Observed, DiscoveryEvidence::Unconfirmed, false),
+        // soap: destructive POST — PolicyBlocked (SOAP-04 destructive-gated).
+        fam_op("soap", "soap Ping", "POST", DiscoveryProvenance::Observed, DiscoveryEvidence::PolicyBlocked, false),
+        // asyncapi: an observed http-channel op, Unconfirmed (probe-free — the honest default).
+        fam_op("asyncapi", "asyncapi publish /orders", "POST", DiscoveryProvenance::Observed, DiscoveryEvidence::Unconfirmed, false),
+        // grpcweb: observe-only Observed op (grpc-status:0), Unconfirmed (no active probe — P89 ceiling).
+        fam_op("grpcweb", "grpcweb pkg.Greeter/SayHello", "POST", DiscoveryProvenance::Observed, DiscoveryEvidence::Unconfirmed, false),
+    ];
+    let links = vec![EffectLink {
+        producer: "soap Ping".to_string(),
+        consumer: "GET /users/{id}".to_string(),
+        identifier: "id".to_string(),
+    }];
+    ScanReport {
+        surface: empty_surface(),
+        findings: Vec::new(),
+        finding_fidelity: Vec::new(),
+        coverage: Vec::new(),
+        adapter_capabilities: Vec::new(),
+        discovered_operations: ops,
+        discovery_links: links,
+        discovery_coverage: discovery_coverage_table(),
+    }
+}
+
+/// Every adapter that must have at least one row in the now-complete coverage table.
+const ALL_SIX_ADAPTERS: [&str; 6] =
+    ["openapi", "graphql", "websocket", "soap", "asyncapi", "grpcweb"];
+
+#[test]
+fn discovery_surface_round_trips_across_json_ndjson_sarif() {
+    let report = full_family_discovery_report();
+    let ops = &report.discovered_operations;
+    let links = &report.discovery_links;
+    let cov = &report.discovery_coverage;
+
+    // ── JSON: full ScanReport round-trip ──────────────────────────────────────────────
+    let json = serde_json::to_string(&report).unwrap();
+    let back: ScanReport = serde_json::from_str(&json).expect("JSON round-trips to a ScanReport");
+    assert_eq!(&back.discovered_operations, ops, "JSON round-trip changed discovered_operations");
+    assert_eq!(&back.discovery_links, links, "JSON round-trip changed discovery_links");
+    assert_eq!(&back.discovery_coverage, cov, "JSON round-trip changed discovery_coverage");
+
+    // ── NDJSON: per-record round-trip (the inserted `kind` field is tolerated on deserialize) ──
+    let nd = ndjson(&report);
+    let mut nd_ops = Vec::new();
+    let mut nd_links = Vec::new();
+    let mut nd_cov = Vec::new();
+    for line in nd.lines() {
+        let v: serde_json::Value = serde_json::from_str(line).unwrap();
+        match v.get("kind").and_then(|k| k.as_str()) {
+            Some("discovered_operation") => {
+                nd_ops.push(serde_json::from_value::<RecoveredOperation>(v).unwrap())
+            }
+            Some("discovery_link") => {
+                nd_links.push(serde_json::from_value::<EffectLink>(v).unwrap())
+            }
+            Some("discovery_coverage") => nd_cov.push(
+                serde_json::from_value::<evocrawl::capability::AdapterCapability>(v).unwrap(),
+            ),
+            _ => {}
+        }
+    }
+    assert_eq!(&nd_ops, ops, "NDJSON round-trip changed discovered_operations");
+    assert_eq!(&nd_links, links, "NDJSON round-trip changed discovery_links");
+    assert_eq!(&nd_cov, cov, "NDJSON round-trip changed discovery_coverage");
+
+    // ── SARIF 2.1.0: property-bag round-trip ───────────────────────────────────────────
+    let sarif = to_sarif(&report);
+    assert_eq!(sarif["version"], "2.1.0", "SARIF version must be 2.1.0");
+    assert!(
+        sarif["$schema"].as_str().unwrap().contains("sarif-2.1.0"),
+        "SARIF $schema must reference 2.1.0"
+    );
+    let props = &sarif["runs"][0]["properties"];
+    let sarif_ops: Vec<RecoveredOperation> =
+        serde_json::from_value(props["evocrawl/discovered_operations"].clone()).unwrap();
+    let sarif_links: Vec<EffectLink> =
+        serde_json::from_value(props["evocrawl/discovery_links"].clone()).unwrap();
+    let sarif_cov: Vec<evocrawl::capability::AdapterCapability> =
+        serde_json::from_value(props["evocrawl/discovery_coverage"].clone()).unwrap();
+    assert_eq!(&sarif_ops, ops, "SARIF round-trip changed discovered_operations");
+    assert_eq!(&sarif_links, links, "SARIF round-trip changed discovery_links");
+    assert_eq!(&sarif_cov, cov, "SARIF round-trip changed discovery_coverage");
+
+    // The now-complete coverage table carries every one of the 6 families (never silently omitted).
+    for fam in ALL_SIX_ADAPTERS {
+        assert!(
+            sarif_cov.iter().any(|c| c.adapter == fam),
+            "round-tripped coverage table missing family {fam}"
+        );
+    }
+}
+
+#[test]
+fn run_reachability_is_separate_from_static_capability_table() {
+    // Run-level reachability (per-op `reachable`/`evidence_status` on discovered_operations) is a
+    // DISTINCT top-level field from the static build-capability table (discovery_coverage). A
+    // discovered op is NEVER a coverage row and vice-versa; the two are never conflated (Part-C
+    // honesty). Confirm the separation survives a JSON round-trip.
+    let report = full_family_discovery_report();
+    let back: ScanReport = serde_json::from_str(&serde_json::to_string(&report).unwrap()).unwrap();
+
+    // The static table's rows are AdapterCapability (adapter/capability/status/note) — they carry NO
+    // per-op run-level reachability field; the run-level reachability lives ONLY on the ops.
+    assert!(!back.discovery_coverage.is_empty(), "static build-capability table present");
+    assert!(!back.discovered_operations.is_empty(), "run-level discovered ops present");
+
+    // Run-level reachability is populated ONLY by an executed probe: exactly the openapi op (the P86
+    // Confirmed leg) is reachable; every probe-free op stays Unconfirmed + unreachable (never
+    // surface-inferred to Confirmed). No Confirmed op lacks a witness.
+    for o in &back.discovered_operations {
+        if o.evidence_status == DiscoveryEvidence::Confirmed {
+            assert!(o.reachable, "Confirmed op {} has no witness (probe) — dishonest", o.id);
+        }
+        if !o.reachable {
+            assert_ne!(
+                o.evidence_status,
+                DiscoveryEvidence::Confirmed,
+                "unreachable op {} must never render Confirmed",
+                o.id
+            );
+        }
+    }
+    // The websocket/asyncapi/grpcweb ops are probe-free ⇒ Unconfirmed (the honest default).
+    for id in ["ws:/live", "asyncapi publish /orders", "grpcweb pkg.Greeter/SayHello"] {
+        let o = back.discovered_operations.iter().find(|o| o.id == id).unwrap();
+        assert_eq!(o.evidence_status, DiscoveryEvidence::Unconfirmed, "{id} must stay Unconfirmed");
+        assert!(!o.reachable, "{id} is probe-free ⇒ not reachable");
+    }
+}
+
+#[test]
+fn discovery_surface_serialization_is_deterministic() {
+    // BUILD-30 determinism (pure-serialization leg over the FULL 6-family composition): the coverage
+    // table + the discovered-op surface serialize byte-identically on re-run (no HashMap iteration
+    // leaking into output order, no timestamp, no RNG).
+    assert_eq!(
+        serde_json::to_string(&discovery_coverage_table()).unwrap(),
+        serde_json::to_string(&discovery_coverage_table()).unwrap(),
+        "discovery_coverage_table serialization is non-deterministic"
+    );
+    let r1 = full_family_discovery_report();
+    let r2 = full_family_discovery_report();
+    assert_eq!(
+        serde_json::to_string(&r1).unwrap(),
+        serde_json::to_string(&r2).unwrap(),
+        "full-family report JSON is non-deterministic"
+    );
+    assert_eq!(ndjson(&r1), ndjson(&r2), "full-family report NDJSON is non-deterministic");
+}

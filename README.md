@@ -594,8 +594,9 @@ The **v13 discovery loop** closes the feedback loop between the evolutionary sea
 GA) and the v6 protocol-recovery adapters (OpenAPI/REST, GraphQL, WebSocket): the crawler
 **discovers new operations and their parameter schemas by evolving against the recovered protocol
 surface, and feeds those discoveries back into the frontier** — a GA ↔ recovery loop. It ships
-behind ONE off-by-default cargo feature, `discover = ["proto-openapi","proto-graphql","proto-ws"]`
-(feature-composition only, **zero new crates** — it activates already-shipped `proto-*` features +
+behind ONE off-by-default cargo feature. In v13 `discover = ["proto-openapi","proto-graphql","proto-ws"]`
+was composition-only (zero new crate in ANY graph); **v15 extends it to all six families** (see the v15
+section below) — it activates already-shipped `proto-*` features +
 the evo graph). The whole discovery surface — the `Action::Invoke` submit-class gene, the
 `SequenceOutcome` discovery fields, the op-level reveal machinery, the adapter
 `normalize`/`correlate`/`discover` implementations, and the `w_discover` fitness dimension — is
@@ -708,6 +709,56 @@ inferring it would brush the v11/v12 anti-inference guard). This leg is `proto`-
 > a clear rollback / cleanup plan before enabling `--allow-destructive`. No captured token/secret/PII
 > value reaches findings/logs (before/after evidence diffs are redacted). Only scan systems you are
 > explicitly authorized to test; a defined RoE is mandatory.
+
+## Discovery-loop closure & new-protocol-family parity (v15, `discover` extended)
+
+v13 *shipped* the discovery loop (above) but its production realize path was **dormant** —
+`calibrated_ops` was structurally 0 for the production adapters. **v15 makes the loop real** and
+brings the three v10 protocol families (SOAP / gRPC-Web / AsyncAPI) to their honest discovery
+ceilings on it, then re-asserts every safety/determinism/byte-unchanged gate over the full
+composition.
+
+- **Runtime loop closure.** The production `DefaultExecutor` now realizes an `Action::Invoke` gene
+  through the **real gated door** (`replay_as_metered` / the two new metered doors below) →
+  `adapter.synthesize` → `execute_for_discovery`, and an end-to-end **trio witness** (net-free,
+  loopback fixture) shows the production `OpenApiAdapter` reaching `Confirmed` reachability via an
+  actually-executed ≥2-of-3 discriminator probe with `calibrated_ops > 0`; a paired non-reflecting
+  endpoint stays `Unconfirmed`. Reachability is populated **only** by an executed probe — never
+  surface-inferred.
+- **Family parity + honest ceilings.** `discover` now composes all six families
+  (`discover = ["proto-openapi","proto-graphql","proto-ws","proto-soap","proto-asyncapi","proto-grpcweb"]`):
+  - **SOAP** — TRAIT `normalize`/`correlate` from observed envelopes; the active leg is a
+    destructive POST ⇒ `policy_blocked` without `--allow-destructive`.
+  - **AsyncAPI** — parity **split by leg**: the http/https channel leg is echo-observable but
+    destructive-gated (`policy_blocked`); the **ws:// publish leg is fire-and-forget with no
+    same-socket echo ⇒ ≥2-of-3 reachability is structurally unconfirmable ⇒ NEVER
+    `Confirmed`/`Supported`**; broker channels (kafka/mqtt/amqp/nats) have no transport in a
+    black-box HTTP/WS crawler ⇒ first-class `unavailable` (present, never omitted).
+  - **gRPC-Web** — **observe-only `degraded`**: no message descriptor + the protobuf crate class is
+    banned ⇒ no valid body is synthesizable ⇒ NO `synthesize` override ⇒ the op-loop builds/sends
+    nothing; `normalize` folds an incidentally-observed `grpc-status:0` frame into an `Observed` op,
+    `correlate` is honestly empty (opaque bodies).
+- **Honest serialization (OUT-18).** The full six-family two-axis coverage table + the discovered-op
+  surface (`RecoveredOperation` + `EffectLink`, both honesty axes rendered separately) **round-trip**
+  across JSON / NDJSON / SARIF 2.1.0. Run-level reachability (per-op) is kept **separate** from the
+  static build-capability table; a probe-free op stays `Unconfirmed`; the surface is absent
+  (`Unavailable`) when `discover` is not compiled.
+- **Send-monopoly + hygiene (SEC-17).** Both new metered doors — `Harness::inject_proto_metered`
+  (SOAP) and `Harness::ws_send_metered` (AsyncAPI ws-publish) — route the reserved
+  `DiscoveryBudget` partition through the SAME gated chain / SAME client as every other send: **no
+  new egress, no new send-class, no new door** (body-scoped no-new-egress assertions guard each). No
+  captured secret/cookie/token reaches any discovered-op output or `EffectLink`; every discovery
+  probe passes the per-request gate (an out-of-scope / destructive-blocklisted URL is fully denied,
+  origin-scoped).
+- **Discover-graph dep note (BUILD-29 — the honest distinction).** Extending `discover` to the v10
+  families means its resolved feature graph now pulls **`quick-xml`** (SOAP), **`serde_norway`**
+  (AsyncAPI YAML — never `serde_yaml`/`serde_yml`), and **`base64`** (gRPC-Web frames; already in the
+  default graph) — all three already shipped + banned-dep-class-clean + musl-clean since v10. So
+  v13's "zero new crate in **any** graph" no longer holds; what DOES hold is **zero new crate
+  DECLARATION**, a **byte-unchanged default binary** (`cargo tree -e no-dev` sha256 `a7753795…`), an
+  extended-`discover`-graph that is banned-dep-class-clean (incl. NO protobuf class), and a
+  **positive discover-graph membership gate** pinning the extension to exactly those vetted crates
+  (a silent 4th crate fails the gate).
 
 ## The analysis ladder
 

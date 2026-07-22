@@ -830,6 +830,53 @@ x86_64-unknown-linux-musl` build (default AND `--features race`) is a static-PIE
 (`ldd` → statically linked); the reproducible-hash leg is mandatory in CI. Net-free in-process
 fixture tests throughout; scheduler-timed fixtures are `#[ignore]`.
 
+## v15.0 — Discovery-loop closure & new-protocol-family parity
+
+v13 shipped the GA ↔ recovery loop but its production realize path was **dormant** (`calibrated_ops`
+structurally 0 for the production adapters). v15 makes the loop real, brings the three v10 families
+(SOAP / gRPC-Web / AsyncAPI) to honest discovery parity on it, and re-asserts every gate over the full
+composition. `discover` is extended to all six families
+(`["proto-openapi","proto-graphql","proto-ws","proto-soap","proto-asyncapi","proto-grpcweb"]`); every
+v15 line is `#[cfg(feature="discover")]`-gated, so the default single-static-musl binary stays
+byte-unchanged (nm cfg-coverage 2/2 + `cargo tree -e no-dev` sha256 `a7753795…`).
+
+- **Runtime realize + dispatch (`evo/execute.rs`, `evo/discover.rs`; P84-85)** — `DefaultExecutor`
+  realizes an `Action::Invoke` gene through the real gated door → `adapter.synthesize` →
+  `execute_for_discovery`; the dispatcher routes each family's op through its adapter. No new
+  send-class, no new door.
+- **Trio witness (`tests/discover_witness.rs`; P86, DISCOVER-10/11/FIT-02)** — net-free loopback
+  proof that the production `OpenApiAdapter` reaches `Confirmed` reachability via an actually-executed
+  ≥2-of-3 discriminator probe with `calibrated_ops > 0`; a paired non-reflecting endpoint stays
+  `Unconfirmed`. Deterministic (seeded ChaCha; the openapi GET leg is read-classified so it runs in
+  the default gate).
+- **SOAP parity (`protocol/soap.rs`; P87)** — TRAIT `normalize`/`correlate` over observed envelopes;
+  the active leg fires through the NEW `Harness::inject_proto_metered` (reserved-budget sibling of
+  `inject_proto`) — a destructive POST ⇒ `policy_blocked` without `--allow-destructive`.
+- **AsyncAPI leg-split parity (`protocol/asyncapi.rs`; P88, BLOCKER F2)** — http/https channel leg
+  echo-observable but destructive-gated (`policy_blocked`); the ws:// publish leg is fire-and-forget
+  (no same-socket echo) ⇒ ≥2-of-3 reachability **structurally unconfirmable** ⇒ NEVER
+  `Confirmed`/`Supported`, routed through the NEW `Harness::ws_send_metered`; broker channels
+  first-class `unavailable`.
+- **gRPC-Web observe-only ceiling (`protocol/grpcweb.rs`; P89, FORK:grpcweb-ceiling)** — no descriptor
+  + protobuf crate class banned ⇒ no synthesizable body ⇒ NO `synthesize` override ⇒ the op-loop
+  builds/sends nothing; coverage `synthesize`/`active-probe` render `degraded` (never `policy_blocked`,
+  never a false `supported`).
+- **Honest output + safety + release (`detect/mod.rs`/`detect/sarif.rs`, `tests/{discover_output,
+  sec_regression,banned_dep_gate}.rs`; P90, OUT-18/SEC-17/BUILD-29/BUILD-30)** — the full six-family
+  two-axis coverage table + discovered-op surface **round-trip** across JSON/NDJSON/SARIF 2.1.0;
+  run-level reachability is kept separate from the static build-capability table; both metered doors
+  are body-scoped no-new-egress; credential/PII hygiene + per-request gate denial are tested; a
+  **positive discover-graph membership gate** pins the extension to exactly `{quick-xml, serde_norway,
+  unsafe-libyaml-norway}` over the v13 trio (a silent 4th crate fails); the aggregate per-family
+  firing controls + the net-free deterministic suite re-run green.
+
+**Honest fidelity + limits (v15).** Black-box + read-safe by default; net-free tests only. The
+`discover` feature graph now pulls `quick-xml`/`serde_norway`/`base64` (all v10-vetted, banned-class-
+clean, musl-clean) — **zero new crate DECLARATION**, default binary byte-unchanged. The `--release
+--target x86_64-unknown-linux-musl` build (default AND `--features discover`) is a static-PIE binary
+(`ldd` → statically linked); the reproducible-hash leg is mandatory in CI (carried v4-v14 caveat when
+the musl toolchain is absent locally).
+
 ## Data / control flow (one crawl)
 
 
@@ -866,7 +913,7 @@ flowchart TD
 | `authvuln` (v9) | off | Six auth/session oracles (CORS/CSRF/session-fixation/OAuth/JWT/mass-assignment) + shared substrate + the `retain_headers` CORS additive + the JWT baseline-token accessor. Activates already-resolved optional crates (`base64`/`cookie`/`sha2`/`ring`) + `inject`+`proto` — **zero new crate in any graph**. | yes |
 | `bizlogic` (v11) | off | Four typed-invariant oracles (numeric-bounds/non-negative/enum-role/cross-field) + shared substrate + the probe engine (4-way acceptance matrix + sentinel-asymmetry) + the exact-decimal `dec` module + `--invariants` sourcing. Feature-composition only (= `inject`+`proto`+`proto-openapi`+`proto-soap`) — **zero new crate in any graph**. | yes |
 | `multistep` (v12) | off | Two state-aware business-logic families: **workflow bypass** (step skip/replay/reorder via `--flows`) and **source-to-sink chains** (plant→observe→correlate over non-XSS sinks: SQLi/cmdi/SSRF/redirect/authz). Includes the `Harness::replay_flow` orchestrator method (auth-transition-only) and the `TaintChainRegistry` (synchronous sibling to `oast/pending.rs`). Feature-composition only (= `bizlogic`+`authvuln`) — **zero new crate in any graph**. | yes |
-| `discover` (v13) | off | Evolutionary API/schema operation discovery: `Action::Invoke` gene + `normalize`/`correlate`/`discover` adapter impls (schema inference + producer-consumer `EffectLink`s + K=3 ≥2-of-3 active-probe reachability) + op-level loop closure + the `w_discover` fitness dimension + honest two-axis output (SOURCING + EVIDENCE-STATUS) + the per-family discovery-coverage table. Feature-composition only (= `proto-openapi`+`proto-graphql`+`proto-ws`) — **zero new crate in any graph**. | yes |
+| `discover` (v13; extended v15) | off | Evolutionary API/schema operation discovery: `Action::Invoke` gene + `normalize`/`correlate`/`discover` adapter impls (schema inference + producer-consumer `EffectLink`s + K=3 ≥2-of-3 active-probe reachability) + op-level loop closure + the `w_discover` fitness dimension + honest two-axis output (SOURCING + EVIDENCE-STATUS) + the per-family discovery-coverage table. **v15** makes the realize loop real (trio witness) + composes all six families (`+proto-soap`/`+proto-asyncapi`/`+proto-grpcweb`, each at its honest ceiling) + the two reserved-budget metered doors (`inject_proto_metered`/`ws_send_metered`). Zero new crate DECLARATION; the extended `discover` graph pulls the v10-vetted `quick-xml`/`serde_norway`/`base64` (default binary byte-unchanged; positive membership gate). | yes |
 | `race` (v14) | off | Concurrent-request race / TOCTOU detection: `Harness::race_burst` (K concurrent sends through the EXISTING `inject_as_gated` via `futures::join_all`, reserved-budget-metered) + the pure `RaceContract::verdict`/`duplicate_verdict` (`RaceVerdict` enum) + two oracles (`race-limit-overrun` CWE-367, `race-duplicate-resource` CWE-362) + the Declared-only balance-TOCTOU leg (`race,proto`) + `--race-k`/`--race-rounds`/`--race-margin` knobs + honest `family_coverage`. Feature-composition only (= `inject`) — **zero new crate in any graph** (`futures` already direct+default). | yes |
 
 The **Tier-5 browser sidecar** ships as a **separate workspace member** (`evocrawl-sidecar`, a

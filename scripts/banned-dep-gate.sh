@@ -160,8 +160,8 @@ echo "  OK: v10 graphs carry neither serde_yaml/serde_yml nor libxml (quick-xml 
 # unification can differ from the per-feature graphs, so assert the `--features discover` graph
 # carries NO banned dependency CLASS, none of the v10 forbidden pure-Rust crates, AND — the
 # GRPCWEB-04 invariant — NO protobuf-class crate (the gRPC-Web frame codec is hand-rolled; message
-# bodies are never decoded). (The FULL positive discover-graph membership assertion — EXACTLY the
-# expected proto-* + 3 crates — is BUILD-29, P90.)
+# bodies are never decoded). The FULL POSITIVE discover-graph membership assertion (BUILD-29 / P90 /
+# red-team m9) follows below.
 PROTOBUF_BANNED='\b(protobuf|protobuf-codegen|prost|prost-build|prost_build|prost-types|protoc|tonic|tonic-build)\b'
 echo "== v15.0 discover graph (${TARGET}, -e no-dev, --features discover) =="
 DISCOVER_HITS="$(cargo tree -p "$PKG" --target "$TARGET" -e no-dev --features discover 2>/dev/null \
@@ -189,6 +189,32 @@ for f in proto-grpcweb discover; do
   fi
 done
 echo "  OK: --features discover graph carries no banned class, no serde_yaml/serde_yml/libxml, and no protobuf class (quick-xml + base64 + serde_norway)."
+
+# BUILD-29 (v15.0 P90; red-team m9): POSITIVE discover-graph membership. The full-hash byte gate is
+# BLIND to the discover graph (it hashes ONLY the default -e no-dev graph), so a benign silent 4th
+# crate would pass every byte gate. Pin the discover graph exactly: (a) the 3 vetted crates are
+# PRESENT; (b) the v15 EXTENSION delta over the v13 trio (proto-openapi/proto-graphql/proto-ws) is
+# EXACTLY {quick-xml, serde_norway, unsafe-libyaml-norway} — a silent 4th declared crate fails here.
+echo "== v15.0 discover-graph POSITIVE membership (BUILD-29 / m9) =="
+_names() { cargo tree -p "$PKG" --target "$TARGET" -e no-dev "$@" 2>/dev/null \
+  | sed 's/^[^a-zA-Z0-9]*//' | awk '{print $1}' | sort -u; }
+DISCOVER_NAMES="$(_names --features discover)"
+for vetted in quick-xml base64 serde_norway; do
+  if ! printf '%s\n' "$DISCOVER_NAMES" | grep -qx "$vetted"; then
+    echo "FAIL: vetted crate '$vetted' MISSING from the --features discover graph (BUILD-29)"
+    exit 1
+  fi
+done
+TRIO_TMP="$(mktemp)"
+_names --features proto-openapi,proto-graphql,proto-ws > "$TRIO_TMP"
+EXT="$(printf '%s\n' "$DISCOVER_NAMES" | grep -Fxv -f "$TRIO_TMP" | tr '\n' ' ' | sed 's/ *$//')"
+rm -f "$TRIO_TMP"
+EXPECT_EXT='quick-xml serde_norway unsafe-libyaml-norway'
+if [ "$EXT" != "$EXPECT_EXT" ]; then
+  echo "FAIL: discover-graph v15 extension over the v13 trio is '$EXT', expected '$EXPECT_EXT' (BUILD-29 m9 — a silent 4th crate)"
+  exit 1
+fi
+echo "  OK: discover graph adds EXACTLY {quick-xml, serde_norway, unsafe-libyaml-norway} over the v13 trio; the 3 vetted crates present."
 
 # v12 (P73, [RT:banned-dep-gate-not-extended]): the multistep feature is the union of bizlogic +
 # authvuln, but feature unification can change the resolved graph. Assert the `--features multistep`
