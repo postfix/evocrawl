@@ -191,29 +191,49 @@ ASYNCAPI (from ASYNCAPI-02, v10), OUT (from OUT-17, v14), SEC (from SEC-16, v14)
 
 ### DISCOVER — runtime loop closure (the primary goal; extends v13 DISCOVER-01..07) (4)
 
-- [ ] **DISCOVER-08** (realize `Action::Invoke` at runtime): the real executors (`default_executor`, and
-  `sidecar_executor` where applicable) realize an `Action::Invoke` gene — `realize_invoke` → the adapter's
-  **TRAIT** `synthesize(&RecoveredOperation, &bindings)` → `execute_for_discovery` (metered, spending the
-  reserved `DiscoveryBudget`) → `Harness` — and populate `recovered_ops` / `inferred_schemas` /
-  `correlated_links` / `calibrated_ops` from the ACTUAL run (no longer hardcoded `0`;
-  `default_executor.rs:594,699-705`). **Real-path non-starvation invariant test:** realized discovery spends
-  ONLY the reserved partition, never the shared detect budget (extends v13 P76-SC4 from the library helper to
-  the executor). Tests (net-free): a `discover`-scan over a fixture op sets `calibrated_ops > 0`; a gate
-  denial yields a NEUTRAL outcome (no partial credit).
-- [ ] **DISCOVER-09** (feed the op-level loop at runtime): the real executor overrides
+- [ ] **DISCOVER-08** (realize `Action::Invoke` at runtime — executor foundation): the real executors
+  (`default_executor`, and `sidecar_executor` where applicable) gain an **adapter-registry field** (they
+  hold only `{harness, forms}` today — `default_executor.rs:374-406`) + `recovered_ops` / `inferred_schemas`
+  / `correlated_links` / `calibrated_ops` **counting logic** (no longer hardcoded `0`,
+  `default_executor.rs:594,699-705`), and realize an `Action::Invoke` gene — `realize_invoke` → the
+  adapter's **TRAIT** `synthesize(&RecoveredOperation, &bindings)` → a **METERED** door → `Harness`.
+  **BLOCKER B1 fix (interrogator-adjacent, red-team-found):** the shipped `realize_invoke` (`discover.rs:441`)
+  calls the UNMETERED `adapter.execute` (⇒ `replay_as`, shared detect budget) — v15 MUST route runtime
+  realization through `execute_for_discovery` / `probe_with_token` (already metered, spending the reserved
+  `DiscoveryBudget`); the trait-default `execute_for_discovery` (`mod.rs:359`, delegates to unmetered
+  `execute`) is NOT relied upon for any family that probes. **Real-path non-starvation invariant test
+  written against the ACTUAL executor realization path** (not the library helper — else it passes on
+  `probe_with_token` while `realize_invoke` quietly starves detect): realized discovery spends ONLY the
+  reserved partition. Coordinator-independent — provable at the executor/`Engine::run` level. Tests
+  (net-free): a fixture Invoke realization sets `calibrated_ops > 0`; a gate denial yields a NEUTRAL outcome.
+- [ ] **DISCOVER-09** (feed the op-level loop — engine level): the real executor overrides
   `observed_op_reveal()` (`execute.rs:139`, default `None`) to return the `ObservedOpRevealMap` accumulated
   from `correlate` → `EffectLink`s during `evaluate`, so `Engine::run`'s cfg-gated op-level
-  dependency-ordered pass (`evo/mod.rs:380-432`) is FED at runtime and emits consumer `Action::Invoke` genes
-  in the next generation — closing the PM↔ESM loop for real. Determinism preserved (op-insertion is
-  RNG-free; ChaCha stream unadvanced). Tests: an accumulated producer→consumer edge produces a consumer
-  Invoke gene in the next generation; absent an edge, the population is byte-identical to the no-op-reveal run.
-- [ ] **DISCOVER-10** (coordinator dispatch + end-to-end witness): the discovery loop runs inside an actual
-  scan — the crawl coordinator makes the protocol adapters available to the discovery executor and folds
-  discovered/reachable ops into the frontier + the v2 detect-engine surface. **End-to-end runtime witness on
-  the v13 trio** (the acceptance proof the loop is no longer dormant): a real net-free-fixture scan
-  (openapi/graphql read-classified legs) reaches `Probed`/`Confirmed` reachability for a discoverable op and
-  yields `calibrated_ops > 0`. Tests: a coordinator-level fixture scan discovers + confirms an op end-to-end;
-  the discovered op appears in the detect-engine surface.
+  dependency-ordered pass (`evo/mod.rs:380-432`) is FED and emits a consumer `Action::Invoke` gene in the
+  next generation — closing the PM↔ESM loop. **Proven at `Engine::run` level (coordinator-independent):** a
+  hand-built pool containing a PRODUCER `Invoke` gene + a test executor returning a non-empty
+  `ObservedOpRevealMap` yields a consumer Invoke next generation; absent an edge, the population is
+  byte-identical to the no-op-reveal run (determinism; op-insertion RNG-free, ChaCha stream unadvanced).
+  NB (red-team M3): `dependency_ordered_op` inserts a consumer Invoke ONLY when a producer op gene is already
+  present — the "emitted during a real scan" claim (which needs op-seeding into `gene_pool`) belongs to
+  DISCOVER-10, not here.
+- [ ] **DISCOVER-10** (coordinator dispatch + scan-scoped budget + end-to-end witness): the discovery loop
+  runs inside an actual scan (`crawl.rs run_esm`, which today builds `DefaultExecutor::new(harness, forms)`
+  with `gene_pool(&[])` per page in a concurrent `JoinSet` — `crawl.rs:564,1003`). The coordinator (a)
+  builds + owns the adapter registry and hands it to the per-page executors; (b) **seeds producer `Invoke`
+  genes** from recovered ops into `gene_pool` (so the op-pass can fire — red-team M3); (c) plumbs
+  `DiscoveryPolicy` + a **SCAN-SCOPED shared reserved `DiscoveryBudget`** (red-team M5 — the per-`discover_active`-call
+  partition, `discover.rs:857`, does NOT bound probe volume across concurrent pages) with a scan-scale
+  non-starvation test; (d) folds discovered/reachable ops into the frontier + the v2 detect-engine surface
+  (`rest_operations` / `concrete_get_endpoints`). **End-to-end runtime witness on the trio** (the acceptance
+  proof the loop is no longer dormant): a real **net-free loopback-fixture** scan (`tests/common` raw-tokio
+  FixtureServer reflecting the `_disc` token; the **production `OpenApiAdapter`** over the real gated door,
+  NOT a stub — red-team m8) reaches `Confirmed` reachability via an actually-executed ≥2-of-3 probe and
+  yields `calibrated_ops > 0`; a paired non-reflecting fixture stays `Unconfirmed`. The openapi GET leg is
+  read-classified (`classify_probe` → `Idempotent`, no `--allow-destructive`) so the witness runs net-free
+  in the default gate; the graphql leg counts toward the witness ONLY if `synthesize` embeds `_disc` into
+  the query (red-team m7 — else openapi-alone satisfies `calibrated_ops > 0`, graphql dropped from the
+  Confirmed-leg claim).
 - [ ] **DISCOVER-11** (two-axis honesty at runtime): reachability reaches `Probed`/`Confirmed` ONLY via an
   actually-executed ≥2-of-3 probe (never surface-inferred, never a fixture short-circuit); unprobed ops
   retained `Unconfirmed`; SOURCING (`DiscoveryProvenance`, closed enum incl. `Inferred`/`Probed`, NO
@@ -284,15 +304,17 @@ ASYNCAPI (from ASYNCAPI-02, v10), OUT (from OUT-17, v14), SEC (from SEC-16, v14)
 
 ### OUT — honest discovery output & coverage (1)
 
-- [ ] **OUT-18**: extend `discovery_coverage_table` (`discover.rs:1147`, today hardcoded to the trio + a
-  comment marking soap/grpcweb/asyncapi `Unavailable` — F4) to render the three families' **two-axis**
-  coverage; the v15 discovered-op surface (adapter, id, method, endpoint, `DiscoveryProvenance`, reachability)
-  + the per-family two-axis table (SOURCING × EVIDENCE-STATUS) serialize across **JSON / NDJSON / SARIF
-  2.1.0**; **run-level reachability is populated ONLY by an actually-executed probe** (else `Unconfirmed`) —
-  kept SEPARATE from the static build-capability table (Part-C honesty). Documented notes: gRPC-Web synthesis
-  `Degraded`; AsyncAPI broker `Unavailable` + ws-publish unconfirmable; SOAP/AsyncAPI-http active leg
-  destructive-gated. `Unavailable` when `discover`/the family feature is not compiled. Net-free round-trip
-  test.
+- [ ] **OUT-18**: cross-format serialization + honest rendering of the v15 discovered-op surface (adapter,
+  id, method, endpoint, `DiscoveryProvenance`, reachability) + the per-family two-axis coverage table
+  (SOURCING × EVIDENCE-STATUS) across **JSON / NDJSON / SARIF 2.1.0**. **The per-family §9.3
+  `discovery_coverage_table` ROW edits (`discover.rs:1147`, today trio-hardcoded + a comment marking
+  soap/grpcweb/asyncapi `Unavailable` — F4) land in each family's OWN phase** (red-team M4 — else a family's
+  coverage SC is unverifiable inside its phase); OUT-18 owns the cross-format serialization + round-trip over
+  the now-complete table. **Run-level reachability is populated ONLY by an actually-executed probe** (else
+  `Unconfirmed`) — kept SEPARATE from the static build-capability table (Part-C honesty). Documented notes:
+  gRPC-Web synthesis `Degraded`; AsyncAPI broker `Unavailable` + ws-publish unconfirmable; SOAP/AsyncAPI-http
+  active leg destructive-gated. `Unavailable` when `discover`/the family feature is not compiled. Net-free
+  round-trip test.
 
 ### SEC — send-monopoly, hygiene & destructive honesty (1)
 
@@ -316,15 +338,20 @@ ASYNCAPI (from ASYNCAPI-02, v10), OUT (from OUT-17, v14), SEC (from SEC-16, v14)
   (interrogator F8 — full hash, not a truncated prefix); the extended `discover` graph is
   banned-dep-class-clean (no C / OpenSSL / native-tls / `aws-lc*` / `*-sys` / `h2` / protobuf-class);
   `scripts/banned-dep-gate.sh` extended (extended-`discover` block) + firing control; `discover_cfg_coverage`
-  `nm` gate 2/2 (default rlib has no discover-only symbols); clippy == HEAD baseline (0 new). The honesty
-  distinction (constraint 1 — discover graph gains 3 already-vetted crates) is documented.
+  `nm` gate 2/2 (default rlib has no discover-only symbols); clippy == HEAD baseline (0 new). **A POSITIVE
+  discover-graph membership assertion** (red-team m9): the `discover` graph contains EXACTLY the 6 expected
+  proto-* features / the 3 added crates (`quick-xml`/`base64`/`serde_norway`) — a silent 4th crate creeping
+  into `discover` fails the gate (the full-hash byte gate is deliberately blind to the discover graph, so the
+  negative banned-class guard alone is insufficient). The honesty distinction (constraint 1 — discover graph
+  gains 3 already-vetted crates) is documented.
 - [ ] **BUILD-30**: net-free deterministic suite over every new path (pure `normalize`/`correlate`/
   `synthesize` byte-identical under fixed observation vectors; `reachability_verdict` + runtime realization
   deterministic over recorded outcomes; the DISCOVER-10 end-to-end witness `calibrated_ops>0` deterministic
-  on the fixture; seeded `ChaCha`); per-family firing negative control (positive self-test fires on a
-  known-discoverable fixture, negative control does not). Release verification — `cargo build --release
-  --target x86_64-unknown-linux-musl` (default AND `--features discover`) ldd-clean static-PIE (musl
-  reproducible-hash leg CI-only if toolchain absent locally, carried v4–v14 caveat). Docs (README +
+  on the fixture; seeded `ChaCha`). **Per-family firing negative controls ship in each family's OWN phase**
+  (red-team m10 — positive self-test fires on a known-discoverable fixture, negative control does not);
+  BUILD-30 owns only the aggregate re-run + the composition gate. Release verification — `cargo build
+  --release --target x86_64-unknown-linux-musl` (default AND `--features discover`) ldd-clean static-PIE
+  (musl reproducible-hash leg CI-only if toolchain absent locally, carried v4–v14 caveat). Docs (README +
   ARCHITECTURE) refreshed with the **runtime loop closure**, the three families' parity, the per-family
   ceilings (gRPC-Web Degraded, broker Unavailable, ws-publish unconfirmable, SOAP/AsyncAPI-http active leg
   destructive-gated), and the `discover`-graph dep note.
@@ -335,7 +362,7 @@ ASYNCAPI (from ASYNCAPI-02, v10), OUT (from OUT-17, v14), SEC (from SEC-16, v14)
 
 | REQ-ID | Phase | Success criterion |
 |---|---|---|
-| _(filled by the roadmap — phases 84+)_ | | |
+| See `.planning/ROADMAP.md` traceability — phases 84–90 (both independence gates folded). | | |
 
 **Requirement count: 15** (DISCOVER ×4, FIT ×1, SOAP ×2, GRPCWEB ×2, ASYNCAPI ×2, OUT ×1, SEC ×1,
 BUILD ×2).
@@ -349,4 +376,12 @@ publish unconfirmable) → ASYNCAPI-04 leg split; F3 (trait-vs-inherent signatur
 GRPCWEB-03 + ASYNCAPI-03 all specify TRAIT overrides; F4 (trio-hardcoded coverage table + classify_probe) →
 OUT-18 + ASYNCAPI-04 name the edit sites; F5 (parity overclaim) → resolved by making the loop real; F6
 (metered-door plumbing) → SEC-17 door-body-scoped test; F7 (enum listing) → corrected (5 variants); F8 (sha
-gate) → BUILD-29 full-hash hard-fail. Roadmap-red-team runs after the roadmap draft.*
+gate) → BUILD-29 full-hash hard-fail. **Roadmap-red-team ran on the drafted roadmap (code-verified):** B1
+(`realize_invoke` bypasses the metered door → detect-budget starvation) → DISCOVER-08 metered-realization
+fix + real-path test; M2 (executor adapter-registry + counting are the hidden 84/85 seam) → DISCOVER-08
+foundation; M3 (op-pass needs seeded Invoke genes) → DISCOVER-09 engine-level SC + seeding moved to
+DISCOVER-10; M4 (per-family coverage rows) + m10 (per-family negative controls) → moved into each family
+phase (OUT-18/BUILD-30 keep serialization + aggregate); M5 (coordinator iceberg + scan-scoped budget) →
+P85 split (dispatch vs witness) + scan-scale non-starvation SC; M6 (risk gradient) → P85 relabeled top
+risk; m7 (graphql echo asymmetry) + m8 (production-adapter-over-loopback witness, no stub short-circuit) →
+DISCOVER-10; m9 (positive discover-graph membership) → BUILD-29. Phases 84–90 (7). Co-driver-approved.*

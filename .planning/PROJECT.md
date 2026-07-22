@@ -52,9 +52,11 @@ that now-real loop — honest at each ceiling.
 - Honest two-axis coverage per family; run-reachability only from executed probes; off-by-default
   `discover` feature extended (zero new crate *declarations*; default binary byte-unchanged).
 
-**Status:** DRAFT — kickoff 2026-07-21. 15 requirements (DISCOVER ×4, FIT ×1, SOAP ×2, GRPCWEB ×2,
-ASYNCAPI ×2, OUT ×1, SEC ×1, BUILD ×2). Requirements-interrogator ran at intake (code-verified) and
-RESHAPED the milestone (BLOCKER F1: dormant runtime loop). See REQUIREMENTS.md. Roadmap next.
+**Status:** KICKOFF COMPLETE — 2026-07-21. 15 requirements (DISCOVER ×4, FIT ×1, SOAP ×2, GRPCWEB ×2,
+ASYNCAPI ×2, OUT ×1, SEC ×1, BUILD ×2); ROADMAP = 7 phases (84–90). BOTH independence gates fired + folded
+(requirements-interrogator RESHAPED the milestone [BLOCKER F1: dormant runtime loop, co-driver FORK 0];
+roadmap-red-team folded 1 BLOCKER + 5 MAJOR + 4 MINOR). Ready to build. See REQUIREMENTS.md / ROADMAP.md.
+NEXT: `/anvil-discuss-phase 84`.
 
 
 ## Product Constraints (locked)

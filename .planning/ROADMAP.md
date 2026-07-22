@@ -1,124 +1,211 @@
-# Roadmap: EvoCrawl (Rust) — v14.0 Race / TOCTOU business-logic detection
+# Roadmap: EvoCrawl (Rust) — v15.0 Evolutionary discovery: runtime loop closure + protocol-family parity
 
 ## Overview
 
-Add the **last-remaining oracle in the business-logic cluster** — concurrent-request **race / TOCTOU**
-detection — over the shipped HTTP + v6/v10-recovered protocol surface, through the ONE gated `Harness`,
-reusing the v2 detect engine, the v8 statistical-confidence discipline, the v5 relational identities, and
-the §9.3 honest capability lattice. Completes the cluster after v11 (typed-invariant) + v12 (workflow +
-source-to-sink). ONE new off-by-default feature — **`race = ["inject"]`** (composition only; **zero new
-crates** — `futures` is already direct+default); single-static-musl default byte-unchanged; honest §9.3
-coverage + a firing negative control.
+**Make v13's evolutionary active-discovery loop actually run at runtime, then bring the three v10 protocol
+families to discovery parity on it.** The requirements-interrogator (code-verified) found v13 shipped the
+discovery MACHINERY (pure `realize_invoke`/`discover_active`/`reachability_verdict`, trait methods for
+openapi/graphql/ws, the `Engine::run` op-pass scaffold at `evo/mod.rs:380-432`, `w_discover`) + static
+recovery (`enrich_surface`) + unit tests — but **never wired the active loop into a scan**:
+`default_executor.rs:594 Action::Invoke => {}`, `observed_op_reveal` never overridden in `src`
+(`execute.rs:139` default `None`), `calibrated_ops` hardcoded `0` in every runtime executor ⇒ `w_discover`
+(`fitness.rs:113`) contributes 0, `crawl.rs` has no discovery dispatch. The loop is **dormant at runtime for
+all six families**. "Parity" cannot extend a loop that does not run.
 
-**Structural scope ceiling (research-locked).** HTTP/2 single-packet attack is banned (`reqwest` has no
-HTTP/2; `h2` banned); even last-byte-sync is rejected (it needs a raw-socket egress that would bypass the
-gated chokepoint, `harness.rs:454-458`). v14 ships **naive concurrent burst** (`join_all` through the
-existing gate chain — reqwest opens K distinct HTTP/1.1 connections natively, no second egress), reliable
-only for **coarse (multi-ms) single-endpoint limit-overrun / TOCTOU** races; tight/sub-ms/multi-endpoint
-(CWE-841)/deferred are honestly Degraded/Unavailable. See `.planning/research/v14/`.
+**Co-driver scope LOCK (kickoff, FORK 0):** v15 FIRST makes the loop real (realize `Action::Invoke` →
+trait-`synthesize` → **metered** `execute_for_discovery` → `Harness`; feed `observed_op_reveal`; coordinator
+dispatch with a scan-scoped reserved budget), proven **end-to-end on the openapi/graphql/ws trio**
+(`calibrated_ops > 0` in a real net-free scan; `w_discover` ablation > 0), THEN rides it for SOAP / gRPC-Web
+/ AsyncAPI at honest ceilings. Off-by-default `discover` extended (zero new crate DECLARATION — quick-xml /
+base64 / serde_norway already v10 optional deps; default binary byte-unchanged, sha `a7753795…`).
 
-**Co-driver scope LOCK:** naive-burst over HTTP/1.1 only; single-endpoint limit-overrun (CWE-367) +
-duplicate-resource (CWE-362) firing families; balance-TOCTOU only behind Declared `--invariants`;
-multi-step/single-endpoint sub-state (CWE-841) is Degraded coverage, not a firing family (co-driver
-ratified, red-team MI-6). Destructive ⇒ opt-in (`--allow-destructive`, `PolicyBlocked` else).
+**Per-family ceilings (research-locked; in REQUIREMENTS.md):** gRPC-Web synthesis/active-probe `Degraded`
+(no descriptor; protobuf banned) — observe-only; AsyncAPI `ws://` publish is fire-and-forget (no
+same-socket echo ⇒ ≥2-of-3 UNCONFIRMABLE, never `Confirmed`) while the `http`/`https` channel leg IS
+echo-observable; AsyncAPI broker channels first-class `Unavailable`; SOAP + AsyncAPI-http active legs
+destructive-gated (`PolicyBlocked` without `--allow-destructive`).
 
-**Resolved design forks (in REQUIREMENTS.md):** [FORK:race-burst-mechanism] → naive-burst;
-[FORK:race-identity-model] → reuse-supplied-identities-else-Degraded (Option A, co-driver);
-[FORK:race-feature-composition] → race = ["inject"].
+**Both independence gates fired + folded at intake.** Requirements-interrogator RESHAPED the milestone
+(BLOCKER F1 — dormant loop → wire-then-parity). Roadmap-red-team (code-verified) then confirmed the two
+load-bearing verdicts — **the P84/P85 split holds** (Engine-level realization is coordinator-independent IF
+the executor adapter-registry + counting are P84 deliverables) and **the trio witness is net-free +
+read-safe achievable** (openapi `execute_for_discovery` threads `_disc` into a read-classified GET; a
+loopback raw-tokio echo fixture yields ≥2-of-3 → Confirmed → `calibrated_ops>0`, no live server) — and
+surfaced 1 BLOCKER + 5 MAJOR + 4 MINOR, all folded below.
 
-**Why this is tractable — every seam is shipped (or cleanly extendible).**
-- **The chokepoint takes concurrency for free.** `Harness{Arc<ScanConfig>,Arc<Identity>}` is `Send+Sync`;
-  `inject_as_gated(&self,…)` (`harness.rs:402`) takes `&self`; budget is `Arc<AtomicUsize>` AcqRel
-  (`harness.rs:336`, race-safe); `HostRateLimiter` (GCRA) + `reqwest::Client` are concurrency-safe.
-- **Precedents exist.** v12 `Harness::replay_flow` (`harness.rs:1112`) = multi-gated-send orchestration
-  from a reserved budget; v8 `src/oast/timing.rs` `verdict()` (`:114-141`) = pure statistical verdict;
-  `src/detect/multistep/**` = the family layout; `capability.rs:28` = the honest lattice.
+**Resolved design forks (in REQUIREMENTS.md):** [FORK:milestone-shape] → wire-runtime-loop-then-parity
+(FORK 0); [FORK:discovery-depth] → full-loop-where-achievable-else-Degraded; [FORK:grpcweb-ceiling] →
+observe-only Degraded; [FORK:metered-discovery-door] → metered variant through the existing gated chain (no
+new egress).
+
+**Why this is tractable — the machinery is shipped; the gap is the wiring.**
+- **The op-pass already exists and is correct-if-fed.** `Engine::run` (`evo/mod.rs:380-432`) reads
+  `observed_op_reveal()` and runs the RNG-free op-level dependency-ordered insertion — it just always reads
+  `None` today. Overriding `observed_op_reveal` in the real executor lights it up (it needs seeded producer
+  Invoke genes — red-team M3).
+- **The helpers are adapter-agnostic.** `realize_invoke:441` / `probe_with_token:1015` / `discover_active:
+  1051` / `reachability_verdict:960` take `&dyn ProtocolAdapter` — they need a runtime caller, not a rewrite
+  (but `realize_invoke` must be routed through the METERED door — red-team BLOCKER B1).
+- **Precedents exist.** v13 `replay_as_metered`/`inject_json_read_metered` = reserved-budget metered doors
+  (SOAP/AsyncAPI variants copy the pattern); `tests/common` raw-tokio FixtureServer is the net-free loopback
+  substrate for the P86 witness.
 
 **The dependency-ordered build sequence fixes the risk gradient:**
 
 | Phase | Risk | Lands |
 |-------|------|-------|
-| 80 — Race substrate & honesty spine | **medium** | rendezvous-fixture concurrency spike (proves the burst overlaps) → `race_burst` (RACE-01) + pure `RaceContract::verdict`/`RaceVerdict` (RACE-02) + candidate-exclusion FP spine (RACE-05) + feature gate + `nm`/source byte-proofs + `race_burst`-body-scoped + path-aware send-monopoly + reserved `RaceBudget` non-starvation |
-| 81 — Limit-overrun / TOCTOU oracle (CWE-367) | **medium** | `race-limit-overrun` detector (RACE-03) + destructive gate + `--race-*` knobs + connection warming + distinct-identity burst + **redaction firing test** (RACE-06, SEC-16 early) |
-| 82 — Duplicate-resource oracle (CWE-362) | low-med | `race-duplicate-resource` (RACE-04, Firm) + Declared-sourced balance-TOCTOU (Tentative) |
-| 83 — Honest output, safety, determinism & close | **low** | OUT-17 coverage/SARIF + SEC-16 final + BUILD-27 byte-unchanged + BUILD-28 determinism/release + docs + security review + MILESTONE-AUDIT |
+| 84 — Runtime realization foundation (executor + engine) | **medium-HIGH** | executor adapter-registry field + `calibrated_ops`/`recovered_ops`/`correlated_links` counting + **metered** realization (fixes B1) (DISCOVER-08) + `observed_op_reveal` override so `Engine::run`'s op-pass fires (DISCOVER-09). Coordinator-independent, fully unit/engine-testable. |
+| 85 — Coordinator discovery dispatch + scan-scoped budget | **HIGH (top risk)** | crawl-coordinator adapter registry + op-seeding into `gene_pool` + `DiscoveryPolicy`/**scan-scoped shared reserved `DiscoveryBudget`** + surface fold-back into frontier + detect-engine surface (DISCOVER-10 dispatch half). The iceberg (M5). |
+| 86 — End-to-end trio witness + fitness + runtime honesty | **HIGH** | net-free loopback-fixture witness (production adapter, no stub — m8): ≥2-of-3 → Confirmed → `calibrated_ops>0` (DISCOVER-10 witness) + `w_discover` ablation (FIT-02) + two-axis runtime honesty (DISCOVER-11). Proves the loop is no longer dormant. |
+| 87 — SOAP discovery parity | **medium** | trait `normalize`/`correlate`/`synthesize` (SOAP-03/04) + NEW `inject_proto_metered` (door-body no-new-egress) + active loop destructive-gated + SOAP §9.3 row + firing control. |
+| 88 — AsyncAPI discovery parity (leg-split) | **medium** | trait `normalize`/`correlate` + http-leg ≥2-of-3 + **ws-publish never-Confirmed** + broker `Unavailable` (ASYNCAPI-03/04) + NEW `ws_send_metered` + `classify_probe` `http` arm + AsyncAPI §9.3 rows + firing control. |
+| 89 — gRPC-Web observe-only Degraded | **low** | trait `normalize`/`correlate` observe-only (GRPCWEB-03) + honest `Degraded` synthesis/active + no-protobuf-body assertion (GRPCWEB-04) + gRPC-Web §9.3 row + firing control. |
+| 90 — Honest output, safety, determinism, release & close | **low** | cross-format serialization/round-trip over the now-complete coverage table (OUT-18) + send-monopoly/hygiene final (SEC-17) + full byte-unchanged/banned-dep + positive discover-graph membership (BUILD-29) + determinism/release/docs (BUILD-30) + security review + MILESTONE-AUDIT. |
 
-P80 front-loads the two hardest risks — **proving a net-free burst is genuinely concurrent** (the
-rendezvous spike, which also de-risks BL-1/BL-2) and K gated sends without a new egress door / budget
-non-starvation under concurrency. Oracles (81, 82) build on a proven burst + verdict. Close (83) is
-low-risk serialization + hardening + the independent gates.
+P84 is mechanically contained (executor+engine, fully unit-testable, no concurrency). **P85 is the true top
+risk** (red-team M6): the adapter-registry lifecycle, op-seeding, concurrent scan-scoped budget partitioning,
+and surface fold-back into the detect engine. P86 carries the load-bearing acceptance witness on that
+plumbing. Families (87–89) then ride a proven loop at decreasing risk; close (90) is low-risk serialization +
+hardening + the independent gates. AsyncAPI's F2 leg-split (88) is well-understood (the ws-publish-never-
+Confirmed control is structurally forced) — kept `medium`, not moved earlier.
 
 ---
 
 ## Phase details
 
-### Phase 80 — Race substrate & honesty spine
-**Goal:** stand up the `race` feature, the `Harness::race_burst` concurrent primitive (through the
-existing gate, reserved budget, identity-distributed), the pure `RaceContract::verdict`, and the
-candidate-exclusion FP spine — with concurrency, byte-unchanged-default, send-monopoly, and
-non-starvation all proven from the first file.
-**Requirements:** RACE-01, RACE-02, RACE-05, SEC-16 (spine), BUILD-27 (`nm` + source byte-proof).
+### Phase 84 — Runtime realization foundation (executor + engine)
+**Goal:** make v13's dormant loop real at the executor/engine level — the real executor gains an adapter
+registry + discovery counting, realizes an `Action::Invoke` gene through the **metered** door, and feeds the
+op-level reveal map so `Engine::run`'s op-pass fires — coordinator-independent, with byte-unchanged-default
+and metered non-starvation proven from the first file.
+**Requirements:** DISCOVER-08, DISCOVER-09, SEC-17 (realization-path scan), BUILD-29 (byte-unchanged leg).
 **Success criteria:**
-1. **Concurrency spike (first, standalone deliverable — red-team BL-1/BL-2):** a net-free
-   **rendezvous fixture** (K-party logical barrier releasing "first M" only when ≥2 requests are
-   simultaneously parked in the critical window) proves `race_burst` genuinely overlaps — a truly
-   concurrent burst releases + passes deterministically; a serialized burst deadlocks the barrier and
-   hits a generous-timeout **FAIL**. Deterministic (logical count, never `Instant`).
-2. `Harness::race_burst` issues K concurrent sends all through `inject_as_gated` using a **destructive
-   POST under `allow_destructive`** (MI-2); with ≥2 identities the K branches carry **distinct
-   `auth_ctx`/cookie jars** (MA-3), a single identity surfaces the `Degraded` session-lock note; a
-   real-harness test proves the burst **and** warming draw from the reserved `RaceBudget`, never the
-   shared detect budget (non-starvation, MI-4).
-3. Pure `RaceContract::verdict(...) -> RaceVerdict` (distinct enum, not `Confidence` — MI-5) returns
-   Firm/Tentative/NotObserved deterministically over synthetic outcome vectors; candidate exclusion drops
-   read-only/idempotent/append-only endpoints (an idempotent GET yields no candidate).
-4. Byte-unchanged default: `tests/race_cfg_coverage.rs` `nm` gate 2/2 + cargo-tree before==after + the
-   **no-always-compiled-source-diff guard**; send-monopoly: the **`race_burst`-body-scoped assertion**
-   (no `reqwest::Client`/`TcpStream`/`.connect(`/`.send(` beyond `inject_as_gated`) + the recursive scan
-   covers `src/detect/race/**` and fires under `test-bypass`.
+1. `default_executor` (and `sidecar_executor` where applicable) gains an **adapter-registry field**
+   (`{harness, forms}` today — `default_executor.rs:374-406`) + `recovered_ops`/`inferred_schemas`/
+   `correlated_links`/`calibrated_ops` counting (no longer hardcoded 0, `:594,699-705`), and realizes an
+   `Action::Invoke`: `realize_invoke` → the adapter's **TRAIT** `synthesize` → a **METERED** door
+   (`execute_for_discovery`/`probe_with_token`, reserved `DiscoveryBudget`) → `Harness`. **BLOCKER B1 fix:**
+   the shipped `realize_invoke` (`discover.rs:441`) calls the UNMETERED `execute` (⇒ `replay_as`, shared
+   detect budget) — v15 routes runtime realization through the metered door. The **real-path non-starvation
+   invariant test is written against the ACTUAL executor realization path** (not the library helper): realized
+   discovery spends ONLY the reserved partition.
+2. The real executor overrides `observed_op_reveal()` (`execute.rs:139`) to return the `ObservedOpRevealMap`
+   accumulated from `correlate` → `EffectLink`s; **proven at `Engine::run` level (coordinator-independent):** a
+   hand-built pool with a PRODUCER `Invoke` gene + a test executor returning a non-empty reveal map yields a
+   consumer Invoke next generation; absent an edge, the population is byte-identical to the no-op-reveal run
+   (determinism; RNG-free op-insertion).
+3. Byte-unchanged default: `discover_cfg_coverage` `nm` gate 2/2 + `cargo tree -e no-dev` default graph
+   unchanged; the recursive send-monopoly scan covers the realization path + `src/evo/discover.rs` and fires
+   under `test-bypass`.
 
-### Phase 81 — Limit-overrun / TOCTOU oracle (CWE-367)
-**Goal:** the reliable single-endpoint firing family with the destructive-safety contract, operator
-knobs, and the early PII-redaction guard.
-**Requirements:** RACE-03, RACE-06, SEC-16 (redaction leg).
+### Phase 85 — Coordinator discovery dispatch + scan-scoped budget
+**Goal:** wire the discovery loop into an actual scan — the crawl coordinator owns the adapter registry,
+seeds producer Invoke genes, plumbs a scan-scoped reserved budget, and folds discovered ops back into the
+crawl + detect surface. (The iceberg the red-team flagged; split out from the witness so each is verifiable.)
+**Requirements:** DISCOVER-10 (dispatch half).
 **Success criteria:**
-1. `race-limit-overrun` probes every non-excluded state-changing single-endpoint action, runs
-   baseline+burst over N rounds, and emits Firm on a reproducible `accepted_count > limit` on a
-   **rendezvous** redeem-once fixture; a locked-endpoint fixture (firing negative control) does NOT fire,
-   and the **spaced-out control reproduces the baseline** (both asserted on the same fixture).
-2. No burst without `--allow-destructive` (coverage `PolicyBlocked`); `--race-k` capped at 30,
-   `--race-rounds 1` clamped to floor 2, `--race-margin` respected; a non-trivial `--rate-limit` drives
-   `Degraded` and a test confirms K burst sends do not stall the outer scan loop (MI-1). Connection
-   warming precedes the burst; a single-identity run reports the shared-identity `Degraded` note.
-3. **Redaction FIRING test (red-team MA-5, landed here not at close):** a fixture response carrying a
-   planted secret/cookie/PII is **redacted** in the emitted before/after diff.
+1. `crawl.rs run_esm` (today `DefaultExecutor::new(harness, forms)` + `gene_pool(&[])` per page in a
+   concurrent `JoinSet` — `crawl.rs:564,1003`) builds + owns the adapter registry and hands it to the per-page
+   discovery executors; recovered ops **seed producer `Invoke` genes** into `gene_pool` (so the op-pass can
+   fire — red-team M3).
+2. `DiscoveryPolicy` + a **SCAN-SCOPED shared reserved `DiscoveryBudget`** are plumbed through the concurrent
+   per-page executors; a **scan-scale non-starvation test** proves probe volume is bounded ACROSS concurrent
+   pages (the per-call partition, `discover.rs:857`, does not — red-team M5), and discovery never deducts from
+   the shared detect budget.
+3. Discovered/reachable ops fold into the frontier AND the v2 detect-engine surface
+   (`rest_operations`/`concrete_get_endpoints`); a coordinator-level test shows a discovered op appears in the
+   detect surface. Byte-unchanged default held.
 
-### Phase 82 — Duplicate-resource oracle (CWE-362) + Declared balance
-**Goal:** the duplicate-resource uniqueness-violation family (Firm) plus a Declared-only balance-TOCTOU
-leg (never inferred).
-**Requirements:** RACE-04.
+### Phase 86 — End-to-end trio witness + fitness + runtime honesty
+**Goal:** prove — end-to-end on the openapi/graphql/ws trio, net-free — that the loop is no longer dormant,
+with honest two-axis reachability and an effective `w_discover`.
+**Requirements:** DISCOVER-10 (witness), DISCOVER-11, FIT-02.
 **Success criteria:**
-1. `race-duplicate-resource` emits Firm on duplicate resource IDs from a "create-unique" rendezvous
-   fixture; a unique-per-request fixture does NOT fire.
-2. The balance-TOCTOU leg emits only when the user supplies expected balance semantics via `--invariants`
-   (Tentative); without a Declared source it is not emitted (anti-inference guard test).
+1. **End-to-end trio witness (the acceptance proof):** a real net-free **loopback-fixture** scan
+   (`tests/common` raw-tokio FixtureServer reflecting `_disc`; the **production `OpenApiAdapter`** over the
+   real gated door, NOT a stub — red-team m8) reaches `Confirmed` reachability via an actually-executed
+   ≥2-of-3 probe and yields `calibrated_ops > 0`; a paired NON-reflecting fixture stays `Unconfirmed`. The
+   openapi GET leg is read-classified (no `--allow-destructive`); the graphql leg counts ONLY if `synthesize`
+   embeds `_disc` into the query (red-team m7 — else openapi-alone satisfies the witness, graphql dropped
+   from the Confirmed-leg claim).
+2. FIT-02: a **pre-registered ablation** (discovery-on vs discovery-off) shows a `w_discover` delta > 0
+   attributable to realized discoveries (seeded, single-reading gate) — closing the v13 moot-fitness gap.
+3. DISCOVER-11 two-axis honesty at runtime: reachability reaches `Probed`/`Confirmed` ONLY via an
+   actually-executed ≥2-of-3 probe (never surface-inferred, never a fixture short-circuit); an unprobed op
+   renders `Unconfirmed`; SOURCING (`DiscoveryProvenance`, closed enum, NO `TraceInferred`) renders
+   SEPARATELY from EVIDENCE-STATUS.
 
-### Phase 83 — Honest output, safety, determinism & close
-**Goal:** serialize race findings + §9.3 coverage honestly, re-assert the safety/determinism/byte-unchanged
-gates, refresh docs, run the independent security review + MILESTONE-AUDIT.
-**Requirements:** OUT-17, SEC-16 (final), BUILD-27 (final), BUILD-28.
+### Phase 87 — SOAP discovery parity
+**Goal:** bring SOAP to full parity on the now-real loop — trait `normalize`/`correlate`/`synthesize` + the
+new reserved-budget SOAP metered door + the destructive-gated active leg + its own coverage row + control.
+**Requirements:** SOAP-03, SOAP-04, OUT-18 (SOAP row), SEC-17 (inject_proto_metered door-body), BUILD-30 (SOAP control).
 **Success criteria:**
-1. Race finding classes + the §9.3 race coverage row (every applicable status; `Degraded` keyed on
-   observable proxies — `<K identities`, rate-limit — with distinct-connection count declared
-   non-observable; CWE 362/367 never 840) serialize across JSON / NDJSON / SARIF 2.1.0 (round-trip test);
-   `Unavailable` when `race` off.
-2. `scripts/banned-dep-gate.sh` extended (`race`, `race,proto`; **no `race,multistep`**) + firing control;
-   full send-monopoly + credential/PII hygiene assertions pass; clippy zero-new.
-3. Net-free deterministic suite green (pure verdict byte-identical; rendezvous fixtures deterministic;
-   scheduler-timed fixtures `#[ignore]`); `--release --target x86_64-unknown-linux-musl` (default +
-   `--features race`) ldd-clean static-PIE + the **musl reproducible-hash leg mandatory in CI**
-   (documented if toolchain absent locally); README + ARCHITECTURE refreshed (family, HTTP/1.1 ceiling,
-   `--race-*` + `--allow-destructive`, RoE); independent security review + MILESTONE-AUDIT = PASS.
+1. TRAIT `SoapAdapter::normalize` folds an observed SOAP response into op facts (`Observed` on success, NOT
+   on a fault) + TRAIT `correlate` yields producer-consumer `EffectLink`s — tested on the TRAIT methods (not
+   the inherent `synthesize@211`, wrong signature — F3).
+2. TRAIT `synthesize(&RecoveredOperation, &bindings) -> Option<ExecutableMessage>` bridges to the envelope
+   builder + `execute_for_discovery` routes through NEW **`Harness::inject_proto_metered`** (reserved budget,
+   via `inject_as_gated`); SOAP POST ⇒ `classify_probe` `Mutating` ⇒ active under `--allow-destructive`,
+   `PolicyBlocked` without it; real-path non-starvation test; a **door-body-scoped no-new-egress assertion**
+   for `inject_proto_metered`.
+3. The SOAP `discovery_coverage_table` row renders its two-axis status; a firing negative control (positive
+   fires on a discoverable SOAP fixture, control does not); byte-unchanged default held (`discover` extended
+   to add `proto-soap`).
+
+### Phase 88 — AsyncAPI discovery parity (leg-split)
+**Goal:** bring AsyncAPI to honest parity — trait `normalize`/`correlate`, the http-channel active leg, the
+**structurally-unconfirmable ws-publish leg**, first-class broker `Unavailable`, its own rows + control.
+**Requirements:** ASYNCAPI-03, ASYNCAPI-04, OUT-18 (AsyncAPI rows), SEC-17 (ws_send_metered door-body), BUILD-30 (AsyncAPI control).
+**Success criteria:**
+1. TRAIT `AsyncApiAdapter::normalize` folds an observed ws/http message into channel/op facts + a REAL
+   `correlate` replaces the empty stub (`asyncapi.rs:396`); broker-bound channels yield NO op (`Unavailable`,
+   not faked) — tested on the TRAIT methods.
+2. The **http/https leg** (`inject_json`) reaches ≥2-of-3 under `--allow-destructive` (requires a
+   `classify_probe` `"http"` arm — today `Unknown`→`PolicyBlocked`, `discover.rs:946`); the **ws-publish leg
+   NEVER renders `Confirmed`/`Supported`** even under `--allow-destructive` (fire-and-forget, no echo —
+   BLOCKER F2; the discriminating negative control); active sends route through NEW **`ws_send_metered`**
+   (door-body no-new-egress); `PolicyBlocked` without the flag; real-path non-starvation.
+3. The AsyncAPI `discovery_coverage_table` rows render (http leg + ws-publish + broker Unavailable); a firing
+   negative control; byte-unchanged default held (`discover` extended to add `proto-asyncapi`, pulling
+   `proto-ws` + serde_norway).
+
+### Phase 89 — gRPC-Web observe-only Degraded parity
+**Goal:** bring gRPC-Web to its honest ceiling — trait `normalize`/`correlate` from observed frames, with
+synthesis/active-probe `Degraded` (no descriptor; protobuf banned) + its own row + control.
+**Requirements:** GRPCWEB-03, GRPCWEB-04, OUT-18 (gRPC-Web row), BUILD-30 (gRPC-Web control).
+**Success criteria:**
+1. TRAIT `GrpcWebAdapter::normalize` folds an observed grpc-web frame (`normalize_response@131`:
+   service/method/path + `grpc-status`) into op facts (`grpc-status:0` ⇒ `Observed`; non-zero ⇒ not) + TRAIT
+   `correlate` where observable — pure, bounds-checked, panic-free on malformed framing, no protobuf crate.
+2. NO trait `synthesize` override ⇒ the op-loop gets `None` ⇒ no gRPC-Web message is built or sent; the §9.3
+   row reports `Degraded` (descriptor-absent reason); a **source-scoped assertion** that no discovery-path
+   code constructs a gRPC-Web message body.
+3. The gRPC-Web `discovery_coverage_table` row renders `Degraded`; a firing negative control; byte-unchanged
+   default held (`discover` extended to add `proto-grpcweb`).
+
+### Phase 90 — Honest output, safety, determinism, release & close
+**Goal:** serialize the (now-complete) coverage table + discovered-op surface honestly, re-assert the
+safety/determinism/byte-unchanged gates over the full composition, refresh docs, run the independent security
+review + MILESTONE-AUDIT.
+**Requirements:** OUT-18 (serialization), SEC-17 (final), BUILD-29 (final), BUILD-30 (aggregate + release).
+**Success criteria:**
+1. The v15 discovered-op surface + the per-family two-axis coverage table (rows landed in 87–89) serialize
+   across JSON / NDJSON / SARIF 2.1.0 (round-trip); run-level reachability is populated ONLY by an executed
+   probe (else `Unconfirmed`), kept separate from the static build-capability table; `Unavailable` when a
+   family feature is off.
+2. SEC-17 final: recursive scan + door-body assertions (both metered doors) + credential/PII hygiene (no
+   secret in any discovered-op output / `EffectLink`) + per-request gate denial (out-of-scope/blocklisted).
+   BUILD-29 final: `discover` = the 6-family composition, zero new crate declaration; `cargo tree -e no-dev`
+   default sha256 == full `a7753795b130fcedf4d01ed4c55d0acccba70f739664c5faa04910406e0c6f34` (mismatch = hard
+   fail); **positive discover-graph membership assertion** (exactly the 6 features / 3 added crates — m9);
+   extended `discover` graph banned-dep-class-clean; `banned-dep-gate.sh` extended + firing control;
+   `discover_cfg_coverage` 2/2; clippy 0 new.
+3. Net-free deterministic suite green (pure normalize/correlate/synthesize byte-identical; reachability +
+   realization deterministic; the P86 witness deterministic on the fixture); aggregate re-run of the
+   per-family firing controls; `--release --target x86_64-unknown-linux-musl` (default + `--features
+   discover`) ldd-clean static-PIE (musl reproducible-hash leg CI-only if toolchain absent); README +
+   ARCHITECTURE refreshed (runtime loop closure, family parity, ceilings, discover-graph dep note);
+   independent security review + MILESTONE-AUDIT = PASS.
 
 ---
 
@@ -126,20 +213,28 @@ gates, refresh docs, run the independent security review + MILESTONE-AUDIT.
 
 | REQ-ID | Phase | Success criterion |
 |---|---|---|
-| RACE-01 | 80 | SC1/SC2 (rendezvous concurrency + race_burst + distinct-auth + non-starvation) |
-| RACE-02 | 80 | SC3 (pure verdict / RaceVerdict) |
-| RACE-05 | 80 | SC3 (candidate exclusion + FP spine) |
-| RACE-03 | 81 | SC1 (limit-overrun Firm + discriminating control) |
-| RACE-06 | 81 | SC2 (destructive gate + knobs + rate-limit) |
-| RACE-04 | 82 | SC1/SC2 (duplicate-resource Firm + Declared balance) |
-| OUT-17 | 83 | SC1 (coverage + serialization) |
-| SEC-16 | 80 (spine + body-scan) + 81 (redaction) + 83 (final) | 80-SC4 + 81-SC3 + 83-SC2 |
-| BUILD-27 | 80 (nm + source proof) + 83 (banned-dep) | 80-SC4 + 83-SC2 |
-| BUILD-28 | 83 | SC3 (determinism + release + docs) |
+| DISCOVER-08 | 84 | SC1 (adapter registry + metered realization; B1 fix; real-path non-starvation) |
+| DISCOVER-09 | 84 | SC2 (observed_op_reveal override; op-pass fires at Engine level; determinism) |
+| DISCOVER-10 | 85 (dispatch) + 86 (witness) | 85-SC1/2/3 (registry, op-seeding, scan-scoped budget, fold-back) + 86-SC1 (end-to-end trio witness) |
+| DISCOVER-11 | 86 | SC3 (two-axis runtime honesty; Confirmed only via executed probe) |
+| FIT-02 | 86 | SC2 (w_discover ablation delta>0) |
+| SOAP-03 | 87 | SC1 (trait normalize/correlate) |
+| SOAP-04 | 87 | SC2 (trait synthesize + inject_proto_metered active loop, destructive-gated) |
+| ASYNCAPI-03 | 88 | SC1 (trait normalize/correlate; broker Unavailable) |
+| ASYNCAPI-04 | 88 | SC2 (http leg ≥2-of-3; ws-publish never Confirmed; ws_send_metered) |
+| GRPCWEB-03 | 89 | SC1 (trait normalize/correlate observe-only) |
+| GRPCWEB-04 | 89 | SC2 (Degraded synthesis/active; no-protobuf-body assertion) |
+| OUT-18 | 87/88/89 (per-family rows) + 90 (serialization) | 87-SC3 + 88-SC3 + 89-SC3 + 90-SC1 |
+| SEC-17 | 84 (realization scan) + 87 (inject_proto_metered) + 88 (ws_send_metered) + 90 (final) | 84-SC3 + 87-SC2 + 88-SC2 + 90-SC2 |
+| BUILD-29 | 84/87/88/89 (per-phase byte-unchanged) + 90 (full gate + positive membership) | 84-SC3 + 90-SC2 |
+| BUILD-30 | 87/88/89 (per-family controls) + 90 (aggregate + determinism + release) | 87-SC3 + 88-SC3 + 89-SC3 + 90-SC3 |
 
-**Coverage: 10/10 requirements mapped across 4 phases (80–83). 100%.**
+**Coverage: 15/15 requirements mapped across 7 phases (84–90). 100%.**
 
 ---
-*v14.0 Race / TOCTOU roadmap. Phases continue from v13's 79. BOTH independence gates fired + folded
-(requirements-interrogator + roadmap-red-team → rendezvous fixture, harness.rs body-scan, observable-proxy
-Degraded, distinct-auth SC, binary byte-proof, early redaction). Pending co-driver approval.*
+*v15.0 Evolutionary discovery roadmap. Phases continue from v14's 83. BOTH independence gates fired + folded:
+requirements-interrogator (reshaped the milestone — dormant runtime loop → wire-then-parity) AND
+roadmap-red-team (B1 metered realization; M2 executor-adapter foundation into P84; M3 op-seeding into P85;
+M4/m10 per-family rows + controls into 87–89; M5 P85 split + scan-scoped budget; M6 P85 = top risk; m7
+graphql echo; m8 production-adapter-over-loopback witness; m9 positive discover-graph membership). Pending
+co-driver approval.*

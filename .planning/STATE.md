@@ -1,7 +1,7 @@
 ---
 gsd_state_version: 1.0
-status: "v15.0 — KICKOFF (2026-07-21). Evolutionary discovery: runtime loop closure + protocol-family parity. Requirements DEFINED (15 reqs: DISCOVER ×4, FIT ×1, SOAP ×2, GRPCWEB ×2, ASYNCAPI ×2, OUT ×1, SEC ×1, BUILD ×2); requirements-interrogator ran at intake (code-verified) + RESHAPED the milestone (BLOCKER F1: v13's active-discovery loop is DORMANT at runtime). ROADMAP next. NEXT: draft roadmap → red-team → /anvil-discuss-phase 84."
-stopped_at: "v15.0 requirements locked + committed. Roadmap (phases 84+) being drafted in-band; roadmap-red-team gate pending. v14.0 SHIPPED+CLOSED at HEAD fff4bf7."
+status: "v15.0 — KICKOFF COMPLETE (2026-07-21). Evolutionary discovery: runtime loop closure + protocol-family parity. Requirements + ROADMAP DEFINED (15 reqs; 7 phases 84–90). BOTH independence gates fired + folded: requirements-interrogator RESHAPED the milestone (BLOCKER F1: v13's active-discovery loop is DORMANT at runtime) [co-driver FORK 0]; roadmap-red-team folded 1 BLOCKER + 5 MAJOR + 4 MINOR (metered realization; P85 split; per-family rows/controls; scan-scoped budget). READY TO BUILD. NEXT: /anvil-discuss-phase 84."
+stopped_at: "v15.0 requirements + roadmap locked + committed (7 phases 84–90). Ready to build. NEXT: /anvil-discuss-phase 84. v14.0 SHIPPED+CLOSED at HEAD fff4bf7."
 last_updated: "2026-07-21T12:00:00.000Z"
 last_activity: 2026-07-21 - v15.0 KICKOFF — milestone scoped (co-driver), requirements-interrogator reshaped the milestone (dormant v13 runtime loop, code-verified), REQUIREMENTS.md written (15 reqs).
 progress:
@@ -24,16 +24,16 @@ See: .planning/PROJECT.md (updated 2026-07-21)
 
 ## Current Position
 
-Phase: **Roadmapping** — v15.0 requirements locked (15 reqs). Drafting the phased roadmap (phases 84+) in-band; roadmap-red-team gate pending.
+Phase: **Not started** — v15.0 requirements + roadmap locked (15 reqs, 7 phases 84–90). Both independence gates fired + folded. NEXT: `/anvil-discuss-phase 84`.
 Plan: -
 Milestone: **v15.0 Evolutionary discovery: runtime loop closure + protocol-family parity.** Primary goal: wire v13's dormant runtime discovery loop (realize `Action::Invoke` + feed `observed_op_reveal` + coordinator dispatch), proven end-to-end on the trio (`calibrated_ops>0` in a real scan), THEN SOAP/gRPC-Web/AsyncAPI parity. Interrogator RESHAPED at intake (BLOCKER F1, co-driver FORK 0).
-Status: **Requirements defined; roadmap in progress.**
+Status: **Requirements + roadmap defined; ready to build.**
 Last activity: 2026-07-21 - v15.0 requirements written + interrogated.
 
-Total Phases: v1.0=8 (1-8), v2.0=5 (9-13), v3.0=7 (14-20), v4.0=6 (21-26), v5.0=6 (27-32), v6.0=7 (33-39), v7.0=6 (40-45), v8.0=7 (46-52), v9.0=7 (53-59), v10.0=5 (60-64), v11.0=5 (65-69), v12.0=4 (70-73), v13.0=6 (74-79), v14.0=4 (80-83). **v15.0 = TBD (84+).**
-Completed Phases (all milestones): 1-83. NEXT: v15.0 roadmap (phases 84+) → `/anvil-discuss-phase 84`.
+Total Phases: v1.0=8 (1-8), v2.0=5 (9-13), v3.0=7 (14-20), v4.0=6 (21-26), v5.0=6 (27-32), v6.0=7 (33-39), v7.0=6 (40-45), v8.0=7 (46-52), v9.0=7 (53-59), v10.0=5 (60-64), v11.0=5 (65-69), v12.0=4 (70-73), v13.0=6 (74-79), v14.0=4 (80-83). **v15.0 = 7 (84-90).**
+Completed Phases (all milestones): 1-83. NEXT: v15.0 build starts at phase 84 → `/anvil-discuss-phase 84`.
 
-Progress (v15.0): [░░░░░░░░░░] 0% — requirements defined; roadmap being drafted.
+Progress (v15.0): [░░░░░░░░░░] 0% — requirements + roadmap defined (7 phases 84–90); build not started.
 
 ## Performance Metrics
 
@@ -63,7 +63,7 @@ Full log in PROJECT.md. v1.0–v14.0 as before. **v15.0 (kickoff):**
 
 ### Pending Todos
 
-None blocking. v15.0 requirements locked. NEXT: draft roadmap (phases 84+) in-band → roadmap-red-team gate → present + commit → `/anvil-discuss-phase 84`.
+None blocking. v15.0 requirements + roadmap locked (7 phases 84–90; both independence gates folded). NEXT: `/anvil-discuss-phase 84`.
 
 ### Blockers/Concerns
 
@@ -72,7 +72,7 @@ None blocking. Substrate note: SMTC LSP may be cold — cap cert tiers at Struct
 ## Session Continuity
 
 Last session: 2026-07-21 (v15.0 kickoff — scope, requirements-interrogator reshape, REQUIREMENTS.md).
-Stopped at: v15.0 requirements locked; roadmap in progress. NEXT: `/anvil-discuss-phase 84` after the roadmap commits.
+Stopped at: v15.0 requirements + roadmap locked + committed; ready to build. NEXT: `/anvil-discuss-phase 84`.
 
 ---
 *Project state — v15.0 KICKOFF (runtime discovery loop closure + protocol-family parity). Requirements defined + interrogated. Last updated: 2026-07-21.*
