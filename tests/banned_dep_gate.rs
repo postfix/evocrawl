@@ -366,9 +366,9 @@ fn build25_discover_graph_carries_no_banned_dependency_class() {
     }
 
     // Composition-only: discover adds NO crate over the union of the proto features it composes
-    // (v15.0 P87: proto-soap included — `quick-xml`/`base64` are pulled by proto-soap, NOT declared
-    // anew by discover; so the delta stays empty).
-    let proto = crate_names(&["--features", "proto-openapi,proto-graphql,proto-ws,proto-soap"]);
+    // (v15.0 P87: proto-soap; P88: proto-asyncapi — `quick-xml`/`base64` are pulled by proto-soap and
+    // `serde_norway` by proto-asyncapi, NOT declared anew by discover; so the delta stays empty).
+    let proto = crate_names(&["--features", "proto-openapi,proto-graphql,proto-ws,proto-soap,proto-asyncapi"]);
     let discover_new: Vec<&String> = names.iter().filter(|n| !proto.contains(n)).collect();
     assert!(
         discover_new.is_empty(),

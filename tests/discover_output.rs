@@ -290,16 +290,14 @@ fn discovery_coverage_table_renders_every_9_3_status_in_every_format() {
     }
 
     // Feature-off / not-yet-implemented families are PRESENT as `unavailable` rows, never silently
-    // omitted. v15.0 P87: SOAP reaches discovery parity ⇒ it is NO LONGER unavailable; grpcweb/
-    // asyncapi remain unavailable (their own phases).
-    for fam in ["grpcweb", "asyncapi"] {
-        assert!(
-            table
-                .iter()
-                .any(|r| r["adapter"] == fam && r["status"] == "unavailable"),
-            "SARIF discovery_coverage missing an unavailable row for {fam}"
-        );
-    }
+    // omitted. v15.0 P87: SOAP reaches discovery parity; P88: AsyncAPI reaches parity (leg split).
+    // grpcweb remains not-yet-implemented Unavailable (its own phase, P89).
+    assert!(
+        table
+            .iter()
+            .any(|r| r["adapter"] == "grpcweb" && r["status"] == "unavailable"),
+        "SARIF discovery_coverage missing an unavailable row for grpcweb"
+    );
     // SOAP renders its two-axis parity rows (SOAP-03/04, OUT-18): normalize/correlate Supported +
     // a destructive-gated active-probe PolicyBlocked row; NO unavailable soap row remains.
     assert!(
@@ -311,6 +309,43 @@ fn discovery_coverage_table_renders_every_9_3_status_in_every_format() {
     assert!(
         !table.iter().any(|r| r["adapter"] == "soap" && r["status"] == "unavailable"),
         "SOAP is no longer unavailable — it reaches discovery parity (P87)"
+    );
+    // AsyncAPI renders its leg-split parity rows (ASYNCAPI-03/04, OUT-18): normalize/correlate
+    // Supported + a destructive-gated http active-probe PolicyBlocked + a STRUCTURALLY-FORCED
+    // ws-publish Unavailable (fire-and-forget, no echo => never Confirmed/Supported — F2) + a broker
+    // Unavailable. No `Supported`/`confirmed` ws-publish row may EVER render (the F2 negative control).
+    assert!(
+        table
+            .iter()
+            .any(|r| r["adapter"] == "asyncapi" && r["capability"] == "normalize" && r["status"] == "supported"),
+        "SARIF discovery_coverage missing the AsyncAPI Supported normalize row (P88 parity)"
+    );
+    assert!(
+        table
+            .iter()
+            .any(|r| r["adapter"] == "asyncapi" && r["capability"] == "active-probe-http" && r["status"] == "policy_blocked"),
+        "SARIF discovery_coverage missing the AsyncAPI http destructive-gated active-probe row"
+    );
+    assert!(
+        table
+            .iter()
+            .any(|r| r["adapter"] == "asyncapi" && r["capability"] == "ws-publish" && r["status"] == "unavailable"),
+        "SARIF discovery_coverage missing the AsyncAPI ws-publish Unavailable row (F2 leg split)"
+    );
+    assert!(
+        table
+            .iter()
+            .any(|r| r["adapter"] == "asyncapi" && r["capability"] == "broker-binding" && r["status"] == "unavailable"),
+        "SARIF discovery_coverage missing the AsyncAPI broker-binding Unavailable row"
+    );
+    // THE F2 NEGATIVE CONTROL rendered: the ws-publish leg NEVER renders Confirmed/Supported.
+    assert!(
+        !table.iter().any(|r| {
+            r["adapter"] == "asyncapi"
+                && r["capability"] == "ws-publish"
+                && (r["status"] == "supported" || r["status"] == "confirmed")
+        }),
+        "AsyncAPI ws-publish must NEVER render Confirmed/Supported (BLOCKER F2)"
     );
 }
 
