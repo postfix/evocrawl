@@ -191,7 +191,7 @@ ASYNCAPI (from ASYNCAPI-02, v10), OUT (from OUT-17, v14), SEC (from SEC-16, v14)
 
 ### DISCOVER — runtime loop closure (the primary goal; extends v13 DISCOVER-01..07) (4)
 
-- [ ] **DISCOVER-08** (realize `Action::Invoke` at runtime — executor foundation): the real executors
+- [x] **DISCOVER-08** (realize `Action::Invoke` at runtime — executor foundation): the real executors
   (`default_executor`, and `sidecar_executor` where applicable) gain an **adapter-registry field** (they
   hold only `{harness, forms}` today — `default_executor.rs:374-406`) + `recovered_ops` / `inferred_schemas`
   / `correlated_links` / `calibrated_ops` **counting logic** (no longer hardcoded `0`,
@@ -206,7 +206,7 @@ ASYNCAPI (from ASYNCAPI-02, v10), OUT (from OUT-17, v14), SEC (from SEC-16, v14)
   `probe_with_token` while `realize_invoke` quietly starves detect): realized discovery spends ONLY the
   reserved partition. Coordinator-independent — provable at the executor/`Engine::run` level. Tests
   (net-free): a fixture Invoke realization sets `calibrated_ops > 0`; a gate denial yields a NEUTRAL outcome.
-- [ ] **DISCOVER-09** (feed the op-level loop — engine level): the real executor overrides
+- [x] **DISCOVER-09** (feed the op-level loop — engine level): the real executor overrides
   `observed_op_reveal()` (`execute.rs:139`, default `None`) to return the `ObservedOpRevealMap` accumulated
   from `correlate` → `EffectLink`s during `evaluate`, so `Engine::run`'s cfg-gated op-level
   dependency-ordered pass (`evo/mod.rs:380-432`) is FED and emits a consumer `Action::Invoke` gene in the
