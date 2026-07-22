@@ -115,7 +115,7 @@ The 7-status `CapabilityStatus` (`src/capability.rs:26-45`) and the ONE shared `
 
   This is the honest analogue of the v10 gRPC "opaque payloads honestly `Degraded` (no guessed decode)" and v14 "distinct-connection count declared NON-observable" moves (`race/coverage.rs:14-18`). **A fake `Supported` here would be a false-clean on a critical-severity class — explicitly prohibited.** **HIGH.**
 - **h2→h1 downgrade surface discovery:** `DiscoveryOnly` (*"Operations can be identified but not fully exercised"*, `capability.rs:31-32`) — we can *identify* an h2-fronted origin (the desync precondition) but cannot *exercise* the smuggle. **HIGH.**
-- **Rapid-reset probe:** `Degraded` via an `observational=true` input, keyed ONLY on **observable proxies** (a mitigation reaction was/wasn't seen) — never on a non-observable like distinct-connection count (the v14 MA-2 discipline, `race/coverage.rs:8-18`); `PolicyBlocked` when `--allow-destructive` is off; `NotObserved` when it fired and the server cleanly mitigated (server is healthy, not "clean-absent"). **HIGH.**
+- **Rapid-reset (3-way reconciled w/ R_Features + R_Pitfalls):** split honestly into two rows. **(a) vuln-confirm = `Unavailable`** — CVE-2023-44487 only manifests at sustained flood scale (thousands of streams/s on one conn), which breaches read-safe; a bounded probe cannot distinguish "vulnerable" from "healthy, under-pushed," so there is NO Firm-positive to report. **(b) bounded resilience *observation* = `Degraded`** (`observational=true`), keyed only on observable proxies (did a small open+cancel burst trigger GOAWAY/connection-teardown/latency-climb vs an identical burst of *completed* requests — the discriminating negative control); `PolicyBlocked` without `--allow-destructive`. Hard caps per R_Pitfalls: ~5–10 concurrent open+immediate-cancel, single short round, rate-limited through gate 5, **abort on first latency climb** — orders below attack volume, never approaching a DoS. **Correction to R_Pitfalls' "lead with the SETTINGS_MAX_CONCURRENT_STREAMS static tell":** that value lives on the raw `h2` handle (`SendRequest::current_max_send_streams`, docs-verified) which reqwest does NOT surface — through the one well-behaved client the peer SETTINGS frame is **not reachable**, so the zero-churn static observation is itself `Unavailable` (only the bounded churn observation is available). **MEDIUM** (reqwest-hides-SETTINGS inferred; confirm in P-0).
 
 ### 3.3 Firing negative control (per-family, mandatory)
 
@@ -162,7 +162,9 @@ Prereqs are strictly serial only where real: P-0 gates everything; P-1's `Harnes
 | Negotiate h2 via ALPN + read back negotiated version | **Yes** | transport enablement; `Response::version()` ground truth |
 | Prefer h1 vs h2 per request (`.version()`) | **Yes** (readback-verified) | differential probing input |
 | h2→h1 downgrade *surface* discovery | **Yes** (benign) | `DiscoveryOnly` |
-| Bounded rapid-reset resilience probe | **Partial** (drop→RST_STREAM; timing uncontrolled) | `Degraded` (observable-proxy), destructive-gated |
+| Bounded rapid-reset *resilience observation* | **Partial** (drop→RST_STREAM; caps ~5–10, abort-on-latency) | `Degraded` (observable-proxy), destructive-gated |
+| Rapid-reset *vuln confirmation* (CVE-2023-44487) | **No** — needs flood scale = read-unsafe | `Unavailable` |
+| Read peer `SETTINGS_MAX_CONCURRENT_STREAMS` | **No** — on raw h2 handle, reqwest hides it | `Unavailable` |
 | Oversized-header-list observation | **Partial** | `Degraded` at most |
 | h2.CL — `content-length` ≠ DATA length | **No** — h2/hyper compute CL, reject conflict | `Unavailable` |
 | h2.TE — forbidden `transfer-encoding` | **No** — RFC 9113 §8.2.2 connection-specific ⇒ h2 refuses | `Unavailable` |
