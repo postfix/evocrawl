@@ -31,32 +31,40 @@ structured attack-surface inventory of a target app, as a single static Rust bin
 evolutionary state-exploration and the active vuln detectors (XSS/IDOR) are the product
 vision built ON this foundation — later milestones.
 
-## Current Milestone: v15.0 — Evolutionary discovery: runtime loop closure + protocol-family parity
+## Current Milestone: v16.0 — Honest HTTP/2 transport + safe h2 detection
 
-**Goal:** Make v13's evolutionary active-discovery loop actually run at runtime (it shipped DORMANT —
-`Action::Invoke` is a no-op in the real executor, `observed_op_reveal` is never fed, `calibrated_ops` is
-hardcoded 0, `crawl.rs` has no discovery dispatch), proven end-to-end on the openapi/graphql/ws trio
-(`calibrated_ops > 0` in a real scan), THEN bring the three v10 protocol families to discovery parity on
-that now-real loop — honest at each ceiling.
+**Goal:** Enable HTTP/2 on the ONE gated client and ship the h2 detection capabilities a well-behaved
+client can honestly deliver — nothing it cannot. Four-dim research (HIGH, source-verified) found the named
+malformed-frame desync suite (h2.CL / h2.TE / CONTINUATION-flood / rapid-reset) INFEASIBLE/unsafe through
+the spec-compliant `reqwest → hyper → h2` client (the exact single-chokepoint wall v14 hit rejecting h2
+last-byte-sync races); co-driver reshaped to an honest HTTP/2 milestone.
 
 **Target features:**
-- **Runtime loop closure** — realize `Action::Invoke` (realize→trait-synthesize→execute_for_discovery→
-  Harness), feed `observed_op_reveal` into `Engine::run`'s op-pass, dispatch discovery from the crawl
-  coordinator; `w_discover` fitness effective (ablation delta>0). Proven on the trio first.
-- **SOAP** — trait normalize/correlate + trait synthesize + active loop (new `inject_proto_metered`,
-  destructive-gated).
-- **gRPC-Web** — trait normalize/correlate (observe-only); synthesis/active honestly `Degraded` (no
-  descriptor; protobuf crate banned).
-- **AsyncAPI** — trait normalize/correlate; http-channel leg ≥2-of-3 probeable; ws-publish structurally
-  unconfirmable (never `Confirmed`); broker channels first-class `Unavailable`.
-- Honest two-axis coverage per family; run-reachability only from executed probes; off-by-default
-  `discover` feature extended (zero new crate *declarations*; default binary byte-unchanged).
+- **HTTP/2 transport enablement** — off-by-default `h2probe` (reqwest `http2`; adds only pure-Rust `h2 0.4`,
+  NO aws-lc); cfg-gated ALPN in `rustls_config` (default ClientHello byte-identical); per-request version
+  seam + negotiated-version readback on `HarnessResult`.
+- **Hidden-h2 / ALPN-only surface discovery** — `Supported` (DiscoveryOnly): real, previously-hidden surface.
+- **h2→h1 downgrade fingerprint** — `DiscoveryOnly`/`Degraded`: well-formed differential, benign-normalization
+  baselined; flags topology, never a confirmed vuln.
+- **P0-gated h2→h1 tunnelling oracle** — a Phase-91 net-free feasibility spike resolves the ceiling BEFORE
+  commit: a safe self-referential canary (`Firm`-if-reproduced) if feasible, else honestly `Unavailable`.
+- **Rapid-reset** — bounded resilience observation `Degraded` (destructive-gated); vuln-confirm `Unavailable`
+  (the probe is the DoS). **Malformed suite `Unavailable` by construction** (raw frame control = a banned
+  second egress) with the empirical wall proof — never a fake `Supported`.
+- Every DANGEROUS oracle safe-by-construction (self-referential/observational, never poisons a third party);
+  off-by-default `h2probe` (default binary byte-unchanged sha `a7753795…`; `h2` added ONLY in that graph).
 
-**Status:** SHIPPED + CLOSED — 2026-07-21. All 15 requirements + 7 phases (84–90) validated; default single-static-musl binary byte-unchanged (sha `a7753795…`, Cargo.lock empty across v15 — zero new crates); `--features discover` 615/0; independent security review PASSED (0 Critical/High/Medium/Low, 3 Info accepted); MILESTONE-AUDIT-v15 = PASS (HIGH grounding); `debt=0`. The v13 dormant runtime discovery loop is now real, dispatched + proven (net-free trio witness); all six protocol families at honest discovery ceilings. HEAD `944406d`. **NEXT MILESTONE (co-driver-approved — see Backlog): HTTP/2 transport + h2-desync oracles.**
+**Status:** KICKOFF (2026-07-21). Scope LOCKED by co-driver; 4-dim research done + committed (b15e9ac);
+11 requirements (H2 ×3, H2DESYNC ×4, OUT ×1, SEC ×1, BUILD ×2) across 5 phases (91–95). Reshaped at intake
+by research (FORK 0); tunnelling oracle P0-gated (FORK 1). Roadmap-red-team pending before lock.
 
 ## Backlog (post-v15 candidates — co-driver 2026-07-21)
 
-- **HTTP/2 transport (client + h2-desync detection)** — NEXT MILESTONE (co-driver approved during v15). Enable reqwest's `http2` feature over the EXISTING rustls+ring provider: the `h2` crate is PURE-RUST and static-musl-safe (aws-lc is *tonic's* default, NOT reqwest's), so HTTP/2 for our own client does NOT break the single-static-musl binary — it is currently off only by the byte-unchanged/lean-default invariant, now deliberately reconsidered. Unlocks (a) HTTP/2-specific request-smuggling / desync oracles (h2.CL, h2→h1 downgrade, CONTINUATION-flood, rapid-reset) — a real DAST class we cannot currently test; (b) connection multiplexing (crawl perf); (c) a transport for native gRPC. `tonic` stays banned (a 2nd egress stack: own hyper+h2+aws-lc, can't share the one gated Harness client).
+- **HTTP/2 transport (client + h2-desync detection)** — **NOW v16.0 (in progress; reshaped to "Honest
+  HTTP/2 transport + safe h2 detection").** Research (HIGH) found the spec-compliant reqwest→hyper→h2 client
+  cannot emit the malformed frames the smuggling oracles need (raw codec = a banned 2nd egress); the
+  milestone ships transport + hidden-h2 discovery + downgrade fingerprint + a P0-gated tunnelling oracle +
+  honest `Unavailable` for the malformed suite. `tonic` stays banned. See ROADMAP.md / REQUIREMENTS.md.
 - **Revisit gRPC-Web `Degraded` ceiling** — v15/P89 caps gRPC-Web at observe-only `Degraded` because (1) the protobuf crate class is v10-locked-out and (2) protobuf is opaque without a descriptor. Once HTTP/2 transport exists, revisit: native gRPC + gRPC server-reflection could supply a `FileDescriptorSet` → a pure-Rust `prost`-runtime dynamic decode (`prost-reflect`, NO `protoc` codegen, NO `tonic`) could lift specific methods above `Degraded` to `Supported`. The real ceiling is DESCRIPTOR-OPACITY, not the dep ban per se; reflection-off targets stay honestly `Degraded`.
 
 
@@ -291,6 +299,7 @@ MILESTONES.md / MILESTONE-AUDIT-v15.md.
 | v11.0 = typed-invariant business-logic detection: black-box oracles for numeric-bounds / non-negative money/quantity / enum-role-gated / cross-field invariants over the shipped + recovered protocol surface, reusing the v2 detect engine + one gated Harness + v5 identities | Next detection-depth increment — business-logic is the least-automatable class (CWE-840 mapping-prohibited; OWASP WSTG-BUSL manual), but typed invariants are the one subclass with an app-independent oracle shape ("a value the API's own contract forbids was accepted"). Sourcing honesty: Declared \| SpecDerived ONLY — trace-inferred/Daikon-style invariants are an explicit anti-feature (type-level guard). Acceptance-only ⇒ Tentative/Degraded; Firm deferred to v11.x. Feature-composition only (zero new crate); default byte-unchanged | Accepted (v11.0 kickoff 2026-07-20, co-driver) — scoped to typed invariants only (workflow bypass / source-to-sink / race-TOCTOU OUT) |
 | v14.0 = race / TOCTOU business-logic detection: naive-concurrent-burst (HTTP/1.1) black-box oracles for limit-overrun (CWE-367) + duplicate-resource (CWE-362) over the shipped + recovered surface, through the ONE gated Harness, reusing the v2 detect engine + v5 identities + v8 statistical discipline | Completes the business-logic cluster (v11 typed-invariant + v12 workflow/source-sink → v14 race, the hardest/last oracle). Structurally capped: HTTP/2 single-packet is banned (no h2, reqwest has no HTTP/2) and last-byte-sync is rejected (needs a raw-socket egress that breaks the one-chokepoint invariant) ⇒ naive burst via join_all through the existing gate, reliable only for coarse multi-ms races; tight/sub-ms/multi-endpoint honestly Degraded. Off-by-default `race = ["inject"]` (zero new crates) ⇒ default byte-unchanged; the concurrency proof is a logical rendezvous fixture (never wall-clock); destructive ⇒ `--allow-destructive` (PolicyBlocked else) | Accepted (v14.0 kickoff 2026-07-21, co-driver) — north-star business-logic cluster complete |
 | v15.0 = evolutionary discovery: runtime loop closure + protocol-family parity. FIRST wire v13's dormant active-discovery loop (realize `Action::Invoke` + feed `observed_op_reveal` + coordinator dispatch), proven end-to-end on the openapi/graphql/ws trio (`calibrated_ops>0` in a real scan); THEN bring SOAP/gRPC-Web/AsyncAPI to parity on it | Requirements-interrogator (code-verified) found v13 shipped the discovery MACHINERY + static recovery + unit tests but never wired the active loop into a scan — `default_executor.rs:594 Action::Invoke => {}`, `observed_op_reveal` never overridden in src, `calibrated_ops` hardcoded 0, `crawl.rs` has no dispatch ⇒ `w_discover` moot at runtime for ALL families. 'Parity' can't extend a loop that doesn't run. Ceilings: gRPC-Web synthesis `Degraded` (no descriptor; protobuf banned); AsyncAPI ws-publish unconfirmable (fire-and-forget, no echo) + broker `Unavailable`; SOAP/AsyncAPI-http active leg destructive-gated. Extends off-by-default `discover` (zero new crate declaration; default byte-unchanged; discover graph gains 3 already-vetted v10 crates) | Accepted (v15.0 kickoff 2026-07-21, co-driver ruling FORK 0 on interrogator BLOCKER F1) |
+| v16.0 = honest HTTP/2 transport + safe h2 detection: enable reqwest `http2` on the ONE gated client (off-by-default `h2probe`; pure-Rust `h2 0.4`, NO aws-lc; cfg-gated ALPN so the default ClientHello is byte-identical) + hidden-h2 discovery (`Supported`) + h2→h1 downgrade fingerprint (`DiscoveryOnly`/`Degraded`) + a P0-gated self-referential tunnelling oracle | 4-dim research (HIGH, source-verified) found the named malformed-frame desync suite (h2.CL/h2.TE/CONTINUATION-flood/rapid-reset) INFEASIBLE/unsafe through the spec-compliant reqwest→hyper→h2 client (`h2 check_headers` hard-rejects transfer-encoding; `http` rejects CRLF/colon; pseudo-headers derived; reqwest derives content-length) — a raw codec = a banned 2nd egress = the exact single-chokepoint wall v14 hit. Malformed suite ships `Unavailable` by construction (never fake `Supported`); tunnelling oracle P0-gated (Phase-91 net-free feasibility spike decides `Firm`-if-reproduced vs `Unavailable`); rapid-reset = bounded resilience `Degraded` / vuln-confirm `Unavailable`. Every DANGEROUS oracle safe-by-construction. Default binary byte-unchanged (h2 added ONLY in the h2probe graph) | Accepted (v16.0 kickoff 2026-07-21, co-driver FORK 0) |
 
 ## Context
 
@@ -311,4 +320,4 @@ invalidated → Out of Scope with reason; new ones → Active; decisions → Key
 **After each milestone:** full review; Core Value still right?; audit Out of Scope; update Context.
 
 ---
-*Last updated: 2026-07-21 — v15.0 (Evolutionary discovery: runtime loop closure + protocol-family parity) KICKOFF. 15 requirements (DISCOVER ×4, FIT ×1, SOAP ×2, GRPCWEB ×2, ASYNCAPI ×2, OUT ×1, SEC ×1, BUILD ×2). Primary goal: wire v13's DORMANT runtime discovery loop (Action::Invoke no-op, observed_op_reveal unfed, calibrated_ops=0, no coordinator dispatch — found code-verified by the requirements-interrogator), proven end-to-end on the openapi/graphql/ws trio (calibrated_ops>0 in a real scan), THEN SOAP/gRPC-Web/AsyncAPI parity at honest ceilings. Off-by-default `discover` extended (zero new crate declaration; default binary byte-unchanged sha a7753795). Requirements-interrogator ran at intake + reshaped the milestone (BLOCKER F1, co-driver FORK 0). v14.0 SHIPPED+CLOSED; business-logic cluster complete. HEAD fff4bf7. NEXT: /anvil-discuss-phase 84.*
+*Last updated: 2026-07-21 — v16.0 (Honest HTTP/2 transport + safe h2 detection) KICKOFF. 11 requirements (H2 ×3, H2DESYNC ×4, OUT ×1, SEC ×1, BUILD ×2) across 5 phases (91–95). Reshaped at intake by 4-dim domain research (HIGH, source-verified against reqwest 0.13.4 + h2 0.4.14 + RFC 9113 + PortSwigger/Kettle): the named malformed-frame desync suite is infeasible/unsafe through the ONE gated well-behaved reqwest client (the exact single-chokepoint wall v14 hit rejecting h2 last-byte-sync) ⇒ co-driver reshaped to an honest HTTP/2 milestone [FORK 0]. Ships transport enablement (off-by-default `h2probe`; pure-Rust `h2 0.4`, NO aws-lc; cfg-gated ALPN ⇒ default ClientHello byte-identical, default binary byte-unchanged sha a7753795) + hidden-h2 discovery (`Supported`) + downgrade fingerprint (`DiscoveryOnly`/`Degraded`) + a P0-gated tunnelling oracle (Phase-91 feasibility spike decides the ceiling [FORK 1]) + honest `Unavailable` for the malformed suite. v15.0 SHIPPED+CLOSED (15/15 reqs, security PASS, MILESTONE-AUDIT PASS, debt=0, HEAD 944406d). Roadmap-red-team pending before lock.*

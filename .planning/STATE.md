@@ -1,15 +1,15 @@
 ---
 gsd_state_version: 1.0
-status: "v16.0 KICKOFF IN PROGRESS (paused for context clear, 2026-07-21). Milestone = HONEST HTTP/2 transport + SAFE h2 detection (RESHAPED from the original desync-suite scope after research). Scope LOCKED by co-driver. Research DONE + committed (b15e9ac): 4 dims in .planning/research/v16/{STACK,FEATURES,ARCHITECTURE,PITFALLS,SUMMARY}.md. v15.0 SHIPPED+CLOSED at 944406d. debt=0. NEXT: author v16 PROJECT/STATE/REQUIREMENTS/ROADMAP (phases start at 91), then roadmap-red-team, then commit."
-stopped_at: "v16.0 KICKOFF — scope locked + research committed (b15e9ac); ARTIFACTS NOT YET WRITTEN. RESHAPE FINDING (4 research dims, source-grounded HIGH): the malformed-frame h2-desync suite (h2.CL/h2.TE/CONTINUATION-flood/rapid-reset) is INFEASIBLE through the ONE gated reqwest→hyper→h2 client (spec-compliant by construction; raw framing = a 2nd egress = breaks send-monopoly, the v14 last-byte-sync wall; floods ARE DoS). CO-DRIVER CHOSE: 'Honest HTTP/2 milestone'. LOCKED SCOPE: (1) HTTP/2 transport enablement [off-by-default `h2`=[reqwest/http2]; pure-Rust h2 0.4, NO aws-lc under rustls-no-provider; ALPN cfg-gated at fetch.rs:15 so default ClientHello byte-unchanged; per-request version via RequestBuilder::version@harness.rs:1399; Response::version() readback@harness.rs:216-229]; (2) hidden-h2/ALPN discovery = Supported; (3) h2→h1 downgrade fingerprint = DiscoveryOnly/Degraded + firing control; (4) P0-feasibility-spike-gated self-referential h2→h1 tunnelling canary (H1-headers-in-your-OWN-h2-body; Firm-if-reproduced else Degraded; safe — no victim poisoning); (5) honest Unavailable for h2.CL/h2.TE/header-injection/CONTINUATION + observe-only NotObserved for rapid-reset. WHOLE suite destructive-gated (PolicyBlocked without --allow-destructive). banned-dep-gate.sh needs a per-feature clause permitting h2 ONLY in the h2 graph (keep banning aws-lc*/*-sys/tonic/prost). Net-free tests via h2c-prior-knowledge loopback fixture + h2/hyper as DEV-dep. Phases from 91 (R_Arch proposal: P0 spike → transport → downgrade discovery → rapid-reset/tunnelling → honesty close). NEXT ACTIONS: rotate PROJECT.md Current Milestone→v16.0; write REQUIREMENTS.md (REQ-IDs continue) + ROADMAP.md (phases 91+); spawn roadmap-red-team; `anvil-cc state reconcile` + commit. gRPC-Web-Degraded revisit still DEFERRED (backlog)."
-last_updated: "2026-07-21T23:00:00.000Z"
-last_activity: 2026-07-21 - v16.0 kickoff: scope confirmed (Honest HTTP/2), 4-dim research done + committed (b15e9ac); reshape decided (malformed-frame desync infeasible via one gated client). PAUSED for context clear before writing milestone artifacts.
+status: "v16.0 KICKOFF COMPLETE — milestone LOCKED (Honest HTTP/2 transport + safe h2 detection); 11 reqs (H2 ×3, H2DESYNC ×4, OUT ×1, SEC ×1, BUILD ×2), 5 phases (91–95). Reshaped by 4-dim research [FORK 0]; tunnelling oracle P0-gated [FORK 1]. Roadmap-red-team ran (code-verified HEAD 944406d) — 1 BLOCKER + 3 MAJOR + 3 MINOR ALL FOLDED (ROADMAP-REDTEAM-v16.md). v15.0 SHIPPED+CLOSED. debt=0. NEXT: `/anvil-discuss-phase 91`."
+stopped_at: "v16.0 PROJECT/REQUIREMENTS/ROADMAP authored + red-team folded + committed; ready to build. NEXT: `/anvil-discuss-phase 91`."
+last_updated: "2026-07-21T23:55:00.000Z"
+last_activity: 2026-07-21 - v16.0 kickoff complete: artifacts authored, roadmap-red-team folded (BLOCKER-1 h2probe pulls inject; MAJOR-1 ALPN-TLS test split; MAJOR-2 client-pair; MAJOR-3 builder inventory).
 progress:
-  total_phases: 7
-  completed_phases: 7
-  total_plans: 7
-  completed_plans: 7
-  percent: 100
+  total_phases: 0
+  completed_phases: 0
+  total_plans: 0
+  completed_plans: 0
+  percent: 0
 ---
 
 # Project State
@@ -19,21 +19,21 @@ progress:
 See: .planning/PROJECT.md (updated 2026-07-21)
 
 **Core value:** Reach the surface other crawlers can't — authenticated + JS-derived — as one fast static Rust binary.
-**Current focus:** v15.0 SHIPPED+CLOSED — dormant v13 runtime discovery loop made real + proven (trio witness) + all six protocol families at honest discovery ceilings. Next: HTTP/2 transport milestone (co-driver-approved, backlog).
-**Status:** v15.0 SHIPPED+CLOSED (2026-07-21) — 15/15 reqs, security PASS, MILESTONE-AUDIT PASS. v14.0 SHIPPED+CLOSED. debt=0.
+**Current focus:** v16.0 KICKOFF — Honest HTTP/2 transport + safe h2 detection. Enable reqwest `http2` on the ONE gated client (off-by-default `h2probe`; pure-Rust `h2 0.4`, NO aws-lc; cfg-gated ALPN) + hidden-h2 discovery + downgrade fingerprint + a P0-gated tunnelling oracle + honest `Unavailable` for the malformed suite. Reshaped by 4-dim research [FORK 0].
+**Status:** v16.0 KICKOFF — artifacts authored; roadmap-red-team running. v15.0 SHIPPED+CLOSED. debt=0.
 
 ## Current Position
 
-Phase: **v15.0 COMPLETE + CLOSED** — all 7 phases (84–90) shipped + verified; milestone closed (security review PASS, MILESTONE-AUDIT PASS, docs refreshed). NEXT: kick off HTTP/2-transport milestone → `/anvil-new-milestone`.
+Phase: **v16.0 KICKOFF COMPLETE — milestone LOCKED.** PROJECT/REQUIREMENTS/ROADMAP authored, roadmap-red-team ran (code-verified) + 1 BLOCKER + 3 MAJOR + 3 MINOR ALL FOLDED (ROADMAP-REDTEAM-v16.md), STATE reconciled, committed. NEXT: `/anvil-discuss-phase 91`.
 Plan: -
-Milestone: **v15.0 Evolutionary discovery: runtime loop closure + protocol-family parity — SHIPPED+CLOSED.** v13's dormant runtime discovery loop realized (P84 metered `Action::Invoke`, B1 fixed) + dispatched (P85 scan-scoped budget) + PROVEN non-dormant (P86 net-free trio witness) + SOAP/AsyncAPI/gRPC-Web at honest parity (P87-89) + honest output/release (P90).
-Status: **SHIPPED+CLOSED; ready for next milestone (HTTP/2 transport).**
-Last activity: 2026-07-21 - v15.0 closed (security PASS, MILESTONE-AUDIT PASS).
+Milestone: **v16.0 Honest HTTP/2 transport + safe h2 detection.** 11 reqs (H2 ×3, H2DESYNC ×4, OUT ×1, SEC ×1, BUILD ×2) across 5 phases: P91 transport enablement + feasibility resolution (FORK 1/2 decider); P92 hidden-h2 discovery + downgrade fingerprint; P93 P0-gated tunnelling oracle; P94 rapid-reset resilience + malformed-suite honest `Unavailable`; P95 output/safety/determinism/release/close.
+Status: **LOCKED — roadmap-red-team folded; ready to build.**
+Last activity: 2026-07-21 - v16.0 kickoff: milestone artifacts authored, roadmap-red-team dispatched.
 
-Total Phases: v1.0=8 (1-8), v2.0=5 (9-13), v3.0=7 (14-20), v4.0=6 (21-26), v5.0=6 (27-32), v6.0=7 (33-39), v7.0=6 (40-45), v8.0=7 (46-52), v9.0=7 (53-59), v10.0=5 (60-64), v11.0=5 (65-69), v12.0=4 (70-73), v13.0=6 (74-79), v14.0=4 (80-83). **v15.0 = 7 (84-90).**
-Completed Phases (all milestones): 1-90. **v15.0 SHIPPED+CLOSED.** NEXT: HTTP/2-transport milestone (91+) → `/anvil-new-milestone`.
+Total Phases: v1.0=8 (1-8), v2.0=5 (9-13), v3.0=7 (14-20), v4.0=6 (21-26), v5.0=6 (27-32), v6.0=7 (33-39), v7.0=6 (40-45), v8.0=7 (46-52), v9.0=7 (53-59), v10.0=5 (60-64), v11.0=5 (65-69), v12.0=4 (70-73), v13.0=6 (74-79), v14.0=4 (80-83), v15.0=7 (84-90). **v16.0 = 5 (91-95).**
+Completed Phases (all milestones): 1-90. **v15.0 SHIPPED+CLOSED.** v16.0 = 91-95 (kickoff).
 
-Progress (v15.0): [██████████] 100% — SHIPPED+CLOSED. 7/7 phases, 15/15 reqs, security PASS, MILESTONE-AUDIT PASS, docs refreshed.
+Progress (v16.0): [          ] 0% — LOCKED, ready to build. 0/5 phases; artifacts authored + red-team folded.
 
 ## Performance Metrics
 
@@ -47,6 +47,7 @@ Progress (v15.0): [██████████] 100% — SHIPPED+CLOSED. 7/7 
 ### Decisions
 
 Full log in PROJECT.md. v1.0–v14.0 as before. **v15.0 (kickoff):**
+
 - **Scope:** evolutionary discovery — runtime loop closure + protocol-family parity — chosen by co-driver from the deferred list ("soap/grpcweb/asyncapi discovery normalize/correlate").
 - **[FORK:milestone-shape] → wire-runtime-loop-closure-then-family-parity (all six):** the requirements-interrogator (code-verified) found v13's evolutionary active-discovery loop is DORMANT at runtime for ALL families — `default_executor.rs:594 Action::Invoke => {}`, `observed_op_reveal` never overridden in src (`execute.rs:139` default None), `calibrated_ops` hardcoded 0 in every runtime executor ⇒ `w_discover` (`fitness.rs:113`) contributes 0, `crawl.rs` has no discovery dispatch. v13 shipped the MACHINERY + static recovery (`enrich_surface`) + the `Engine::run` op-pass scaffold + unit tests, but the active loop was never wired into a scan. "Parity" can't extend a loop that doesn't run ⇒ v15 FIRST makes it real (proven on the trio: `calibrated_ops>0`), THEN rides it for the three families. Rejected: library-parity-only (dormant baseline); re-scope to a different theme.
 - **[FORK:discovery-depth] → full-loop-where-achievable-else-honest-degraded** (co-driver).
@@ -72,8 +73,8 @@ None blocking. Substrate note: SMTC LSP may be cold — cap cert tiers at Struct
 
 ## Session Continuity
 
-Last session: 2026-07-21 (v15.0 kickoff — scope, requirements-interrogator reshape, REQUIREMENTS.md).
-Stopped at: v15.0 requirements + roadmap locked + committed; ready to build. NEXT: `/anvil-discuss-phase 84`.
+Last session: 2026-07-21 (v16.0 kickoff — 4-dim research reshape [FORK 0], PROJECT/REQUIREMENTS/ROADMAP authored, roadmap-red-team ran + folded [1 BLOCKER + 3 MAJOR + 3 MINOR]).
+Stopped at: v16.0 milestone LOCKED (artifacts + red-team folded + committed); ready to build. NEXT: `/anvil-discuss-phase 91`.
 
 ---
-*Project state — v15.0 SHIPPED+CLOSED (runtime discovery loop closure + protocol-family parity; loop proven non-dormant, all six families at honest ceilings). Next: HTTP/2 transport. Last updated: 2026-07-21.*
+*Project state — v16.0 KICKOFF (Honest HTTP/2 transport + safe h2 detection; reshaped by 4-dim research, tunnelling oracle P0-gated). v15.0 SHIPPED+CLOSED. Last updated: 2026-07-21.*
