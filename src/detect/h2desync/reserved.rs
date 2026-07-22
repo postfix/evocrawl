@@ -62,9 +62,11 @@ pub const RESERVED_H2DESYNC_FAMILIES: &[&str] = &[
 fn reserved_note(name: &str, cwe: u32) -> String {
     let reason = match name {
         "tunnelling" => {
-            "P91 H2DESYNC-02 feasibility verdict = infeasible (the transmit side is walled: the one \
-             gated well-behaved client cannot emit a caller-influenced request-framing ambiguity); \
-             P93 renders Unavailable (Branch B), no oracle path built"
+            "P91 H2DESYNC-02 feasibility gate_result = infeasible (Branch B): the transmit side is \
+             WALLED — h2 rejects the connection-specific transfer-encoding header, the `http` crate \
+             rejects CRLF in header values, pseudo-headers/content-length are derived from the \
+             Request, and the self-canary is observable only as inert h2 DATA-frame body bytes; wall \
+             proof tests/h2probe_feasibility.rs. P93 renders Unavailable, NO oracle path built"
         }
         "rapid-reset" => {
             "bounded rapid-reset resilience observation (Degraded) lands in P94; reserved here"
@@ -191,5 +193,22 @@ mod tests {
         for &(_, cwe) in H2DESYNC_FAMILY_CWES {
             assert_ne!(cwe, 840, "CWE-840 is a PROHIBITED MITRE category");
         }
+    }
+
+    #[test]
+    fn tunnelling_note_cites_p91_infeasible_gate_result() {
+        // SC2 (Branch B): the tunnelling row's Unavailable note MUST cite the recorded P91
+        // H2DESYNC-02 `gate_result: verdict: infeasible` as its basis, name Branch B, and point at
+        // the permanent wall proof — never a bare "unavailable".
+        let note = reserved_note("tunnelling", 444);
+        assert!(note.contains("P91"), "note must cite the P91 phase: {note}");
+        assert!(note.contains("infeasible"), "note must cite the infeasible verdict: {note}");
+        assert!(note.contains("Branch B"), "note must name Branch B: {note}");
+        assert!(
+            note.contains("tests/h2probe_feasibility.rs"),
+            "note must cite the wall-proof test: {note}"
+        );
+        assert!(note.contains("NO oracle path built"), "note must state no oracle built: {note}");
+        assert!(note.contains("CWE-444"), "note must carry the smuggling CWE: {note}");
     }
 }

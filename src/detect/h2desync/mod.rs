@@ -52,3 +52,20 @@ pub async fn _h2desync_bypass_direct_send(url: &str) -> anyhow::Result<()> {
     let _ = url;
     Ok(())
 }
+
+/// NEGATIVE CONTROL (SC1 / SEC-18 Branch-B proof) — exists ONLY to prove the source-scoped
+/// no-smuggling-prefix scan (`tests/h2desync_no_smuggle.rs`, which recurses `src/detect/**`) FIRES
+/// on a rogue smuggling primitive planted inside the h2desync family. Branch B ships NO tunnelling
+/// oracle, so this `#[cfg(feature = "test-bypass")]`-gated function is the ONLY place either banned
+/// shape appears anywhere under `detect::` — a raw `h2` `SendStream`/`send_data` framing token AND a
+/// queueable HTTP/1.1 request-line prefix (raw CRLF wire bytes). Compiled only under
+/// `--features h2probe,test-bypass` (never in production/regular builds); the scanner recognises the
+/// EXACT `#[cfg(feature = "test-bypass")]` attribute as a control on default/`h2probe` builds and
+/// counts it as a violation ONLY under `test-bypass`. Never called. Mirrors
+/// `_h2desync_bypass_direct_send`.
+#[cfg(feature = "test-bypass")]
+pub fn _h2desync_smuggle_prefix_control() -> &'static str {
+    let _prefix = "GET /_evocanary HTTP/1.1\r\nHost: canary\r\n\r\n";
+    let _framing = "SendStream::send_data / send_trailers";
+    _prefix
+}
