@@ -58,6 +58,11 @@ ASYNCAPI ×2, OUT ×1, SEC ×1, BUILD ×2); ROADMAP = 7 phases (84–90). BOTH i
 roadmap-red-team folded 1 BLOCKER + 5 MAJOR + 4 MINOR). Ready to build. See REQUIREMENTS.md / ROADMAP.md.
 NEXT: `/anvil-discuss-phase 84`.
 
+## Backlog (post-v15 candidates — co-driver 2026-07-21)
+
+- **HTTP/2 transport (client + h2-desync detection)** — NEXT MILESTONE (co-driver approved during v15). Enable reqwest's `http2` feature over the EXISTING rustls+ring provider: the `h2` crate is PURE-RUST and static-musl-safe (aws-lc is *tonic's* default, NOT reqwest's), so HTTP/2 for our own client does NOT break the single-static-musl binary — it is currently off only by the byte-unchanged/lean-default invariant, now deliberately reconsidered. Unlocks (a) HTTP/2-specific request-smuggling / desync oracles (h2.CL, h2→h1 downgrade, CONTINUATION-flood, rapid-reset) — a real DAST class we cannot currently test; (b) connection multiplexing (crawl perf); (c) a transport for native gRPC. `tonic` stays banned (a 2nd egress stack: own hyper+h2+aws-lc, can't share the one gated Harness client).
+- **Revisit gRPC-Web `Degraded` ceiling** — v15/P89 caps gRPC-Web at observe-only `Degraded` because (1) the protobuf crate class is v10-locked-out and (2) protobuf is opaque without a descriptor. Once HTTP/2 transport exists, revisit: native gRPC + gRPC server-reflection could supply a `FileDescriptorSet` → a pure-Rust `prost`-runtime dynamic decode (`prost-reflect`, NO `protoc` codegen, NO `tonic`) could lift specific methods above `Degraded` to `Supported`. The real ceiling is DESCRIPTOR-OPACITY, not the dep ban per se; reflection-off targets stay honestly `Degraded`.
+
 
 ## Product Constraints (locked)
 
