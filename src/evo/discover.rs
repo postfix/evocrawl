@@ -1335,12 +1335,40 @@ pub fn discovery_coverage_table() -> Vec<crate::capability::AdapterCapability> {
         Degraded,
         "type conflict resolved by the stricter-confidence policy; the field is marked conflicted (DISCOVER-01/RT-06)",
     ));
-    for fam in ["soap", "grpcweb", "asyncapi"] {
+    // v15.0 P87 (SOAP-03/04, OUT-18, red-team M4): SOAP reaches discovery parity on the real loop.
+    // Two-axis honesty — the STATIC capability (normalize/correlate Supported; discover DiscoveryOnly)
+    // AND the runtime-reachability gate (active-probe PolicyBlocked: a SOAP POST is Mutating ⇒
+    // requires --allow-destructive, DISCOVER-07). grpcweb/asyncapi remain Unavailable (their own phases).
+    caps.push(Cap::new(
+        "soap",
+        "normalize",
+        Supported,
+        "SOAP 1.1/1.2 response folded into op facts (Observed on success, not on a fault); XXE-safe quick-xml (SOAP-03)",
+    ));
+    caps.push(Cap::new(
+        "soap",
+        "correlate",
+        Supported,
+        "producer-consumer EffectLink inference over observed SOAP responses (SOAP-03)",
+    ));
+    caps.push(Cap::new(
+        "soap",
+        "discover",
+        DiscoveryOnly,
+        "operations recovered; Firm reachability needs a live >=2-of-3 discriminator probe (SOAP-04)",
+    ));
+    caps.push(Cap::new(
+        "soap",
+        "active-probe",
+        PolicyBlocked,
+        "SOAP POST is destructive (classify_probe Mutating) => active reachability requires --allow-destructive; PolicyBlocked by default (SOAP-04/DISCOVER-07)",
+    ));
+    for fam in ["grpcweb", "asyncapi"] {
         caps.push(Cap::new(
             fam,
             "discover",
             Unavailable,
-            "discovery not implemented for this family in v13.0 (default-empty stub)",
+            "discovery not implemented for this family yet (present, not omitted)",
         ));
     }
     caps

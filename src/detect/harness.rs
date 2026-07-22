@@ -611,6 +611,49 @@ impl Harness {
         self.inject_as(identity, &candidate, body).await
     }
 
+    /// Metered POST-body door for SOAP discovery (SOAP-04, FORK 3, v15.0 P87) — the reserved-budget
+    /// sibling of [`Harness::inject_proto`]. Builds the IDENTICAL [`Locus::ProtoBody`] candidate
+    /// (same allowlisted header set, same content-type) but routes it through
+    /// [`Harness::inject_as_gated`] with `metered = Some(enum_budget)`, so gate 4 spends the RESERVED
+    /// [`EnumBudget`] partition instead of the shared detect budget (RT-13 / locked-constraint #7):
+    /// realized SOAP discovery probes can NEVER starve XSS/IDOR/BOLA detection. The destructive-method
+    /// gate (gate 2) STILL applies — a SOAP POST without `allow_destructive` is denied neutrally
+    /// (`MethodDenied`, no request leaves, budget intact). This is NOT a one-arg swap of `inject_proto`
+    /// (which calls `inject_as` = `inject_as_gated` with `metered = None`, interrogator F6); it threads
+    /// the reserved partition through the SAME gated chain / SAME client — NO new egress, NO new
+    /// send-class, NO new Harness door. The `src/detect/**` scan EXEMPTS harness.rs, so a door-body-
+    /// scoped no-new-egress assertion (`tests/sec_regression.rs`) guards this method; the in-body
+    /// `#[cfg(feature = "test-bypass")]` control below lets that scan FIRE.
+    #[cfg(feature = "discover")]
+    pub async fn inject_proto_metered(
+        &self,
+        identity: &Identity,
+        url: &str,
+        content_type: &str,
+        headers: &[(String, String)],
+        body: &str,
+        enum_budget: &EnumBudget,
+    ) -> Result<HarnessResult, HarnessError> {
+        // NEGATIVE CONTROL (SEC-17 door-body): the recursive send-monopoly scan EXEMPTS harness.rs,
+        // so the door-body-scoped assertion (`tests/sec_regression.rs`) is the only guard on this
+        // method. This `#[cfg(feature = "test-bypass")]` direct-client construction lets that body-scan
+        // FIRE under `--features test-bypass`, proving it is not vacuous. Never in production/regular builds.
+        #[cfg(feature = "test-bypass")]
+        let _inject_proto_metered_bypass = reqwest::Client::new();
+        let candidate = Candidate {
+            method: "POST".to_string(),
+            url: url.to_string(),
+            locus: Locus::ProtoBody {
+                base: body.to_string(),
+                content_type: content_type.to_string(),
+                headers: allowlist_proto_headers(headers),
+            },
+            endpoint_template: url.to_string(),
+        };
+        self.inject_as_gated(identity, &candidate, body, true, Some(enum_budget))
+            .await
+    }
+
     /// Maximum WebSocket messages read after a send + the per-read window (WS-02/SEND-03, M3). Bounds
     /// the one-shot exchange to a DETERMINISTIC, non-amplifying read: at most N frames, each waited
     /// at most `WS_READ_WINDOW`, then a clean close. A server that pushes indefinitely cannot stall

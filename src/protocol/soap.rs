@@ -37,6 +37,12 @@ use super::{
 use crate::detect::harness::Harness;
 use crate::report::AttackSurface;
 use crate::surface::{DiscoveredEndpoint, SoapOperation};
+#[cfg(feature = "discover")]
+use super::EffectLink;
+#[cfg(feature = "discover")]
+use std::future::Future;
+#[cfg(feature = "discover")]
+use std::pin::Pin;
 
 /// Upper bound on WSDL elements parsed — a hostile document cannot drive unbounded work even within
 /// the 10 MiB body cap. Real WSDLs are far smaller.
@@ -967,6 +973,108 @@ impl ProtocolAdapter for SoapAdapter {
             .map(to_recovered)
             .collect()
     }
+
+    /// SOAP-03 (v15.0 P87): fold an observed SOAP 1.1/1.2 response into op facts. `Observed` on a
+    /// SUCCESSFUL response (a 2xx envelope whose Body's first child is an operation `*Response`
+    /// element), the empty vec on a FAULT (a `<…:Fault>` element) — a fault is never a discovered
+    /// op. Pure (XXE-safe quick-xml — see the module docs). TRAIT override (the op-loop calls this,
+    /// not the inherent `synthesize@211` — interrogator F3).
+    #[cfg(feature = "discover")]
+    fn normalize(&self, observation: &ProtocolObservation) -> Vec<RecoveredOperation> {
+        soap_normalize(observation)
+    }
+
+    /// SOAP-03 (v15.0 P87): infer producer-consumer `EffectLink`s from a batch of observed SOAP
+    /// responses (a returned id in one op's response → a downstream op whose response carries the
+    /// same id ⇒ one edge; downstream = LATER in the observation vector, deterministic). Pure,
+    /// XXE-safe. TRAIT override (F3).
+    #[cfg(feature = "discover")]
+    fn correlate(&self, observations: &[ProtocolObservation]) -> Vec<super::EffectLink> {
+        soap_correlate(observations)
+    }
+
+    /// SOAP-04 (v15.0 P87): build a concrete SOAP request from a recovered operation + bindings by
+    /// BRIDGING to the inherent envelope builder (`SoapAdapter::synthesize(&SoapOperation)@211`,
+    /// wrong signature for the trait — F3). Reconstructs `(name, endpoint, version)` from the op
+    /// (populated fields, else the schema-blind realize-stub op-id). `None` when no endpoint/name is
+    /// recoverable. Read-only body (the inherent builder emits a bare operation element; a SOAP POST
+    /// is destructive-gated at the door regardless — no mutating args synthesized). TRAIT override (F3).
+    #[cfg(feature = "discover")]
+    fn synthesize(
+        &self,
+        operation: &RecoveredOperation,
+        _bindings: &[(String, String)],
+    ) -> Option<ExecutableMessage> {
+        soap_synthesize(operation)
+    }
+
+    /// SOAP-02 execute (TRAIT): send a synthesized SOAP envelope through the sanctioned UNMETERED
+    /// POST-body door [`Harness::inject_proto`]. Retained for library-helper parity (mirrors openapi);
+    /// the runtime realize path uses the METERED [`Self::execute_for_discovery`]. A gate-denied /
+    /// failed send ⇒ empty (honest — no fabricated observation).
+    #[cfg(feature = "discover")]
+    fn execute<'a>(
+        &'a self,
+        message: &'a ExecutableMessage,
+        harness: &'a Harness,
+    ) -> Pin<Box<dyn Future<Output = Vec<ProtocolObservation>> + Send + 'a>> {
+        Box::pin(async move {
+            let Some(body) = message.body.as_deref() else {
+                return Vec::new();
+            };
+            let (content_type, headers) = soap_send_headers(body);
+            match harness
+                .inject_proto(harness.owner(), &message.endpoint, &content_type, &headers, body)
+                .await
+            {
+                Ok(res) => vec![ProtocolObservation {
+                    endpoint: message.endpoint.clone(),
+                    status: res.status,
+                    body: res.body,
+                }],
+                Err(_) => Vec::new(),
+            }
+        })
+    }
+
+    /// SOAP-04 (v15.0 P87, FORK 3): the METERED variant of [`Self::execute`] — IDENTICAL envelope +
+    /// header derivation, but the send routes through NEW [`Harness::inject_proto_metered`] so gate 4
+    /// spends the RESERVED `budget` partition, NEVER the shared detect budget (RT-13 /
+    /// locked-constraint #7). A SOAP POST is `Mutating` ⇒ gate 2 denies without `allow_destructive`
+    /// ⇒ empty (a NEUTRAL, PolicyBlocked realization — never a false clean). Same sanctioned door —
+    /// NO new send-class / NO new Harness door (extend-never-bypass).
+    #[cfg(feature = "discover")]
+    fn execute_for_discovery<'a>(
+        &'a self,
+        message: &'a ExecutableMessage,
+        harness: &'a Harness,
+        budget: &'a crate::detect::harness::EnumBudget,
+    ) -> Pin<Box<dyn Future<Output = Vec<ProtocolObservation>> + Send + 'a>> {
+        Box::pin(async move {
+            let Some(body) = message.body.as_deref() else {
+                return Vec::new();
+            };
+            let (content_type, headers) = soap_send_headers(body);
+            match harness
+                .inject_proto_metered(
+                    harness.owner(),
+                    &message.endpoint,
+                    &content_type,
+                    &headers,
+                    body,
+                    budget,
+                )
+                .await
+            {
+                Ok(res) => vec![ProtocolObservation {
+                    endpoint: message.endpoint.clone(),
+                    status: res.status,
+                    body: res.body,
+                }],
+                Err(_) => Vec::new(),
+            }
+        })
+    }
 }
 
 /// Map a recovered [`SoapOperation`] into the uniform [`RecoveredOperation`] fact.
@@ -985,6 +1093,241 @@ fn to_recovered(op: &SoapOperation) -> RecoveredOperation {
         reachable: op.reachable,
         ..Default::default()
     }
+}
+
+/// SOAP-03 `normalize` body (pure; `#[cfg(feature="discover")]`). `Observed` op on a SUCCESSFUL
+/// SOAP response, empty on a fault (a `<…:Fault>` element ⇒ `soap_extract_op_name` returns `None`)
+/// or a non-2xx status. The recovered op carries `DiscoveryProvenance::Observed` (directly observed
+/// via its response) + `DiscoveryEvidence::Unconfirmed` (a single observation never confirms; SOAP
+/// reachability needs a ≥2-of-3 discriminator probe, which is destructive-gated — DISCOVER-11).
+#[cfg(feature = "discover")]
+fn soap_normalize(observation: &ProtocolObservation) -> Vec<RecoveredOperation> {
+    use super::{DiscoveryEvidence, DiscoveryProvenance};
+    if SoapAdapter::classify_response(observation.status, &observation.body) != "success" {
+        return Vec::new();
+    }
+    let Some(op_name) = soap_extract_op_name(&observation.body) else {
+        return Vec::new();
+    };
+    vec![RecoveredOperation {
+        adapter: SoapAdapter::CAPABILITY_ID.to_string(),
+        id: format!("soap {} {}", op_name, observation.endpoint),
+        method: "POST".to_string(),
+        endpoint: observation.endpoint.clone(),
+        evidence: vec!["observed".to_string()],
+        reachable: false,
+        provenance: DiscoveryProvenance::Observed,
+        inferred_schema: None,
+        evidence_status: DiscoveryEvidence::Unconfirmed,
+    }]
+}
+
+/// SOAP-03 `correlate` body (pure; `#[cfg(feature="discover")]`). Producer-consumer inference over a
+/// batch of observed SOAP responses: an id leaf value returned by one op's response, appearing in a
+/// DOWNSTREAM op's response (LATER in the observation vector — deterministic by order), yields one
+/// `EffectLink { producer, consumer, identifier }`. Faults are excluded (they are not ops). Deduped.
+#[cfg(feature = "discover")]
+fn soap_correlate(observations: &[ProtocolObservation]) -> Vec<EffectLink> {
+    struct Parsed {
+        op: String,
+        leaves: Vec<(String, String)>,
+    }
+    let parsed: Vec<Parsed> = observations
+        .iter()
+        .filter_map(|obs| {
+            if SoapAdapter::classify_response(obs.status, &obs.body) != "success" {
+                return None;
+            }
+            let op_name = soap_extract_op_name(&obs.body)?;
+            Some(Parsed {
+                op: format!("soap {} {}", op_name, obs.endpoint),
+                leaves: soap_extract_leaves(&obs.body),
+            })
+        })
+        .collect();
+    let mut links: Vec<EffectLink> = Vec::new();
+    for (pi, prod) in parsed.iter().enumerate() {
+        for (field, value) in &prod.leaves {
+            if value.is_empty() {
+                continue;
+            }
+            // Only LATER ops are downstream consumers (deterministic direction, no double edge).
+            for cons in parsed.iter().skip(pi + 1) {
+                if cons.op == prod.op {
+                    continue;
+                }
+                if cons.leaves.iter().any(|(_, v)| v == value) {
+                    let edge = EffectLink {
+                        producer: prod.op.clone(),
+                        consumer: cons.op.clone(),
+                        identifier: field.clone(),
+                    };
+                    if !links.iter().any(|l| {
+                        l.producer == edge.producer
+                            && l.consumer == edge.consumer
+                            && l.identifier == edge.identifier
+                    }) {
+                        links.push(edge);
+                    }
+                }
+            }
+        }
+    }
+    links
+}
+
+/// SOAP-04 `synthesize` body (pure; `#[cfg(feature="discover")]`). Reconstruct `(name, endpoint,
+/// version)` from the recovered op — populated `endpoint`/`id` for a `discover`-recovered op, else
+/// the schema-blind realize-stub op-id (`"soap <name> <endpoint>"`) — then BRIDGE to the inherent
+/// envelope builder [`SoapAdapter::synthesize`]. `None` when no endpoint/name is recoverable (a
+/// bare-endpoint recovery has no operation element to build).
+#[cfg(feature = "discover")]
+fn soap_synthesize(operation: &RecoveredOperation) -> Option<ExecutableMessage> {
+    let (name, endpoint, version) = soap_op_parts(operation)?;
+    if name.is_empty() || endpoint.is_empty() {
+        return None;
+    }
+    let sop = SoapOperation {
+        name,
+        soap_action: String::new(),
+        endpoint,
+        binding_style: String::new(),
+        soap_version: version,
+        provenance: vec!["observed".to_string()],
+        reachable: false,
+    };
+    Some(SoapAdapter::synthesize(&sop))
+}
+
+/// Recover `(name, endpoint, version)` from a [`RecoveredOperation`] for SOAP synthesis. A
+/// `discover`-recovered op carries a populated `endpoint`; the schema-blind realize-stub
+/// (`realize_invoke_metered`) carries the op only as its op-id (`"soap <name> <endpoint>"` /
+/// `"soap <endpoint>"`, `endpoint` empty), so parse it. Version defaults `1.1` (the observation
+/// stub does not carry it; the envelope builder switches on `1.2`). `endpoint` is the last
+/// whitespace-delimited token (a URL never contains a space).
+#[cfg(feature = "discover")]
+fn soap_op_parts(op: &RecoveredOperation) -> Option<(String, String, String)> {
+    let version = "1.1".to_string();
+    if !op.endpoint.is_empty() {
+        let name = op
+            .id
+            .strip_prefix("soap ")
+            .and_then(|r| r.strip_suffix(op.endpoint.as_str()))
+            .map(|n| n.trim().to_string())
+            .unwrap_or_default();
+        return Some((name, op.endpoint.clone(), version));
+    }
+    let rest = op.id.strip_prefix("soap ").unwrap_or(op.id.as_str()).trim();
+    if rest.is_empty() {
+        return None;
+    }
+    match rest.rsplit_once(' ') {
+        Some((name, endpoint)) => Some((
+            name.trim().to_string(),
+            endpoint.trim().to_string(),
+            version,
+        )),
+        None => Some((String::new(), rest.to_string(), version)),
+    }
+}
+
+/// Derive the SOAP send content-type + header set from an envelope body (mirrors the inherent
+/// [`SoapAdapter::exercise`]): SOAP 1.2 (`2003/05/soap-envelope` namespace) ⇒
+/// `application/soap+xml`, no `SOAPAction` header; SOAP 1.1 ⇒ `text/xml` + an empty quoted
+/// `SOAPAction` (the header allowlist at the door keeps only `SOAPAction`).
+#[cfg(feature = "discover")]
+fn soap_send_headers(body: &str) -> (String, Vec<(String, String)>) {
+    if body.contains("2003/05/soap-envelope") {
+        ("application/soap+xml; charset=utf-8".to_string(), Vec::new())
+    } else {
+        (
+            "text/xml; charset=utf-8".to_string(),
+            vec![("SOAPAction".to_string(), "\"\"".to_string())],
+        )
+    }
+}
+
+/// The operation name from a SOAP response envelope: the local name of the FIRST element inside
+/// `Body`, with a trailing `Response` stripped (`CreateOrderResponse` ⇒ `CreateOrder`). Returns
+/// `None` when that element is a `Fault` (a fault is never a discovered op) or when no Body element
+/// is present. XXE-safe + bounded (quick-xml never resolves entities/DTDs; capped at
+/// [`MAX_WSDL_ELEMENTS`]).
+#[cfg(feature = "discover")]
+fn soap_extract_op_name(body: &str) -> Option<String> {
+    let mut reader = Reader::from_str(body);
+    let mut in_body = false;
+    let mut count = 0usize;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Eof) => break,
+            Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
+                count += 1;
+                if count > MAX_WSDL_ELEMENTS {
+                    break;
+                }
+                let ln = local_name(e.name().as_ref());
+                if !in_body {
+                    if ln == "Body" {
+                        in_body = true;
+                    }
+                    continue;
+                }
+                if ln == "Fault" {
+                    return None;
+                }
+                let name = ln.strip_suffix("Response").unwrap_or(&ln).to_string();
+                if name.is_empty() {
+                    return None;
+                }
+                return Some(name);
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    None
+}
+
+/// Extract `(leaf-element-local-name, trimmed-text)` pairs from a SOAP XML body — the leaf values a
+/// producer op's response exposes as candidate identifiers. Only the innermost element's text is
+/// captured (a Start resets the current element; an End clears it), so a container's whitespace is
+/// ignored. XXE-safe + bounded. `unescape` expands ONLY the 5 predefined entities, never a
+/// custom/external one.
+#[cfg(feature = "discover")]
+fn soap_extract_leaves(body: &str) -> Vec<(String, String)> {
+    let mut reader = Reader::from_str(body);
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut cur: Option<String> = None;
+    let mut count = 0usize;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Eof) => break,
+            Ok(Event::Start(e)) => {
+                count += 1;
+                if count > MAX_WSDL_ELEMENTS {
+                    break;
+                }
+                cur = Some(local_name(e.name().as_ref()));
+            }
+            Ok(Event::Text(t)) => {
+                if let Some(name) = &cur
+                    && let Ok(decoded) = t.decode()
+                    && let Ok(txt) = quick_xml::escape::unescape(&decoded)
+                {
+                    let s = txt.trim().to_string();
+                    if !s.is_empty() {
+                        out.push((name.clone(), s));
+                    }
+                }
+            }
+            Ok(Event::End(_)) => {
+                cur = None;
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    out
 }
 
 /// The local (namespace-stripped) name of an XML element/attribute key: the part after the last `:`.

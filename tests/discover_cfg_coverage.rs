@@ -46,6 +46,8 @@ const DISCOVER_MARKERS: &[&str] = &[
     // path's helpers are absent from the default rlib / present under discover).
     "fold_ops_into_surface",
     "seed_op_genes",
+    // P87 SOAP metered door (discover-gated harness method — absent from the default rlib).
+    "inject_proto_metered",
 ];
 
 /// Build the `evocrawl` lib rlib for the given features into `target_subdir` and return its path.
