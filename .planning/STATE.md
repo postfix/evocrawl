@@ -1,15 +1,15 @@
 ---
 gsd_state_version: 1.0
-status: "v15.0 IN PROGRESS. Phase 84 COMPLETE + lead-verified (2026-07-21) — runtime realization foundation: metered Action::Invoke realization (BLOCKER B1 fixed) + observed_op_reveal feeds Engine::run op-pass (DISCOVER-08/09). Default 375/0 byte-unchanged (sha a7753795…, Cargo.lock diff empty); discover 541/0; cfg-coverage 2/2; send-monopoly fires under discover,test-bypass; clippy 0 new. NEXT: /anvil-discuss-phase 85."
-stopped_at: "v15.0 phase 84 complete + independently verified (executor/engine runtime loop realization). 1/7 phases done. NEXT: phase 85 — coordinator discovery dispatch + scan-scoped budget (HIGH top-risk)."
-last_updated: "2026-07-21T13:15:00.000Z"
-last_activity: 2026-07-21 - Phase 84 built + lead-verified: DISCOVER-08/09 satisfied; all v15 invariants held.
+status: "v15.0 IN PROGRESS. Phases 84-85 COMPLETE + lead-verified (2026-07-21). P85 = coordinator discovery dispatch + scan-scoped shared reserved DiscoveryBudget (red-team M5 fix, thread-safe Arc<AtomicUsize> CAS) + op-seeding + detect-surface fold-back (DISCOVER-10 dispatch half). Default 375/0 byte-unchanged (sha a7753795…, Cargo.lock empty); discover 544/0; cfg-coverage 2/2; send-monopoly fires under test-bypass; clippy 0 new. NEXT: /anvil-discuss-phase 86 (end-to-end trio witness)."
+stopped_at: "v15.0 phases 84-85 complete + independently verified. 2/7 done. NEXT: phase 86 — end-to-end trio witness + fitness + runtime honesty (proves loop no longer dormant). CARRY: P85 dispatch rides the !forms.is_empty() ESM guard, so P86 trio fixture must include a form OR P86 widens dispatch to form-free pages."
+last_updated: "2026-07-21T14:30:00.000Z"
+last_activity: 2026-07-21 - Phase 85 built + lead-verified: DISCOVER-10 dispatch half; scan-scoped budget bounds probes across concurrent pages; all invariants held.
 progress:
   total_phases: 7
-  completed_phases: 1
-  total_plans: 1
-  completed_plans: 1
-  percent: 14
+  completed_phases: 2
+  total_plans: 2
+  completed_plans: 2
+  percent: 29
 ---
 
 # Project State
@@ -20,20 +20,20 @@ See: .planning/PROJECT.md (updated 2026-07-21)
 
 **Core value:** Reach the surface other crawlers can't — authenticated + JS-derived — as one fast static Rust binary.
 **Current focus:** v15.0 KICKOFF — make v13's DORMANT evolutionary active-discovery loop actually run at runtime (proven on the openapi/graphql/ws trio), then bring SOAP/gRPC-Web/AsyncAPI to discovery parity at honest ceilings.
-**Status:** v15.0 IN PROGRESS — phase 84/90 complete + verified. v14.0 SHIPPED+CLOSED. debt=0.
+**Status:** v15.0 IN PROGRESS — phases 84-85/90 complete + verified. v14.0 SHIPPED+CLOSED. debt=0.
 
 ## Current Position
 
-Phase: **84 COMPLETE + lead-verified** — runtime realization foundation (DISCOVER-08/09; B1 metered-door fix). NEXT: phase 85 — coordinator discovery dispatch + scan-scoped budget (HIGH top-risk). `/anvil-discuss-phase 85`.
+Phase: **85 COMPLETE + lead-verified** — coordinator dispatch + scan-scoped budget + op-seeding + fold-back (DISCOVER-10 dispatch half). NEXT: phase 86 — end-to-end trio witness + fitness + runtime honesty. `/anvil-discuss-phase 86`. CARRY: dispatch rides !forms.is_empty() guard (P86 fixture needs a form or a guard-widen).
 Plan: -
 Milestone: **v15.0 Evolutionary discovery: runtime loop closure + protocol-family parity.** Primary goal: wire v13's dormant runtime discovery loop (realize `Action::Invoke` + feed `observed_op_reveal` + coordinator dispatch), proven end-to-end on the trio (`calibrated_ops>0` in a real scan), THEN SOAP/gRPC-Web/AsyncAPI parity. Interrogator RESHAPED at intake (BLOCKER F1, co-driver FORK 0).
-Status: **Phase 84 complete + verified; building phase 85 next.**
-Last activity: 2026-07-21 - Phase 84 built + verified (DISCOVER-08/09).
+Status: **Phases 84-85 complete + verified; building phase 86 next.**
+Last activity: 2026-07-21 - Phase 85 built + verified (DISCOVER-10 dispatch half).
 
 Total Phases: v1.0=8 (1-8), v2.0=5 (9-13), v3.0=7 (14-20), v4.0=6 (21-26), v5.0=6 (27-32), v6.0=7 (33-39), v7.0=6 (40-45), v8.0=7 (46-52), v9.0=7 (53-59), v10.0=5 (60-64), v11.0=5 (65-69), v12.0=4 (70-73), v13.0=6 (74-79), v14.0=4 (80-83). **v15.0 = 7 (84-90).**
-Completed Phases (all milestones): 1-84. NEXT: v15.0 phase 85 → `/anvil-discuss-phase 85`.
+Completed Phases (all milestones): 1-85. NEXT: v15.0 phase 86 → `/anvil-discuss-phase 86`.
 
-Progress (v15.0): [█░░░░░░░░░] 14% — phase 84/90 complete + verified (runtime realization foundation); 6 phases remain (85-90).
+Progress (v15.0): [██░░░░░░░░] 29% — phases 84-85/90 complete + verified (runtime loop realized + coordinator dispatch); 5 phases remain (86-90).
 
 ## Performance Metrics
 
