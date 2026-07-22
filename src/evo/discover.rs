@@ -470,6 +470,51 @@ pub async fn realize_invoke(
     Some(observations)
 }
 
+/// v15.0 DISCOVER-08 (BLOCKER B1 fix): the METERED runtime-realization sibling of
+/// [`realize_invoke`]. IDENTICAL synthesize path, but the send routes through the adapter's
+/// [`ProtocolAdapter::execute_for_discovery`] (⇒ the metered `Harness` doors
+/// [`Harness::replay_as_metered`] / [`Harness::inject_json_read_metered`]), so gate 4 spends the
+/// supplied RESERVED [`DiscoveryBudget`] partition, NEVER the shared detect budget (RT-13 /
+/// locked-constraint #7). The runtime executor ([`crate::evo::DefaultExecutor`]) realizes
+/// `Action::Invoke` genes through THIS fn; the shipped [`realize_invoke`] (unmetered `execute` ⇒
+/// `replay_as` ⇒ shared detect budget) is retained ONLY as the pure P74 library helper (its unit
+/// tests) with zero runtime callers. NO new send-class / NO new Harness door — mirrors
+/// [`probe_with_token`]'s metered routing. Returns `None` if the gene is not an Invoke, the
+/// op-ref is unparseable, or `synthesize` declines.
+pub async fn realize_invoke_metered(
+    gene: &Gene,
+    adapter: &dyn ProtocolAdapter,
+    harness: &Harness,
+    budget: &DiscoveryBudget,
+) -> Option<Vec<crate::protocol::ProtocolObservation>> {
+    if gene.action != Action::Invoke {
+        return None;
+    }
+    let (_adapter_id, op_id) = parse_op_ref(&gene.element_ref)?;
+    let bindings = parse_bindings(gene);
+    // Schema-blind stub op (mirrors `realize_invoke`): the op_id + adapter identity are enough
+    // for a TRAIT `synthesize`; P85 supplies the real recovered op.
+    let op = RecoveredOperation {
+        adapter: adapter.capability_id().to_string(),
+        id: op_id.to_string(),
+        method: String::new(),
+        endpoint: String::new(),
+        evidence: Vec::new(),
+        reachable: false,
+        #[cfg(feature = "discover")]
+        provenance: crate::protocol::DiscoveryProvenance::Observed,
+        #[cfg(feature = "discover")]
+        evidence_status: crate::protocol::DiscoveryEvidence::Unconfirmed,
+        #[cfg(feature = "discover")]
+        inferred_schema: None,
+    };
+    let msg: ExecutableMessage = adapter.synthesize(&op, &bindings)?;
+    let observations = adapter
+        .execute_for_discovery(&msg, harness, budget.as_enum_budget())
+        .await;
+    Some(observations)
+}
+
 // ── Schema-inference engine (DISCOVER-01 normalize; pure) ──────────────────────
 //
 // The shared pure engine that turns observed JSON responses into inferred parameter schemas.

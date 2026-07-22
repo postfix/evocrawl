@@ -55,7 +55,8 @@ pub use discover::{
     discovery_coverage_table,
     extract_fields, freeze_schema, merge_observation, mint_discriminator_token, parse_op_ref,
     parse_schema, placeholder_for, probe_with_token, producer_before_consumer_holds,
-    reachability_verdict, realize_invoke, resolve_conflict, schema_derived_bindings,
+    reachability_verdict, realize_invoke, realize_invoke_metered, resolve_conflict,
+    schema_derived_bindings,
 };
 pub use fitness::{Fitness, WeightedFitness, Weights};
 pub use gene::{Action, ElementRef, Gene, Population, Scored, Sequence};

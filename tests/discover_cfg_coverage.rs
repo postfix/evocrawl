@@ -17,6 +17,7 @@ use std::process::Command;
 const DISCOVER_MARKERS: &[&str] = &[
     "OpRevealMap",
     "realize_invoke",
+    "realize_invoke_metered",
     "dependency_ordered_op",
     "DiscoveryProvenance",
     "NoOpRevealMap",

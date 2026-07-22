@@ -395,6 +395,22 @@ pub struct DefaultExecutor {
     discovered_forms: Vec<Form>,
     /// Per-submit navigation observations (EVO / paper §III-B-3) feeding `eliminate_navigating_genes`.
     nav_observations: Vec<NavObservation>,
+    /// v15.0 DISCOVER-08: adapter registry (`capability_id` → adapter) for `Action::Invoke`
+    /// realization at runtime. Empty by default; populated by [`register_adapter`]. The crawl
+    /// coordinator builds + owns the registry (P85); P84 exposes it so the executor/engine path
+    /// is independently testable.
+    #[cfg(feature = "discover")]
+    adapters: HashMap<String, Arc<dyn crate::protocol::ProtocolAdapter>>,
+    /// v15.0 DISCOVER-08 (RT-13 / locked-constraint #7): the RESERVED discovery-budget partition
+    /// realized `Action::Invoke` sends spend at the metered door — NEVER the shared detect budget.
+    /// `new(0)` = unlimited by default (P84 coordinator-independent; the SCAN-SCOPED shared budget
+    /// is P85). Installed per-instance via [`set_discovery_budget`].
+    #[cfg(feature = "discover")]
+    discovery_budget: super::discover::DiscoveryBudget,
+    /// v15.0 DISCOVER-09: op-level reveal map accumulated from realize→`correlate` `EffectLink`s
+    /// this run, exposed via [`Executor::observed_op_reveal`] to feed `Engine::run`'s op-pass.
+    #[cfg(feature = "discover")]
+    op_reveal_map: super::discover::ObservedOpRevealMap,
 }
 
 impl DefaultExecutor {
@@ -414,7 +430,36 @@ impl DefaultExecutor {
             discovered_urls: Vec::new(),
             discovered_forms: Vec::new(),
             nav_observations: Vec::new(),
+            #[cfg(feature = "discover")]
+            adapters: HashMap::new(),
+            #[cfg(feature = "discover")]
+            discovery_budget: super::discover::DiscoveryBudget::new(0),
+            #[cfg(feature = "discover")]
+            op_reveal_map: super::discover::ObservedOpRevealMap::new(),
         }
+    }
+
+    /// v15.0 DISCOVER-08: register a protocol adapter for `Action::Invoke` realization, keyed by
+    /// its `capability_id`. The crawl coordinator builds + owns the registry (P85); P84 exposes
+    /// this so the executor/engine realization path is independently testable.
+    #[cfg(feature = "discover")]
+    pub fn register_adapter(&mut self, adapter: Arc<dyn crate::protocol::ProtocolAdapter>) {
+        self.adapters
+            .insert(adapter.capability_id().to_string(), adapter);
+    }
+
+    /// v15.0 DISCOVER-08 (RT-13): install the RESERVED discovery-budget partition realized sends
+    /// spend at the metered door (`0` ⇒ unlimited). Never draws from the shared detect budget.
+    #[cfg(feature = "discover")]
+    pub fn set_discovery_budget(&mut self, budget: super::discover::DiscoveryBudget) {
+        self.discovery_budget = budget;
+    }
+
+    /// v15.0 DISCOVER-09: the op-level reveal map accumulated this run (from realize→`correlate`
+    /// `EffectLink`s) — observability for tests + the coordinator.
+    #[cfg(feature = "discover")]
+    pub fn op_reveal_map(&self) -> &super::discover::ObservedOpRevealMap {
+        &self.op_reveal_map
     }
 
     /// Build the gene pool (EVO-04): a `TypeText`/`Select` gene per named form input (value from
@@ -543,6 +588,75 @@ impl DefaultExecutor {
         }
         (new_surface, revealed)
     }
+
+    /// v15.0 DISCOVER-08/09: realize each `Action::Invoke` gene through the METERED discovery
+    /// door and fold the discovery signal into the sequence outcome. For each Invoke:
+    /// `realize_invoke_metered` (adapter TRAIT `synthesize` → `execute_for_discovery` → the
+    /// metered `Harness` door, spending the RESERVED `DiscoveryBudget` — NEVER the shared detect
+    /// budget, BLOCKER B1 fix) → observations; `adapter.normalize` → `recovered_ops` (+
+    /// `inferred_schemas`); `adapter.correlate` → `EffectLink`s folded into `correlated_links`
+    /// AND `self.op_reveal_map` (feeding `Engine::run`'s op-pass, DISCOVER-09). A realized op is
+    /// CALIBRATED (FIT-01 primary — the Firm subset) iff a sent binding canary echoes full-token
+    /// in a response. A gate-denied realization yields no observations ⇒ a NEUTRAL (zero)
+    /// contribution. Net-free-testable; no concurrency.
+    #[cfg(feature = "discover")]
+    async fn realize_invokes(&mut self, invokes: &[Gene]) -> DiscoveryTally {
+        let mut tally = DiscoveryTally::default();
+        for gene in invokes {
+            let Some((adapter_id, _op_id)) = super::discover::parse_op_ref(&gene.element_ref)
+            else {
+                continue;
+            };
+            let Some(adapter) = self.adapters.get(adapter_id).cloned() else {
+                continue;
+            };
+            let adapter_id = adapter_id.to_string();
+            let observations = match super::discover::realize_invoke_metered(
+                gene,
+                adapter.as_ref(),
+                &self.harness,
+                &self.discovery_budget,
+            )
+            .await
+            {
+                Some(obs) => obs,
+                None => continue,
+            };
+            // normalize → recovered ops (+ inferred schemas).
+            for obs in &observations {
+                for op in adapter.normalize(obs) {
+                    tally.recovered_ops += 1;
+                    if op.inferred_schema.is_some() {
+                        tally.inferred_schemas += 1;
+                    }
+                }
+            }
+            // correlate → EffectLinks: fold into the outcome AND the op-reveal map (DISCOVER-09).
+            let links = adapter.correlate(&observations);
+            if !links.is_empty() {
+                self.op_reveal_map.observe_links(&adapter_id, &links);
+            }
+            tally.correlated_links.extend(links);
+            // Calibration witness (FIT-01 primary): a sent binding canary echoed full-token.
+            let bindings = super::discover::parse_bindings(gene);
+            let sent: Vec<&str> = bindings.iter().map(|(_, v)| v.as_str()).collect();
+            if observations.iter().any(|o| canary_echo(&sent, &o.body)) {
+                tally.calibrated_ops += 1;
+            }
+        }
+        tally
+    }
+}
+
+/// v15.0 DISCOVER-08: the discovery contribution a sequence's realized `Action::Invoke` genes
+/// fold into its [`SequenceOutcome`] — recovered/inferred/correlated/calibrated counts.
+#[cfg(feature = "discover")]
+#[derive(Debug, Default)]
+struct DiscoveryTally {
+    recovered_ops: usize,
+    inferred_schemas: usize,
+    correlated_links: Vec<crate::protocol::EffectLink>,
+    calibrated_ops: usize,
 }
 
 impl Executor for DefaultExecutor {
@@ -555,6 +669,9 @@ impl Executor for DefaultExecutor {
             let mut files: Vec<MultipartFile> = Vec::new();
             let mut invalid = 0usize;
             let mut submit_ref: Option<String> = None;
+            // v15.0 DISCOVER-08: `Action::Invoke` genes realized through the metered door below.
+            #[cfg(feature = "discover")]
+            let mut invoke_genes: Vec<Gene> = Vec::new();
 
             for gene in seq.genes() {
                 match gene.action {
@@ -590,26 +707,50 @@ impl Executor for DefaultExecutor {
                     // realization (`realize_invoke` → synthesize → execute → Harness) is the
                     // discovery module's job, called from the crawl coordinator (P77 wiring).
                     // The match arm exists for exhaustiveness under `--features discover`.
+                    // v15.0 DISCOVER-08: realize the Invoke through the METERED door (below), not
+                    // here — collect it now; `realize_invokes` spends the reserved partition.
                     #[cfg(feature = "discover")]
-                    Action::Invoke => {}
+                    Action::Invoke => invoke_genes.push(gene.clone()),
                 }
             }
             let filled = fields.len();
             let uploaded = files.len();
+            // v15.0 DISCOVER-08: realize collected Invoke genes through the metered door; the
+            // discovery signal folds into the returned outcome at every exit below.
+            #[cfg(feature = "discover")]
+            let disc = self.realize_invokes(&invoke_genes).await;
 
             // No submit gene → nothing is sent; report the fills/attachments as raw signal only.
             let Some(sref) = submit_ref else {
-                return SequenceOutcome {
+                #[allow(unused_mut)]
+                let mut out = SequenceOutcome {
                     filled,
                     uploaded,
                     invalid,
                     ..Default::default()
                 };
+                #[cfg(feature = "discover")]
+                {
+                    out.recovered_ops = disc.recovered_ops;
+                    out.inferred_schemas = disc.inferred_schemas;
+                    out.correlated_links = disc.correlated_links.clone();
+                    out.calibrated_ops = disc.calibrated_ops;
+                }
+                return out;
             };
 
             // Submit gene not from this executor's pool → neutral, no send.
             let Some(target) = self.submit_targets.get(&sref).cloned() else {
-                return SequenceOutcome::default();
+                #[allow(unused_mut)]
+                let mut neutral = SequenceOutcome::default();
+                #[cfg(feature = "discover")]
+                {
+                    neutral.recovered_ops = disc.recovered_ops;
+                    neutral.inferred_schemas = disc.inferred_schemas;
+                    neutral.correlated_links = disc.correlated_links.clone();
+                    neutral.calibrated_ops = disc.calibrated_ops;
+                }
+                return neutral;
             };
 
             // A multipart form (a file field is present or `enctype=multipart/form-data`) uploads
@@ -696,17 +837,29 @@ impl Executor for DefaultExecutor {
                         invalid,
                         revealed,
                         #[cfg(feature = "discover")]
-                        recovered_ops: 0,
+                        recovered_ops: disc.recovered_ops,
                         #[cfg(feature = "discover")]
-                        inferred_schemas: 0,
+                        inferred_schemas: disc.inferred_schemas,
                         #[cfg(feature = "discover")]
-                        correlated_links: Vec::new(),
+                        correlated_links: disc.correlated_links.clone(),
                         #[cfg(feature = "discover")]
-                        calibrated_ops: 0,
+                        calibrated_ops: disc.calibrated_ops,
                     }
                 }
-                // ANY gate denial (scope/method/destructive/budget) → fully NEUTRAL (RT:BLOCKER-3).
-                Err(_) => SequenceOutcome::default(),
+                // ANY gate denial (scope/method/destructive/budget) → fully NEUTRAL (RT:BLOCKER-3);
+                // the (metered, reserved-budget) discovery signal still folds in honestly.
+                Err(_) => {
+                    #[allow(unused_mut)]
+                    let mut neutral = SequenceOutcome::default();
+                    #[cfg(feature = "discover")]
+                    {
+                        neutral.recovered_ops = disc.recovered_ops;
+                        neutral.inferred_schemas = disc.inferred_schemas;
+                        neutral.correlated_links = disc.correlated_links.clone();
+                        neutral.calibrated_ops = disc.calibrated_ops;
+                    }
+                    neutral
+                }
             }
         })
     }
@@ -719,6 +872,21 @@ impl Executor for DefaultExecutor {
             None
         } else {
             Some(self.reveal_map.clone())
+        }
+    }
+
+    /// v15.0 DISCOVER-09: expose the op-level reveal map accumulated this run (from
+    /// realize→`correlate` `EffectLink`s) so [`super::Engine::run`]'s cfg-gated op-level pass
+    /// emits consumer `Action::Invoke` genes in the next generation (closing the recovery→GA loop
+    /// at the OPERATION level). Cloned by value so the engine holds no borrow across the next
+    /// `&mut` evaluation — mirrors [`observed_reveal`]. Empty ⇒ `None` (op-pass dormant ⇒
+    /// byte-identical to the no-op-reveal run).
+    #[cfg(feature = "discover")]
+    fn observed_op_reveal(&self) -> Option<super::discover::ObservedOpRevealMap> {
+        if self.op_reveal_map.is_empty() {
+            None
+        } else {
+            Some(self.op_reveal_map.clone())
         }
     }
 }
