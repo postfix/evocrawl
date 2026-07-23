@@ -71,39 +71,72 @@ feasible (but is a REWRITE); phase DAG sound. 7 MAJOR + 5 MINOR folded:
 
 ```yaml
 decision:
-  id: v17-fork-0-milestone-shape
-  what: "v17.0 shape = 'Push for detection/Supported' (full reflection → decode → schema-aware oracle → honest Supported), over recon-only / import-only / defer."
-  by: co-driver
-  date: 2026-07-23
-  basis: "interrogator F1 (BLOCKER) — gRPC-Web is deliberately observe-only, so decode alone changes nothing; a real Supported needs a destructive-gated exercise path + oracle + GRPCWEB-04 rewrite."
-  evaluator: anvil-requirements-interrogator
+  record_author: architect
+  accountable_owner: architect
+  id: D17-0
+  subject_ref: v17.0 milestone shape
+  statement: "v17.0 shape = Push for detection/Supported (full reflection → decode → schema-aware oracle → honest Supported)"
+  author: co-driver
+  chosen: full reflection → runtime decode → schema-aware BOLA/IDOR oracle → honest Supported, with GRPCWEB-04 rewritten
+  why: "interrogator F1 (BLOCKER) — gRPC-Web is deliberately observe-only, so a decode alone changes nothing observable; a real Supported needs a destructive-gated exercise path + a fired oracle + a GRPCWEB-04 rewrite"
+  status: locked
+  dependency_scope: cross_role
+  rejected_alternatives:
+    - alternative: recon-only lift (schema-aware discovery, no detection)
+      reason: delivers no detection Supported; co-driver wanted the ambition
+    - alternative: import-only (no reflection)
+      reason: needs a user-supplied descriptor AND an observation path, both thin
+    - alternative: defer v17.0 / pick another backlog item
+      reason: co-driver chose to proceed with gRPC-Web
 ```
 
 ```yaml
 decision:
-  id: v17-fork-transport
-  what: "Reflection transport = grpc-web-text through a new read-classified gated door (inject_proto_read); NO native-h2 raw client (no_smuggle invariant preserved)."
-  by: architect
-  date: 2026-07-23
-  basis: "native-h2 raw client banned in src/detect/** (no_smuggle scan); conservative choice preserves the security invariant. Red-team: likely infeasible (bidi-streaming) ⇒ FORK 1 (native-h2 revision) forced at P96-close if the transport leg fails ≥3 server surfaces."
-  evaluator: anvil-roadmap-red-team
+  record_author: architect
+  accountable_owner: architect
+  id: D17-1
+  subject_ref: reflection transport
+  statement: "reflection rides grpc-web-text through a new read-classified gated door; no native-h2 raw client"
+  author: architect
+  chosen: grpc-web-text via a new read-classified inject_proto_read door (no_smuggle invariant preserved)
+  why: "a native-h2 raw client is banned in src/detect/** by the no_smuggle scan; the conservative choice preserves the security invariant"
+  status: locked
+  dependency_scope: cross_role
+  rejected_alternatives:
+    - alternative: native-h2 gRPC reflection client
+      reason: "banned by tests/h2desync_no_smuggle.rs; requires a co-driver-ratified invariant revision (FORK 1, deferred to P96-close)"
+  stale_if:
+    - P96 shows grpc-web-text reflection infeasible across the ≥3 tested server surfaces
 ```
 
 ```yaml
 gate_result:
-  id: v17-roadmap-red-team
-  gate: roadmap-red-team
-  verdict: pass
-  detail: "GO-WITH-FOLDS; 7 MAJOR + 5 MINOR folded into REQUIREMENTS.md/ROADMAP.md; code-verified at HEAD e26779e."
+  record_author: architect
+  accountable_owner: architect
+  id: G17-0
+  kind: design_gate
+  gates_subject: v17.0 roadmap (phases 96-100)
   evaluator: anvil-roadmap-red-team
-  date: 2026-07-23
+  verdict: pass
+  status: accepted
+  method:
+    - code-verified adversarial pre-mortem at HEAD e26779e
+  evidence_refs:
+    - "GO-WITH-FOLDS; 7 MAJOR + 5 MINOR folded into REQUIREMENTS.md/ROADMAP.md before lock"
 ```
 
 ```yaml
 obligation:
-  id: v17-p96-transport-verdict
-  what: "P96 must record a per-server-type transport gate_result matrix (≥3 surfaces) and route the FORK-1 native-h2 ruling to the co-driver at P96-close if grpc-web-text reflection is not viable for ≥1 real server class."
+  record_author: architect
+  accountable_owner: architect
+  id: O17-1
+  subject_ref: phase-96-transport-verdict
+  statement: "P96 must record a per-server-type transport gate_result matrix (≥3 surfaces) and route the FORK-1 native-h2 ruling to the co-driver at P96-close if grpc-web-text reflection is not viable for ≥1 real server class"
   owner: architect
+  created_by: architect
+  kind: research
+  severity: high
+  authority_basis: roadmap-red-team MAJOR finding (transport likely infeasible over grpc-web-text)
   status: open
-  due: phase-96-close
+  due_condition: phase-96-close
 ```
