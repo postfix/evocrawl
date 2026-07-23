@@ -101,6 +101,7 @@ this host (release, `x86_64-unknown-linux-musl`, stripped):
 | all-on | `--features jstier4_qjs,perf-alloc,jstier2_ts` | ~6.85 MB | ✅ |
 | `persist` (v4) | `--features persist` | ~+0.3 MB | ✅ (redb is pure-Rust) |
 | `inject` (v7) | `--features inject` | ~+0.1 MB | ✅ (dep-free; zero new crates) |
+| `proto-grpcweb-reflect` (v17) | `--features proto-grpcweb-reflect` | ~+0.45 MB | ✅ (prost/prost-reflect are pure-Rust; reflect graph only) |
 
 Every combination reports `statically linked, stripped` / `not a dynamic executable`. The size deltas
 are the statically-linked C from each feature (QuickJS ≈ +0.8 MB, tree-sitter ≈ +0.5 MB, mimalloc
@@ -116,6 +117,17 @@ new dependency class (redb is pure-Rust — no C/OpenSSL/`*-sys`). See the banne
 below. The **Tier-5 browser sidecar** is NOT a feature flag of the core — it is a **separate
 workspace member** (`evocrawl-sidecar`, built on gnu), so it can carry a real browser without
 touching the single-static-musl invariant of the default `evocrawl` binary.
+
+`proto-grpcweb-reflect` (v17) is **off by default** and the **only feature that adds new crates** —
+the pure-Rust `prost`/`prost-reflect` family — which land in **that graph only** (never the default,
+never `proto-grpcweb`, never `discover`; a dedicated reflect banned-dep clause permits bare `prost`
+while `prost-build`/`protoc`/`tonic` stay banned, and `PROTOBUF_BANNED` keeps `prost` out of the plain
+`discover` graph). It recovers gRPC-Web method-I/O schema (field **names + types only**, never
+values) via read-safe server reflection for **grpc-go-class** targets; reflection-off, non-grpc-go,
+and Envoy/grpcwebproxy/traefik-fronted endpoints stay **`Degraded`** by construction (FORK 1 =
+Option A — no native-HTTP/2 client). It lifts only the **runtime** per-endpoint `schema_coverage`
+axis; the **static** capability ceiling stays `Degraded`. The default single-static-musl graph is
+byte-unchanged (nm cfg-coverage gate + pinned default `-e no-dev` sha).
 
 ## Tests
 

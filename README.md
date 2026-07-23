@@ -457,6 +457,39 @@ Mutation/message-fuzzing stays `policy_blocked` in every adapter.
 > POST / WS sends are destructive-gated. Only scan systems you are explicitly authorized to test, and
 > only point the document flags at services within that authorization; a defined RoE is mandatory.
 
+### gRPC-Web schema recovery (v17, `proto-grpcweb-reflect`)
+
+The **v17 reflection feature** extends the v10 gRPC-Web adapter with **read-safe server-reflection
+schema recovery** for **grpc-go-class** targets, behind the off-by-default `proto-grpcweb-reflect`
+cargo feature. It is the only feature that adds new crates — the pure-Rust `prost` / `prost-reflect`
+family (`prost`/`prost-reflect`/`prost-types`/`prost-derive`/`itertools`/`either`) — and they enter
+**only that graph**: never the default graph, never `proto-grpcweb`, never `discover` (a dedicated
+reflect banned-dep clause permits bare `prost` while still banning `prost-build`/`protoc`/`tonic`; the
+`PROTOBUF_BANNED` clause keeps `prost` out of the plain `discover` graph). The default
+single-static-musl binary stays **byte-unchanged** (nm cfg-coverage gate + the pinned default
+`-e no-dev` sha).
+
+- **Recovery, read-safe.** When a discovered `/pkg.Service/Method` endpoint is fronted by a
+  permissively-reflecting grpc-go-class server, EvoCrawl drives server reflection through the **one
+  gated read door** (`Harness::inject_proto_read` — read-safe recon, gate 2 skipped, **no destructive
+  send**), builds a `DescriptorPool` with **no codegen**, and enriches the recovered op's
+  `inferred_schema` with the method I/O field **NAMES + protobuf TYPE labels only**. Decoded message
+  **VALUES are never serialized** (SEC-02) — a `message`/`enum` field is labelled by its type name,
+  never its content.
+- **Two honesty axes, never conflated.** Recovery lifts the **RUNTIME per-endpoint**
+  `schema_coverage` from `degraded` → `supported` for a descriptor-covered service
+  (`runs[0].properties["evocrawl/grpcweb_runtime_status"]`). The **STATIC** capability ceiling
+  (`evocrawl/adapter_capabilities`) — including the gRPC-Web `import` row — **stays `Degraded`**; the
+  static and runtime axes render as distinct SARIF property bags.
+- **Honest degradation by construction (FORK 1 = Option A).** Reflection-off, non-grpc-go, and
+  Envoy/grpcwebproxy/traefik-fronted (spec-compliant grpc-web) endpoints **stay `Degraded`** — there
+  is no native-HTTP/2 client, so a target that does not permissively reflect over grpc-web-text is a
+  known ceiling, not a gap.
+- **Schema-aware oracle, destructive-gated.** A descriptor-covered service unlocks the schema-aware
+  **BOLA/IDOR** cross-identity probe (built + sent only through the gated send harness); it is
+  **`PolicyBlocked` without `--allow-destructive`**, and the recovered schema is never itself a
+  finding (surface, not a vulnerability).
+
 ## Typed-invariant business-logic families (v11, `bizlogic`)
 
 The **v11 typed-invariant suite** adds four **black-box** oracles for the business-logic
