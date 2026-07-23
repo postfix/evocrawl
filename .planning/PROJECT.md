@@ -31,49 +31,49 @@ structured attack-surface inventory of a target app, as a single static Rust bin
 evolutionary state-exploration and the active vuln detectors (XSS/IDOR) are the product
 vision built ON this foundation — later milestones.
 
-## Current Milestone: v17.0 — gRPC-Web descriptor lift
+## Current Milestone: v18.0 — gRPC completion
 
-**Goal:** Lift the gRPC-Web adapter above its observe-only `Degraded` ceiling by recovering the message
-SCHEMA (the real ceiling is DESCRIPTOR-OPACITY, not the dep ban) — fetch a `FileDescriptorSet` via gRPC
-server-reflection through the ONE gated door, decode it with a pure-Rust `prost-reflect` runtime (NO
-protoc/prost-build/tonic), and use the recovered schema to drive a real gRPC-Web detection oracle to a
-HONEST `Supported`. Reflection-off / undecodable targets stay honestly `Degraded`.
+**Goal:** Complete the gRPC story from the v17 backlog in three legs, each earning only what it can
+honestly deliver: (1) **native-h2 gRPC server-reflection** to reach spec-compliant grpc-web (Envoy
+grpc_web filter / traefik pass-through / directly-exposed h2) that v17's grpc-web-text path structurally
+could not; (2) **`.proto`/FileDescriptorSet local-file import** to lift the `import` capability for
+reflection-off targets; (3) **destructive-gated protobuf-body mutation/fuzzing** as a real detection
+family (today `mutate = PolicyBlocked`). Single-static-musl default byte-unchanged; ONE gated send
+authority; honest §9.3 statuses.
 
-**Co-driver scope LOCK (kickoff, 2026-07-23): "Push for detection/Supported."** 4-agent intake
-(2 external feasibility + internal map + adversarial requirements-interrogation, HIGH-grounded,
-source-verified) reshaped the naive premise: the interrogator found (F1, BLOCKER) that gRPC-Web is
-DELIBERATELY observe-only (GRPCWEB-04 source-scan forbids `.exercise(`/`.inject_proto(` in the adapter;
-no `synthesize` ⇒ op-loop short-circuits; any grpc-web POST is destructive-gated) — so a descriptor
-decode changes NOTHING observable by default. The co-driver chose the ambitious path: add a
-destructive-gated exercise path + a real oracle, and revise GRPCWEB-04.
+**Co-driver scope LOCK (kickoff, 2026-07-23, FORK 0): "gRPC completion — all three legs; native-h2 is
+feasibility-spike-gated with an honest-Degraded fallback."** 4-agent intake research (3 external
+feasibility + 1 internal subsystem map, HIGH-grounded/source-verified) + an adversarial
+requirements-interrogation (GO-WITH-FOLDS; 1 BLOCKER + 4 MAJOR + 6 MINOR folded) + a roadmap-red-team
+(RESHAPE-NEEDED, narrow; 1 BLOCKER + 4 MAJOR + 4 MINOR folded) shaped the scope. The red-team's headline
+correction: the §9.3 STATIC capability table is built from a STATELESS adapter with a golden control
+banning `import != Supported` — so the honest lift is the RUNTIME per-endpoint/per-family axis (the v17
+GRPCWEB-12 pattern), never a naive static-row flip.
 
 **Target features:**
-- **gRPC server-reflection client (read-safe recon)** — fetch a `FileDescriptorSet` (v1 → v1alpha
-  fallback) over grpc-web-text through the ONE gated, READ-classified door (mirrors GraphQL
-  introspection's `inject_json_read`); NO native-h2 raw client (the `no_smuggle` scan bans h2 frame
-  tokens in `src/detect/**`), NO 2nd egress. Hand-rolled bounds-checked reflection wire codec (no
-  protoc/prost-build), fail-safe (decode miss → `Degraded`).
-- **Runtime descriptor decode** — `prost-reflect 0.16` + `prost 0.14` build a `DescriptorPool` from the
-  reflected bytes at runtime (no codegen) → services/methods/message schemas. Banned-class-clean; lands
-  ONLY in a new `proto-grpcweb-reflect` graph (NOT default / proto-grpcweb / discover).
-- **Schema-aware discovery** — lift `import`/`schema_coverage` `Degraded`→`Supported` ONLY for
-  descriptor-covered endpoints; enrich `normalize` + non-empty `correlate` (producer-consumer
-  `EffectLink`s from decoded field bindings) into the v13/v15 discovery op-loop.
-- **Schema-aware detection oracle (the honest Supported)** — `synthesize` override + a destructive
-  exercise path behind `--allow-destructive` (`PolicyBlocked` otherwise) + a real gRPC-Web oracle
-  (schema-aware BOLA/IDOR cross-identity replay over decoded fields) that fires `Supported` ONLY on a
-  confirmed decode witness, with a FIRING negative control. GRPCWEB-04 observe-only REVISED (documented).
-- Off-by-default `proto-grpcweb-reflect` (default binary byte-unchanged sha `a7753795…`; prost enters
-  ONLY that graph — `nm` cfg-coverage + cargo-tree banned-dep + positive-membership gates). Honest §9.3
-  throughout: reflection-off/undecodable=`Degraded`, destructive-without-flag=`PolicyBlocked`, no fake
-  `Supported`/false-clean.
+- **Native-h2 reflection (Leg 1, spike-gated)** — a tonic-free native-HTTP/2 `ServerReflectionInfo`
+  client (single-request-then-half-close; reuses v17's codec + `prost-reflect` + vendored `h2 0.4` +
+  rustls-ring ALPN-h2) in a NEW module OUTSIDE `src/detect/**` (`src/transport/h2grpc.rs`), reached ONLY
+  through a new gated harness read door (`inject_h2_reflect`). The `no_smuggle`/one-chokepoint invariant
+  holds literally (banned tokens outside the scanned tree); the disclosed cost is a SECOND physical egress
+  socket, machine-enforced via extended send-monopoly coverage + a caller-scope control. Reach is PARTIAL
+  and runtime-observed; a P0 feasibility spike gates the build (infeasible ⇒ proven-`Degraded` Branch-B).
+- **Descriptor import (Leg 2)** — `--grpc-descriptor <PATH.pb>` builds a cached `DescriptorPool` via
+  `prost-reflect DescriptorPool::decode` (zero new crate, zero codegen; reuses the v17 decode path);
+  optional `.proto`-text via `protox` behind a sub-feature (fork). Lifts the RUNTIME per-endpoint
+  `schema_coverage` for descriptor-covered services (reflection-off targets); local file read, no egress.
+- **Protobuf mutation family (Leg 3)** — `prost-reflect DynamicMessage` decode→`try_set_field`→re-encode
+  (typed) + raw-wire (type-confusion/truncation) mutation, seeded/bounded, through the EXISTING destructive
+  `inject_proto` door (`PolicyBlocked` without `--allow-destructive`); firing oracles — schema-aware
+  injection (SQLi/SSTI), mass-assignment/field-authz, robustness/500-fuzz — each with a discriminating
+  negative control; SEC-02 keeps decoded field VALUES out of evidence.
+- Everything behind off-by-default `proto-*` features; DEFAULT binary byte-unchanged (sha `a7753795…`);
+  zero new DEFAULT-graph crate (the `proto-h2-reflect` graph gains the pinned h2 set — a disclosed delta).
 
-**Status:** KICKOFF (2026-07-23). Scope LOCKED by co-driver ("detection/Supported"). Intake done
-(4 agents; prost-reflect FEASIBLE/HIGH, reflection protocol characterized/HIGH, internal map/HIGH,
-interrogator surfaced F1 BLOCKER + recommended a feasibility spike). 12 requirements (GRPCWEB ×8, SEC ×1,
-BUILD ×2, OUT ×1) across 5 phases (96–100). **Phase 96 = feasibility spike (gates the milestone);** if
-the grpc-web-text reflection transport leg fails against real targets, its `gate_result` forces the
-native-h2 invariant-revision fork back to the co-driver [FORK 1]. Roadmap-red-team pending before lock.
+**Status:** KICKOFF COMPLETE (2026-07-23). Scope LOCKED; 4-agent intake research done; requirements-
+interrogation + roadmap-red-team both RAN + folded. 17 requirements (H2GRPC ×4, IMPORT ×4, MUTATE ×5,
+OUT ×1, SEC ×1, BUILD ×2) across 6 phases (101–106). Sequencing: low-risk Legs 2/3 first (guaranteed
+value), native-h2 Leg 1 spike (P104) gates its build (P105). **NEXT: `/anvil-discuss-phase 101`.**
 
 ## Backlog (post-v15 candidates — co-driver 2026-07-21)
 
@@ -334,6 +334,7 @@ MILESTONE-AUDIT-v16.md.
 | v15.0 = evolutionary discovery: runtime loop closure + protocol-family parity. FIRST wire v13's dormant active-discovery loop (realize `Action::Invoke` + feed `observed_op_reveal` + coordinator dispatch), proven end-to-end on the openapi/graphql/ws trio (`calibrated_ops>0` in a real scan); THEN bring SOAP/gRPC-Web/AsyncAPI to parity on it | Requirements-interrogator (code-verified) found v13 shipped the discovery MACHINERY + static recovery + unit tests but never wired the active loop into a scan — `default_executor.rs:594 Action::Invoke => {}`, `observed_op_reveal` never overridden in src, `calibrated_ops` hardcoded 0, `crawl.rs` has no dispatch ⇒ `w_discover` moot at runtime for ALL families. 'Parity' can't extend a loop that doesn't run. Ceilings: gRPC-Web synthesis `Degraded` (no descriptor; protobuf banned); AsyncAPI ws-publish unconfirmable (fire-and-forget, no echo) + broker `Unavailable`; SOAP/AsyncAPI-http active leg destructive-gated. Extends off-by-default `discover` (zero new crate declaration; default byte-unchanged; discover graph gains 3 already-vetted v10 crates) | Accepted (v15.0 kickoff 2026-07-21, co-driver ruling FORK 0 on interrogator BLOCKER F1) |
 | v16.0 = honest HTTP/2 transport + safe h2 detection: enable reqwest `http2` on the ONE gated client (off-by-default `h2probe`; pure-Rust `h2 0.4`, NO aws-lc; cfg-gated ALPN so the default ClientHello is byte-identical) + hidden-h2 discovery (`Supported`) + h2→h1 downgrade fingerprint (`DiscoveryOnly`/`Degraded`) + a P0-gated self-referential tunnelling oracle | 4-dim research (HIGH, source-verified) found the named malformed-frame desync suite (h2.CL/h2.TE/CONTINUATION-flood/rapid-reset) INFEASIBLE/unsafe through the spec-compliant reqwest→hyper→h2 client (`h2 check_headers` hard-rejects transfer-encoding; `http` rejects CRLF/colon; pseudo-headers derived; reqwest derives content-length) — a raw codec = a banned 2nd egress = the exact single-chokepoint wall v14 hit. Malformed suite ships `Unavailable` by construction (never fake `Supported`); tunnelling oracle P0-gated (Phase-91 net-free feasibility spike decides `Firm`-if-reproduced vs `Unavailable`); rapid-reset = bounded resilience `Degraded` / vuln-confirm `Unavailable`. Every DANGEROUS oracle safe-by-construction. Default binary byte-unchanged (h2 added ONLY in the h2probe graph) | Accepted (v16.0 kickoff 2026-07-21, co-driver FORK 0) |
 | v17.0 = gRPC-Web descriptor lift: recover the protobuf message SCHEMA via gRPC server-reflection (read-safe, over grpc-web-text through the ONE gated door — NOT native-h2) + a pure-Rust `prost-reflect` runtime decode (NO protoc/prost-build/tonic) + a schema-aware detection oracle to an honest `Supported` | The real gRPC-Web ceiling is DESCRIPTOR-OPACITY, not the dep ban (v10 FORK). v16's HTTP/2 transport unblocked it. 4-agent intake reshaped the naive "decode ⇒ Supported" premise: interrogator F1 (BLOCKER) found gRPC-Web is deliberately observe-only (GRPCWEB-04 forbids adapter sends; no synthesize; POST destructive-gated) ⇒ decode alone changes nothing. Co-driver chose "detection/Supported": add a destructive-gated exercise path + a real oracle + firing negative control, revise GRPCWEB-04. Transport resolved conservatively to grpc-web-text through the existing gated door (native-h2 raw client is banned by the no_smuggle scan); P96 feasibility spike gates the milestone, and a failed transport leg forces the native-h2 fork back to the co-driver [FORK 1]. prost/prost-reflect land ONLY in a new `proto-grpcweb-reflect` graph (default byte-unchanged) | Accepted (v17.0 kickoff 2026-07-23, co-driver) — north-star §9.3 honesty; backlog "gRPC-Web ceiling revisit" |
+| v18.0 = gRPC completion (3 legs): native-h2 gRPC server-reflection (reach spec-compliant grpc-web via a tonic-free `h2` client, single-request-half-close, feasibility-spike-gated with Branch-B fallback) + `.proto`/FileDescriptorSet local-file import (`prost-reflect`, zero codegen) + destructive-gated protobuf-body mutation/fuzzing (`DynamicMessage`, firing oracles) | Completes the v17 gRPC backlog. Co-driver LOCKED all three legs; native-h2 is spike-gated with an honest-`Degraded` fallback (v16-P91 Branch-B discipline). Load-bearing fork: native-h2 needs `h2::client`/`SendStream` which `no_smuggle` bans across `src/detect/**` ⇒ the client lives OUTSIDE that tree (`src/transport/h2grpc.rs`), reached only via a new gated harness door — invariant holds literally, disclosed cost = a 2nd physical egress socket (machine-enforced via extended send-monopoly coverage + caller-scope control). Red-team RESHAPE: the §9.3 STATIC table is stateless (golden bans `import != Supported`) ⇒ honest lift is the RUNTIME per-endpoint/per-family axis (v17 GRPCWEB-12 pattern), not a static-row flip. Legs 2/3 zero-new-crate; default byte-unchanged. Intake research + requirements-interrogation (GO-WITH-FOLDS) + roadmap-red-team (RESHAPE-NEEDED, narrow) all folded. 17 reqs / 6 phases (101–106). Kickoff 2026-07-23 |
 
 ## Context
 
@@ -354,4 +355,4 @@ invalidated → Out of Scope with reason; new ones → Active; decisions → Key
 **After each milestone:** full review; Core Value still right?; audit Out of Scope; update Context.
 
 ---
-*Last updated: 2026-07-23 — v17.0 (gRPC-Web descriptor lift) KICKOFF. 12 requirements (GRPCWEB ×8, SEC ×1, BUILD ×2, OUT ×1) across 5 phases (96–100). Reshaped at intake by a 4-agent pass (prost-reflect FEASIBLE/HIGH; gRPC-reflection protocol characterized/HIGH; internal transport+gate map/HIGH; adversarial requirements-interrogation): the naive "decode ⇒ Supported" premise is FALSE — gRPC-Web is deliberately observe-only (GRPCWEB-04 forbids adapter sends; no synthesize ⇒ op-loop short-circuits; grpc-web POST is destructive-gated) ⇒ a descriptor decode changes nothing observable by default [F1 BLOCKER]. Co-driver LOCKED "detection/Supported": read-safe reflection recon (grpc-web-text through the ONE gated door — native-h2 raw client is banned by the no_smuggle scan) → prost-reflect runtime decode (prost 0.14 + prost-reflect 0.16, banned-class-clean, ONLY in a new `proto-grpcweb-reflect` graph, default binary byte-unchanged sha a7753795) → a schema-aware BOLA/IDOR oracle to an honest Supported (fired-witness only + firing negative control); reflection-off/undecodable stay Degraded, destructive-without-flag PolicyBlocked. Phase 96 = feasibility spike gating the milestone; a failed grpc-web-text reflection transport leg forces the native-h2 invariant-revision fork back to the co-driver [FORK 1]. Roadmap-red-team pending before lock.*
+*Last updated: 2026-07-23 — v18.0 (gRPC completion) KICKOFF COMPLETE. 17 requirements (H2GRPC ×4, IMPORT ×4, MUTATE ×5, OUT ×1, SEC ×1, BUILD ×2) across 6 phases (101–106). Reshaped by a 4-agent intake research pass (native-h2 reflection FEASIBLE-BUT-COSTLY/HIGH; FDS-import zero-crate/HIGH; protox `.proto`-text clean/HIGH; DynamicMessage mutation zero-crate/HIGH; subsystem map/HIGH) + a requirements-interrogation (GO-WITH-FOLDS; 1 BLOCKER + 4 MAJOR + 6 MINOR) + a roadmap-red-team (RESHAPE-NEEDED, narrow; 1 BLOCKER + 4 MAJOR + 4 MINOR) — all folded (✎ / ✎RT). Headline reshape: native-h2 client lives OUTSIDE `src/detect/**` (no_smuggle holds; 2nd physical socket disclosed + machine-enforced); import/mutate lift the RUNTIME axis, not the stateless STATIC §9.3 row (v17 GRPCWEB-12 pattern). Co-driver LOCKED "all three legs; native-h2 spike-gated with Branch-B fallback." NEXT: `/anvil-discuss-phase 101`.*
