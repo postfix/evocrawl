@@ -175,6 +175,8 @@ fn reflect_output_report() -> ScanReport {
         discovered_operations: ops,
         discovery_links: Vec::new(),
         discovery_coverage: Vec::new(),
+        #[cfg(feature = "proto-grpcweb-mutate")]
+        grpcweb_mutate_status: Vec::new(),
     }
 }
 

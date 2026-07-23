@@ -226,6 +226,18 @@ pub fn to_sarif(report: &ScanReport) -> Value {
             json!(report.surface.grpcweb_endpoints),
         );
     }
+    // P106 (OUT-20): the RUNTIME per-endpoint gRPC-Web protobuf-body-mutation status axis (§9.3
+    // mutate runtime axis) — DISTINCT from the STATIC `adapter_capabilities` `mutate` row (which
+    // stays PolicyBlocked) and from the reflection/import `grpcweb_runtime_status` axis. Rides its
+    // OWN run-level PropertyBag, added only when non-empty ⇒ byte-identical SARIF for a run with no
+    // mutation family (default + non-mutate builds).
+    #[cfg(feature = "proto-grpcweb-mutate")]
+    if !report.grpcweb_mutate_status.is_empty() {
+        props.insert(
+            "evocrawl/grpcweb_mutate_status".to_string(),
+            json!(report.grpcweb_mutate_status),
+        );
+    }
     #[cfg(feature = "inject")]
     if !report.family_coverage.is_empty() {
         props.insert(

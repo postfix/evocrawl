@@ -80,6 +80,8 @@ fn report_with_caps() -> ScanReport {
         discovery_links: vec![],
         #[cfg(feature = "discover")]
         discovery_coverage: vec![],
+        #[cfg(feature = "proto-grpcweb-mutate")]
+        grpcweb_mutate_status: vec![],
     }
 }
 

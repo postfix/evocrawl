@@ -492,6 +492,27 @@ fn p96_fixture_decodes_identically_seed_is_production() {
     assert!(grpcweb_reflect::resolve_message(&pool, "echo.EchoReply").is_some());
 }
 
+/// v18.0 P106 (SEC-19 determinism suite) — the reflection RECON path is deterministic: encoding the
+/// same `ServerReflectionInfo` query yields byte-identical wire (payload + `-text` frame) across
+/// calls, and the two query variants + the v1→v1alpha fallback are RNG-free. Net-free, pure-codec.
+/// Same input ⇒ same output — the recon companion to the seeded-mutation determinism proof.
+#[test]
+fn reflection_recon_encode_is_deterministic() {
+    use grpcweb_reflect::ReflectionQuery;
+    for query in [
+        ReflectionQuery::ListServices,
+        ReflectionQuery::FileContainingSymbol("echo.EchoService"),
+    ] {
+        let a_bytes = grpcweb_reflect::encode_server_reflection_request_bytes(&query);
+        let b_bytes = grpcweb_reflect::encode_server_reflection_request_bytes(&query);
+        assert_eq!(a_bytes, b_bytes, "recon payload encode is deterministic ({query:?})");
+        let a_frame = grpcweb_reflect::encode_server_reflection_request(&query);
+        let b_frame = grpcweb_reflect::encode_server_reflection_request(&query);
+        assert_eq!(a_frame, b_frame, "recon -text frame encode is deterministic ({query:?})");
+        assert!(!a_frame.is_empty(), "a real recon frame is emitted");
+    }
+}
+
 // ══ SC3: schema-aware discovery — lift covered, keep others Degraded ════════════════
 
 #[tokio::test]

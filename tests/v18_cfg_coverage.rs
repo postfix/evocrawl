@@ -67,6 +67,7 @@ const ALWAYS_COMPILED_EDITED: &[&str] = &[
     "src/detect/mod.rs",
     "src/cli.rs",
     "src/main.rs",
+    "src/detect/sarif.rs",
 ];
 
 // ── nm cfg-coverage gate ────────────────────────────────────────────────────────

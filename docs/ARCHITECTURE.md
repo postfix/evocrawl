@@ -1020,6 +1020,73 @@ introduced (`no_smuggle` intact); the untrusted-input decoder is panic-free/boun
 AND `--features proto-grpcweb-reflect`) is a static-PIE binary; the reproducible-hash leg is
 CI-mandatory (carried caveat when the musl toolchain is absent locally).
 
+## v18.0 — gRPC completion: import, mutation & native-h2 reflection
+
+Finishes the gRPC story with three legs on top of v17 reflection, each behind its own off-by-default
+feature and each earning ONLY what its code proves. Every v18 line in an always-compiled file is
+wholly `#[cfg(feature="proto-grpcweb-import|-mutate"|"proto-h2-reflect")]`-gated, so the default
+single-static-musl binary compiles/links NONE of it — proven locally by the nm cfg-coverage gate
+(`tests/v18_cfg_coverage.rs`, SEPARATE per-feature marker sets) + `cargo tree -e no-dev` sha256
+`a7753795…` + the no-always-compiled-source-diff guard. **Zero new crate in the DEFAULT graph.**
+
+- **Leg 2 — descriptor import (`proto-grpcweb-import = ["proto-grpcweb-reflect","discover"]`;
+  IMPORT-01..04).** `protocol/grpcweb_import.rs::descriptor_pool_from_bytes` extracts each
+  `FileDescriptorProto` from local `FileDescriptorSet`/`.pb` file(s) via the shipped bounds-checked
+  reflect wire readers and hands them to the SINGLE `DescriptorPool::decode` chokepoint (zero new
+  crate, zero codegen, NO egress). `--grpc-descriptor <PATH.pb>` (repeatable, Scan) folds the pool
+  into the adapter carrier (`enrich_with_imported_descriptors`), lifting the RUNTIME per-endpoint
+  `schema_coverage` `degraded`→`supported` for descriptor-covered **reflection-OFF** services; the
+  STATIC `import` row stays `Degraded`. `.proto` source-text is a documented deferral.
+- **Leg 3 — protobuf-body mutation family (`proto-grpcweb-mutate = ["proto-grpcweb-reflect",
+  "discover"]`; MUTATE-01..05).** `detect/grpcweb_mutate.rs` is a ChaCha-seeded, bounded strategy
+  engine (TYPED `DynamicMessage`→`try_set_field`→`encode_to_vec`, `SetFieldError` handled, never
+  `.unwrap`; RAW-WIRE type-confusion/truncation) whose every send rides the EXISTING reserved-budget
+  destructive door `Harness::inject_proto_metered` (same `Locus::ProtoBody`, same 5-gate chain, gate-2
+  ENFORCED ⇒ `PolicyBlocked` without `--allow-destructive`). Four oracles with firing controls: SQLi
+  (CWE-89) + SSTI (CWE-1336) ⇒ Firm on product/differential + reflection-exclusion + benign control;
+  mass-assignment (CWE-915) ⇒ Firm|Tentative on a decoded typed witness vs a without-field control;
+  robustness (CWE-20) ⇒ Tentative ceiling (a status code is never Firm). The runtime per-family
+  `OracleStatus` verdict is a distinct axis; the STATIC `mutate` row stays `PolicyBlocked`. SEC-02:
+  decoded response VALUES are read transiently and NEVER emitted. **CWE mapping never emits CWE-840.**
+- **Leg 1 — native-HTTP/2 server-reflection (`proto-h2-reflect = ["proto-grpcweb-reflect",
+  "dep:h2"]`; H2GRPC-01..04).** A P0 feasibility spike (net-free) first proved `protocol_viable=true`
+  (tonic-free `h2 0.4` + rustls(ring) ALPN-`h2`, single-request-then-half-close `ServerReflectionInfo`,
+  v1→v1alpha, decodes a `FileDescriptorProto` set with the v17 codec reused byte-for-byte) where the
+  grpc-web-text path is bidi-blocked; reachability against a real Envoy stays UNSETTLED-BY-SPIKE (a
+  runtime per-target observation, never asserted). `src/transport/h2grpc.rs` (OUTSIDE `src/detect/**`)
+  holds the production client; `enrich_surface_reflect_h2` lifts `schema_coverage`→`supported` and
+  records `reflect_transport = "native-h2"`, OR-merged with the grpc-web-text lift. grpc-web-only-proxy
+  / reflection-off / reflection-behind-auth / unreachable stay `Degraded` by construction. The
+  `proto-h2-reflect` graph adds the EXACT disclosed 9-crate delta `{either, fnv, h2, itertools, prost,
+  prost-derive, prost-reflect, prost-types, tokio-util}` — never the default graph.
+
+- **The second physical egress socket — machine-enforced (SEC-19 / BLOCKER-1).** Leg 1's raw `h2`
+  socket is the ONE egress beyond the shared `reqwest` client, a DISCLOSED locked-constraint delta. It
+  is reached ONLY through the gated read door `Harness::inject_h2_reflect` (the `inject_proto_read`
+  chain: scope → skip-method → destructive-URL → budget → rate), which returns a NON-transport type
+  (a decoded `ServerReflectionResponse`) so `harness.rs` never holds a raw-h2 handle. Anonymous,
+  read-only, connects ONLY to the gate-approved authority (no redirect/alt-svc). Three machine gates:
+  (1) the `sec_regression` send-monopoly coverage set is EXTENDED to `src/transport/**`; (2) a
+  caller-scope scan bans the bare identifier `h2grpc` across `src/**` except {`harness.rs`,
+  `src/transport/**`}; (3) the `h2desync_no_smuggle` companion clause bans the abuse primitives
+  (arbitrary path / request body / second RPC / client trailers) in `h2grpc.rs`, and `no_smuggle`
+  keeps `h2::client`/`SendStream` out of `src/detect/**`. Each ships a `#[cfg(test-bypass)]` firing
+  negative control that FIRES.
+- **Honest output (OUT-20, `detect/mod.rs`/`detect/sarif.rs`).** The four STATIC gRPC-Web §9.3 rows
+  (discover/import/execute/mutate) render in JSON, NDJSON, SARIF, at their honest ceilings; the LIFTS
+  ride distinct RUNTIME axes — `evocrawl/grpcweb_runtime_status` (per-endpoint `schema_coverage` +
+  `reflect_transport` second-socket auditability) and `evocrawl/grpcweb_mutate_status` (the per-endpoint
+  mutation verdict `supported`/`not_observed`/`degraded`/`policy_blocked`). The v18 mutation finding
+  classes + CWEs round-trip in all three formats (deterministic field order); never a false clean,
+  never a silent omission.
+
+**Honest fidelity + limits (v18).** Black-box + read-safe by default; net-free tests only (in-process
+`FixtureServer` / loopback native-h2 fixtures, canned FDP-byte pools — NEVER a live Envoy). Import
+lifts ONLY descriptor-covered services; native-h2 lifts ONLY origins that answer native
+`application/grpc` AND reflect; mutation is `PolicyBlocked` without `--allow-destructive`. The
+`--release --target x86_64-unknown-linux-musl` build (default AND each new feature) is a static-PIE,
+ldd-clean binary; the reproducible-hash leg is CI-only (carried caveat).
+
 ## Data / control flow (one crawl)
 
 
@@ -1060,6 +1127,9 @@ flowchart TD
 | `race` (v14) | off | Concurrent-request race / TOCTOU detection: `Harness::race_burst` (K concurrent sends through the EXISTING `inject_as_gated` via `futures::join_all`, reserved-budget-metered) + the pure `RaceContract::verdict`/`duplicate_verdict` (`RaceVerdict` enum) + two oracles (`race-limit-overrun` CWE-367, `race-duplicate-resource` CWE-362) + the Declared-only balance-TOCTOU leg (`race,proto`) + `--race-k`/`--race-rounds`/`--race-margin` knobs + honest `family_coverage`. Feature-composition only (= `inject`) — **zero new crate in any graph** (`futures` already direct+default). | yes |
 | `h2probe` (v16) | off | HTTP/2 transport + a safe read-only h2 detection family (`h2desync`): cfg-gated ALPN in the shared `rustls_config()`, a version-pinned h2/h1 client PAIR through the ONE gated door, `HarnessResult.version` negotiated readback, and the `hidden-h2`/`downgrade`/`rapid-reset` oracles + the `tunnelling`/malformed reserved families (honest `DiscoveryOnly`/`Degraded`/`Unavailable` ceilings). Adds **`h2`** (via `reqwest/http2`) in the `h2probe` graph ONLY — default `-e no-dev` graph byte-unchanged, no `aws-lc`; membership pinned to `{fnv, h2, tokio-util}`. | yes |
 | `proto-grpcweb-reflect` (v17) | off | gRPC-Web server-reflection schema recovery: a hand-rolled bounds-checked/panic-free reflection-message wire codec + a NO-codegen `prost-reflect` runtime `DescriptorPool` decode (`protocol/grpcweb_reflect.rs`), the read-classified `Harness::inject_proto_read` door (gate 2 skipped), `reflect_service`/`enrich_surface_reflect` recon lifting the RUNTIME `schema_coverage` `degraded → supported`, `synthesize_frame` + the destructive `execute` (via the EXISTING gated `inject_proto`), the NAMES-ONLY `correlate`, and the schema-aware cross-tenant BOLA/IDOR oracle (`detect/grpcweb_oracle.rs`, the honest `Supported`; SEC-02 value redaction; `PolicyBlocked` without `--allow-destructive`). FORK 1 = Option A: grpc-go-class only; no native-h2; reflection-off/non-grpc-go/spec-compliant stay `Degraded`. Adds **`prost`/`prost-reflect`/`prost-types`/`prost-derive`/`itertools`** in the reflect graph ONLY — default `-e no-dev` graph byte-unchanged; `protoc`/`tonic`/`prost-build`(runtime) never pulled. | yes |
+| `proto-grpcweb-import` (v18) | off | Leg 2 — local `FileDescriptorSet`/`.pb` descriptor import (`--grpc-descriptor`, repeatable): `protocol/grpcweb_import.rs::descriptor_pool_from_bytes` reuses the SINGLE `DescriptorPool::decode` chokepoint (local file read only, no egress, zero codegen) and folds into the adapter carrier, lifting the RUNTIME `schema_coverage` `degraded → supported` for descriptor-covered reflection-OFF services (STATIC `import` row stays `Degraded`). Composition (= `proto-grpcweb-reflect`+`discover`) — **zero new crate over that baseline**. | yes |
+| `proto-grpcweb-mutate` (v18) | off | Leg 3 — destructive-gated protobuf-body mutation family (`detect/grpcweb_mutate.rs`): ChaCha-seeded bounded engine (TYPED `try_set_field` + RAW-WIRE type-confusion/truncation) through the EXISTING reserved-budget door `Harness::inject_proto_metered` (`PolicyBlocked` without `--allow-destructive`); oracles SQLi CWE-89 / SSTI CWE-1336 (Firm) / mass-assignment CWE-915 (Firm\|Tentative) / robustness CWE-20 (Tentative), each with a firing control; runtime `OracleStatus` axis (`evocrawl/grpcweb_mutate_status`); STATIC `mutate` row stays `PolicyBlocked`; SEC-02 value redaction; never CWE-840. Composition (= `proto-grpcweb-reflect`+`discover`) — **zero new crate over that baseline**. | yes |
+| `proto-h2-reflect` (v18) | off | Leg 1 — native-HTTP/2 server-reflection: `src/transport/h2grpc.rs` (OUTSIDE `src/detect/**`) tonic-free `h2 0.4`+rustls(ring) ALPN-`h2` single-request-then-half-close `ServerReflectionInfo` client, reached ONLY via the gated read door `Harness::inject_h2_reflect` (returns a NON-transport `ServerReflectionResponse`); lifts `schema_coverage`→`supported` recording `reflect_transport="native-h2"` for origins that answer native `application/grpc` AND reflect (else `Degraded`). A **disclosed SECOND physical egress socket**, machine-enforced (send-monopoly `src/transport/**` + `h2grpc` caller-scope scan + `no_smuggle` companion, firing controls). Adds the EXACT 9-crate delta `{either,fnv,h2,itertools,prost,prost-derive,prost-reflect,prost-types,tokio-util}` — default graph byte-unchanged. | yes |
 
 The **Tier-5 browser sidecar** ships as a **separate workspace member** (`evocrawl-sidecar`, a
 GNU-target binary carrying `chromiumoxide`), NOT a feature of the core — so the default `evocrawl`

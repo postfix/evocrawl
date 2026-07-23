@@ -79,6 +79,8 @@ fn report_with(findings: Vec<Finding>) -> ScanReport {
         discovery_links: Vec::new(),
         #[cfg(feature = "discover")]
         discovery_coverage: Vec::new(),
+        #[cfg(feature = "proto-grpcweb-mutate")]
+        grpcweb_mutate_status: Vec::new(),
     }
 }
 
@@ -299,6 +301,8 @@ fn report_with_taint(findings: Vec<Finding>, taint: Vec<TaintFlowRecord>) -> Sca
         discovery_links: Vec::new(),
         #[cfg(feature = "discover")]
         discovery_coverage: Vec::new(),
+        #[cfg(feature = "proto-grpcweb-mutate")]
+        grpcweb_mutate_status: Vec::new(),
     }
 }
 

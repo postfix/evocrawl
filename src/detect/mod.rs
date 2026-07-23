@@ -277,6 +277,16 @@ pub struct ScanReport {
     #[cfg(feature = "discover")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub discovery_coverage: Vec<AdapterCapability>,
+    /// The v18.0 RUNTIME per-endpoint gRPC-Web protobuf-body-mutation status axis (P103 MUTATE-05 /
+    /// P106 OUT-20) — the honest per-endpoint mutation verdict (`supported` / `not_observed` /
+    /// `degraded` / `policy_blocked`), SEPARATE from the STATIC `adapter_capabilities` `mutate` row
+    /// (which stays its honest `PolicyBlocked` ceiling). Gated on `proto-grpcweb-mutate` +
+    /// `skip_serializing_if` (default + non-mutate output byte-identical; omitted when empty). Set by
+    /// `main` from the mutation family's runtime statuses after `run_scan`. Never silently omitted,
+    /// never a false clean (OUT-20).
+    #[cfg(feature = "proto-grpcweb-mutate")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grpcweb_mutate_status: Vec<crate::detect::grpcweb_mutate::GrpcWebMutateStatus>,
 }
 
 impl ScanReport {
@@ -401,6 +411,20 @@ impl ScanReport {
                 writeln!(w, "{}", serde_json::to_string(&v)?)?;
             }
         }
+        // P106 (OUT-20): the RUNTIME per-endpoint gRPC-Web protobuf-body-mutation status axis — one
+        // record per endpoint's honest verdict, so the mutate runtime axis round-trips in NDJSON too
+        // (never silently omitted). Gated ⇒ default + non-mutate NDJSON byte-identical.
+        #[cfg(feature = "proto-grpcweb-mutate")]
+        for st in &self.grpcweb_mutate_status {
+            let mut v = serde_json::to_value(st)?;
+            if let serde_json::Value::Object(m) = &mut v {
+                m.insert(
+                    "kind".to_string(),
+                    serde_json::Value::String("grpcweb_mutate_status".to_string()),
+                );
+            }
+            writeln!(w, "{}", serde_json::to_string(&v)?)?;
+        }
         Ok(())
     }
 }
@@ -495,5 +519,7 @@ pub async fn run_scan(
         discovery_links: Vec::new(),
         #[cfg(feature = "discover")]
         discovery_coverage: Vec::new(),
+        #[cfg(feature = "proto-grpcweb-mutate")]
+        grpcweb_mutate_status: Vec::new(),
     })
 }

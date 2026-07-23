@@ -896,7 +896,10 @@ async fn main() -> Result<()> {
             // (the static §9.3 `mutate` row stays PolicyBlocked). Gated ⇒ absent from default + all
             // non-mutate builds.
             #[cfg(feature = "proto-grpcweb-mutate")]
-            let grpcweb_mutate_findings: Vec<crate::detect::findings::Finding> = {
+            let (grpcweb_mutate_findings, grpcweb_mutate_statuses): (
+                Vec<crate::detect::findings::Finding>,
+                Vec<evocrawl::detect::grpcweb_mutate::GrpcWebMutateStatus>,
+            ) = {
                 let mutate_harness = evocrawl::detect::harness::Harness {
                     config: config.clone(),
                     identity: identity.clone(),
@@ -908,14 +911,20 @@ async fn main() -> Result<()> {
                     evocrawl::detect::grpcweb_mutate::DEFAULT_SEED,
                 )
                 .await;
-                for (ep, st) in &statuses {
-                    tracing::info!(
-                        endpoint = %ep,
-                        status = ?st,
-                        "gRPC-Web protobuf-body mutation runtime status (§9.3 mutate runtime axis)"
-                    );
-                }
-                f
+                // §9.3 mutate runtime axis (OUT-20): log each verdict AND carry it into the report so
+                // it round-trips across JSON/NDJSON/SARIF (never silently omitted, never a false clean).
+                let rows = statuses
+                    .into_iter()
+                    .map(|(ep, st)| {
+                        tracing::info!(
+                            endpoint = %ep,
+                            status = ?st,
+                            "gRPC-Web protobuf-body mutation runtime status (§9.3 mutate runtime axis)"
+                        );
+                        evocrawl::detect::grpcweb_mutate::GrpcWebMutateStatus::new(ep, st)
+                    })
+                    .collect();
+                (f, rows)
             };
             let mut registry = DetectorRegistry::new();
             registry.register(Box::new(crate::detect::xss::XssDetector::new()));
@@ -1222,6 +1231,13 @@ async fn main() -> Result<()> {
             // report (post-`run_scan` attach precedent). Gated ⇒ default + non-mutate output unchanged.
             #[cfg(feature = "proto-grpcweb-mutate")]
             report.findings.extend(grpcweb_mutate_findings);
+            // P106 (OUT-20): surface the mutation family's RUNTIME per-endpoint status axis so it
+            // round-trips (JSON/NDJSON/SARIF). SEPARATE from the STATIC §9.3 `mutate` row (stays
+            // PolicyBlocked). Gated ⇒ default + non-mutate output unchanged.
+            #[cfg(feature = "proto-grpcweb-mutate")]
+            {
+                report.grpcweb_mutate_status = grpcweb_mutate_statuses;
+            }
             // P99 (GRPCWEB-11): surface the Scan-path names-only correlate EffectLinks (for P100
             // output). Gated ⇒ default + non-reflect output unchanged.
             #[cfg(all(feature = "proto-grpcweb-reflect", feature = "discover"))]

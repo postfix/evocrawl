@@ -63,6 +63,42 @@ pub const DEFAULT_SEED: u64 = 0x4D55_5433;
 /// amplifies traffic against the target.
 const MUTATE_BUDGET: usize = 128;
 
+/// One row of the RUNTIME per-endpoint gRPC-Web protobuf-body-mutation status axis (§9.3 mutate
+/// runtime axis, OUT-20). SEPARATE from the STATIC `adapter_capabilities` `mutate` row, which stays
+/// its honest `PolicyBlocked` ceiling. Surfaced on [`crate::detect::ScanReport`] after `run_scan` so
+/// the mutate runtime verdict round-trips across JSON/NDJSON/SARIF — never silently omitted, never a
+/// false clean. Carries engine facts ONLY (the endpoint URL + the honest [`OracleStatus`] label),
+/// NEVER a decoded response value (SEC-02).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct GrpcWebMutateStatus {
+    /// The gRPC-Web endpoint URL the mutation family exercised.
+    pub endpoint: String,
+    /// The honest runtime verdict in the shared §9.3 vocabulary: `supported` (a fired oracle) /
+    /// `not_observed` (applicable, exercised, no hit) / `degraded` (no covering descriptor —
+    /// nothing to mutate) / `policy_blocked` (no `--allow-destructive`; gate-2 denied, no byte left).
+    pub status: String,
+}
+
+impl GrpcWebMutateStatus {
+    /// Build a row from a `(endpoint, OracleStatus)` verdict, mapping the status through the shared
+    /// §9.3 label vocabulary so the mutate runtime axis reads identically to the reflection/import
+    /// runtime `schema_coverage` axis.
+    pub fn new(endpoint: String, status: OracleStatus) -> Self {
+        Self { endpoint, status: oracle_status_label(status).to_string() }
+    }
+}
+
+/// The honest §9.3 wire label for an [`OracleStatus`] (matches the `CapabilityStatus::as_str`
+/// vocabulary the runtime reflection/import `schema_coverage` axis uses).
+fn oracle_status_label(status: OracleStatus) -> &'static str {
+    match status {
+        OracleStatus::PolicyBlocked => "policy_blocked",
+        OracleStatus::NotObserved => "not_observed",
+        OracleStatus::Degraded => "degraded",
+        OracleStatus::Supported => "supported",
+    }
+}
+
 /// Oversized payload cap (bytes) — bounded, NO amplification (MUTATE-01 capped payloads).
 const OVERSIZED_CAP: usize = 4096;
 

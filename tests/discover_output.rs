@@ -162,6 +162,8 @@ fn discovery_report() -> ScanReport {
         discovered_operations: ops,
         discovery_links: links,
         discovery_coverage: discovery_coverage_table(),
+        #[cfg(feature = "proto-grpcweb-mutate")]
+        grpcweb_mutate_status: Vec::new(),
     }
 }
 
@@ -554,6 +556,8 @@ fn full_family_discovery_report() -> ScanReport {
         discovered_operations: ops,
         discovery_links: links,
         discovery_coverage: discovery_coverage_table(),
+        #[cfg(feature = "proto-grpcweb-mutate")]
+        grpcweb_mutate_status: Vec::new(),
     }
 }
 

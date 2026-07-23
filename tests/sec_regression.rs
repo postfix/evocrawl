@@ -1291,6 +1291,8 @@ fn p90_report(
         discovered_operations: ops,
         discovery_links: links,
         discovery_coverage: evocrawl::evo::discovery_coverage_table(),
+        #[cfg(feature = "proto-grpcweb-mutate")]
+        grpcweb_mutate_status: Vec::new(),
     }
 }
 
