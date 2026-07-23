@@ -1,9 +1,9 @@
 ---
 gsd_state_version: 1.0
-status: "v17.0 IN PROGRESS. P96 ✅ P97 ✅ P98 ✅ P99 ✅ (qa passed, Scan-path names-only correlate + honesty matrix, commit f322d56). Driving P100 (output + final gates + musl release + docs) — the last phase."
-stopped_at: "P99 closed (qa passed). Driving P100 (OUT-19 + BUILD-31 final sweep + BUILD-32 musl release/determinism + docs). Then milestone close (security review + archaeologist docs + audit)."
+status: "v17.0 BUILD SPAN COMPLETE. All 5 phases (96-100) done + qa-verified (P100 commit a563bc9). Honest gRPC-Web Supported via schema-aware BOLA/IDOR oracle; default byte-unchanged; musl release static. ENTERING CLOSE: security review + archaeologist docs + MILESTONE-AUDIT."
+stopped_at: "P100 closed (qa passed). Build span complete. Milestone-close gate: awaiting co-driver go on security review, then docs refresh + MILESTONE-AUDIT. NOTE: ledger witness records partially absent (OMP task-subagent verification; VERIFICATION.md on disk, typed gate_result not emitted — agents_installed:false)."
 last_updated: "2026-07-23T08:51:28.031Z"
-last_activity: 2026-07-23 - P99 executed + verified (passed); driving P100 (final phase).
+last_activity: 2026-07-23 - P100 executed + verified (passed); v17 build span complete; entering close.
 progress:
   total_phases: 0
   completed_phases: 0
@@ -31,9 +31,9 @@ Status: **P96 closed; FORK 1 = Option A (co-driver ratified). Driving P97.**
 Last activity: 2026-07-23 - v17.0 kickoff authored + folded.
 
 Total Phases: v1.0=8 (1-8), v2.0=5 (9-13), v3.0=7 (14-20), v4.0=6 (21-26), v5.0=6 (27-32), v6.0=7 (33-39), v7.0=6 (40-45), v8.0=7 (46-52), v9.0=7 (53-59), v10.0=5 (60-64), v11.0=5 (65-69), v12.0=4 (70-73), v13.0=6 (74-79), v14.0=4 (80-83), v15.0=7 (84-90), v16.0=5 (91-95), v17.0=5 (96-100).
-Completed Phases (all milestones): 1-97. **v16.0 SHIPPED+CLOSED; v17.0 IN PROGRESS — P96 ✅ (FORK1=A), P97 ✅; driving P98 (98–100 pending).**
+Completed Phases (all milestones): 1-100. **v16.0 SHIPPED+CLOSED; v17.0 BUILD SPAN COMPLETE (96-100 all done + qa-verified); entering close.**
 
-Progress (v17.0): [████      ] 40% — 2/5 phases (P96 ✅, P97 ✅). Driving P98 (oracle).
+Progress (v17.0): [██████████] 100% build — 5/5 phases done + qa-verified. Milestone close pending (security review + docs + audit).
 
 ## Performance Metrics
 
