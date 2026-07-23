@@ -138,5 +138,4 @@ obligation:
   severity: high
   authority_basis: roadmap-red-team MAJOR finding (transport likely infeasible over grpc-web-text)
   status: open
-  due_condition: phase-96-close
 ```
