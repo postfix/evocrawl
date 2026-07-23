@@ -1,9 +1,9 @@
 ---
 gsd_state_version: 1.0
-status: "v17.0 IN PROGRESS. P96 COMPLETE + verified (design_fork). **FORK 1 RATIFIED by co-driver: Option A** — accept grpc-web-text Degraded ceiling, no_smuggle intact, P97 grpc-go-only. NEXT: drive P97."
-stopped_at: "P96 closed (design_fork → FORK 1 = Option A). Resuming autonomous loop at P97 (reflection client, grpc-go-class targets only, over existing inject_proto_read door; no native-h2)."
+status: "v17.0 IN PROGRESS. P96 ✅ (design_fork→FORK1=A) + P97 ✅ (qa passed, read-safe reflection recon, grpc-go-class, commit a401c6b). Driving P98 (schema-aware oracle). Carry-forward: thread reflect DescriptorPool into op-loop (P98 oracle + P99 correlate)."
+stopped_at: "P97 closed (qa passed). Driving P98 (schema-aware exercise + BOLA/IDOR oracle). Must wire GrpcWebAdapter+pool into op-loop registry (crawl.rs:1113) so the oracle fires in production, not just in tests."
 last_updated: "2026-07-23T08:51:28.031Z"
-last_activity: 2026-07-23 - P96 feasibility spike executed + verified; design_fork; paused for FORK 1.
+last_activity: 2026-07-23 - P97 executed + verified (passed); driving P98.
 progress:
   total_phases: 0
   completed_phases: 0
@@ -31,9 +31,9 @@ Status: **P96 closed; FORK 1 = Option A (co-driver ratified). Driving P97.**
 Last activity: 2026-07-23 - v17.0 kickoff authored + folded.
 
 Total Phases: v1.0=8 (1-8), v2.0=5 (9-13), v3.0=7 (14-20), v4.0=6 (21-26), v5.0=6 (27-32), v6.0=7 (33-39), v7.0=6 (40-45), v8.0=7 (46-52), v9.0=7 (53-59), v10.0=5 (60-64), v11.0=5 (65-69), v12.0=4 (70-73), v13.0=6 (74-79), v14.0=4 (80-83), v15.0=7 (84-90), v16.0=5 (91-95), v17.0=5 (96-100).
-Completed Phases (all milestones): 1-96. **v16.0 SHIPPED+CLOSED; v17.0 IN PROGRESS — P96 done (design_fork), 97–100 pending FORK 1 ruling.**
+Completed Phases (all milestones): 1-97. **v16.0 SHIPPED+CLOSED; v17.0 IN PROGRESS — P96 ✅ (FORK1=A), P97 ✅; driving P98 (98–100 pending).**
 
-Progress (v17.0): [██        ] 20% — 1/5 phases (P96 ✅). FORK 1 = Option A ratified; P97 in progress.
+Progress (v17.0): [████      ] 40% — 2/5 phases (P96 ✅, P97 ✅). Driving P98 (oracle).
 
 ## Performance Metrics
 
