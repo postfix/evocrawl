@@ -66,6 +66,16 @@ pub mod capability;
 #[cfg(feature = "oast")]
 pub mod oast;
 
+/// v18.0 Leg-1 native-h2 gRPC reflection transport (proto-h2-reflect, P104/P105). The tonic-free raw
+/// `h2` reflection client — a walled SECOND physical egress socket, disclosed (not hidden), living
+/// OUTSIDE `src/detect/**` so the `no_smuggle` ban on raw h2 framing in detect:: never touches it.
+/// Reached ONLY through the gated `Harness::inject_h2_reflect` read door (finalized P105); the
+/// caller-scope scan + the `src/transport/**` send-monopoly coverage extension machine-enforce it.
+/// Gated `proto-h2-reflect` (OFF by default) ⇒ the default single-static-musl binary neither compiles
+/// nor links any of it (nm cfg-coverage gate proves it). Reserved skeleton at P101 (no behavior yet).
+#[cfg(feature = "proto-h2-reflect")]
+pub mod transport;
+
 #[cfg(feature = "jstier4_qjs")]
 pub mod qjs;
 

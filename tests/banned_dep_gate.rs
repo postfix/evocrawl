@@ -581,3 +581,123 @@ fn build31_grpcweb_reflect_graph_permits_prost_bans_class_and_pins_membership() 
         "BUILD-31: prost leaked into the plain discover graph — PROTOBUF_BANNED invariant broken"
     );
 }
+
+// ── BUILD-33 (v18.0 P101): banned-dep-class + POSITIVE membership for the three v18 gRPC graphs ────
+//
+// The DEFAULT full-hash byte gate (`a7753795…`) is BLIND to the non-default graphs, so a silent extra
+// crate creeping into a v18 graph would pass every byte gate. These POSITIVE membership pins close
+// that (delta-over-DEFAULT / delta-over-baseline convention). ✎RT-MAJOR-B: `proto-h2-reflect`
+// composes the reflect graph + the direct optional `h2` client, so its delta over the DEFAULT graph
+// is the EXACT 9-crate reflect+h2 union — NOT the `{fnv,h2,tokio-util}` h2-increment (that is the
+// delta over the reflect graph, not the default). ✎RT-MAJOR-C: `proto-grpcweb-import` (FDS) /
+// `proto-grpcweb-mutate` compose `proto-grpcweb-reflect + discover` and add ZERO crate over that
+// baseline. Ungated cargo-tree checks ⇒ run on the default cargo test.
+#[test]
+fn build33_proto_h2_reflect_graph_pins_the_9_crate_reflect_h2_union() {
+    let g = crate_names(&["--features", "proto-h2-reflect"]);
+    // (1) NO banned dependency class — prost/prost-reflect/h2 are NOT a banned class, so permitted.
+    let hits = banned_hits(&g);
+    assert!(
+        hits.is_empty(),
+        "BUILD-33: banned dependency class in the --features proto-h2-reflect graph: {hits:?}"
+    );
+    // (2) NO protobuf codegen/toolchain class + NO aws-lc of ANY kind (h2 rides the ring-backed
+    //     rustls; reqwest's full `rustls`/aws-lc feature must stay unselected).
+    let bad: Vec<&String> = g
+        .iter()
+        .filter(|n| {
+            let n = n.as_str();
+            n == "prost-build"
+                || n == "prost_build"
+                || n == "protoc"
+                || n == "tonic"
+                || n == "tonic-build"
+                || n.contains("aws-lc")
+                || n == "native-tls"
+        })
+        .collect();
+    assert!(
+        bad.is_empty(),
+        "BUILD-33: a protobuf-toolchain / TLS class crate leaked into the proto-h2-reflect graph \
+         (NO prost-build/protoc/tonic/aws-lc/native-tls): {bad:?}"
+    );
+    // (3) h2 PRESENT — the newly-compiled crate this graph adds (proves `dep:h2` resolved).
+    assert!(
+        g.iter().any(|n| n == "h2"),
+        "BUILD-33: the h2 crate must be present in the --features proto-h2-reflect graph"
+    );
+    // (4) POSITIVE membership: the delta over the DEFAULT graph is EXACTLY the 9-crate reflect+h2
+    //     union — a silent extra declared crate FAILS here.
+    let def = crate_names(&[]);
+    let mut ext: Vec<&String> = g.iter().filter(|n| !def.contains(n)).collect();
+    ext.sort();
+    ext.dedup();
+    let ext: Vec<&str> = ext.iter().map(|s| s.as_str()).collect();
+    assert_eq!(
+        ext,
+        vec![
+            "either",
+            "fnv",
+            "h2",
+            "itertools",
+            "prost",
+            "prost-derive",
+            "prost-reflect",
+            "prost-types",
+            "tokio-util"
+        ],
+        "BUILD-33 (✎RT-MAJOR-B): the proto-h2-reflect graph must add EXACTLY the 9-crate reflect+h2 \
+         union over the DEFAULT graph — NOT the {{fnv,h2,tokio-util}} h2-increment; a silent extra \
+         declared crate FAILS here"
+    );
+    // (5) PROTOBUF_BANNED invariant: bare `prost` stays OUT of the plain `discover` graph.
+    let discover = crate_names(&["--features", "discover"]);
+    assert!(
+        !discover.iter().any(|n| n == "prost"),
+        "BUILD-33: prost leaked into the plain discover graph — PROTOBUF_BANNED invariant broken"
+    );
+}
+
+/// `proto-grpcweb-import` (FDS) composes `proto-grpcweb-reflect + discover` (✎RT-MAJOR-C) and adds
+/// ZERO crate over that baseline — no descriptor-import shim crate, zero codegen.
+#[test]
+fn build33_proto_grpcweb_import_graph_adds_zero_over_reflect_discover() {
+    let g = crate_names(&["--features", "proto-grpcweb-import"]);
+    let hits = banned_hits(&g);
+    assert!(
+        hits.is_empty(),
+        "BUILD-33: banned dependency class in the --features proto-grpcweb-import graph: {hits:?}"
+    );
+    let base = crate_names(&["--features", "proto-grpcweb-reflect,discover"]);
+    let mut ext: Vec<&String> = g.iter().filter(|n| !base.contains(n)).collect();
+    ext.sort();
+    ext.dedup();
+    let ext: Vec<&str> = ext.iter().map(|s| s.as_str()).collect();
+    assert!(
+        ext.is_empty(),
+        "BUILD-33 (✎RT-MAJOR-C): proto-grpcweb-import (FDS) must add ZERO crate over the \
+         reflect+discover baseline — got: {ext:?}"
+    );
+}
+
+/// `proto-grpcweb-mutate` composes `proto-grpcweb-reflect + discover` (✎RT-MAJOR-C) and adds ZERO
+/// crate over that baseline — the DynamicMessage mutation engine is zero-new-crate.
+#[test]
+fn build33_proto_grpcweb_mutate_graph_adds_zero_over_reflect_discover() {
+    let g = crate_names(&["--features", "proto-grpcweb-mutate"]);
+    let hits = banned_hits(&g);
+    assert!(
+        hits.is_empty(),
+        "BUILD-33: banned dependency class in the --features proto-grpcweb-mutate graph: {hits:?}"
+    );
+    let base = crate_names(&["--features", "proto-grpcweb-reflect,discover"]);
+    let mut ext: Vec<&String> = g.iter().filter(|n| !base.contains(n)).collect();
+    ext.sort();
+    ext.dedup();
+    let ext: Vec<&str> = ext.iter().map(|s| s.as_str()).collect();
+    assert!(
+        ext.is_empty(),
+        "BUILD-33 (✎RT-MAJOR-C): proto-grpcweb-mutate must add ZERO crate over the reflect+discover \
+         baseline — got: {ext:?}"
+    );
+}

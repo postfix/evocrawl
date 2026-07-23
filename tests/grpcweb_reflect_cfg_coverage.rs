@@ -198,6 +198,12 @@ const NON_DEFAULT_CFGS: &[&str] = &[
     "#[cfg(any(feature=\"proto-soap\",feature=\"proto-grpcweb\"))]",
     "#[cfg(feature=\"discover\")]",
     "#[cfg(all(feature=\"proto-grpcweb-reflect\",feature=\"discover\"))]",
+    // v18.0 P101 (✎RT-MAJOR-D): the three gRPC-completion module-registration gates — this guard
+    // checks `protocol/mod.rs`, which now carries the `proto-grpcweb-import` shim registration. All
+    // three v18 forms are stripped so no v18 addition is mistaken for a default-binary change.
+    "#[cfg(feature=\"proto-h2-reflect\")]",
+    "#[cfg(feature=\"proto-grpcweb-import\")]",
+    "#[cfg(feature=\"proto-grpcweb-mutate\")]",
 ];
 
 /// The reflect-only gate (part-(1) marker-survival strip).

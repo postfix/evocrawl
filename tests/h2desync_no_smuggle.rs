@@ -166,3 +166,59 @@ fn no_smuggling_prefix_in_detect() {
         violations.join("\n")
     );
 }
+
+// ---------------------------------------------------------------------------
+// SEC-19 (v18.0 P101): the NEGATIVE `no_smuggle` companion clause for the walled native-h2 reflection
+// transport `src/transport/h2grpc.rs` (Leg 1).
+//
+// The transport lives OUTSIDE `src/detect/**` (so the RAW_H2_FRAMING ban above does NOT touch it —
+// raw `h2::client` framing is legitimate there, that is the whole reason it is walled out). But the
+// reflection transport is READ-ONLY recon: a single fixed-path `ServerReflectionInfo`
+// request-then-half-close. So it must NEVER grow the abuse primitives beyond that — an operator-chosen
+// arbitrary `:path`, a streamed request body, or a second RPC / trailers on the walled connection.
+// This is a NEGATIVE ban (not a positive must-contain), so it passes trivially at the reserved P101
+// stub AND under Branch-B (no transport code); the exact P105 shape is finalized when the transport
+// lands. Fireable: `--features test-bypass` compiles the `_h2grpc_abuse_control` in h2grpc.rs, which
+// this scan then counts. Mirrors `no_smuggling_prefix_in_detect`.
+// ---------------------------------------------------------------------------
+
+/// Abuse primitives the read-only native-h2 reflection transport must never grow — arbitrary request
+/// path, a streamed request body, or a second RPC / trailers on the walled connection. Banned in
+/// `src/transport/h2grpc.rs` (NEGATIVE — the reflection round-trip is one fixed-path
+/// request-then-half-close).
+const H2GRPC_ABUSE: &[&str] = &["arbitrary_path", "request_body(", "second_rpc", "send_trailers("];
+
+/// SEC-19 (v18.0 P101): the native-h2 reflection transport carries NO abuse primitive beyond a single
+/// fixed-path request-then-half-close reflection round-trip. Passes trivially at the reserved stub +
+/// under Branch-B. Fireable: `--features test-bypass` compiles the `_h2grpc_abuse_control` in
+/// h2grpc.rs, which this scan counts.
+#[test]
+fn no_abuse_primitive_in_h2grpc_transport() {
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let h2grpc = manifest.join("src/transport/h2grpc.rs");
+    // The walled transport module MUST exist by P101 (the reserved native-h2 reflection client).
+    assert!(
+        h2grpc.exists(),
+        "src/transport/h2grpc.rs must exist by P101 (the reserved native-h2 reflection transport)"
+    );
+
+    let (real, control) = scan_file(&h2grpc, H2GRPC_ABUSE);
+
+    // Sanity: the planted `_h2grpc_abuse_control` MUST be present on disk (its banned tokens land in
+    // the control bucket) so this scan is genuinely fireable, never vacuous.
+    assert!(
+        !control.is_empty(),
+        "expected the `_h2grpc_abuse_control` negative control in src/transport/h2grpc.rs"
+    );
+
+    let mut violations = real;
+    if cfg!(feature = "test-bypass") {
+        violations.extend(control);
+    }
+    assert!(
+        violations.is_empty(),
+        "abuse primitive found in src/transport/h2grpc.rs — the native-h2 reflection transport is \
+         read-only single-request-then-half-close recon (no arbitrary path / body / second RPC):\n{}",
+        violations.join("\n")
+    );
+}

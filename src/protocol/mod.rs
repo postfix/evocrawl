@@ -45,6 +45,12 @@ pub mod soap;
 pub mod grpcweb;
 #[cfg(feature = "proto-grpcweb-reflect")]
 pub mod grpcweb_reflect;
+/// v18.0 Leg-2 local descriptor-import shim (proto-grpcweb-import, P102) — reserved skeleton at P101
+/// (no behavior yet). Read-from-disk FileDescriptorSet import reusing the shipped reflect decode
+/// path; no network egress, zero new crate. Gated `proto-grpcweb-import` ⇒ absent from the default
+/// binary (nm cfg-coverage gate).
+#[cfg(feature = "proto-grpcweb-import")]
+pub mod grpcweb_import;
 #[cfg(feature = "proto-asyncapi")]
 pub mod asyncapi;
 

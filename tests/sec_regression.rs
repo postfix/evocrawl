@@ -1429,3 +1429,164 @@ async fn discovery_probe_gate_denies_out_of_scope_and_blocklisted() {
     );
     assert_eq!(eb.remaining(), 5, "no reserved-budget spend on a destructive-URL-denied probe");
 }
+
+// ---------------------------------------------------------------------------
+// BLOCKER-1 / SEC-19 (v18.0 P101): the src/transport/** send-monopoly coverage extension + the
+// caller-scope control for the walled native-h2 reflection SECOND socket.
+//
+// v18 Leg 1 adds a SECOND physical egress socket (the tonic-free raw `h2` reflection client in
+// src/transport/h2grpc.rs), disclosed not hidden, reached ONLY through the gated
+// `Harness::inject_h2_reflect` read door (finalized P105 — returns a NON-transport type). BLOCKER-1
+// requires this be MACHINE-enforced, not code-review discipline:
+//   (A) src/transport/** joins the send-monopoly coverage set — no file there may reach the ordinary
+//       `reqwest` client (the transport's egress is the raw h2 socket through the door, never a third
+//       reqwest client). Structural spine; passes trivially at the reserved stub + under Branch-B.
+//   (B) a caller-scope scan bans the bare `h2grpc` identifier across src/** EXCEPT {harness.rs,
+//       src/transport/**}, so no non-door caller can name the walled module. Passes trivially now
+//       (only the reserved transport module references it — and that is exempt).
+// Each ships a `#[cfg(feature = "test-bypass")]` firing negative control that FIRES (mirrors the
+// existing `_bypass_direct_send` / `_race_bypass_direct_send` / `_discover_bypass_direct_send`).
+// ---------------------------------------------------------------------------
+
+/// Scan one source file for any banned `tokens`, returning `(real, control)` violation lines. A
+/// `#[cfg(feature = "test-bypass")]`-guarded fn is the NEGATIVE CONTROL: its banned tokens go to
+/// `control` (so the scan FIRES under `test-bypass` and is inert otherwise). Comment lines skipped.
+/// Mirrors `tests/h2desync_no_smuggle.rs::scan_file`.
+fn v18_scan_tokens(path: &std::path::Path, tokens: &[&str]) -> (Vec<String>, Vec<String>) {
+    let source = std::fs::read_to_string(path).expect("read source file");
+    let mut real = Vec::new();
+    let mut control = Vec::new();
+    let mut pending = false;
+    let mut in_control = false;
+    let mut depth: i32 = 0;
+    let mut opened = false;
+    for (lineno, line) in source.lines().enumerate() {
+        let t = line.trim();
+        if t.starts_with("//") || t.starts_with("*") || t.starts_with("/*") {
+            continue;
+        }
+        if t == "#[cfg(feature = \"test-bypass\")]" {
+            pending = true;
+            continue;
+        }
+        if pending && t.contains("fn ") {
+            in_control = true;
+            pending = false;
+            depth = 0;
+            opened = false;
+        }
+        let hit = tokens.iter().any(|tok| t.contains(tok));
+        if in_control {
+            if hit {
+                control.push(format!("{}:{}: `{t}`", path.display(), lineno + 1));
+            }
+            let opens = t.matches('{').count() as i32;
+            let closes = t.matches('}').count() as i32;
+            depth += opens - closes;
+            if opens > 0 {
+                opened = true;
+            }
+            if opened && depth <= 0 {
+                in_control = false;
+            }
+        } else if hit {
+            real.push(format!("{}:{}: `{t}`", path.display(), lineno + 1));
+        }
+    }
+    (real, control)
+}
+
+/// BLOCKER-1 (A): no file under `src/transport/**` reaches the ordinary `reqwest` client — the
+/// transport's egress is the raw h2 socket through the gated harness door, never a third reqwest
+/// client. Fireable: `--features test-bypass` compiles the `_transport_bypass_direct_send` control,
+/// which this scan then counts. Passes trivially at the reserved stub.
+#[test]
+fn transport_send_monopoly_no_direct_reqwest_in_transport() {
+    let transport_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/transport");
+    assert!(
+        transport_dir.exists(),
+        "src/transport must exist by P101 (the walled native-h2 second socket)"
+    );
+    let mut files = Vec::new();
+    collect_rs_files(&transport_dir, &mut files);
+    let scanned: std::collections::BTreeSet<String> = files
+        .iter()
+        .filter_map(|p| {
+            p.strip_prefix(&transport_dir)
+                .ok()
+                .and_then(|r| r.to_str())
+                .map(|s| s.replace(std::path::MAIN_SEPARATOR, "/"))
+        })
+        .collect();
+    // Required load-bearing files by RELATIVE path — silent deletion of either fails this tripwire.
+    for required in ["mod.rs", "h2grpc.rs"] {
+        assert!(
+            scanned.contains(required),
+            "transport send-monopoly scan must cover src/transport/{required} (found: {scanned:?})"
+        );
+    }
+    let tokens = ["reqwest"];
+    let mut real = Vec::new();
+    let mut control = Vec::new();
+    for p in &files {
+        let (r, c) = v18_scan_tokens(p, &tokens);
+        real.extend(r);
+        control.extend(c);
+    }
+    // Sanity: the `_transport_bypass_direct_send` control must exist so this test can fire.
+    assert!(
+        !control.is_empty(),
+        "expected the `_transport_bypass_direct_send` control in src/transport/mod.rs"
+    );
+    let mut violations = real;
+    if cfg!(feature = "test-bypass") {
+        violations.extend(control);
+    }
+    assert!(
+        violations.is_empty(),
+        "send-monopoly violated — src/transport/** reaches reqwest directly (its egress must be the \
+         raw h2 socket through the harness door):\n{}",
+        violations.join("\n")
+    );
+}
+
+/// BLOCKER-1 (B): the caller-scope control — the bare identifier `h2grpc` may appear ONLY in
+/// {src/detect/harness.rs, src/transport/**} (the gated door + the walled module). No other src file
+/// may name the walled transport directly; the door returns a NON-transport type (finalized P105).
+/// Fireable: `--features test-bypass` compiles the `_h2grpc_caller_scope_control` (in
+/// src/detect/grpcweb_mutate.rs, a NON-exempt caller), which this scan then counts. Passes trivially
+/// now (only the reserved transport module references h2grpc — and it is exempt).
+#[test]
+fn h2grpc_caller_scope_no_bare_identifier_outside_door_and_transport() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let harness = src.join("detect/harness.rs");
+    let transport = src.join("transport");
+    let mut files = Vec::new();
+    collect_rs_files(&src, &mut files);
+    let mut real = Vec::new();
+    let mut control = Vec::new();
+    for p in &files {
+        // EXEMPT: the gated door (harness.rs) + the walled module (transport/**) may name h2grpc.
+        if *p == harness || p.starts_with(&transport) {
+            continue;
+        }
+        let (r, c) = v18_scan_tokens(p, &["h2grpc"]);
+        real.extend(r);
+        control.extend(c);
+    }
+    // Sanity: the `_h2grpc_caller_scope_control` must exist (in a non-exempt caller) so this fires.
+    assert!(
+        !control.is_empty(),
+        "expected the `_h2grpc_caller_scope_control` in src/detect/grpcweb_mutate.rs (a non-exempt caller)"
+    );
+    let mut violations = real;
+    if cfg!(feature = "test-bypass") {
+        violations.extend(control);
+    }
+    assert!(
+        violations.is_empty(),
+        "caller-scope violated — a non-door caller names the walled `h2grpc` transport module \
+         directly (reach it ONLY through Harness::inject_h2_reflect):\n{}",
+        violations.join("\n")
+    );
+}

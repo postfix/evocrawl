@@ -173,6 +173,11 @@ const NON_DEFAULT_CFGS: &[&str] = &[
     "#[cfg(any(feature=\"proto-soap\",feature=\"proto-grpcweb\"))]",
     "#[cfg(feature=\"discover\")]",
     "#[cfg(all(feature=\"proto-grpcweb-reflect\",feature=\"discover\"))]",
+    // v18.0 P101 (✎RT-MAJOR-D): the three gRPC-completion module-registration gates — this guard
+    // checks `detect/mod.rs`, which now carries the `proto-grpcweb-mutate` engine registration.
+    "#[cfg(feature=\"proto-h2-reflect\")]",
+    "#[cfg(feature=\"proto-grpcweb-import\")]",
+    "#[cfg(feature=\"proto-grpcweb-mutate\")]",
 ];
 
 /// The h2probe-only gate (part-(1) marker-survival strip).

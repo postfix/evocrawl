@@ -1,0 +1,413 @@
+//! BUILD-33 (v18.0 P101) — the LOCAL byte-unchanged-default proofs for the three v18 gRPC-completion
+//! features `proto-h2-reflect` / `proto-grpcweb-import` / `proto-grpcweb-mutate`. Mirrors
+//! `tests/h2probe_cfg_coverage.rs` + the multi-feature `tests/v10_cfg_coverage.rs`, and honours
+//! ✎RT-MAJOR-D (extend the WHOLE source-diff cfg-coverage guard SUITE, SEPARATE per-feature nm marker
+//! sets — the v18 symbols CANNOT go in `REFLECT_MARKERS`, whose negative control builds `--features
+//! proto-grpcweb-reflect` only + asserts ALL present).
+//!
+//! THREE independent proofs:
+//! (a) **`nm` cfg-coverage gate** — the DEFAULT rlib contains NONE of the v18-only marker symbols;
+//!     each feature's OWN rlib contains its OWN markers (SEPARATE per-feature sets, built WITH that
+//!     feature). `cargo tree` catches only *crate* drift; it is blind to un-gated intra-crate codegen
+//!     — this symbol diff is the load-bearing local proof.
+//! (b) **cargo-tree default-graph sha256** == the pinned HEAD value (all three features are
+//!     off-by-default; `h2` enters ONLY the proto-h2-reflect graph, the import/mutate legs add zero
+//!     crate over reflect+discover, so the DEFAULT graph is byte-unchanged).
+//! (c) **no-always-compiled-source-diff guard** — after stripping every v18 `#[cfg(...)]` region from
+//!     each always-compiled file this phase edited (`src/lib.rs`, `src/protocol/mod.rs`,
+//!     `src/detect/mod.rs` — the module registrations), (1) NO v18 marker survives, and (2) the
+//!     stripped text equals the same file at `git show HEAD:<file>` stripped — no non-`#[cfg]` line
+//!     changed.
+//!
+//! Not gated on any feature — it MUST run on the default `cargo test`. Each build uses its OWN
+//! target-dir so the gate is hermetic + independent of prior state.
+
+use std::process::Command;
+
+/// SEPARATE per-feature nm marker sets (✎RT-MAJOR-D / BUILD-33). Each is a `pub`, non-generic,
+/// `#[inline(never)]` reserved marker in the fully-gated skeleton module for that feature; it appears
+/// in that feature's rlib and is ABSENT from the default rlib. They CANNOT go in `REFLECT_MARKERS`
+/// (whose negative control builds `--features proto-grpcweb-reflect` only, which enables none of
+/// these). P102/P103/P105 replace the reserved bodies with real symbols (extend these sets then).
+const H2_REFLECT_MARKERS: &[&str] = &["h2_reflect_transport_reserved"];
+const IMPORT_MARKERS: &[&str] = &["grpcweb_import_reserved"];
+const MUTATE_MARKERS: &[&str] = &["grpcweb_mutate_reserved"];
+
+/// Every v18 marker (union) — for the DEFAULT-absent assertion.
+fn all_v18_markers() -> Vec<&'static str> {
+    let mut v: Vec<&'static str> = Vec::new();
+    v.extend_from_slice(H2_REFLECT_MARKERS);
+    v.extend_from_slice(IMPORT_MARKERS);
+    v.extend_from_slice(MUTATE_MARKERS);
+    v
+}
+
+/// The pinned HEAD `cargo tree -e no-dev` default-graph sha256 (BUILD-33 / constraint 1). All three
+/// v18 features are off-by-default; adding the optional `h2` dep + the four v18 features pulls new
+/// crates ONLY into their own graphs (the proto-h2-reflect 9-crate reflect+h2 union; import/mutate
+/// add zero over reflect+discover), so the DEFAULT graph is byte-unchanged.
+const HEAD_CARGO_TREE_SHA256: &str =
+    "a7753795b130fcedf4d01ed4c55d0acccba70f739664c5faa04910406e0c6f34";
+
+/// Always-compiled files edited in P101: every hunk in them MUST be a v18-`#[cfg]`-gated module
+/// registration. The source-diff guard strips the v18 regions and proves nothing else changed.
+/// `src/lib.rs` (the `proto-h2-reflect` transport reg — NOT in any prior guard's list),
+/// `src/protocol/mod.rs` (the `proto-grpcweb-import` shim reg — also covered by the reflect guard),
+/// `src/detect/mod.rs` (the `proto-grpcweb-mutate` engine reg — also covered by the h2probe/race
+/// guards). The skeleton module bodies live in NEW, fully-gated files (not always-compiled ⇒ not
+/// listed here).
+const ALWAYS_COMPILED_EDITED: &[&str] =
+    &["src/lib.rs", "src/protocol/mod.rs", "src/detect/mod.rs"];
+
+// ── nm cfg-coverage gate ────────────────────────────────────────────────────────
+
+fn build_rlib(features: &[&str], target_subdir: &str) -> std::path::PathBuf {
+    let cargo = option_env!("CARGO").unwrap_or("cargo");
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let target_dir = std::path::Path::new(manifest)
+        .join("target")
+        .join(target_subdir);
+
+    let mut args: Vec<String> = vec![
+        "build".into(),
+        "--lib".into(),
+        "-p".into(),
+        "evocrawl".into(),
+        "--target-dir".into(),
+        target_dir.to_string_lossy().into_owned(),
+    ];
+    if !features.is_empty() {
+        args.push("--features".into());
+        args.push(features.join(","));
+    }
+    let out = Command::new(cargo)
+        .args(&args)
+        .current_dir(manifest)
+        .output()
+        .expect("run cargo build");
+    assert!(
+        out.status.success(),
+        "cargo build ({features:?}) failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let rlib = target_dir.join("debug/libevocrawl.rlib");
+    assert!(rlib.exists(), "rlib not found at {}", rlib.display());
+    rlib
+}
+
+fn nm_symbols(rlib: &std::path::Path) -> String {
+    let out = Command::new("nm")
+        .arg(rlib)
+        .output()
+        .expect("run nm (binutils)");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// The DEFAULT rlib contains NO v18-only symbol — the local byte-unchanged-default proof.
+#[test]
+fn default_rlib_has_no_v18_only_symbols() {
+    let rlib = build_rlib(&[], "cfg-cov-v18-default");
+    let syms = nm_symbols(&rlib);
+    assert!(
+        syms.contains("run_scan"),
+        "nm returned no symbols for the default rlib — gate is vacuous"
+    );
+    let leaked: Vec<&str> = all_v18_markers()
+        .into_iter()
+        .filter(|m| syms.contains(*m))
+        .collect();
+    assert!(
+        leaked.is_empty(),
+        "cfg-coverage FAILED: v18-only symbols leaked into the DEFAULT rlib: {leaked:?} — a P101 \
+         hunk in an always-compiled file is not gated behind its `proto-*` feature"
+    );
+}
+
+/// NEGATIVE CONTROL (proto-h2-reflect): its OWN rlib contains its OWN marker(s) — proving the gate is
+/// not vacuous and would fire on an un-gated leak into the default build.
+#[test]
+fn negative_control_h2_reflect_rlib_contains_its_symbols() {
+    let rlib = build_rlib(&["proto-h2-reflect"], "cfg-cov-v18-h2reflect");
+    let syms = nm_symbols(&rlib);
+    let missing: Vec<&str> = H2_REFLECT_MARKERS
+        .iter()
+        .filter(|m| !syms.contains(*m))
+        .copied()
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "negative-control FAILED: proto-h2-reflect markers MISSING from the --features \
+         proto-h2-reflect rlib: {missing:?}"
+    );
+}
+
+/// NEGATIVE CONTROL (proto-grpcweb-import): its OWN rlib contains its OWN marker(s).
+#[test]
+fn negative_control_import_rlib_contains_its_symbols() {
+    let rlib = build_rlib(&["proto-grpcweb-import"], "cfg-cov-v18-import");
+    let syms = nm_symbols(&rlib);
+    let missing: Vec<&str> = IMPORT_MARKERS
+        .iter()
+        .filter(|m| !syms.contains(*m))
+        .copied()
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "negative-control FAILED: proto-grpcweb-import markers MISSING from the --features \
+         proto-grpcweb-import rlib: {missing:?}"
+    );
+}
+
+/// NEGATIVE CONTROL (proto-grpcweb-mutate): its OWN rlib contains its OWN marker(s).
+#[test]
+fn negative_control_mutate_rlib_contains_its_symbols() {
+    let rlib = build_rlib(&["proto-grpcweb-mutate"], "cfg-cov-v18-mutate");
+    let syms = nm_symbols(&rlib);
+    let missing: Vec<&str> = MUTATE_MARKERS
+        .iter()
+        .filter(|m| !syms.contains(*m))
+        .copied()
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "negative-control FAILED: proto-grpcweb-mutate markers MISSING from the --features \
+         proto-grpcweb-mutate rlib: {missing:?}"
+    );
+}
+
+// ── cargo-tree default-graph invariant ──────────────────────────────────────────
+
+/// The default `cargo tree -e no-dev` graph is byte-unchanged vs HEAD (the optional `h2` dep +
+/// the four v18 features are off-by-default; new crates enter ONLY their own graphs).
+#[test]
+fn cargo_tree_default_graph_byte_unchanged() {
+    let cargo = option_env!("CARGO").unwrap_or("cargo");
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let out = Command::new(cargo)
+        .args(["tree", "-e", "no-dev"])
+        .current_dir(manifest)
+        .output()
+        .expect("run cargo tree");
+    assert!(out.status.success(), "cargo tree failed");
+    let sha = sha256_hex(&out.stdout);
+    assert_eq!(
+        sha, HEAD_CARGO_TREE_SHA256,
+        "default `cargo tree -e no-dev` graph drifted vs HEAD — the v18 features / optional h2 dep \
+         must not touch the default dependency graph"
+    );
+}
+
+// ── no-always-compiled-source-diff guard ────────────────────────────────────────
+
+/// The non-default v18 `#[cfg(...)]` families whose regions are stripped by the source-diff guard —
+/// the three P101 module-registration gates (all single-feature; P101 uses no compound `all(...)`
+/// forms). Stripping these leaves the truly-DEFAULT-compiled source, so the guard asserts no line
+/// that lands in the default single-static-musl binary changed.
+const NON_DEFAULT_CFGS: &[&str] = &[
+    "#[cfg(feature=\"proto-h2-reflect\")]",
+    "#[cfg(feature=\"proto-grpcweb-import\")]",
+    "#[cfg(feature=\"proto-grpcweb-mutate\")]",
+];
+
+/// The v18-only gate (part-(1) marker-survival strip) — same three forms.
+const V18_CFG: &[&str] = NON_DEFAULT_CFGS;
+
+/// Strip every region gated by ANY `#[cfg(...)]` attribute in `cfgs` (INCLUDING the item's leading
+/// doc-comment / attribute block, which attaches to the gated item) from `src`. Returns the remaining
+/// lines. (Copied verbatim from the sibling cfg-coverage guards — self-contained per test binary.)
+fn strip_cfg_regions(src: &str, cfgs: &[&str]) -> Vec<String> {
+    let is_lead = |t: &str| {
+        t.starts_with("///") || t.starts_with("//!") || t.starts_with("//") || t.starts_with("#[")
+    };
+    let lines: Vec<&str> = src.lines().collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    while i < lines.len() {
+        let t = lines[i].trim();
+        let norm: String = t.chars().filter(|c| !c.is_whitespace()).collect();
+        if cfgs.contains(&norm.as_str()) {
+            while out.last().map(|l| is_lead(l.trim())).unwrap_or(false) {
+                out.pop();
+            }
+            i += 1;
+            while i < lines.len() {
+                let tt = lines[i].trim();
+                if tt.is_empty() || is_lead(tt) {
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            let mut depth: i32 = 0;
+            let mut paren: i32 = 0;
+            let mut saw_brace = false;
+            while i < lines.len() {
+                let l = lines[i];
+                i += 1;
+                depth += l.matches('{').count() as i32 - l.matches('}').count() as i32;
+                paren += l.matches('(').count() as i32 - l.matches(')').count() as i32;
+                if l.contains('{') {
+                    saw_brace = true;
+                }
+                if saw_brace && depth <= 0 {
+                    break;
+                }
+                if !saw_brace && paren <= 0 {
+                    let trimmed = l.trim_end();
+                    if trimmed.ends_with(';') || trimmed.ends_with(',') {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(lines[i].to_string());
+        i += 1;
+    }
+    out
+}
+
+/// Strip only the v18 regions (part-(1) marker survival).
+fn strip_v18_cfg(src: &str) -> Vec<String> {
+    strip_cfg_regions(src, V18_CFG)
+}
+
+/// The non-blank, trimmed-right lines after stripping EVERY v18 gated region — leaving the
+/// truly-default-compiled source for the byte-unchanged comparison (blank-line-insensitive).
+fn normalize(src: &str) -> Vec<String> {
+    strip_cfg_regions(src, NON_DEFAULT_CFGS)
+        .into_iter()
+        .map(|l| l.trim_end().to_string())
+        .filter(|l| !l.trim().is_empty())
+        .collect()
+}
+
+/// `git show HEAD:<rel>` — the file content at HEAD. This phase is UNCOMMITTED, so HEAD is the
+/// pre-P101 baseline (no v18 lines); stripping v18 regions from both sides yields identical
+/// non-v18 source iff no non-`#[cfg]` line changed.
+fn git_show_head(rel: &str) -> Option<String> {
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let out = Command::new("git")
+        .args(["show", &format!("HEAD:{rel}")])
+        .current_dir(manifest)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+#[test]
+fn no_always_compiled_source_diff_under_v18_cfg() {
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let markers = all_v18_markers();
+    for &rel in ALWAYS_COMPILED_EDITED {
+        let current = std::fs::read_to_string(manifest.join(rel))
+            .unwrap_or_else(|e| panic!("read {rel}: {e}"));
+
+        // (1) DURABLE: after stripping v18 regions, NO v18 marker survives — every v18 reference in
+        //     an always-compiled file is inside its `proto-*` cfg region.
+        let stripped = strip_v18_cfg(&current).join("\n");
+        for marker in &markers {
+            assert!(
+                !stripped.contains(marker),
+                "always-compiled file {rel}: v18 marker `{marker}` survives outside a v18 \
+                 `#[cfg(feature=\"proto-*\")]` region — the P101 edit is not fully gated"
+            );
+        }
+
+        // Sanity: the strip left a non-trivial always-compiled body (not vacuously empty).
+        assert!(
+            stripped.len() > 100,
+            "strip of {rel} produced suspiciously little output — guard may be broken"
+        );
+
+        // (2) MEANINGFUL vs HEAD: stripping v18 regions from both current and HEAD yields the same
+        //     NON-v18 source — so no non-`#[cfg]` line changed. (Blank-line-insensitive.)
+        if let Some(head) = git_show_head(rel) {
+            assert_eq!(
+                normalize(&current),
+                normalize(&head),
+                "always-compiled file {rel}: a NON-v18 line changed vs HEAD (after stripping every \
+                 v18 `#[cfg(feature=\"proto-*\")]` region) — the default binary is not byte-unchanged"
+            );
+        }
+    }
+}
+
+// ── minimal sha256 (no dev-dep; self-contained) ─────────────────────────────────
+
+fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let mut msg = data.to_vec();
+    let bitlen = (data.len() as u64).wrapping_mul(8);
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bitlen.to_be_bytes());
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for (i, wi) in w.iter_mut().enumerate().take(16) {
+            *wi = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let mut v = h;
+        for i in 0..64 {
+            let s1 = v[4].rotate_right(6) ^ v[4].rotate_right(11) ^ v[4].rotate_right(25);
+            let ch = (v[4] & v[5]) ^ ((!v[4]) & v[6]);
+            let t1 = v[7]
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = v[0].rotate_right(2) ^ v[0].rotate_right(13) ^ v[0].rotate_right(22);
+            let maj = (v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]);
+            let t2 = s0.wrapping_add(maj);
+            v[7] = v[6];
+            v[6] = v[5];
+            v[5] = v[4];
+            v[4] = v[3].wrapping_add(t1);
+            v[3] = v[2];
+            v[2] = v[1];
+            v[1] = v[0];
+            v[0] = t1.wrapping_add(t2);
+        }
+        for (hi, vi) in h.iter_mut().zip(v.iter()) {
+            *hi = hi.wrapping_add(*vi);
+        }
+    }
+    let mut s = String::with_capacity(64);
+    for word in h {
+        s.push_str(&format!("{word:08x}"));
+    }
+    s
+}

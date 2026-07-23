@@ -112,6 +112,13 @@ pub mod h2desync;
 /// non-reflect build (observe-only ceiling preserved).
 #[cfg(all(feature = "proto-grpcweb-reflect", feature = "discover"))]
 pub mod grpcweb_oracle;
+/// v18.0 Leg-3 protobuf-body mutation/fuzzing engine (proto-grpcweb-mutate, P103) — reserved
+/// skeleton at P101 (no behavior yet). Composes `proto-grpcweb-reflect + discover`; every send rides
+/// the EXISTING destructive `inject_proto` door (covered by the recursive `src/detect/**`
+/// send-monopoly scan). Gated `proto-grpcweb-mutate` ⇒ absent from the default binary and from a
+/// non-mutate build (nm cfg-coverage gate proves it).
+#[cfg(feature = "proto-grpcweb-mutate")]
+pub mod grpcweb_mutate;
 
 use self::candidate::Candidate;
 use self::findings::Finding;
