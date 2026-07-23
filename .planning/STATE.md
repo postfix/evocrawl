@@ -1,9 +1,9 @@
 ---
 gsd_state_version: 1.0
-status: "v17.0 KICKOFF (2026-07-23). Scope LOCKED ("detection/Supported"); intake + red-team folded. 12 reqs across 5 phases (96–100). NEXT: `/anvil-discuss-phase 96`."
-stopped_at: "v17.0 KICKOFF complete. NEXT: `/anvil-discuss-phase 96`."
+status: "v17.0 IN PROGRESS. Phase 96 (feasibility spike) COMPLETE + verified (qa: passed). Verdict: **design_fork** — FORK 1 forced at close. PAUSED for co-driver ruling before P97. Commit `1092aa3`."
+stopped_at: "P96 complete (design_fork). AWAITING co-driver FORK 1 ruling: (A) accept grpc-web-text Degraded ceiling (grpc-go-only reach) vs (B) ratify native-h2 client revising no_smuggle. Then resume P97."
 last_updated: "2026-07-23T08:51:28.031Z"
-last_activity: 2026-07-23 - v17.0 kickoff authored + folded.
+last_activity: 2026-07-23 - P96 feasibility spike executed + verified; design_fork; paused for FORK 1.
 progress:
   total_phases: 0
   completed_phases: 0
@@ -20,20 +20,20 @@ See: .planning/PROJECT.md (updated 2026-07-23)
 
 **Core value:** Reach the surface other crawlers can't — authenticated + JS-derived — as one fast static Rust binary.
 **Current focus:** v17.0 gRPC-Web descriptor lift — recover the protobuf message SCHEMA via gRPC server-reflection (read-safe, grpc-web-text through the ONE gated door) + a pure-Rust `prost-reflect` runtime decode (NO protoc/prost-build/tonic) + a schema-aware detection oracle to an honest `Supported`. Reflection-off/undecodable stay `Degraded`.
-**Status:** v17.0 KICKOFF (2026-07-23). Scope LOCKED ("detection/Supported"); intake + red-team folded. 12 reqs across 5 phases (96–100). NEXT: `/anvil-discuss-phase 96`.
+**Status:** v17.0 IN PROGRESS. P96 COMPLETE (design_fork, qa passed). PAUSED for co-driver FORK 1 ruling before P97.
 
 ## Current Position
 
-Phase: **v17.0 KICKOFF — not started (Phase 96 next).** PROJECT.md / REQUIREMENTS.md / ROADMAP.md authored; 4-agent intake + roadmap-red-team run + folded. NEXT: `/anvil-discuss-phase 96`.
-Plan: -
-Milestone: **v17.0 gRPC-Web descriptor lift.** 12 reqs (GRPCWEB-05..12, SEC-18, OUT-19, BUILD-31/32) across 5 phases: P96 feasibility spike (gates the milestone; ≥3-server transport matrix + Cargo.lock diff + MSRV; FORK 1 forced at close); P97 reflection client + schema recovery (read-safe, gated on P96 transport verdict); P98 schema-aware exercise + BOLA/IDOR oracle (destructive-gated; GRPCWEB-04 rewrite; decoded-PII redaction); P99 correlate + discovery-loop + honesty matrix; P100 output + gates + release + docs.
-Status: **KICKOFF — requirements + roadmap locked; both independence gates (intake interrogation + red-team) folded.**
+Phase: **P96 COMPLETE + verified (commit `1092aa3`).** SC1 dep-neutrality PASS (default sha `a7753795…` unchanged, Cargo.lock pure-additions, prost only in reflect graph, nm cfg-coverage 4/4, MSRV unaffected). SC2 codec+decode PASS (hand-rolled ServerReflectionResponse decode → prost-reflect DescriptorPool → DynamicMessage field read). SC3 transport matrix: grpc-go=viable(conditional/net-controlled); Envoy + grpcwebproxy=infeasible (bidi ServerReflectionInfo not invocable over spec-compliant grpc-web). qa verdict: **passed**. **Verdict: design_fork → PAUSED for co-driver FORK 1.**
+Plan: .planning/phases/96/PLAN.md (executed).
+Milestone: **v17.0 gRPC-Web descriptor lift.** 12 reqs (GRPCWEB-05..12, SEC-18, OUT-19, BUILD-31/32) across 5 phases: P96 ✅ feasibility spike (design_fork); P97 reflection client + schema recovery (read-safe, gated on FORK 1 ruling); P98 schema-aware exercise + BOLA/IDOR oracle (destructive-gated; GRPCWEB-04 rewrite; decoded-PII redaction); P99 correlate + discovery-loop + honesty matrix; P100 output + gates + release + docs.
+Status: **P96 done (design_fork); FORK 1 pending co-driver.**
 Last activity: 2026-07-23 - v17.0 kickoff authored + folded.
 
 Total Phases: v1.0=8 (1-8), v2.0=5 (9-13), v3.0=7 (14-20), v4.0=6 (21-26), v5.0=6 (27-32), v6.0=7 (33-39), v7.0=6 (40-45), v8.0=7 (46-52), v9.0=7 (53-59), v10.0=5 (60-64), v11.0=5 (65-69), v12.0=4 (70-73), v13.0=6 (74-79), v14.0=4 (80-83), v15.0=7 (84-90), v16.0=5 (91-95), v17.0=5 (96-100).
-Completed Phases (all milestones): 1-95. **v16.0 SHIPPED+CLOSED; v17.0 KICKOFF (96–100 pending).**
+Completed Phases (all milestones): 1-96. **v16.0 SHIPPED+CLOSED; v17.0 IN PROGRESS — P96 done (design_fork), 97–100 pending FORK 1 ruling.**
 
-Progress (v17.0): [          ] 0% — 0/5 phases; kickoff artifacts authored, intake + red-team folded.
+Progress (v17.0): [██        ] 20% — 1/5 phases (P96 ✅ design_fork). Awaiting FORK 1 ruling before P97.
 
 ## Performance Metrics
 
