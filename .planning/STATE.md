@@ -1,9 +1,9 @@
 ---
 gsd_state_version: 1.0
-status: "v17.0 IN PROGRESS. P96 ✅ (design_fork→FORK1=A) + P97 ✅ (qa passed, read-safe reflection recon, grpc-go-class, commit a401c6b). Driving P98 (schema-aware oracle). Carry-forward: thread reflect DescriptorPool into op-loop (P98 oracle + P99 correlate)."
-stopped_at: "P97 closed (qa passed). Driving P98 (schema-aware exercise + BOLA/IDOR oracle). Must wire GrpcWebAdapter+pool into op-loop registry (crawl.rs:1113) so the oracle fires in production, not just in tests."
+status: "v17.0 IN PROGRESS. P96 ✅ P97 ✅ P98 ✅ (qa passed, schema-aware BOLA/IDOR oracle fires e2e in Scan path — the honest Supported; commit 7a9cce9). Driving P99 (Scan-path names-only correlate + honesty matrix; op-reveal-loop feeding deferred per co-driver Option A)."
+stopped_at: "P98 closed (qa passed; anti-stub oracle fires e2e). Driving P99 (GRPCWEB-11 Scan-path correlate + GRPCWEB-12 honesty matrix). Co-driver ruled Option A: names-only EffectLinks in Scan, defer Crawl op-reveal-loop feeding."
 last_updated: "2026-07-23T08:51:28.031Z"
-last_activity: 2026-07-23 - P97 executed + verified (passed); driving P98.
+last_activity: 2026-07-23 - P98 oracle executed + verified (passed); driving P99.
 progress:
   total_phases: 0
   completed_phases: 0
