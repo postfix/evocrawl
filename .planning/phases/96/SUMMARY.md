@@ -218,6 +218,32 @@ gate_result:
     recorded and P97 does not begin until the co-driver rules.
 ```
 
+## FORK 1 — RATIFIED (co-driver ruling, 2026-07-23)
+
+```yaml
+decision:
+  id: FORK-1-ratified
+  gate: FORK-1-grpcweb-reflect-transport
+  fork: FORK-1
+  evaluator: co-driver
+  phase: 96
+  decided_by: co-driver
+  chosen: A
+  verdict: resolved
+  ruling: >
+    Option A ratified: accept the grpc-web-text `Degraded` ceiling. NO native-h2 client; the
+    `no_smuggle` send-monopoly invariant stays intact. P97 recovers schema and lifts capability status
+    ONLY for grpc-go-class permissive reflection targets; Envoy/grpcwebproxy/traefik-fronted and
+    reflection-off targets stay `Degraded` by construction (honest degradation is first-class).
+  consequence_for_p97: >
+    P97 builds the read-safe reflection recon path over the EXISTING gated `inject_proto_read` door
+    (shipped in P96) for grpc-go-class targets only. NO 2nd egress, NO invariant revision. Reflection
+    fetch / decode miss / non-grpc-go transport all yield `None`/`Degraded`.
+  deferred: >
+    Option B (native-h2 client for spec-compliant bidi reflection, revising `no_smuggle`) is deferred
+    to the post-v17 trajectory (see ROADMAP §Trajectory), NOT taken in v17.
+```
+
 ## Non-goals confirmed absent
 - No production `reflect_service` recon path, no `normalize`/`import`/`schema_coverage` lift (P97).
 - No `synthesize`/`execute` override, no BOLA/IDOR oracle, no `correlate`, no GRPCWEB-04 rewrite, no
