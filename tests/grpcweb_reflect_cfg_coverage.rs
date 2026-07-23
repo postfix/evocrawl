@@ -1,0 +1,355 @@
+//! BUILD-31 (v17.0 P96) — the LOCAL byte-unchanged-default proofs for the `proto-grpcweb-reflect`
+//! feature. THREE independent proofs (mirrors `tests/h2probe_cfg_coverage.rs`):
+//!
+//! (a) **`nm` cfg-coverage gate**: the DEFAULT rlib contains NONE of the `proto-grpcweb-reflect`-only
+//!     marker symbols; the `--features proto-grpcweb-reflect` rlib contains ALL of them (so the gate
+//!     is not vacuous and WOULD fire on an un-gated leak into the default build). `cargo tree` catches
+//!     only *crate* drift; it is blind to un-gated intra-crate codegen — this symbol diff is the
+//!     load-bearing local proof.
+//! (b) **cargo-tree default-graph sha256** == the pinned HEAD value (`proto-grpcweb-reflect` is
+//!     off-by-default; prost/prost-reflect enter ONLY the reflect graph, never the default).
+//! (c) **no-always-compiled-source-diff guard**: after stripping every
+//!     `#[cfg(feature = "proto-grpcweb-reflect")]` region from each always-compiled file this phase
+//!     edited, (1) NO reflect marker survives, and (2) the stripped text equals the same file at
+//!     `git show HEAD:<file>` stripped — no non-`#[cfg]` line changed.
+//!
+//! Not gated on any feature — it MUST run on the default `cargo test`. Each build uses its OWN
+//! target-dir so the gate is hermetic + independent of prior state.
+
+use std::process::Command;
+
+/// Distinctive identifiers that exist ONLY in the `proto-grpcweb-reflect`-gated code AND emit an `nm`
+/// symbol (pub, non-generic, reachable ⇒ nm emits them). If any appears in the DEFAULT rlib, a P96
+/// hunk leaked past its `#[cfg(feature="proto-grpcweb-reflect")]` gate.
+const REFLECT_MARKERS: &[&str] = &[
+    "decode_server_reflection_response",
+    "encode_server_reflection_request_bytes",
+    "descriptor_pool_from_files",
+    "inject_proto_read",
+];
+
+/// The pinned HEAD `cargo tree -e no-dev` default-graph sha256 (BUILD-31 / constraint 1). The
+/// `proto-grpcweb-reflect` feature is off-by-default; enabling it pulls the already-declared
+/// `proto-grpcweb` graph + the optional `prost`/`prost-reflect` (which add prost/prost-reflect/
+/// prost-types/prost-derive/itertools/either ONLY to the reflect graph), so the DEFAULT graph is
+/// byte-unchanged.
+const HEAD_CARGO_TREE_SHA256: &str =
+    "a7753795b130fcedf4d01ed4c55d0acccba70f739664c5faa04910406e0c6f34";
+
+/// Always-compiled files edited in P96: every hunk in them MUST be
+/// `#[cfg(feature="proto-grpcweb-reflect")]`-gated. The source-diff guard strips the reflect regions
+/// and proves nothing else changed. P96: `harness.rs` (the `inject_proto_read` read door) +
+/// `protocol/mod.rs` (the gated `grpcweb_reflect` module declaration). The codec/decode itself lives
+/// in the NEW, fully-gated `src/protocol/grpcweb_reflect.rs` (not always-compiled ⇒ not listed here).
+const ALWAYS_COMPILED_EDITED: &[&str] = &["src/detect/harness.rs", "src/protocol/mod.rs"];
+
+// ── nm cfg-coverage gate ────────────────────────────────────────────────────────
+
+fn build_rlib(features: &[&str], target_subdir: &str) -> std::path::PathBuf {
+    let cargo = option_env!("CARGO").unwrap_or("cargo");
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let target_dir = std::path::Path::new(manifest)
+        .join("target")
+        .join(target_subdir);
+
+    let mut args: Vec<String> = vec![
+        "build".into(),
+        "--lib".into(),
+        "-p".into(),
+        "evocrawl".into(),
+        "--target-dir".into(),
+        target_dir.to_string_lossy().into_owned(),
+    ];
+    if !features.is_empty() {
+        args.push("--features".into());
+        args.push(features.join(","));
+    }
+    let out = Command::new(cargo)
+        .args(&args)
+        .current_dir(manifest)
+        .output()
+        .expect("run cargo build");
+    assert!(
+        out.status.success(),
+        "cargo build ({features:?}) failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let rlib = target_dir.join("debug/libevocrawl.rlib");
+    assert!(rlib.exists(), "rlib not found at {}", rlib.display());
+    rlib
+}
+
+fn nm_symbols(rlib: &std::path::Path) -> String {
+    let out = Command::new("nm")
+        .arg(rlib)
+        .output()
+        .expect("run nm (binutils)");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// The DEFAULT rlib contains NO `proto-grpcweb-reflect`-only symbol — the local byte-unchanged-default
+/// proof.
+#[test]
+fn default_rlib_has_no_reflect_only_symbols() {
+    let rlib = build_rlib(&[], "cfg-cov-reflect-default");
+    let syms = nm_symbols(&rlib);
+    assert!(
+        syms.contains("run_scan"),
+        "nm returned no symbols for the default rlib — gate is vacuous"
+    );
+    let leaked: Vec<&str> = REFLECT_MARKERS
+        .iter()
+        .filter(|m| syms.contains(*m))
+        .copied()
+        .collect();
+    assert!(
+        leaked.is_empty(),
+        "cfg-coverage FAILED: proto-grpcweb-reflect-only symbols leaked into the DEFAULT rlib: \
+         {leaked:?} — a P96 hunk in an always-compiled file is not \
+         #[cfg(feature=\"proto-grpcweb-reflect\")]-gated"
+    );
+}
+
+/// NEGATIVE CONTROL: the `--features proto-grpcweb-reflect` rlib DOES contain the reflect-only symbols
+/// — proving the gate is not vacuous and would fire on an un-gated leak into the default build.
+#[test]
+fn negative_control_reflect_rlib_contains_reflect_symbols() {
+    let rlib = build_rlib(&["proto-grpcweb-reflect"], "cfg-cov-reflect-on");
+    let syms = nm_symbols(&rlib);
+    let missing: Vec<&str> = REFLECT_MARKERS
+        .iter()
+        .filter(|m| !syms.contains(*m))
+        .copied()
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "negative-control FAILED: proto-grpcweb-reflect-only symbols MISSING from the \
+         --features proto-grpcweb-reflect rlib: {missing:?} — the marker set is stale (pick symbols \
+         the reflect build actually emits)"
+    );
+}
+
+// ── cargo-tree default-graph invariant ──────────────────────────────────────────
+
+/// The default `cargo tree -e no-dev` graph is byte-unchanged vs HEAD (adding the optional
+/// prost/prost-reflect deps + the off-by-default `proto-grpcweb-reflect` feature pulls them ONLY into
+/// the reflect graph, never the default).
+#[test]
+fn cargo_tree_default_graph_byte_unchanged() {
+    let cargo = option_env!("CARGO").unwrap_or("cargo");
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let out = Command::new(cargo)
+        .args(["tree", "-e", "no-dev"])
+        .current_dir(manifest)
+        .output()
+        .expect("run cargo tree");
+    assert!(out.status.success(), "cargo tree failed");
+    let sha = sha256_hex(&out.stdout);
+    assert_eq!(
+        sha, HEAD_CARGO_TREE_SHA256,
+        "default `cargo tree -e no-dev` graph drifted vs HEAD — proto-grpcweb-reflect must not touch \
+         the default dependency graph"
+    );
+}
+
+// ── no-always-compiled-source-diff guard ────────────────────────────────────────
+
+/// Strip every `#[cfg(feature = "proto-grpcweb-reflect")]`-gated region (INCLUDING the item's leading
+/// doc-comment / attribute block, which attaches to the gated item) from `src`. Returns the remaining
+/// lines.
+fn strip_reflect_cfg(src: &str) -> Vec<String> {
+    let is_lead = |t: &str| {
+        t.starts_with("///") || t.starts_with("//!") || t.starts_with("//") || t.starts_with("#[")
+    };
+    let lines: Vec<&str> = src.lines().collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    while i < lines.len() {
+        let t = lines[i].trim();
+        let norm: String = t.chars().filter(|c| !c.is_whitespace()).collect();
+        if norm == "#[cfg(feature=\"proto-grpcweb-reflect\")]" {
+            // Pop the gated item's leading comment/attribute block already collected.
+            while out.last().map(|l| is_lead(l.trim())).unwrap_or(false) {
+                out.pop();
+            }
+            i += 1;
+            // Skip any further leading attrs/docs/blank lines before the item head.
+            while i < lines.len() {
+                let tt = lines[i].trim();
+                if tt.is_empty() || is_lead(tt) {
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            // Consume the item: a brace-balanced block, else a single `;`- or `,`-terminated
+            // statement (a gated mod decl / struct field). A trailing `;`/`,` only DELIMITS when
+            // parenthesis-balanced, so a multi-line fn signature is not cut short.
+            let mut depth: i32 = 0;
+            let mut paren: i32 = 0;
+            let mut saw_brace = false;
+            while i < lines.len() {
+                let l = lines[i];
+                i += 1;
+                depth += l.matches('{').count() as i32 - l.matches('}').count() as i32;
+                paren += l.matches('(').count() as i32 - l.matches(')').count() as i32;
+                if l.contains('{') {
+                    saw_brace = true;
+                }
+                if saw_brace && depth <= 0 {
+                    break;
+                }
+                if !saw_brace && paren <= 0 {
+                    let trimmed = l.trim_end();
+                    if trimmed.ends_with(';') || trimmed.ends_with(',') {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(lines[i].to_string());
+        i += 1;
+    }
+    out
+}
+
+/// The non-blank, trimmed-right lines of a stripped source (blank-line-insensitive comparison).
+fn normalize(src: &str) -> Vec<String> {
+    strip_reflect_cfg(src)
+        .into_iter()
+        .map(|l| l.trim_end().to_string())
+        .filter(|l| !l.trim().is_empty())
+        .collect()
+}
+
+/// `git show HEAD:<rel>` — the file content at HEAD. This phase is UNCOMMITTED, so HEAD is the
+/// pre-P96 baseline; if HEAD already carries the reflect lines, both sides are stripped so the
+/// comparison never breaks — the durable residual check is what asserts the invariant.
+fn git_show_head(rel: &str) -> Option<String> {
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let out = Command::new("git")
+        .args(["show", &format!("HEAD:{rel}")])
+        .current_dir(manifest)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+#[test]
+fn no_always_compiled_source_diff_under_reflect_cfg() {
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    for &rel in ALWAYS_COMPILED_EDITED {
+        let current = std::fs::read_to_string(manifest.join(rel))
+            .unwrap_or_else(|e| panic!("read {rel}: {e}"));
+
+        // (1) DURABLE: after stripping reflect regions, NO reflect marker survives — every reflect
+        //     reference in an always-compiled file is inside a `#[cfg(feature="proto-grpcweb-reflect")]`
+        //     region.
+        let stripped = strip_reflect_cfg(&current).join("\n");
+        for marker in REFLECT_MARKERS {
+            assert!(
+                !stripped.contains(marker),
+                "always-compiled file {rel}: reflect marker `{marker}` survives outside a \
+                 #[cfg(feature=\"proto-grpcweb-reflect\")] region — the P96 edit is not fully gated"
+            );
+        }
+
+        // Sanity: the strip left a non-trivial always-compiled body (not vacuously empty).
+        assert!(
+            stripped.len() > 100,
+            "strip of {rel} produced suspiciously little output — guard may be broken"
+        );
+
+        // (2) MEANINGFUL vs HEAD: stripping reflect regions from both current and HEAD yields the same
+        //     NON-reflect source — so no non-`#[cfg]` line changed. (Blank-line-insensitive.)
+        if let Some(head) = git_show_head(rel) {
+            assert_eq!(
+                normalize(&current),
+                normalize(&head),
+                "always-compiled file {rel}: a NON-reflect line changed vs HEAD (after stripping \
+                 every #[cfg(feature=\"proto-grpcweb-reflect\")] region) — the default binary is not \
+                 byte-unchanged"
+            );
+        }
+    }
+}
+
+// ── minimal sha256 (no dev-dep; self-contained) ─────────────────────────────────
+
+fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let mut msg = data.to_vec();
+    let bitlen = (data.len() as u64).wrapping_mul(8);
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bitlen.to_be_bytes());
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for (i, wi) in w.iter_mut().enumerate().take(16) {
+            *wi = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let mut v = h;
+        for i in 0..64 {
+            let s1 = v[4].rotate_right(6) ^ v[4].rotate_right(11) ^ v[4].rotate_right(25);
+            let ch = (v[4] & v[5]) ^ ((!v[4]) & v[6]);
+            let t1 = v[7]
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = v[0].rotate_right(2) ^ v[0].rotate_right(13) ^ v[0].rotate_right(22);
+            let maj = (v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]);
+            let t2 = s0.wrapping_add(maj);
+            v[7] = v[6];
+            v[6] = v[5];
+            v[5] = v[4];
+            v[4] = v[3].wrapping_add(t1);
+            v[3] = v[2];
+            v[2] = v[1];
+            v[1] = v[0];
+            v[0] = t1.wrapping_add(t2);
+        }
+        for (hi, vi) in h.iter_mut().zip(v.iter()) {
+            *hi = hi.wrapping_add(*vi);
+        }
+    }
+    let mut s = String::with_capacity(64);
+    for word in h {
+        s.push_str(&format!("{word:08x}"));
+    }
+    s
+}

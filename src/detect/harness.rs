@@ -654,6 +654,46 @@ impl Harness {
         self.inject_as(identity, &candidate, body).await
     }
 
+    /// Read-classified gRPC-Web POST-body door (GRPCWEB-05, v17.0 P96) — the reflect sibling of
+    /// [`Harness::inject_proto`]. Builds the IDENTICAL [`Locus::ProtoBody`] candidate (same allowlisted
+    /// header set, same content-type) and routes it through the SAME gated chain, EXCEPT gate 2 (the
+    /// destructive-method check) is skipped: a gRPC server-reflection `ServerReflectionRequest`
+    /// (list_services / file_containing_symbol) is a READ the protocol overloads onto a POST body, so
+    /// `allow_destructive` is NOT required to exercise it — exactly mirroring [`Harness::inject_json_read`]
+    /// (the GraphQL-query read door). Gates 1/3/4/5 (scope, destructive-URL, budget, rate) and the sole
+    /// `identity.auth_ctx.send()` ALL still apply, so no state-changing request can slip through. NO new
+    /// client, NO 2nd egress, NO `te:trailers` — the reflect recon (P97) routes ONLY reflection reads
+    /// here. Flagged for security review as an intentional, semantically-justified read path.
+    #[cfg(feature = "proto-grpcweb-reflect")]
+    pub async fn inject_proto_read(
+        &self,
+        identity: &Identity,
+        url: &str,
+        content_type: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<HarnessResult, HarnessError> {
+        // NEGATIVE CONTROL (SEC-17 door-body): the recursive send-monopoly scan EXEMPTS harness.rs, so
+        // the door-body-scoped assertion (`tests/sec_regression.rs`) is the only guard on this method.
+        // This `#[cfg(feature = "test-bypass")]` direct-client construction lets that body-scan FIRE
+        // under `--features test-bypass`, proving it is not vacuous. Never in production/regular builds.
+        #[cfg(feature = "test-bypass")]
+        let _inject_proto_read_bypass = reqwest::Client::new();
+        let candidate = Candidate {
+            method: "POST".to_string(),
+            url: url.to_string(),
+            locus: Locus::ProtoBody {
+                base: body.to_string(),
+                content_type: content_type.to_string(),
+                headers: allowlist_proto_headers(headers),
+            },
+            endpoint_template: url.to_string(),
+        };
+        // enforce_method_gate = false: reflection list/describe is a read (mirrors inject_json_read).
+        self.inject_as_gated(identity, &candidate, body, false, None)
+            .await
+    }
+
     /// Metered POST-body door for SOAP discovery (SOAP-04, FORK 3, v15.0 P87) — the reserved-budget
     /// sibling of [`Harness::inject_proto`]. Builds the IDENTICAL [`Locus::ProtoBody`] candidate
     /// (same allowlisted header set, same content-type) but routes it through

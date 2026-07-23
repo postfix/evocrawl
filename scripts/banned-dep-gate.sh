@@ -368,6 +368,97 @@ h2probe_synthetic_control() {
 }
 h2probe_synthetic_control
 
+# v17.0 (BUILD-31 / P96): the `proto-grpcweb-reflect` per-feature clause. UNLIKE the `PROTOBUF_BANNED`
+# clause on proto-grpcweb/discover (which keeps prost OUT of those graphs — left UNTOUCHED, still
+# enforced above), the reflect graph PERMITS the pure-Rust prost family (prost/prost-reflect/
+# prost-types/prost-derive/itertools) but must carry NO codegen/toolchain protobuf class
+# (prost-build/protoc/tonic/tonic-build), NO aws-lc/native-tls, NO `*-sys`, NO libxml/serde_yaml. A
+# DEDICATED extra-banned regex that PERMITS bare `prost` (do NOT reuse `PROTOBUF_BANNED`, which bans
+# prost outright; do NOT touch it). aws-lc-rs is not a `*-sys` crate so the main BANNED gate misses it
+# — list it here.
+REFLECT_EXTRA_BANNED='\b(prost-build|prost_build|protoc|tonic|tonic-build|aws-lc-rs|aws-lc-sys|native-tls|libxml|serde_yaml|serde_yml)\b'
+echo "== v17.0 proto-grpcweb-reflect graph (${TARGET}, -e no-dev, --features proto-grpcweb-reflect; PERMITS prost, bans prost-build/protoc/tonic/aws-lc/native-tls/*-sys) =="
+REFLECT_CLASS_HITS="$(banned_hits --features proto-grpcweb-reflect)"
+if [ -n "$REFLECT_CLASS_HITS" ]; then
+  echo "FAIL: proto-grpcweb-reflect graph carries a banned class:"; echo "$REFLECT_CLASS_HITS"; exit 1
+fi
+REFLECT_EXTRA="$(cargo tree -p "$PKG" --target "$TARGET" -e no-dev --features proto-grpcweb-reflect 2>/dev/null \
+  | grep -ioE "$REFLECT_EXTRA_BANNED" | sort -u || true)"
+if [ -n "$REFLECT_EXTRA" ]; then
+  echo "FAIL: proto-grpcweb-reflect graph carries a banned protobuf-toolchain/TLS class:"; echo "$REFLECT_EXTRA"; exit 1
+fi
+# Positive membership: prost + prost-reflect PRESENT; NO aws-lc/-sys; the reflect graph adds EXACTLY
+# {either, itertools, prost, prost-derive, prost-reflect, prost-types} over the default graph (a silent
+# extra declared crate would enlarge this set and FAIL).
+if ! cargo tree -p "$PKG" --target "$TARGET" -e no-dev --features proto-grpcweb-reflect 2>/dev/null | grep -qiE '\bprost v0\.'; then
+  echo "FAIL: prost missing from the proto-grpcweb-reflect graph."; exit 1
+fi
+if ! cargo tree -p "$PKG" --target "$TARGET" -e no-dev --features proto-grpcweb-reflect 2>/dev/null | grep -qiE '\bprost-reflect v0\.'; then
+  echo "FAIL: prost-reflect missing from the proto-grpcweb-reflect graph."; exit 1
+fi
+REFLECT_AWSLC="$(cargo tree -p "$PKG" --target "$TARGET" -e no-dev --features proto-grpcweb-reflect 2>/dev/null \
+  | grep -iE 'aws-lc|-sys' | sort -u || true)"
+if [ -n "$REFLECT_AWSLC" ]; then
+  echo "FAIL: proto-grpcweb-reflect graph carries aws-lc / *-sys:"; echo "$REFLECT_AWSLC"; exit 1
+fi
+_rnames() { cargo tree -p "$PKG" --target "$TARGET" -e no-dev "$@" 2>/dev/null \
+  | sed 's/^[^a-zA-Z0-9]*//' | awk '{print $1}' | sort -u; }
+RDEF_TMP="$(mktemp)"
+_rnames > "$RDEF_TMP"
+REFLECT_EXT="$(_rnames --features proto-grpcweb-reflect | grep -Fxv -f "$RDEF_TMP" | tr '\n' ' ' | sed 's/ *$//')"
+rm -f "$RDEF_TMP"
+REFLECT_EXPECT_EXT='either itertools prost prost-derive prost-reflect prost-types'
+if [ "$REFLECT_EXT" != "$REFLECT_EXPECT_EXT" ]; then
+  echo "FAIL: proto-grpcweb-reflect graph delta over default is unexpected."
+  echo "  expected: $REFLECT_EXPECT_EXT"
+  echo "  actual:   $REFLECT_EXT"
+  exit 1
+fi
+# PROTOBUF_BANNED still keeps prost OUT of the plain discover graph (proto-grpcweb-reflect is NOT part
+# of discover). Positive: bare `prost` ABSENT from `discover`, PRESENT in `discover,proto-grpcweb-reflect`.
+if _rnames --features discover | grep -qx 'prost'; then
+  echo "FAIL: prost leaked into the plain discover graph (PROTOBUF_BANNED invariant broken)."; exit 1
+fi
+if ! _rnames --features discover,proto-grpcweb-reflect | grep -qx 'prost'; then
+  echo "FAIL: prost missing from the discover,proto-grpcweb-reflect union graph."; exit 1
+fi
+echo "  OK: proto-grpcweb-reflect graph permits prost family, carries no prost-build/protoc/tonic/aws-lc/native-tls/*-sys, adds EXACTLY {either,itertools,prost,prost-derive,prost-reflect,prost-types} over default; prost stays OUT of plain discover."
+
+# v17 reflect-specific FIRING control: the detector PASSES on a prost-family-present / toolchain-absent
+# graph and FIRES if prost-build / tonic / aws-lc-sys appears — a fabricated cargo-tree line fed through
+# the exact detector regexes, WITHOUT polluting Cargo.toml. Mirrors h2probe_synthetic_control.
+reflect_synthetic_control() {
+  echo "== SYNTHETIC CONTROL: reflect detector — PASS on prost-present/toolchain-absent, FIRE on prost-build/tonic/aws-lc-sys =="
+  R_GOOD='|-- prost v0.14.4
+|-- prost-reflect v0.16.5
+|-- prost-types v0.14.4
+|-- prost-derive v0.14.4
+|-- itertools v0.14.0'
+  R_BAD='|-- prost v0.14.4
+|-- prost-build v0.14.4
+|-- tonic v0.12.3
+|-- aws-lc-sys v0.23.0'
+  if printf '%s\n' "$R_GOOD" | grep -qiE "$BANNED"; then
+    echo "FAIL: reflect control false-positived (class gate) on a benign prost-present graph."; exit 1
+  fi
+  if printf '%s\n' "$R_GOOD" | grep -qiE "$REFLECT_EXTRA_BANNED"; then
+    echo "FAIL: reflect control false-positived (extra-banned) on a benign prost-present graph."; exit 1
+  fi
+  R_BAD_EXTRA="$(printf '%s\n' "$R_BAD" | grep -ioE "$REFLECT_EXTRA_BANNED" | sort -u)"
+  if ! printf '%s\n' "$R_BAD_EXTRA" | grep -qi 'prost-build'; then
+    echo "FAIL: reflect control did NOT fire on prost-build — the extra-banned detector is broken."; exit 1
+  fi
+  if ! printf '%s\n' "$R_BAD_EXTRA" | grep -qi 'tonic'; then
+    echo "FAIL: reflect control did NOT fire on tonic — the extra-banned detector is broken."; exit 1
+  fi
+  R_BAD_CLASS="$(printf '%s\n' "$R_BAD" | grep -ioE "$BANNED" | sort -u)"
+  if ! printf '%s\n' "$R_BAD_CLASS" | grep -qi 'aws-lc-sys'; then
+    echo "FAIL: reflect control did NOT fire on aws-lc-sys — the class detector is broken."; exit 1
+  fi
+  echo "  OK: reflect detector clean on {prost,prost-reflect,prost-types,prost-derive,itertools}; FIRES on prost-build + tonic + aws-lc-sys."
+}
+reflect_synthetic_control
+
 # Always run the synthetic firing control inline so a routine gate run PROVES the detector still
 # fires on a bad TLS/*-sys adapter wiring (RT:M-A) — not only under the explicit control flag.
 synthetic_control

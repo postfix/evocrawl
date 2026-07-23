@@ -43,6 +43,8 @@ pub mod ws;
 pub mod soap;
 #[cfg(feature = "proto-grpcweb")]
 pub mod grpcweb;
+#[cfg(feature = "proto-grpcweb-reflect")]
+pub mod grpcweb_reflect;
 #[cfg(feature = "proto-asyncapi")]
 pub mod asyncapi;
 

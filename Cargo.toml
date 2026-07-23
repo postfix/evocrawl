@@ -49,6 +49,18 @@ oxc_parser = { version = "0.140", optional = true }
 oxc_span = { version = "0.140", optional = true }
 oauth2 = { version = "5.0", default-features = false }
 parking_lot = "0.12"
+# v17.0 gRPC-Web server-reflection substrate (proto-grpcweb-reflect, P96) — pure-Rust protobuf
+# runtime. `prost` (Message decode/encode) + `prost-reflect` (runtime DescriptorPool + DynamicMessage,
+# NO codegen) recover message SCHEMA from a captured FileDescriptorProto so a grpc-web response body
+# can be decoded to real fields (lifting the gRPC-Web `Degraded` ceiling). BOTH pure-Rust
+# (no build.rs, no *-sys, no C; prost-reflect is #![deny(unsafe_code)], prost-build is DEV-only in
+# prost-reflect and never enters the compiled graph; protoc/tonic never pulled). Effective MSRV 1.85
+# (< the package 1.90 floor ⇒ the reflect feature does NOT raise MSRV). BOTH optional + OFF by
+# default (`dep:prost`/`dep:prost-reflect` under `proto-grpcweb-reflect`), so the default
+# single-static-musl graph is byte-unchanged; they enter ONLY the reflect graph (its own dedicated
+# banned-dep clause validates it — NOT `PROTOBUF_BANNED`, which keeps prost OUT of proto-grpcweb/discover).
+prost = { version = "0.14", optional = true }
+prost-reflect = { version = "0.16", optional = true }
 # Evolutionary search RNG (Phase 14). Both already resolved transitively in Cargo.lock
 # (rand 0.9.5 / rand_chacha 0.9.0); promoting to direct deps pins intent and does NOT grow
 # the graph. Pure-Rust (ppv-lite86, no C) → musl-static clean. rand_chacha gives the portable,
@@ -168,6 +180,16 @@ proto-soap     = ["proto", "dep:quick-xml"]
 # the P62 design-fork call ([FORK:grpcweb-crate]); until resolved, opaque payloads are honestly
 # `Degraded` (no guessed decode), so the frame/discover work needs only base64.
 proto-grpcweb  = ["proto", "dep:base64"]
+# v17.0 gRPC-Web server-reflection schema recovery (proto-grpcweb-reflect, P96) — OFF by default so
+# the default single-static-musl graph + binary are byte-unchanged (nm cfg-coverage gate + default
+# `-e no-dev` sha == a7753795… + no-always-compiled-source-diff guard prove it locally). Composes
+# `proto-grpcweb` (the hand-rolled frame codec + the gated `Locus::ProtoBody` door) + the pure-Rust
+# `prost`/`prost-reflect` runtime (`dep:prost`/`dep:prost-reflect`). Honesty distinction (stated, not
+# hidden): this feature DOES add new crates (prost/prost-reflect/prost-types/prost-derive/itertools),
+# but ONLY in the reflect graph — NOT default, NOT `proto-grpcweb`, NOT `discover` (`PROTOBUF_BANNED`
+# keeps prost OUT of those; a dedicated reflect banned-dep clause validates THIS graph). Effective
+# MSRV 1.85 < the package 1.90 floor ⇒ the reflect feature does NOT raise MSRV (default stays 1.90).
+proto-grpcweb-reflect = ["proto-grpcweb", "dep:prost", "dep:prost-reflect"]
 # AsyncAPI reuses the shipped WS door (⇒ proto-ws) + serde_norway for YAML ([RT:asyncapi-yaml]).
 proto-asyncapi = ["proto", "proto-ws", "dep:serde_norway"]
 # v7.0 injection oracle suite (INJ-01, BUILD-13) — ONE off-by-default, dep-free umbrella feature

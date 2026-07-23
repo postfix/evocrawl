@@ -33,8 +33,8 @@ By leveraging optional `feature`-gated dependencies, we ensure the default `evoc
 | Family | Crate | Version | Rationale | In-Graph | Banned-Clean |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **SOAP** | `quick-xml` | ^0.36 | Pure-Rust, XXE-safe XML parser | No | Yes |
-| **gRPC-Web** | `prost` | ^0.13 | Protobuf codec | No | Yes |
-| **gRPC-Web** | `prost-reflect` | ^0.4 | Dynamic protobuf schemas | No | Yes |
+| **gRPC-Web** | `prost` | ^0.14 (resolved 0.14.4) | Protobuf codec — RECONCILED v17.0 P96 to the live-resolved version (was stale `^0.13`; MSRV 1.85 < package floor 1.90) | reflect graph only | Yes |
+| **gRPC-Web** | `prost-reflect` | ^0.16 (resolved 0.16.5) | Dynamic protobuf schemas (runtime, no codegen) — RECONCILED v17.0 P96 to the live-resolved version (was stale `^0.4`; MSRV 1.82 < package floor 1.90) | reflect graph only | Yes |
 | **AsyncAPI** | `serde_norway` | ^0.1 | Maintained YAML parser (as per `oas3`) | No | Yes |
 
 *Verdict: 4 marginal crates added as optional features.*

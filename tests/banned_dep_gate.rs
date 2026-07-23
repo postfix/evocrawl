@@ -511,3 +511,73 @@ fn build31_h2probe_graph_permits_h2_bans_class_and_pins_membership() {
          — a silent extra declared crate FAILS here"
     );
 }
+
+// ── BUILD-31 (v17.0 P96): the banned-dep-class gate + POSITIVE membership for the reflect graph ────
+//
+// `proto-grpcweb-reflect = ["proto-grpcweb", "dep:prost", "dep:prost-reflect"]` PERMITS the pure-Rust
+// prost family (prost/prost-reflect/prost-types/prost-derive/itertools) — UNLIKE `PROTOBUF_BANNED`,
+// which keeps prost OUT of the proto-grpcweb/discover graphs (still enforced) — but must carry NO
+// codegen/toolchain protobuf class (prost-build/protoc/tonic), NO aws-lc/native-tls/OpenSSL/*-sys,
+// and must add EXACTLY {either, itertools, prost, prost-derive, prost-reflect, prost-types} over the
+// default graph — a silent extra declared crate FAILS. prost enters ONLY this graph; the default
+// `-e no-dev` graph is byte-unchanged (the full-hash gate in tests/grpcweb_reflect_cfg_coverage.rs
+// proves that). Ungated cargo-tree check ⇒ runs on default cargo test.
+#[test]
+fn build31_grpcweb_reflect_graph_permits_prost_bans_class_and_pins_membership() {
+    let reflect = crate_names(&["--features", "proto-grpcweb-reflect"]);
+    // (1) NO banned dependency class — prost/prost-reflect are NOT a banned class, so permitted.
+    let hits = banned_hits(&reflect);
+    assert!(
+        hits.is_empty(),
+        "BUILD-31: banned dependency class in the --features proto-grpcweb-reflect graph: {hits:?}"
+    );
+    // (2) NO protobuf codegen/toolchain class + NO aws-lc of ANY kind (substring — not all are `-sys`).
+    let bad: Vec<&String> = reflect
+        .iter()
+        .filter(|n| {
+            let n = n.as_str();
+            n == "prost-build"
+                || n == "prost_build"
+                || n == "protoc"
+                || n == "tonic"
+                || n == "tonic-build"
+                || n.contains("aws-lc")
+                || n == "native-tls"
+        })
+        .collect();
+    assert!(
+        bad.is_empty(),
+        "BUILD-31: a protobuf-toolchain / TLS class crate leaked into the reflect graph (prost-reflect \
+         must stay pure-Rust runtime; NO prost-build/protoc/tonic/aws-lc/native-tls): {bad:?}"
+    );
+    // (3) prost + prost-reflect PRESENT (the permitted crates) — proves the deps resolved.
+    assert!(
+        reflect.iter().any(|n| n == "prost") && reflect.iter().any(|n| n == "prost-reflect"),
+        "BUILD-31: prost + prost-reflect must be present in the --features proto-grpcweb-reflect graph"
+    );
+    // (4) POSITIVE membership: the delta over the default graph is EXACTLY the reflect closure.
+    let def = crate_names(&[]);
+    let mut ext: Vec<&String> = reflect.iter().filter(|n| !def.contains(n)).collect();
+    ext.sort();
+    ext.dedup();
+    let ext: Vec<&str> = ext.iter().map(|s| s.as_str()).collect();
+    assert_eq!(
+        ext,
+        vec![
+            "either",
+            "itertools",
+            "prost",
+            "prost-derive",
+            "prost-reflect",
+            "prost-types"
+        ],
+        "BUILD-31: the reflect graph must add EXACTLY the prost closure over the default graph — a \
+         silent extra declared crate FAILS here"
+    );
+    // (5) PROTOBUF_BANNED invariant: bare `prost` stays OUT of the plain `discover` graph.
+    let discover = crate_names(&["--features", "discover"]);
+    assert!(
+        !discover.iter().any(|n| n == "prost"),
+        "BUILD-31: prost leaked into the plain discover graph — PROTOBUF_BANNED invariant broken"
+    );
+}
