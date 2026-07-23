@@ -443,6 +443,45 @@ impl GrpcWebAdapter {
         }
     }
 
+    /// IMPORT-02/IMPORT-03 (v18.0 P102, Leg 2) — fold locally-imported `FileDescriptorSet` bytes
+    /// (`--grpc-descriptor <PATH.pb>`) into this adapter's reflect-pool carrier, lifting the RUNTIME
+    /// per-endpoint `schema_coverage` `degraded`→`supported` ONLY for services the imported pool
+    /// COVERS (IMPORT-02 ceiling). Uncovered services — and every endpoint when no descriptor decodes
+    /// (empty / malformed / unresolvable input) — stay `degraded`, honest by construction. The
+    /// imported pool is cached alongside any reflection-recovered pools so the trait `normalize`,
+    /// `synthesize`, and the v17 BOLA oracle light up for **reflection-OFF** targets (IMPORT-02). NO
+    /// network egress (the local file read happened upstream in `main`).
+    ///
+    /// **STATIC axis untouched (IMPORT-03 recommended resolution):** this lifts ONLY the per-endpoint
+    /// runtime `schema_coverage`; the stateless `report_capability` `import` §9.3 row stays its honest
+    /// `Degraded` ceiling — the runtime axis carries the truth.
+    #[cfg(feature = "proto-grpcweb-import")]
+    pub fn enrich_with_imported_descriptors(
+        mut self,
+        surface: &mut AttackSurface,
+        file_bytes: &[Vec<u8>],
+    ) -> Self {
+        let Some(pool) = super::grpcweb_import::descriptor_pool_from_bytes(file_bytes) else {
+            return self; // no readable / decodable descriptor ⇒ NO lift (honest Degraded)
+        };
+        for ep in &mut surface.grpcweb_endpoints {
+            if ep.service.is_empty() {
+                continue;
+            }
+            // Lift ONLY services the imported pool actually covers (uncovered stays degraded).
+            if pool.get_service_by_name(&ep.service).is_some() {
+                ep.schema_coverage = CapabilityStatus::Supported.as_str().to_string();
+                if !self.reflect_pools.iter().any(|rp| rp.service == ep.service) {
+                    self.reflect_pools.push(ReflectedService {
+                        service: ep.service.clone(),
+                        pool: pool.clone(),
+                    });
+                }
+            }
+        }
+        self
+    }
+
     /// Resolve a JSON `InferredSchema` (method I/O field NAMES + TYPES, NEVER values) for
     /// `<service>/<method>` from the cached reflection pools. `None` when no cached pool covers it.
     #[cfg(feature = "discover")]

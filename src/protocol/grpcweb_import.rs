@@ -14,10 +14,48 @@
 //! `reqwest`. Gated `proto-grpcweb-import` (OFF by default) ⇒ absent from the default binary (nm
 //! cfg-coverage gate proves it).
 
-/// Reserved nm marker for the `proto-grpcweb-import` cfg-coverage gate — a `pub`, non-generic,
-/// reachable symbol present in the `--features proto-grpcweb-import` rlib and ABSENT from default.
-/// P102 replaces the reserved body with the real FDS-file import shim.
+use prost_reflect::DescriptorPool;
+
+use super::grpcweb_reflect;
+
+/// Build a cached [`DescriptorPool`] from raw local `FileDescriptorSet` file bytes (IMPORT-01) — the
+/// read-from-disk shim over the already-proven reflect decode path. Each `files` element is the
+/// verbatim wire content of one `protoc --descriptor_set_out` / `buf build -o` FDS file
+/// (`message FileDescriptorSet { repeated FileDescriptorProto file = 1; }`). Its constituent
+/// `FileDescriptorProto` entries are extracted (bounds-checked, panic-free, via the shipped
+/// `grpcweb_reflect` wire readers) and handed to [`grpcweb_reflect::descriptor_pool_from_files`] —
+/// the SINGLE `DescriptorPool::decode` chokepoint, NEVER duplicated here. Multiple FDS files merge
+/// into one pool. Zero codegen, zero network egress (the file read happens upstream in `main`). A
+/// malformed / empty / unresolvable input ⇒ `None` (honest fail-safe — never a fabricated schema).
+///
+/// `#[inline(never)]` + `pub` ⇒ the nm marker for the `proto-grpcweb-import` cfg-coverage gate
+/// (present in the `--features proto-grpcweb-import` rlib, ABSENT from default).
 #[inline(never)]
-pub fn grpcweb_import_reserved() -> &'static str {
-    "reserved:grpcweb-descriptor-import-shim"
+pub fn descriptor_pool_from_bytes(files: &[Vec<u8>]) -> Option<DescriptorPool> {
+    let mut fdps: Vec<Vec<u8>> = Vec::new();
+    for fds in files {
+        extract_file_descriptor_protos(fds, &mut fdps);
+    }
+    grpcweb_reflect::descriptor_pool_from_files(&fdps)
+}
+
+/// Extract each `FileDescriptorProto` (field 1, wire-type 2 LEN) from one `FileDescriptorSet` wire
+/// buffer, appending its raw bytes to `out`. Bounds-checked + panic-free (reuses the shipped
+/// `grpcweb_reflect` skip-unknown wire walk); a malformed field stops the walk (whatever was
+/// extracted is still fed to the decode chokepoint, which rejects an unresolvable set). NEVER panics.
+fn extract_file_descriptor_protos(fds: &[u8], out: &mut Vec<Vec<u8>>) {
+    let mut pos = 0usize;
+    while pos < fds.len() {
+        let Some((field, wire)) = grpcweb_reflect::read_tag(fds, &mut pos) else {
+            return;
+        };
+        if field == 1 && wire == 2 {
+            match grpcweb_reflect::read_len_payload(fds, &mut pos) {
+                Some(payload) => out.push(payload.to_vec()),
+                None => return,
+            }
+        } else if grpcweb_reflect::skip_field(fds, &mut pos, wire).is_none() {
+            return;
+        }
+    }
 }

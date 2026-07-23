@@ -30,7 +30,7 @@ use std::process::Command;
 /// (whose negative control builds `--features proto-grpcweb-reflect` only, which enables none of
 /// these). P102/P103/P105 replace the reserved bodies with real symbols (extend these sets then).
 const H2_REFLECT_MARKERS: &[&str] = &["h2_reflect_transport_reserved"];
-const IMPORT_MARKERS: &[&str] = &["grpcweb_import_reserved"];
+const IMPORT_MARKERS: &[&str] = &["descriptor_pool_from_bytes"];
 const MUTATE_MARKERS: &[&str] = &["grpcweb_mutate_reserved"];
 
 /// Every v18 marker (union) — for the DEFAULT-absent assertion.
@@ -49,15 +49,21 @@ fn all_v18_markers() -> Vec<&'static str> {
 const HEAD_CARGO_TREE_SHA256: &str =
     "a7753795b130fcedf4d01ed4c55d0acccba70f739664c5faa04910406e0c6f34";
 
-/// Always-compiled files edited in P101: every hunk in them MUST be a v18-`#[cfg]`-gated module
-/// registration. The source-diff guard strips the v18 regions and proves nothing else changed.
-/// `src/lib.rs` (the `proto-h2-reflect` transport reg — NOT in any prior guard's list),
+/// Always-compiled files edited in P101/P102: every hunk in them MUST be a v18-`#[cfg]`-gated region.
+/// The source-diff guard strips the v18 regions and proves nothing else changed.
+/// P101: `src/lib.rs` (the `proto-h2-reflect` transport reg — NOT in any prior guard's list),
 /// `src/protocol/mod.rs` (the `proto-grpcweb-import` shim reg — also covered by the reflect guard),
 /// `src/detect/mod.rs` (the `proto-grpcweb-mutate` engine reg — also covered by the h2probe/race
-/// guards). The skeleton module bodies live in NEW, fully-gated files (not always-compiled ⇒ not
-/// listed here).
-const ALWAYS_COMPILED_EDITED: &[&str] =
-    &["src/lib.rs", "src/protocol/mod.rs", "src/detect/mod.rs"];
+/// guards). P102 (Leg 2 import): `src/cli.rs` (the `--grpc-descriptor` Scan flag) + `src/main.rs`
+/// (the Scan-path import enrichment `let` shadow) — both fully `proto-grpcweb-import`-gated. The
+/// skeleton/impl module bodies live in NEW, fully-gated files (not always-compiled ⇒ not listed).
+const ALWAYS_COMPILED_EDITED: &[&str] = &[
+    "src/lib.rs",
+    "src/protocol/mod.rs",
+    "src/detect/mod.rs",
+    "src/cli.rs",
+    "src/main.rs",
+];
 
 // ── nm cfg-coverage gate ────────────────────────────────────────────────────────
 

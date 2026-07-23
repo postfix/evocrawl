@@ -255,6 +255,8 @@ async fn main() -> Result<()> {
             flows,
             #[cfg(feature = "proto-asyncapi")]
             asyncapi_doc,
+            #[cfg(feature = "proto-grpcweb-import")]
+            grpc_descriptor,
             evo_submit_forms,
             evo_max_requests,
             format,
@@ -502,6 +504,27 @@ async fn main() -> Result<()> {
                     &reflect_harness,
                 )
                 .await
+            };
+
+            // 3e''. gRPC-Web local descriptor import (P102, proto-grpcweb-import, IMPORT-01/02/03):
+            //       read the operator-supplied `--grpc-descriptor <PATH.pb>` FileDescriptorSet
+            //       file(s) — local read ONLY, no egress, zero codegen — and fold the decoded pool
+            //       into the adapter carrier (shadowing `grpcweb_reflect_adapter`), lifting
+            //       `schema_coverage` degraded→supported on the RUNTIME per-endpoint axis for
+            //       descriptor-COVERED services (uncovered / absent stay Degraded). The static import
+            //       §9.3 row stays its honest Degraded ceiling (the runtime axis carries the truth).
+            //       Gated ⇒ absent from the default binary (byte-unchanged).
+            #[cfg(feature = "proto-grpcweb-import")]
+            let grpcweb_reflect_adapter = {
+                let mut fds_files: Vec<Vec<u8>> = Vec::with_capacity(grpc_descriptor.len());
+                for path in grpc_descriptor {
+                    fds_files
+                        .push(std::fs::read(path).map_err(|e| {
+                            anyhow::anyhow!("--grpc-descriptor {path:?}: {e}")
+                        })?);
+                }
+                grpcweb_reflect_adapter
+                    .enrich_with_imported_descriptors(&mut attack_surface, &fds_files)
             };
 
             // 3f. AsyncAPI recovery enrichment (P63, proto-asyncapi): fetch the doc URL (if any) +

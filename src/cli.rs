@@ -378,6 +378,15 @@ pub enum Command {
         #[arg(long = "asyncapi-doc")]
         asyncapi_doc: Option<String>,
 
+        /// Import local protobuf `FileDescriptorSet` file(s) (`protoc --descriptor_set_out` /
+        /// `buf build -o`) to schema-decode reflection-OFF gRPC-Web services (P102 IMPORT-01,
+        /// requires the `proto-grpcweb-import` build). Repeatable. Local file read ONLY — no network
+        /// egress, zero codegen. Descriptor-covered services lift `schema_coverage`
+        /// degraded→supported (the runtime per-endpoint axis); uncovered / absent stay Degraded.
+        #[cfg(feature = "proto-grpcweb-import")]
+        #[arg(long = "grpc-descriptor")]
+        grpc_descriptor: Vec<PathBuf>,
+
         /// Permit evo (evolutionary) form submission (POST/form-fill). Default-deny (EVO-09).
         #[arg(long = "evo-submit-forms")]
         evo_submit_forms: bool,
