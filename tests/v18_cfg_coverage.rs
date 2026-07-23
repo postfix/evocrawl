@@ -31,7 +31,11 @@ use std::process::Command;
 /// these). P102/P103/P105 replace the reserved bodies with real symbols (extend these sets then).
 const H2_REFLECT_MARKERS: &[&str] = &["h2_reflect_transport_reserved"];
 const IMPORT_MARKERS: &[&str] = &["descriptor_pool_from_bytes"];
-const MUTATE_MARKERS: &[&str] = &["grpcweb_mutate_reserved"];
+const MUTATE_MARKERS: &[&str] = &[
+    "mutate_injection_verdict",
+    "mutate_mass_assignment_verdict",
+    "mutate_robustness_verdict",
+];
 
 /// Every v18 marker (union) — for the DEFAULT-absent assertion.
 fn all_v18_markers() -> Vec<&'static str> {

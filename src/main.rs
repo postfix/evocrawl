@@ -861,6 +861,36 @@ async fn main() -> Result<()> {
                     .collect();
                 grpcweb_reflect_adapter.correlate(&observations)
             };
+            // P103 (MUTATE-01..05, Leg 3) — protobuf-body mutation/fuzzing family. Runs HERE, in the
+            // Scan/detect path, where the descriptor pools (v17 reflection OR P102 import), the gated
+            // destructive door, and `--allow-destructive` coexist. Every send rides the reserved-
+            // budget destructive door `Harness::inject_proto_metered` (gate-2 enforced ⇒ PolicyBlocked
+            // without --allow-destructive, no byte leaves); ChaCha-seeded deterministic. The fired
+            // findings fold into the report after `run_scan`. The RUNTIME per-family status is logged
+            // (the static §9.3 `mutate` row stays PolicyBlocked). Gated ⇒ absent from default + all
+            // non-mutate builds.
+            #[cfg(feature = "proto-grpcweb-mutate")]
+            let grpcweb_mutate_findings: Vec<crate::detect::findings::Finding> = {
+                let mutate_harness = evocrawl::detect::harness::Harness {
+                    config: config.clone(),
+                    identity: identity.clone(),
+                };
+                let (f, statuses) = evocrawl::detect::grpcweb_mutate::run(
+                    &grpcweb_reflect_adapter,
+                    &attack_surface,
+                    &mutate_harness,
+                    evocrawl::detect::grpcweb_mutate::DEFAULT_SEED,
+                )
+                .await;
+                for (ep, st) in &statuses {
+                    tracing::info!(
+                        endpoint = %ep,
+                        status = ?st,
+                        "gRPC-Web protobuf-body mutation runtime status (§9.3 mutate runtime axis)"
+                    );
+                }
+                f
+            };
             let mut registry = DetectorRegistry::new();
             registry.register(Box::new(crate::detect::xss::XssDetector::new()));
             // v14.0 RACE (FORK 2 Option A): collect the supplied relational identities the burst
@@ -1162,6 +1192,10 @@ async fn main() -> Result<()> {
             // non-reflect output unchanged.
             #[cfg(all(feature = "proto-grpcweb-reflect", feature = "discover"))]
             report.findings.extend(grpcweb_oracle_findings);
+            // P103 (MUTATE-01..05): fold the protobuf-body mutation family's fired findings into the
+            // report (post-`run_scan` attach precedent). Gated ⇒ default + non-mutate output unchanged.
+            #[cfg(feature = "proto-grpcweb-mutate")]
+            report.findings.extend(grpcweb_mutate_findings);
             // P99 (GRPCWEB-11): surface the Scan-path names-only correlate EffectLinks (for P100
             // output). Gated ⇒ default + non-reflect output unchanged.
             #[cfg(all(feature = "proto-grpcweb-reflect", feature = "discover"))]
