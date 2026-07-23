@@ -161,7 +161,23 @@ fn cargo_tree_default_graph_byte_unchanged() {
 /// On each `#[cfg(feature = "race")]` line: pop the trailing contiguous comment/attribute lines
 /// already collected (they lead the gated item), then consume the cfg line, any further leading
 /// attrs/docs, and the item body — either a brace-balanced block or a single `;`-terminated item.
-fn strip_race_cfg(src: &str) -> Vec<String> {
+/// v17.0 P98: broadened the part-(2) strip from race-only to EVERY non-default gate family, because
+/// P98 legitimately adds proto/discover/reflect-gated lines (the `Locus::ProtoBody` `field_path`
+/// locator, the gated `grpcweb_oracle` module + Scan-arm wiring) to always-compiled files this guard
+/// checks (`detect/mod.rs`, `harness.rs`, `main.rs`); those lines never land in the default binary.
+const NON_DEFAULT_CFGS: &[&str] = &[
+    "#[cfg(feature=\"race\")]",
+    "#[cfg(feature=\"proto-grpcweb-reflect\")]",
+    "#[cfg(any(feature=\"proto-soap\",feature=\"proto-grpcweb\"))]",
+    "#[cfg(feature=\"discover\")]",
+    "#[cfg(all(feature=\"proto-grpcweb-reflect\",feature=\"discover\"))]",
+];
+
+/// The race-only gate (part-(1) marker-survival strip).
+const RACE_CFG: &[&str] = &["#[cfg(feature=\"race\")]"];
+
+/// Strip every region gated by ANY `#[cfg(...)]` attribute in `cfgs` from `src`.
+fn strip_cfg_regions(src: &str, cfgs: &[&str]) -> Vec<String> {
     let is_lead = |t: &str| {
         t.starts_with("///") || t.starts_with("//!") || t.starts_with("//") || t.starts_with("#[")
     };
@@ -172,13 +188,9 @@ fn strip_race_cfg(src: &str) -> Vec<String> {
         let t = lines[i].trim();
         // Normalise the cfg attribute (tolerate `feature="race"` / `feature = "race"` spacing).
         let norm: String = t.chars().filter(|c| !c.is_whitespace()).collect();
-        if norm == "#[cfg(feature=\"race\")]" {
+        if cfgs.contains(&norm.as_str()) {
             // Pop the gated item's leading comment/attribute block already collected.
-            while out
-                .last()
-                .map(|l| is_lead(l.trim()))
-                .unwrap_or(false)
-            {
+            while out.last().map(|l| is_lead(l.trim())).unwrap_or(false) {
                 out.pop();
             }
             i += 1;
@@ -192,11 +204,8 @@ fn strip_race_cfg(src: &str) -> Vec<String> {
                 }
             }
             // Consume the item: a brace-balanced block, else a single `;`- or `,`-terminated
-            // statement. The `,` case covers a race-gated struct field (cli.rs `--race-*` args) or a
-            // race-gated match-arm pattern binding (main.rs `Scan { … race_k, … }`). A trailing
-            // `;`/`,` only DELIMITS when parenthesis-balanced, so a multi-line fn signature
-            // (`pub async fn race_burst(\n  &self,\n  …)`) whose param lines end in `,` is NOT cut
-            // short — it runs on into its `{ … }` body (the brace path).
+            // statement. A trailing `;`/`,` only DELIMITS when parenthesis-balanced, so a multi-line
+            // fn signature whose param lines end in `,` is NOT cut short.
             let mut depth: i32 = 0;
             let mut paren: i32 = 0;
             let mut saw_brace = false;
@@ -226,9 +235,15 @@ fn strip_race_cfg(src: &str) -> Vec<String> {
     out
 }
 
-/// The non-blank, trimmed-right lines of a stripped source (blank-line-insensitive comparison).
+/// Strip only the `race` regions (part-(1) marker survival).
+fn strip_race_cfg(src: &str) -> Vec<String> {
+    strip_cfg_regions(src, RACE_CFG)
+}
+
+/// The non-blank, trimmed-right lines after stripping EVERY non-default gated region — leaving the
+/// truly-default-compiled source for the byte-unchanged comparison (blank-line-insensitive).
 fn normalize(src: &str) -> Vec<String> {
-    strip_race_cfg(src)
+    strip_cfg_regions(src, NON_DEFAULT_CFGS)
         .into_iter()
         .map(|l| l.trim_end().to_string())
         .filter(|l| !l.trim().is_empty())

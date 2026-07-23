@@ -162,9 +162,25 @@ fn cargo_tree_default_graph_byte_unchanged() {
 
 // ── no-always-compiled-source-diff guard ────────────────────────────────────────
 
-/// Strip every `#[cfg(feature = "h2probe")]`-gated region (INCLUDING the item's leading doc-comment
-/// / attribute block, which attaches to the gated item) from `src`. Returns the remaining lines.
-fn strip_h2probe_cfg(src: &str) -> Vec<String> {
+/// The non-default `#[cfg(...)]` families the part-(2) source-diff guard strips to isolate the
+/// truly-DEFAULT-compiled source. v17.0 P98 broadened this from h2probe-only: P98 legitimately adds
+/// proto/discover/reflect-gated lines (the `Locus::ProtoBody` `field_path` locator) to always-
+/// compiled files this guard checks (`harness.rs`, `idor.rs`); those lines never land in the default
+/// binary, so the byte-unchanged-default invariant is preserved and the strip must ignore them.
+const NON_DEFAULT_CFGS: &[&str] = &[
+    "#[cfg(feature=\"h2probe\")]",
+    "#[cfg(feature=\"proto-grpcweb-reflect\")]",
+    "#[cfg(any(feature=\"proto-soap\",feature=\"proto-grpcweb\"))]",
+    "#[cfg(feature=\"discover\")]",
+    "#[cfg(all(feature=\"proto-grpcweb-reflect\",feature=\"discover\"))]",
+];
+
+/// The h2probe-only gate (part-(1) marker-survival strip).
+const H2PROBE_CFG: &[&str] = &["#[cfg(feature=\"h2probe\")]"];
+
+/// Strip every region gated by ANY `#[cfg(...)]` attribute in `cfgs` (INCLUDING the item's leading
+/// doc-comment / attribute block, which attaches to the gated item) from `src`.
+fn strip_cfg_regions(src: &str, cfgs: &[&str]) -> Vec<String> {
     let is_lead = |t: &str| {
         t.starts_with("///") || t.starts_with("//!") || t.starts_with("//") || t.starts_with("#[")
     };
@@ -174,7 +190,7 @@ fn strip_h2probe_cfg(src: &str) -> Vec<String> {
     while i < lines.len() {
         let t = lines[i].trim();
         let norm: String = t.chars().filter(|c| !c.is_whitespace()).collect();
-        if norm == "#[cfg(feature=\"h2probe\")]" {
+        if cfgs.contains(&norm.as_str()) {
             // Pop the gated item's leading comment/attribute block already collected.
             while out.last().map(|l| is_lead(l.trim())).unwrap_or(false) {
                 out.pop();
@@ -221,9 +237,15 @@ fn strip_h2probe_cfg(src: &str) -> Vec<String> {
     out
 }
 
-/// The non-blank, trimmed-right lines of a stripped source (blank-line-insensitive comparison).
+/// Strip only the `h2probe` regions (part-(1) marker survival).
+fn strip_h2probe_cfg(src: &str) -> Vec<String> {
+    strip_cfg_regions(src, H2PROBE_CFG)
+}
+
+/// The non-blank, trimmed-right lines after stripping EVERY non-default gated region — leaving the
+/// truly-default-compiled source for the byte-unchanged comparison (blank-line-insensitive).
 fn normalize(src: &str) -> Vec<String> {
-    strip_h2probe_cfg(src)
+    strip_cfg_regions(src, NON_DEFAULT_CFGS)
         .into_iter()
         .map(|l| l.trim_end().to_string())
         .filter(|l| !l.trim().is_empty())

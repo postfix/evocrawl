@@ -138,13 +138,25 @@ fn grpcweb_correlate_is_honestly_empty() {
     );
 }
 
-// ══ GRPCWEB-04: observe-only ceiling — synthesize returns None (no override) ══════
+// ══ GRPCWEB-04 (v17.0 P98 REWRITE) — synthesize is the observe-only ceiling WITHOUT a descriptor ══
+//
+// P97/P98 lifted gRPC-Web above the observe-only ceiling ONLY for reflection-covered services: under
+// `proto-grpcweb-reflect` the trait `synthesize`/`execute` overrides exist and DO build+send a
+// grpc-web-text message through the EXISTING gated door `Harness::inject_proto` (proven end-to-end in
+// `tests/grpcweb_oracle.rs`). So the old source-scan that asserted "NO `fn synthesize` / `fn execute`
+// / `.inject_proto(` in the trait impl" is DELETED — it would be false by construction now. The
+// direct-client prohibition (no reqwest/hyper/h2/TcpStream in `src/protocol/**`, `inject_proto`
+// EXEMPTED — it is the sanctioned door) is delegated to the `tests/sec_regression.rs` send-monopoly
+// scan, whose `test-bypass` firing control still fires on a planted direct send.
 
 #[test]
-fn grpcweb_synthesize_returns_none_observe_only_ceiling() {
+fn grpcweb_synthesize_none_without_covering_descriptor() {
     let a = GrpcWebAdapter::new();
-    // A recovered gRPC-Web op — the DEFAULT trait synthesize (NOT overridden) returns None ⇒ the
-    // op-loop's `adapter.synthesize(...)?` short-circuits ⇒ no message body is ever built or sent.
+    // A fresh adapter carries NO reflection-recovered pool ⇒ no covering INPUT descriptor ⇒
+    // `synthesize` is None. This IS the observe-only ceiling for the non-reflect build (trait-default
+    // None) AND for a reflect build whose service is not covered by any recovered pool. `Supported`
+    // requires a fired oracle over a COVERED endpoint (see `tests/grpcweb_oracle.rs`), never a bare
+    // synthesize.
     let op = RecoveredOperation {
         adapter: "grpcweb".to_string(),
         id: "grpcweb pkg.Greeter/SayHello".to_string(),
@@ -154,56 +166,12 @@ fn grpcweb_synthesize_returns_none_observe_only_ceiling() {
     };
     assert!(
         a.synthesize(&op, &[]).is_none(),
-        "GRPCWEB-04: gRPC-Web synthesize MUST be None (no descriptor + protobuf banned ⇒ no body)"
+        "GRPCWEB-04: synthesize is None with no covering descriptor (observe-only ceiling)"
     );
-    // Also None on a bare op (defensive — never a fabricated message).
     assert!(
         a.synthesize(&RecoveredOperation::default(), &[]).is_none(),
-        "GRPCWEB-04: synthesize is None for any op — the observe-only ceiling"
+        "GRPCWEB-04: synthesize is None for a bare op — never a fabricated message"
     );
-}
-
-// ══ GRPCWEB-04: SOURCE-SCOPED no-proto-body assertion ═════════════════════════════
-
-#[test]
-fn grpcweb_no_proto_body_on_discovery_path() {
-    let src = include_str!("../src/protocol/grpcweb.rs");
-    // Isolate the TRAIT impl block (what the discovery op-loop actually calls) — from the trait-impl
-    // header to the next top-level item (the free `grpcweb_path_parts` fn).
-    let start = src
-        .find("impl ProtocolAdapter for GrpcWebAdapter")
-        .expect("trait impl present");
-    let after = &src[start..];
-    let end = after
-        .find("\nfn grpcweb_path_parts")
-        .expect("trait impl end marker");
-    let trait_impl = &after[..end];
-    // GRPCWEB-04: NO synthesize / execute / execute_for_discovery override ⇒ the op-loop gets None ⇒
-    // no gRPC-Web message is ever built or sent on the discovery path.
-    assert!(
-        !trait_impl.contains("fn synthesize"),
-        "GRPCWEB-04: gRPC-Web must NOT override synthesize (observe-only ceiling)"
-    );
-    assert!(
-        !trait_impl.contains("fn execute"),
-        "GRPCWEB-04: gRPC-Web must NOT override execute/execute_for_discovery on the discovery path"
-    );
-    // The TRAIT surface never CALLS a gRPC-Web body builder/sender (call-syntax, so the
-    // `report_capability` description string "Harness::inject_proto" is not a false positive).
-    for forbidden in ["encode_text_frame(", ".inject_proto(", ".exercise("] {
-        assert!(
-            !trait_impl.contains(forbidden),
-            "GRPCWEB-04: the trait surface must not call `{forbidden}` (build/send a gRPC-Web body)"
-        );
-    }
-    // The discovery-path helpers (normalize/correlate — at the tail of the file) build no body.
-    let helpers = &src[src.find("fn grpcweb_normalize").expect("normalize helper present")..];
-    for forbidden in ["encode_text_frame(", ".inject_proto(", ".exercise("] {
-        assert!(
-            !helpers.contains(forbidden),
-            "GRPCWEB-04: the discovery-path helpers must not call `{forbidden}` (observe-only)"
-        );
-    }
 }
 
 // ══ SC3 / OUT-18: gRPC-Web coverage row renders Degraded ══════════════════════════

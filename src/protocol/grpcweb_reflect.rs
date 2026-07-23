@@ -95,7 +95,7 @@ impl ServerReflectionResponse {
 // ── encode ───────────────────────────────────────────────────────────────────────
 
 /// Append a base-128 varint (LEB128, unsigned) to `out`. Panic-free.
-fn put_varint(out: &mut Vec<u8>, mut value: u64) {
+pub(crate) fn put_varint(out: &mut Vec<u8>, mut value: u64) {
     loop {
         let byte = (value & 0x7F) as u8;
         value >>= 7;
@@ -141,7 +141,7 @@ pub fn encode_server_reflection_request(query: &ReflectionQuery) -> String {
 
 /// Read a base-128 varint from `buf` starting at `*pos`, advancing `*pos`. Returns `None` on a
 /// truncated / over-long (>10 byte) varint — never panics, never reads past the end.
-fn read_varint(buf: &[u8], pos: &mut usize) -> Option<u64> {
+pub(crate) fn read_varint(buf: &[u8], pos: &mut usize) -> Option<u64> {
     let mut result: u64 = 0;
     let mut shift: u32 = 0;
     loop {
@@ -160,7 +160,7 @@ fn read_varint(buf: &[u8], pos: &mut usize) -> Option<u64> {
 
 /// Read a length-delimited field's payload (a varint length + that many bytes) starting at `*pos`,
 /// advancing `*pos` past it. `None` if the declared length runs past the buffer. Bounds-checked.
-fn read_len_payload<'a>(buf: &'a [u8], pos: &mut usize) -> Option<&'a [u8]> {
+pub(crate) fn read_len_payload<'a>(buf: &'a [u8], pos: &mut usize) -> Option<&'a [u8]> {
     let len = read_varint(buf, pos)? as usize;
     let start = *pos;
     let end = start.checked_add(len)?;
@@ -174,7 +174,7 @@ fn read_len_payload<'a>(buf: &'a [u8], pos: &mut usize) -> Option<&'a [u8]> {
 /// Advance `*pos` past ONE field of the given `wire_type` whose tag was already consumed (used to
 /// skip UNKNOWN fields for forward-compat). Returns `None` on a truncated field or an unsupported
 /// wire-type (groups, wire-type 3/4, are not used in proto3 reflection ⇒ malformed). Bounds-checked.
-fn skip_field(buf: &[u8], pos: &mut usize, wire_type: u8) -> Option<()> {
+pub(crate) fn skip_field(buf: &[u8], pos: &mut usize, wire_type: u8) -> Option<()> {
     match wire_type {
         0 => {
             read_varint(buf, pos)?;
@@ -208,7 +208,7 @@ fn skip_field(buf: &[u8], pos: &mut usize, wire_type: u8) -> Option<()> {
 
 /// Read the next field tag (a varint) into `(field_number, wire_type)`, advancing `*pos`. `None` at
 /// end-of-buffer (clean stop) is disambiguated by the caller checking `*pos < buf.len()` first.
-fn read_tag(buf: &[u8], pos: &mut usize) -> Option<(u64, u8)> {
+pub(crate) fn read_tag(buf: &[u8], pos: &mut usize) -> Option<(u64, u8)> {
     let tag = read_varint(buf, pos)?;
     let field_number = tag >> 3;
     let wire_type = (tag & 0x07) as u8;

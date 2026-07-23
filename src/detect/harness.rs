@@ -648,6 +648,7 @@ impl Harness {
                 base: body.to_string(),
                 content_type: content_type.to_string(),
                 headers: allowlist_proto_headers(headers),
+                field_path: Vec::new(),
             },
             endpoint_template: url.to_string(),
         };
@@ -686,6 +687,7 @@ impl Harness {
                 base: body.to_string(),
                 content_type: content_type.to_string(),
                 headers: allowlist_proto_headers(headers),
+                field_path: Vec::new(),
             },
             endpoint_template: url.to_string(),
         };
@@ -730,6 +732,7 @@ impl Harness {
                 base: body.to_string(),
                 content_type: content_type.to_string(),
                 headers: allowlist_proto_headers(headers),
+                field_path: Vec::new(),
             },
             endpoint_template: url.to_string(),
         };

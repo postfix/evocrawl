@@ -50,14 +50,18 @@ pub enum Locus {
     /// `application/grpc-web-text` for gRPC-Web), and `headers` is a small ALLOWLISTED set
     /// (`SOAPAction`/`x-grpc-web` only — enforced at the `Harness::inject_proto` door, never
     /// `te:trailers`). `base` keeps the endpoint's template body for re-issuability (mirrors
-    /// `FormField`/`JsonBody`/`XmlBody`). Gated on `any(proto-soap, proto-grpcweb)`: only those
-    /// families produce these, so the default build neither compiles this variant nor changes codegen.
-    /// Sent via `build_request`'s POST arm through the EXISTING `send()` door — no new send token.
+    /// `FormField`/`JsonBody`/`XmlBody`). `field_path` is the protobuf field-NUMBER path locating an
+    /// ID-bearing field inside a decoded gRPC-Web message (v17.0 P98, GRPCWEB-10) — empty for SOAP
+    /// and for the generic exercise/reflect doors (no field targeted). Gated on
+    /// `any(proto-soap, proto-grpcweb)`: only those families produce these, so the default build
+    /// neither compiles this variant nor changes codegen. Sent via `build_request`'s POST arm through
+    /// the EXISTING `send()` door — no new send token.
     #[cfg(any(feature = "proto-soap", feature = "proto-grpcweb"))]
     ProtoBody {
         base: String,
         content_type: String,
         headers: Vec<(String, String)>,
+        field_path: Vec<u32>,
     },
 }
 
@@ -75,7 +79,22 @@ impl Locus {
             #[cfg(feature = "oast")]
             Locus::XmlBody { .. } => "x:xml".to_string(),
             #[cfg(any(feature = "proto-soap", feature = "proto-grpcweb"))]
-            Locus::ProtoBody { content_type, .. } => format!("pb:{content_type}"),
+            Locus::ProtoBody {
+                content_type,
+                field_path,
+                ..
+            } => {
+                if field_path.is_empty() {
+                    format!("pb:{content_type}")
+                } else {
+                    let fp = field_path
+                        .iter()
+                        .map(u32::to_string)
+                        .collect::<Vec<_>>()
+                        .join(".");
+                    format!("pb:{content_type}:{fp}")
+                }
+            }
         }
     }
 }

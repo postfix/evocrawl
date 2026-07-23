@@ -1379,7 +1379,23 @@ fn locus_value(url: &url::Url, locus: &Locus) -> Option<String> {
         #[cfg(feature = "oast")]
         Locus::XmlBody { .. } => None,
         #[cfg(any(feature = "proto-soap", feature = "proto-grpcweb"))]
-        Locus::ProtoBody { .. } => None,
+        Locus::ProtoBody {
+            base, field_path, ..
+        } => {
+            // GRPCWEB-10 (v17.0 P98): a reflect build reads the ID field (raw wire, descriptor-free)
+            // from the grpc-web-text body; a non-reflect build keeps the observe-only ceiling (None).
+            #[cfg(feature = "proto-grpcweb-reflect")]
+            {
+                field_path.first().and_then(|&n| {
+                    crate::protocol::grpcweb::GrpcWebAdapter::proto_body_read_field(base, n)
+                })
+            }
+            #[cfg(not(feature = "proto-grpcweb-reflect"))]
+            {
+                let _ = (base, field_path);
+                None
+            }
+        }
     }
 }
 
@@ -1425,7 +1441,23 @@ fn rebuild_sibling_url(base: &url::Url, locus: &Locus, new_value: &str) -> Optio
         #[cfg(feature = "oast")]
         Locus::XmlBody { .. } => None,
         #[cfg(any(feature = "proto-soap", feature = "proto-grpcweb"))]
-        Locus::ProtoBody { .. } => None,
+        Locus::ProtoBody {
+            base, field_path, ..
+        } => {
+            // GRPCWEB-10 (v17.0 P98): a reflect build substitutes the ID field (raw wire) + re-frames
+            // the grpc-web-text body; a non-reflect build keeps the observe-only ceiling (None).
+            #[cfg(feature = "proto-grpcweb-reflect")]
+            {
+                field_path.first().and_then(|&n| {
+                    crate::protocol::grpcweb::GrpcWebAdapter::proto_body_set_field(base, n, new_value)
+                })
+            }
+            #[cfg(not(feature = "proto-grpcweb-reflect"))]
+            {
+                let _ = (base, field_path, new_value);
+                None
+            }
+        }
     }
 }
 
@@ -1605,6 +1637,41 @@ mod tests {
     #[test]
     fn distinct_objects_are_dissimilar() {
         assert!(similarity("forbidden: access denied", "{\"id\":2,\"data\":\"secret\"}") < 0.85);
+    }
+
+    /// GRPCWEB-10 (v17.0 P98) — `Locus::ProtoBody` is an ID-bearing locus: `locus_value` reads the
+    /// protobuf ID field from the grpc-web-text body and `rebuild_sibling_url` substitutes it +
+    /// re-frames, a clean round-trip (reflect build). Descriptor-free (raw wire, field number).
+    #[cfg(feature = "proto-grpcweb-reflect")]
+    #[test]
+    fn protobody_is_id_bearing_round_trip() {
+        use crate::detect::candidate::Locus;
+        // A grpc-web-text frame carrying `GetItemRequest { id = 5 }` (field 1, varint).
+        let frame = crate::protocol::grpcweb::GrpcWebAdapter::encode_text_frame(&[0x08, 5]);
+        let locus = Locus::ProtoBody {
+            base: frame,
+            content_type: "application/grpc-web-text".to_string(),
+            headers: vec![],
+            field_path: vec![1],
+        };
+        let url = url::Url::parse("https://api.test/store.Store/GetItem").unwrap();
+        assert_eq!(
+            locus_value(&url, &locus).as_deref(),
+            Some("5"),
+            "locus_value reads the protobuf ID field from the grpc-web body"
+        );
+        let sibling = rebuild_sibling_url(&url, &locus, "7").expect("substitute + re-frame");
+        let locus2 = Locus::ProtoBody {
+            base: sibling,
+            content_type: "application/grpc-web-text".to_string(),
+            headers: vec![],
+            field_path: vec![1],
+        };
+        assert_eq!(
+            locus_value(&url, &locus2).as_deref(),
+            Some("7"),
+            "rebuild_sibling_url substituted the ID field (5 → 7), a clean round-trip"
+        );
     }
 
     #[test]

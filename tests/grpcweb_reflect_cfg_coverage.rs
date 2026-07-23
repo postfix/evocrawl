@@ -30,6 +30,10 @@ const REFLECT_MARKERS: &[&str] = &[
     "reflect_service",
     "enrich_surface_reflect",
     "method_io_schema",
+    // P98 (GRPCWEB-10) — reflect-only (NO discover) ID-bearing ProtoBody wire helpers, present in the
+    // `proto-grpcweb-reflect` rlib, absent from default + discover-only.
+    "proto_body_read_field",
+    "proto_body_set_field",
 ];
 
 /// The pinned HEAD `cargo tree -e no-dev` default-graph sha256 (BUILD-31 / constraint 1). The
@@ -184,10 +188,25 @@ fn cargo_tree_default_graph_byte_unchanged() {
 
 // ── no-always-compiled-source-diff guard ────────────────────────────────────────
 
-/// Strip every `#[cfg(feature = "proto-grpcweb-reflect")]`-gated region (INCLUDING the item's leading
+/// The non-default `#[cfg(...)]` attribute families whose regions are stripped by the part-(2)
+/// source-diff guard (v17.0 P98): reflect, the shared proto-body door (`any(proto-soap,
+/// proto-grpcweb)`), `discover`, and the composed `all(reflect, discover)` (the oracle/synthesize
+/// gate). Stripping ALL of these leaves ONLY the truly-DEFAULT-compiled code, so the guard asserts
+/// exactly what matters: no line that lands in the default single-static-musl binary changed.
+const NON_DEFAULT_CFGS: &[&str] = &[
+    "#[cfg(feature=\"proto-grpcweb-reflect\")]",
+    "#[cfg(any(feature=\"proto-soap\",feature=\"proto-grpcweb\"))]",
+    "#[cfg(feature=\"discover\")]",
+    "#[cfg(all(feature=\"proto-grpcweb-reflect\",feature=\"discover\"))]",
+];
+
+/// The reflect-only gate (part-(1) marker-survival strip).
+const REFLECT_CFG: &[&str] = &["#[cfg(feature=\"proto-grpcweb-reflect\")]"];
+
+/// Strip every region gated by ANY `#[cfg(...)]` attribute in `cfgs` (INCLUDING the item's leading
 /// doc-comment / attribute block, which attaches to the gated item) from `src`. Returns the remaining
 /// lines.
-fn strip_reflect_cfg(src: &str) -> Vec<String> {
+fn strip_cfg_regions(src: &str, cfgs: &[&str]) -> Vec<String> {
     let is_lead = |t: &str| {
         t.starts_with("///") || t.starts_with("//!") || t.starts_with("//") || t.starts_with("#[")
     };
@@ -197,7 +216,7 @@ fn strip_reflect_cfg(src: &str) -> Vec<String> {
     while i < lines.len() {
         let t = lines[i].trim();
         let norm: String = t.chars().filter(|c| !c.is_whitespace()).collect();
-        if norm == "#[cfg(feature=\"proto-grpcweb-reflect\")]" {
+        if cfgs.contains(&norm.as_str()) {
             // Pop the gated item's leading comment/attribute block already collected.
             while out.last().map(|l| is_lead(l.trim())).unwrap_or(false) {
                 out.pop();
@@ -244,9 +263,15 @@ fn strip_reflect_cfg(src: &str) -> Vec<String> {
     out
 }
 
-/// The non-blank, trimmed-right lines of a stripped source (blank-line-insensitive comparison).
+/// Strip only the `proto-grpcweb-reflect` regions (part-(1) marker survival).
+fn strip_reflect_cfg(src: &str) -> Vec<String> {
+    strip_cfg_regions(src, REFLECT_CFG)
+}
+
+/// The non-blank, trimmed-right lines after stripping EVERY non-default gated region — leaving the
+/// truly-default-compiled source for the byte-unchanged comparison (blank-line-insensitive).
 fn normalize(src: &str) -> Vec<String> {
-    strip_reflect_cfg(src)
+    strip_cfg_regions(src, NON_DEFAULT_CFGS)
         .into_iter()
         .map(|l| l.trim_end().to_string())
         .filter(|l| !l.trim().is_empty())

@@ -489,17 +489,20 @@ async fn main() -> Result<()> {
             //      stay Degraded by construction (FORK 1 Option A). Gated — absent from the default
             //      binary. Recovery only (no destructive send); the static import row stays Degraded.
             #[cfg(feature = "proto-grpcweb-reflect")]
-            {
+            #[cfg_attr(not(feature = "discover"), allow(unused_variables))]
+            let grpcweb_reflect_adapter = {
                 let reflect_harness = evocrawl::detect::harness::Harness {
                     config: config.clone(),
                     identity: identity.clone(),
                 };
+                // P98 (GRPCWEB-09/10): CAPTURE the pool-carrying adapter (P97 discarded it) so the
+                // Scan-path BOLA/IDOR oracle can synthesize+exercise from the recovered descriptors.
                 evocrawl::protocol::grpcweb::GrpcWebAdapter::enrich_surface_reflect(
                     &mut attack_surface,
                     &reflect_harness,
                 )
-                .await;
-            }
+                .await
+            };
 
             // 3f. AsyncAPI recovery enrichment (P63, proto-asyncapi): fetch the doc URL (if any) +
             //     observed asyncapi.* docs through the harness read door, parse 2.6/3.0, fold ws/http
@@ -785,6 +788,34 @@ async fn main() -> Result<()> {
                     control: ctrllow2,
                 }),
                 revoked,
+            };
+            // P98 (GRPCWEB-10) — schema-aware gRPC-Web cross-tenant BOLA/IDOR oracle. Runs HERE, in
+            // the Scan/detect path, where the P97 reflection pools (`grpcweb_reflect_adapter`), the
+            // operator `trialB` (`relations.cross_tenant`), and the gated `inject_proto` door all
+            // coexist. Borrows `&relations` + `&attack_surface` before they are consumed below; the
+            // fired findings fold into the report after `run_scan`. Gated ⇒ absent from default +
+            // non-reflect builds (observe-only ceiling preserved).
+            #[cfg(all(feature = "proto-grpcweb-reflect", feature = "discover"))]
+            let grpcweb_oracle_findings: Vec<crate::detect::findings::Finding> = {
+                let oracle_harness = evocrawl::detect::harness::Harness {
+                    config: config.clone(),
+                    identity: identity.clone(),
+                };
+                let (f, statuses) = evocrawl::detect::grpcweb_oracle::run(
+                    &grpcweb_reflect_adapter,
+                    &attack_surface,
+                    &relations,
+                    &oracle_harness,
+                )
+                .await;
+                for (ep, st) in &statuses {
+                    tracing::info!(
+                        endpoint = %ep,
+                        status = ?st,
+                        "gRPC-Web BOLA/IDOR oracle runtime status (§9.3 GRPCWEB-12)"
+                    );
+                }
+                f
             };
             let mut registry = DetectorRegistry::new();
             registry.register(Box::new(crate::detect::xss::XssDetector::new()));
@@ -1082,6 +1113,11 @@ async fn main() -> Result<()> {
             // 6. Run scan.
             #[allow(unused_mut)]
             let mut report = detect::run_scan(attack_surface, registry, config, identity).await?;
+            // P98 (GRPCWEB-10): fold the gRPC-Web BOLA/IDOR oracle's fired findings into the report
+            // (post-`run_scan` attach precedent; `run_scan` stays byte-identical). Gated ⇒ default +
+            // non-reflect output unchanged.
+            #[cfg(all(feature = "proto-grpcweb-reflect", feature = "discover"))]
+            report.findings.extend(grpcweb_oracle_findings);
             // P38 (OUT-09): attach the complete §9.3 capability table (every known adapter present;
             // feature-disabled ones report `unavailable`). Gated ⇒ default output byte-identical.
             #[cfg(feature = "proto")]

@@ -105,6 +105,13 @@ pub mod race;
 /// name, and the `_h2desync_bypass_direct_send` grandchild send-monopoly control.
 #[cfg(feature = "h2probe")]
 pub mod h2desync;
+/// v17.0 schema-aware gRPC-Web cross-tenant BOLA/IDOR oracle (GRPCWEB-10, P98) — the honest
+/// `Supported`. Lives in the `Command::Scan` detect path where the P97 reflection-recovered
+/// `DescriptorPool`s, the operator `trialB` identity, and the gated `Harness::inject_proto` door
+/// coexist. Gated `all(proto-grpcweb-reflect, discover)` ⇒ absent from the default binary and from a
+/// non-reflect build (observe-only ceiling preserved).
+#[cfg(all(feature = "proto-grpcweb-reflect", feature = "discover"))]
+pub mod grpcweb_oracle;
 
 use self::candidate::Candidate;
 use self::findings::Finding;

@@ -39,6 +39,16 @@ use super::grpcweb_reflect;
 use super::grpcweb_reflect::ReflectedService;
 #[cfg(feature = "proto-grpcweb-reflect")]
 use prost_reflect::DescriptorPool;
+#[cfg(all(feature = "proto-grpcweb-reflect", feature = "discover"))]
+use super::ExecutableMessage;
+#[cfg(all(feature = "proto-grpcweb-reflect", feature = "discover"))]
+use prost::Message as _;
+#[cfg(all(feature = "proto-grpcweb-reflect", feature = "discover"))]
+use prost_reflect::{DynamicMessage, Kind, MessageDescriptor, Value};
+#[cfg(all(feature = "proto-grpcweb-reflect", feature = "discover"))]
+use std::future::Future;
+#[cfg(all(feature = "proto-grpcweb-reflect", feature = "discover"))]
+use std::pin::Pin;
 
 /// A parsed gRPC-Web frame: the flag byte + the payload bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -441,6 +451,120 @@ impl GrpcWebAdapter {
             .iter()
             .find_map(|rp| grpcweb_reflect::method_io_schema(&rp.pool, service, method))
     }
+
+    /// GRPCWEB-10 (v17.0 P98) — read the top-level protobuf field `field_num` from a base64
+    /// `application/grpc-web-text` body, DESCRIPTOR-FREE (raw wire). Returns the value as a decimal
+    /// string (varint fields) or a UTF-8 string (length-delimited fields). `None` on any frame/wire
+    /// decode miss (bounds-checked, panic-free). Makes `Locus::ProtoBody` an ID-bearing locus.
+    pub(crate) fn proto_body_read_field(base64_frame: &str, field_num: u32) -> Option<String> {
+        let raw = B64.decode(base64_frame.trim()).ok()?;
+        let (frames, _truncated) = Self::parse_frames(&raw);
+        let payload = &frames.iter().find(|f| !f.is_trailer())?.data;
+        let mut pos = 0usize;
+        while pos < payload.len() {
+            let (field, wire) = grpcweb_reflect::read_tag(payload, &mut pos)?;
+            if field == u64::from(field_num) {
+                return match wire {
+                    0 => grpcweb_reflect::read_varint(payload, &mut pos).map(|v| v.to_string()),
+                    2 => grpcweb_reflect::read_len_payload(payload, &mut pos)
+                        .map(|b| String::from_utf8_lossy(b).into_owned()),
+                    _ => None,
+                };
+            }
+            grpcweb_reflect::skip_field(payload, &mut pos, wire)?;
+        }
+        None
+    }
+
+    /// GRPCWEB-10 (v17.0 P98) — substitute the top-level protobuf field `field_num` with `new_value`
+    /// in a base64 grpc-web-text body, DESCRIPTOR-FREE (raw wire re-encode), re-framing the result.
+    /// A varint field takes `new_value.parse::<u64>()`; a length-delimited field takes the raw bytes.
+    /// `None` on decode miss / type mismatch / absent field (bounds-checked, panic-free).
+    pub(crate) fn proto_body_set_field(
+        base64_frame: &str,
+        field_num: u32,
+        new_value: &str,
+    ) -> Option<String> {
+        let raw = B64.decode(base64_frame.trim()).ok()?;
+        let (frames, _truncated) = Self::parse_frames(&raw);
+        let payload = &frames.iter().find(|f| !f.is_trailer())?.data;
+        let mut out: Vec<u8> = Vec::with_capacity(payload.len() + new_value.len());
+        let mut pos = 0usize;
+        let mut replaced = false;
+        while pos < payload.len() {
+            let tag_start = pos;
+            let (field, wire) = grpcweb_reflect::read_tag(payload, &mut pos)?;
+            let after_tag = pos;
+            if field == u64::from(field_num) && !replaced {
+                match wire {
+                    0 => {
+                        grpcweb_reflect::read_varint(payload, &mut pos)?; // consume old
+                        out.extend_from_slice(&payload[tag_start..after_tag]); // tag
+                        grpcweb_reflect::put_varint(&mut out, new_value.parse::<u64>().ok()?);
+                    }
+                    2 => {
+                        grpcweb_reflect::read_len_payload(payload, &mut pos)?; // consume old
+                        out.extend_from_slice(&payload[tag_start..after_tag]); // tag
+                        let nb = new_value.as_bytes();
+                        grpcweb_reflect::put_varint(&mut out, nb.len() as u64);
+                        out.extend_from_slice(nb);
+                    }
+                    _ => return None,
+                }
+                replaced = true;
+            } else {
+                grpcweb_reflect::skip_field(payload, &mut pos, wire)?;
+                out.extend_from_slice(&payload[tag_start..pos]); // whole field verbatim
+            }
+        }
+        replaced.then(|| Self::encode_text_frame(&out))
+    }
+
+    /// Resolve the INPUT `MessageDescriptor` for `<service>/<method>` from the cached reflection
+    /// pools (GRPCWEB-09). `None` when no cached pool covers it. Panic-free.
+    #[cfg(feature = "discover")]
+    pub(crate) fn input_descriptor(&self, service: &str, method: &str) -> Option<MessageDescriptor> {
+        self.reflect_pools.iter().find_map(|rp| {
+            let svc = rp.pool.get_service_by_name(service)?;
+            let m = svc.methods().find(|m| m.name() == method)?;
+            Some(m.input())
+        })
+    }
+
+    /// Resolve the OUTPUT `MessageDescriptor` for `<service>/<method>` from the cached reflection
+    /// pools (GRPCWEB-10 oracle decode). `None` when no cached pool covers it. Panic-free.
+    #[cfg(feature = "discover")]
+    pub(crate) fn output_descriptor(&self, service: &str, method: &str) -> Option<MessageDescriptor> {
+        self.reflect_pools.iter().find_map(|rp| {
+            let svc = rp.pool.get_service_by_name(service)?;
+            let m = svc.methods().find(|m| m.name() == method)?;
+            Some(m.output())
+        })
+    }
+
+    /// GRPCWEB-09 (v17.0 P98) — build a well-typed grpc-web-text request frame for `<service>/
+    /// <method>` from the recovered INPUT descriptor, setting each `bindings` field on a fresh
+    /// `DynamicMessage` (name → schema-typed [`Value`]) and re-encoding. `None` when no pool covers
+    /// the op. The ONLY message-body builder — reused by both the trait `synthesize` and the BOLA
+    /// oracle so the peer-identity message is byte-identical to the discovery message. Panic-free.
+    #[cfg(feature = "discover")]
+    pub(crate) fn synthesize_frame(
+        &self,
+        service: &str,
+        method: &str,
+        bindings: &[(String, String)],
+    ) -> Option<String> {
+        let input = self.input_descriptor(service, method)?;
+        let mut msg = DynamicMessage::new(input.clone());
+        for (k, v) in bindings {
+            if let Some(fd) = input.get_field_by_name(k)
+                && let Some(val) = value_for_kind(&fd.kind(), v)
+            {
+                msg.set_field(&fd, val);
+            }
+        }
+        Some(Self::encode_text_frame(&msg.encode_to_vec()))
+    }
 }
 
 impl ProtocolAdapter for GrpcWebAdapter {
@@ -540,11 +664,64 @@ impl ProtocolAdapter for GrpcWebAdapter {
         grpcweb_correlate(observations)
     }
 
-    // NB: NO `synthesize` / `execute` / `execute_for_discovery` override (GRPCWEB-04). The observe-
-    // only ceiling: with no descriptor + protobuf banned, no valid message body is synthesizable, so
-    // the default `synthesize` returns `None` ⇒ the op-loop (`realize_invoke`/`_metered`, the
-    // `adapter.synthesize(...)?` short-circuit) builds/sends NOTHING for gRPC-Web on the discovery
-    // path. gRPC-Web reachability derives ONLY from `normalize` of incidentally observed frames.
+    /// GRPCWEB-09 (v17.0 P98, gated `all(proto-grpcweb-reflect, discover)`): build a well-typed
+    /// grpc-web-text request frame for a recovered op from the reflection-recovered INPUT descriptor
+    /// (decode-free construction: fresh [`DynamicMessage`] → set the `bindings` fields by name →
+    /// encode → `-text` frame). `None` when no cached pool covers the op (⇒ the observe-only ceiling
+    /// holds for uncovered services; the non-reflect build has NO override ⇒ trait-default `None`).
+    /// The peer-identity message the BOLA/IDOR oracle sends is built by the SAME `synthesize_frame`.
+    #[cfg(all(feature = "proto-grpcweb-reflect", feature = "discover"))]
+    fn synthesize(
+        &self,
+        operation: &RecoveredOperation,
+        bindings: &[(String, String)],
+    ) -> Option<ExecutableMessage> {
+        let (service, method, endpoint) = grpcweb_op_parts(operation)?;
+        let body = self.synthesize_frame(&service, &method, bindings)?;
+        Some(ExecutableMessage {
+            adapter: Self::CAPABILITY_ID.to_string(),
+            endpoint,
+            method: "POST".to_string(),
+            body: Some(body),
+        })
+    }
+
+    /// GRPCWEB-09 (v17.0 P98): the destructive exercise — send a synthesized grpc-web-text message
+    /// through the EXISTING gated door [`Harness::inject_proto`] (`x-grpc-web`, destructive-gated:
+    /// `PolicyBlocked` without `--allow-destructive`, no byte leaves) and fold the response into ONE
+    /// observation. NOT `inject_proto_read` (that is read-only reflection recon) — this is the
+    /// destructive send. A gate-denied / failed send ⇒ EMPTY (neutral, no fabricated observation).
+    /// The ONLY egress; `execute_for_discovery` inherits the trait default (delegates here).
+    #[cfg(all(feature = "proto-grpcweb-reflect", feature = "discover"))]
+    fn execute<'a>(
+        &'a self,
+        message: &'a ExecutableMessage,
+        harness: &'a Harness,
+    ) -> Pin<Box<dyn Future<Output = Vec<ProtocolObservation>> + Send + 'a>> {
+        Box::pin(async move {
+            let Some(body) = message.body.as_deref() else {
+                return Vec::new();
+            };
+            let headers = [("x-grpc-web".to_string(), "1".to_string())];
+            match harness
+                .inject_proto(
+                    harness.owner(),
+                    &message.endpoint,
+                    "application/grpc-web-text",
+                    &headers,
+                    body,
+                )
+                .await
+            {
+                Ok(res) => vec![ProtocolObservation {
+                    endpoint: message.endpoint.clone(),
+                    status: res.status,
+                    body: res.body,
+                }],
+                Err(_) => Vec::new(),
+            }
+        })
+    }
 }
 
 /// Recognize a gRPC-Web `/pkg.Service/Method` path: the penultimate segment is a `pkg.Service`
@@ -570,6 +747,38 @@ fn grpcweb_path_parts(url: &str) -> Option<(String, String)> {
         return None;
     }
     Some((service.to_string(), method.to_string()))
+}
+
+/// GRPCWEB-09 (v17.0 P98) — resolve `(service, method, endpoint)` for a recovered op: prefer the
+/// populated `endpoint` (the oracle/`discover`-recovered op carries the full `/pkg.Service/Method`
+/// URL), else parse the schema-blind realize-stub id `"grpcweb <service>/<method> <endpoint>"`
+/// (endpoint last — a URL has no space). `None` when neither yields a `/pkg.Service/Method` shape.
+#[cfg(all(feature = "proto-grpcweb-reflect", feature = "discover"))]
+fn grpcweb_op_parts(operation: &RecoveredOperation) -> Option<(String, String, String)> {
+    if !operation.endpoint.is_empty() {
+        let (service, method) = grpcweb_path_parts(&operation.endpoint)?;
+        return Some((service, method, operation.endpoint.clone()));
+    }
+    let rest = operation.id.strip_prefix("grpcweb ")?;
+    let (sm, endpoint) = rest.rsplit_once(' ')?;
+    let (service, method) = sm.split_once('/')?;
+    Some((service.to_string(), method.to_string(), endpoint.to_string()))
+}
+
+/// GRPCWEB-09 (v17.0 P98) — map a string binding to a schema-typed protobuf [`Value`] for a field of
+/// the given [`Kind`]. `None` for a non-parseable value or a non-scalar field (message/enum/float/
+/// bytes are never set from a plain ID binding). Pure.
+#[cfg(all(feature = "proto-grpcweb-reflect", feature = "discover"))]
+fn value_for_kind(kind: &Kind, s: &str) -> Option<Value> {
+    Some(match kind {
+        Kind::String => Value::String(s.to_string()),
+        Kind::Int32 | Kind::Sint32 | Kind::Sfixed32 => Value::I32(s.parse().ok()?),
+        Kind::Int64 | Kind::Sint64 | Kind::Sfixed64 => Value::I64(s.parse().ok()?),
+        Kind::Uint32 | Kind::Fixed32 => Value::U32(s.parse().ok()?),
+        Kind::Uint64 | Kind::Fixed64 => Value::U64(s.parse().ok()?),
+        Kind::Bool => Value::Bool(s.parse().ok()?),
+        _ => return None,
+    })
 }
 
 /// Does `s` start with an ASCII uppercase letter?
