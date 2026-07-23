@@ -817,6 +817,27 @@ async fn main() -> Result<()> {
                 }
                 f
             };
+            // P99 (GRPCWEB-11): Scan-path NAMES-ONLY producer-consumer correlate. Reachable HERE
+            // where the P97 reflection pools live: correlates the reflection-covered gRPC-Web ops
+            // into producer→consumer EffectLinks (a response field NAME of op A == a request field
+            // NAME of op B), NAMES ONLY (SEC-02, never a decoded value). Surfaced on
+            // report.discovery_links after run_scan (for the P100 output). Feeding the Crawl
+            // op-reveal loop is DEFERRED under Option A (out-of-reach; NOT faked). Gated ⇒ absent
+            // from default + non-reflect builds.
+            #[cfg(all(feature = "proto-grpcweb-reflect", feature = "discover"))]
+            let grpcweb_effect_links: Vec<evocrawl::protocol::EffectLink> = {
+                use evocrawl::protocol::ProtocolAdapter as _;
+                let observations: Vec<evocrawl::protocol::ProtocolObservation> = attack_surface
+                    .grpcweb_endpoints
+                    .iter()
+                    .map(|ep| evocrawl::protocol::ProtocolObservation {
+                        endpoint: ep.endpoint.clone(),
+                        status: 0,
+                        body: String::new(),
+                    })
+                    .collect();
+                grpcweb_reflect_adapter.correlate(&observations)
+            };
             let mut registry = DetectorRegistry::new();
             registry.register(Box::new(crate::detect::xss::XssDetector::new()));
             // v14.0 RACE (FORK 2 Option A): collect the supplied relational identities the burst
@@ -1118,6 +1139,10 @@ async fn main() -> Result<()> {
             // non-reflect output unchanged.
             #[cfg(all(feature = "proto-grpcweb-reflect", feature = "discover"))]
             report.findings.extend(grpcweb_oracle_findings);
+            // P99 (GRPCWEB-11): surface the Scan-path names-only correlate EffectLinks (for P100
+            // output). Gated ⇒ default + non-reflect output unchanged.
+            #[cfg(all(feature = "proto-grpcweb-reflect", feature = "discover"))]
+            report.discovery_links.extend(grpcweb_effect_links);
             // P38 (OUT-09): attach the complete §9.3 capability table (every known adapter present;
             // feature-disabled ones report `unavailable`). Gated ⇒ default output byte-identical.
             #[cfg(feature = "proto")]

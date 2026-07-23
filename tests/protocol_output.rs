@@ -11,7 +11,7 @@ use evocrawl::detect::sarif::to_sarif;
 use evocrawl::protocol::adapter_capability_table;
 use evocrawl::protocol::capability::CapabilityStatus;
 use evocrawl::report::AttackSurface;
-use evocrawl::surface::{GraphQlOperation, RestOperation, WsEndpoint};
+use evocrawl::surface::{GraphQlOperation, GrpcWebEndpoint, RestOperation, WsEndpoint};
 
 fn surface_with_v6() -> AttackSurface {
     AttackSurface {
@@ -407,4 +407,72 @@ fn recovery_and_capability_table_are_deterministic() {
         sorted.sort_unstable();
         assert_eq!(paths, sorted, "recovered REST ops are in deterministic (path-sorted) order");
     }
+}
+
+// ══ GRPCWEB-12 (P99) Step 3b: RUNTIME per-endpoint status matrix across JSON / NDJSON / SARIF ══
+//
+// The §9.3 runtime axis (per-endpoint `schema_coverage`) is DISTINCT from the STATIC
+// `adapter_capabilities` axis. Each of Supported / PolicyBlocked / NotObserved / Degraded must
+// render honestly in every output format — no status silently dropped, no false-clean.
+#[cfg(feature = "proto-grpcweb")]
+#[test]
+fn grpcweb_runtime_status_matrix_renders_across_json_ndjson_sarif() {
+    use std::collections::BTreeSet;
+    let statuses = ["supported", "policy_blocked", "not_observed", "degraded"];
+    let mut report = report_with_caps();
+    report.surface.grpcweb_endpoints = statuses
+        .iter()
+        .enumerate()
+        .map(|(i, st)| GrpcWebEndpoint {
+            service: format!("pkg.Svc{i}"),
+            method: format!("M{i}"),
+            endpoint: format!("https://api.test/pkg.Svc{i}/M{i}"),
+            content_subtype: "grpc-web-text".into(),
+            schema_coverage: st.to_string(),
+            reachable: false,
+        })
+        .collect();
+    let want: BTreeSet<String> = statuses.iter().map(|s| s.to_string()).collect();
+
+    // ── JSON: the flattened surface carries each endpoint's runtime schema_coverage. ──
+    let v = serde_json::to_value(&report).unwrap();
+    let json_cov: BTreeSet<String> = v["grpcweb_endpoints"]
+        .as_array()
+        .expect("grpcweb_endpoints array present in JSON")
+        .iter()
+        .map(|e| e["schema_coverage"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(json_cov, want, "JSON renders every runtime status");
+
+    // ── NDJSON: one grpcweb_endpoint record per endpoint, each with its runtime status. ──
+    let mut buf = Vec::new();
+    report.write_ndjson(&mut buf).unwrap();
+    let nd = String::from_utf8(buf).unwrap();
+    let nd_cov: BTreeSet<String> = nd
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|r| r["kind"] == "grpcweb_endpoint")
+        .map(|r| r["schema_coverage"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(nd_cov, want, "NDJSON renders every runtime status");
+
+    // ── SARIF: the RUNTIME axis rides its OWN property bag, DISTINCT from the STATIC one. ──
+    let sarif = to_sarif(&report);
+    let props = &sarif["runs"][0]["properties"];
+    let sarif_cov: BTreeSet<String> = props["evocrawl/grpcweb_runtime_status"]
+        .as_array()
+        .expect("runtime status property bag present in SARIF")
+        .iter()
+        .map(|e| e["schema_coverage"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(sarif_cov, want, "SARIF runtime property bag renders every runtime status");
+    // Distinct axes: the STATIC capability table is a SEPARATE property bag (runtime ≠ static).
+    assert!(
+        props.get("evocrawl/adapter_capabilities").is_some(),
+        "the STATIC capability axis remains a distinct property bag"
+    );
+    assert!(
+        props.get("evocrawl/grpcweb_runtime_status").is_some(),
+        "the RUNTIME per-endpoint axis is its own distinct property bag"
+    );
 }

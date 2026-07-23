@@ -214,6 +214,18 @@ pub fn to_sarif(report: &ScanReport) -> Value {
             json!(report.adapter_capabilities),
         );
     }
+    // P99 (GRPCWEB-12): the RUNTIME per-endpoint gRPC-Web status axis (§9.3) — DISTINCT from the
+    // STATIC `adapter_capabilities` axis. Each covered endpoint's runtime `schema_coverage`
+    // (degraded → supported after reflection; PolicyBlocked / NotObserved / Supported / Degraded)
+    // rides as its OWN run-level PropertyBag, added only when non-empty ⇒ byte-identical SARIF for a
+    // run with no gRPC-Web surface.
+    #[cfg(feature = "proto")]
+    if !report.surface.grpcweb_endpoints.is_empty() {
+        props.insert(
+            "evocrawl/grpcweb_runtime_status".to_string(),
+            json!(report.surface.grpcweb_endpoints),
+        );
+    }
     #[cfg(feature = "inject")]
     if !report.family_coverage.is_empty() {
         props.insert(

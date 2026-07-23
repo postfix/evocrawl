@@ -661,7 +661,16 @@ impl ProtocolAdapter for GrpcWebAdapter {
     /// Pure, bounds-checked, panic-free.
     #[cfg(feature = "discover")]
     fn correlate(&self, observations: &[ProtocolObservation]) -> Vec<EffectLink> {
-        grpcweb_correlate(observations)
+        #[cfg(not(feature = "proto-grpcweb-reflect"))]
+        {
+            grpcweb_correlate(observations)
+        }
+        // GRPCWEB-11 (v17.0 P99): under reflect the ceiling lifts — decode the reflection-covered
+        // ops' I/O field NAMES from `self.reflect_pools` and emit NAMES-ONLY producer-consumer links.
+        #[cfg(feature = "proto-grpcweb-reflect")]
+        {
+            grpcweb_correlate_with_pools(observations, &self.reflect_pools)
+        }
     }
 
     /// GRPCWEB-09 (v17.0 P98, gated `all(proto-grpcweb-reflect, discover)`): build a well-typed
@@ -830,7 +839,92 @@ fn grpcweb_normalize(observation: &ProtocolObservation) -> Vec<RecoveredOperatio
 /// body is protobuf-opaque; with no descriptor (protobuf crate BANNED — FORK:grpcweb-ceiling) no
 /// field/id binding is decodable, so no producer-consumer `EffectLink` is observable. This explicit
 /// override PINS the ceiling (never field-guessing — the FP factory the design bans). Pure.
-#[cfg(feature = "discover")]
+#[cfg(all(feature = "discover", not(feature = "proto-grpcweb-reflect")))]
 fn grpcweb_correlate(_observations: &[ProtocolObservation]) -> Vec<EffectLink> {
     Vec::new()
+}
+
+/// GRPCWEB-11 (v17.0 P99, gated `all(proto-grpcweb-reflect, discover)`) — the Scan-path, NAMES-ONLY
+/// producer-consumer `correlate`. For each observed op resolvable to a reflection-covered
+/// `<service>/<method>` (via the cached `reflect_pools`), the PRODUCER identifier set is the response
+/// (OUTPUT) field NAMES the op emits — refined to the fields actually PRESENT in a decoded response
+/// body when one is available (the decoded VALUE is read ONLY to test presence, NEVER emitted —
+/// SEC-02), else the full OUTPUT-schema field NAMES (the Scan-path schema-only default). The CONSUMER
+/// set is the request (INPUT) field NAMES. An `EffectLink { producer, consumer, identifier }` is
+/// emitted when a PRODUCER name of op A equals a CONSUMER name of op B (A != B); `identifier` is the
+/// shared field NAME ONLY (never a value). Deduped + deterministically sorted (BTreeSet). An op no
+/// cached pool covers contributes nothing (the honest observe-only ceiling). Panic-free.
+#[cfg(all(feature = "proto-grpcweb-reflect", feature = "discover"))]
+fn grpcweb_correlate_with_pools(
+    observations: &[ProtocolObservation],
+    pools: &[ReflectedService],
+) -> Vec<EffectLink> {
+    struct OpFacts {
+        id: String,
+        produced: BTreeSet<String>,
+        consumed: BTreeSet<String>,
+    }
+    let mut ops: Vec<OpFacts> = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for obs in observations {
+        let Some((service, method)) = grpcweb_path_parts(&obs.endpoint) else {
+            continue;
+        };
+        let id = format!("grpcweb {service}/{method}");
+        if !seen.insert(id.clone()) {
+            continue; // one op per <service>/<method> — dedup repeated observations
+        }
+        let Some((input, output)) = pools.iter().find_map(|rp| {
+            let svc = rp.pool.get_service_by_name(&service)?;
+            let m = svc.methods().find(|m| m.name() == method)?;
+            Some((m.input(), m.output()))
+        }) else {
+            continue; // no cached pool covers this op ⇒ observe-only ceiling (no link)
+        };
+        let consumed: BTreeSet<String> = input.fields().map(|f| f.name().to_string()).collect();
+        let produced = decoded_present_output_names(&obs.body, &output)
+            .unwrap_or_else(|| output.fields().map(|f| f.name().to_string()).collect());
+        ops.push(OpFacts { id, produced, consumed });
+    }
+    let mut links: BTreeSet<(String, String, String)> = BTreeSet::new();
+    for a in &ops {
+        for b in &ops {
+            if a.id == b.id {
+                continue;
+            }
+            for name in a.produced.intersection(&b.consumed) {
+                links.insert((a.id.clone(), b.id.clone(), name.clone()));
+            }
+        }
+    }
+    links
+        .into_iter()
+        .map(|(producer, consumer, identifier)| EffectLink {
+            producer,
+            consumer,
+            identifier,
+        })
+        .collect()
+}
+
+/// GRPCWEB-11 (v17.0 P99) — decode a base64 `-text` response body against the OUTPUT descriptor and
+/// return the NAMES of the fields actually PRESENT (populated) in the decoded message. Each present
+/// field's decoded VALUE is read ONLY to establish presence and is NEVER returned (SEC-02 — only the
+/// field NAME leaves this function). `None` on a decode miss or an all-default (empty) message ⇒ the
+/// caller falls back to the OUTPUT-schema field NAMES. Bounds-checked, panic-free.
+#[cfg(all(feature = "proto-grpcweb-reflect", feature = "discover"))]
+fn decoded_present_output_names(
+    body_text: &str,
+    output: &MessageDescriptor,
+) -> Option<BTreeSet<String>> {
+    let raw = B64.decode(body_text.trim()).ok()?;
+    let (frames, _truncated) = GrpcWebAdapter::parse_frames(&raw);
+    let data = frames.iter().find(|f| !f.is_trailer())?;
+    let dm = grpcweb_reflect::decode_message(output, &data.data)?;
+    let present: BTreeSet<String> = output
+        .fields()
+        .filter(|f| dm.has_field(f))
+        .map(|f| f.name().to_string())
+        .collect();
+    (!present.is_empty()).then_some(present)
 }

@@ -23,7 +23,7 @@ use evocrawl::capability::CapabilityStatus;
 use evocrawl::evo::discover::discovery_coverage_table;
 use evocrawl::protocol::grpcweb::GrpcWebAdapter;
 use evocrawl::protocol::{
-    DiscoveryProvenance, ProtocolAdapter, ProtocolObservation, RecoveredOperation,
+    DiscoveryEvidence, DiscoveryProvenance, ProtocolAdapter, ProtocolObservation, RecoveredOperation,
 };
 
 // ── net-free base64 `application/grpc-web-text` frame fixtures ────────────────────
@@ -256,5 +256,54 @@ fn grpcweb_firing_control_positive_fires_negative_does_not() {
     assert!(
         a.synthesize(&op, &[]).is_none(),
         "control: gRPC-Web synthesize is None — nothing is ever built or sent"
+    );
+}
+
+// ══ GRPCWEB-11 (P99) Step 2: provenance/evidence honesty — single obs is Unconfirmed ══════════
+
+#[test]
+fn grpcweb_single_observation_is_unconfirmed_never_confirmed() {
+    let a = GrpcWebAdapter::new();
+    let ops = a.normalize(&obs(GRPCWEB_EP, 200, GRPCWEB_OK));
+    assert_eq!(ops.len(), 1, "a single grpc-status:0 frame folds into exactly one op");
+    let op = &ops[0];
+    // SOURCING axis: a directly-observed frame is Observed (closed enum — NO TraceInferred variant).
+    assert_eq!(op.provenance, DiscoveryProvenance::Observed);
+    // EVIDENCE axis: a SINGLE observation is Unconfirmed — never Confirmed (Confirmed requires the
+    // ≥2-of-3 discriminator witness, which gRPC-Web has no active probe for — the Degraded ceiling).
+    assert_eq!(
+        op.evidence_status,
+        DiscoveryEvidence::Unconfirmed,
+        "single-observation gRPC-Web op is Unconfirmed (never Confirmed)"
+    );
+    assert_ne!(
+        op.evidence_status,
+        DiscoveryEvidence::Confirmed,
+        "a single observation NEVER confirms"
+    );
+}
+
+// ══ GRPCWEB-12 (P99) Step 3a: STATIC report_capability rows unchanged + never-Supported control ══
+
+#[test]
+fn grpcweb_report_capability_static_rows_unchanged() {
+    let caps = GrpcWebAdapter::new().report_capability();
+    let status_of = |cap: &str| {
+        caps.iter()
+            .find(|c| c.capability == cap)
+            .map(|c| c.status)
+            .unwrap_or_else(|| panic!("grpcweb × {cap} static row must be present"))
+    };
+    // The STATIC §9.3 capability axis (unchanged by P99 — only the runtime axis moved).
+    assert_eq!(status_of("discover"), CapabilityStatus::Supported);
+    assert_eq!(status_of("import"), CapabilityStatus::Degraded);
+    assert_eq!(status_of("execute"), CapabilityStatus::Supported);
+    assert_eq!(status_of("mutate"), CapabilityStatus::PolicyBlocked);
+    // NEGATIVE CONTROL: the static `import` row NEVER renders Supported (no descriptor import in v10;
+    // reflection lifts only the RUNTIME per-endpoint axis, never this static claim).
+    assert_ne!(
+        status_of("import"),
+        CapabilityStatus::Supported,
+        "static import must NEVER claim Supported (schema-free ceiling)"
     );
 }
