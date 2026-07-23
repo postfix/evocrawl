@@ -33,6 +33,12 @@ use crate::report::AttackSurface;
 use crate::surface::{DiscoveredEndpoint, GrpcWebEndpoint};
 #[cfg(feature = "discover")]
 use super::EffectLink;
+#[cfg(feature = "proto-grpcweb-reflect")]
+use super::grpcweb_reflect;
+#[cfg(all(feature = "proto-grpcweb-reflect", feature = "discover"))]
+use super::grpcweb_reflect::ReflectedService;
+#[cfg(feature = "proto-grpcweb-reflect")]
+use prost_reflect::DescriptorPool;
 
 /// A parsed gRPC-Web frame: the flag byte + the payload bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,8 +64,17 @@ pub struct GrpcWebOutcome {
 }
 
 /// The gRPC-Web protocol adapter.
+///
+/// P97 (GRPCWEB-08, gated): optionally carries descriptor pools recovered via read-safe reflection
+/// recon (one per covered grpc-go-class service), consulted by the trait `normalize` to enrich
+/// `RecoveredOperation.inferred_schema` with decoded method I/O field NAMES + TYPES (never values).
+/// The field is ABSENT — and the struct byte-identical to the P96 unit struct — under any build
+/// without `proto-grpcweb-reflect` (byte-unchanged default).
 #[derive(Debug, Default)]
-pub struct GrpcWebAdapter;
+pub struct GrpcWebAdapter {
+    #[cfg(all(feature = "proto-grpcweb-reflect", feature = "discover"))]
+    reflect_pools: Vec<ReflectedService>,
+}
 
 impl GrpcWebAdapter {
     /// The adapter identity used across the capability table + operation provenance.
@@ -67,7 +82,7 @@ impl GrpcWebAdapter {
 
     /// Construct the adapter.
     pub fn new() -> Self {
-        Self
+        Self::default()
     }
 
     /// Encode a request payload into the base64 `application/grpc-web-text` wire body (GRPCWEB-02):
@@ -251,6 +266,183 @@ impl GrpcWebAdapter {
     }
 }
 
+/// The honest outcome of one `ServerReflectionRequest` round-trip (P97, GRPCWEB-05). Private to the
+/// reflect recon path.
+#[cfg(feature = "proto-grpcweb-reflect")]
+enum ReflectOutcome {
+    /// A `FileDescriptorResponse` carrying ≥1 `FileDescriptorProto` — the recovered schema.
+    Files(Vec<Vec<u8>>),
+    /// The reflection service is UNIMPLEMENTED (grpc-status 12 / `ErrorResponse` code 12) ⇒ retry the
+    /// `v1alpha` package (v1→v1alpha fallback).
+    Unimplemented,
+    /// No usable descriptor: gate-deny / transport error / non-reflecting / spec-compliant wall /
+    /// non-grpc-go / decode miss. The honest negative — NEVER a fabricated descriptor.
+    None,
+}
+
+#[cfg(feature = "proto-grpcweb-reflect")]
+impl GrpcWebAdapter {
+    /// Construct an adapter pre-loaded with reflection-recovered descriptor pools (P97, GRPCWEB-08).
+    /// The trait `normalize` consults these to enrich `RecoveredOperation.inferred_schema`.
+    #[cfg(feature = "discover")]
+    pub fn with_reflect_pools(reflect_pools: Vec<ReflectedService>) -> Self {
+        Self { reflect_pools }
+    }
+
+    /// GRPCWEB-05 (v17.0 P97) — the PRODUCTION read-safe reflection recon path. Issue a
+    /// `ServerReflectionRequest` (`file_containing_symbol <service>`) to
+    /// `<authority>/grpc.reflection.v1.ServerReflection/ServerReflectionInfo`, framed as base64
+    /// grpc-web-text via the P96 seed ([`grpcweb_reflect::encode_server_reflection_request`]), sent
+    /// through the gated read door [`Harness::inject_proto_read`] (gate 2 skipped — reflection is a
+    /// read; gates 1/3/4/5 + the sole `send()` kept). On a `grpc-status` UNIMPLEMENTED (the reflection
+    /// service is absent under the `v1` package) it retries the `…v1alpha…` package (v1→v1alpha
+    /// fallback). Recovers the `FileDescriptorProto` bytes and builds a NO-codegen `DescriptorPool`.
+    ///
+    /// Returns `None` on ANY of {gate-denied `Err`, transport error, non-reflecting / empty reply,
+    /// spec-compliant grpc-web wall (Envoy/grpcwebproxy: trailers-only non-zero status / no data
+    /// frame), non-grpc-go, decode miss} — the honest fail-safe, NEVER a fabricated descriptor
+    /// (FORK 1 Option A: only a grpc-go-class permissive wrapper yields a real pool). Routes ALL
+    /// egress through the SINGLE existing gated door — NO new client, NO 2nd egress.
+    pub async fn reflect_service(
+        &self,
+        harness: &Harness,
+        base_url: &str,
+        service: &str,
+    ) -> Option<DescriptorPool> {
+        for version in ["v1", "v1alpha"] {
+            let url = Self::reflection_url(base_url, version);
+            match self.reflect_query(harness, &url, service).await {
+                ReflectOutcome::Files(fdps) => {
+                    return grpcweb_reflect::descriptor_pool_from_files(&fdps);
+                }
+                // UNIMPLEMENTED under v1 ⇒ try v1alpha; under v1alpha ⇒ loop ends ⇒ honest None.
+                ReflectOutcome::Unimplemented => continue,
+                // Non-reflecting / error / wall ⇒ honest None (v1alpha fallback fires ONLY on
+                // UNIMPLEMENTED, never on a substantive error).
+                ReflectOutcome::None => return None,
+            }
+        }
+        None
+    }
+
+    /// Derive `<scheme>://<host>[:<port>]/grpc.reflection.<version>.ServerReflection/ServerReflectionInfo`
+    /// from an observed endpoint URL (which may itself be a `/pkg.Service/Method` path). Falls back to
+    /// a trimmed base on a parse error.
+    fn reflection_url(base_url: &str, version: &str) -> String {
+        let authority = match url::Url::parse(base_url) {
+            Ok(u) => u.origin().ascii_serialization(),
+            Err(_) => base_url.trim_end_matches('/').to_string(),
+        };
+        format!("{authority}/grpc.reflection.{version}.ServerReflection/ServerReflectionInfo")
+    }
+
+    /// One `file_containing_symbol` reflection round-trip through the gated read door. Reads the
+    /// `grpc-status` from the body TRAILER frame OR the retained `grpc-status` header (trailers-only),
+    /// strips the DATA frame, and decodes it via the P96 seed. Bounds-checked, panic-free.
+    async fn reflect_query(&self, harness: &Harness, url: &str, service: &str) -> ReflectOutcome {
+        let body = grpcweb_reflect::encode_server_reflection_request(
+            &grpcweb_reflect::ReflectionQuery::FileContainingSymbol(service),
+        );
+        let headers = [("x-grpc-web".to_string(), "1".to_string())];
+        let res = match harness
+            .inject_proto_read(harness.owner(), url, "application/grpc-web-text", &headers, &body)
+            .await
+        {
+            Ok(r) => r,
+            Err(_) => return ReflectOutcome::None, // gate-deny / transport error ⇒ honest None
+        };
+        let header_status = res
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("grpc-status"))
+            .and_then(|(_, v)| v.trim().parse::<i64>().ok());
+        // A base64 `-text` body: parse frames, decode the DATA frame's ServerReflectionResponse.
+        if let Ok(raw) = B64.decode(res.body.trim()) {
+            let (frames, _truncated) = Self::parse_frames(&raw);
+            let trailer_status = frames
+                .iter()
+                .find(|f| f.is_trailer())
+                .and_then(|f| Self::grpc_status_from_trailer(&f.data));
+            if let Some(data) = frames.iter().find(|f| !f.is_trailer())
+                && let Some(resp) = grpcweb_reflect::decode_server_reflection_response(&data.data)
+            {
+                if !resp.file_descriptor_protos.is_empty() {
+                    return ReflectOutcome::Files(resp.file_descriptor_protos);
+                }
+                if matches!(resp.error, Some((12, _))) {
+                    return ReflectOutcome::Unimplemented;
+                }
+            }
+            if trailer_status.or(header_status) == Some(12) {
+                return ReflectOutcome::Unimplemented;
+            }
+            return ReflectOutcome::None;
+        }
+        // Non-base64 body (reflection-off HTML error, or a trailers-only error carried in headers).
+        if header_status == Some(12) {
+            return ReflectOutcome::Unimplemented;
+        }
+        ReflectOutcome::None
+    }
+
+    /// GRPCWEB-08 (v17.0 P97) — read-safe reflection enrichment over the discovered surface. For each
+    /// discovered gRPC-Web endpoint, drive [`GrpcWebAdapter::reflect_service`] through the gated read
+    /// door; when a `DescriptorPool` covers the endpoint's service, lift its `schema_coverage` from
+    /// `degraded` → `supported` (the RUNTIME per-endpoint axis) and cache the pool. Endpoints whose
+    /// server does not permissively reflect (Envoy/grpcwebproxy/traefik/reflection-off/non-grpc-go)
+    /// stay `degraded` — honest degradation by construction (FORK 1 Option A). Returns an adapter
+    /// carrying the recovered pools so the op-loop's `normalize` can enrich `inferred_schema`.
+    /// Recovery only — the recon rides the read door; NO destructive send.
+    ///
+    /// **STATIC axis untouched:** this lifts ONLY the per-endpoint runtime `schema_coverage`; the
+    /// static `report_capability` `import` row stays `Degraded`.
+    pub async fn enrich_surface_reflect(surface: &mut AttackSurface, harness: &Harness) -> Self {
+        let adapter = Self::new();
+        // The recovered pools are only READ by the `discover`-gated trait `normalize`; carry them
+        // ONLY under `discover` (byte-neutral for a reflect-without-discover build).
+        #[cfg(feature = "discover")]
+        let mut pools: Vec<ReflectedService> = Vec::new();
+        for ep in &mut surface.grpcweb_endpoints {
+            if ep.service.is_empty() {
+                continue;
+            }
+            // Reuse an already-recovered pool covering this service (one recon per distinct service).
+            #[cfg(feature = "discover")]
+            if pools.iter().any(|rp| rp.service == ep.service) {
+                ep.schema_coverage = CapabilityStatus::Supported.as_str().to_string();
+                continue;
+            }
+            if let Some(pool) = adapter.reflect_service(harness, &ep.endpoint, &ep.service).await
+                && pool.get_service_by_name(&ep.service).is_some()
+            {
+                ep.schema_coverage = CapabilityStatus::Supported.as_str().to_string();
+                #[cfg(feature = "discover")]
+                pools.push(ReflectedService {
+                    service: ep.service.clone(),
+                    pool,
+                });
+            }
+        }
+        #[cfg(feature = "discover")]
+        {
+            Self::with_reflect_pools(pools)
+        }
+        #[cfg(not(feature = "discover"))]
+        {
+            adapter
+        }
+    }
+
+    /// Resolve a JSON `InferredSchema` (method I/O field NAMES + TYPES, NEVER values) for
+    /// `<service>/<method>` from the cached reflection pools. `None` when no cached pool covers it.
+    #[cfg(feature = "discover")]
+    fn schema_for(&self, service: &str, method: &str) -> Option<String> {
+        self.reflect_pools
+            .iter()
+            .find_map(|rp| grpcweb_reflect::method_io_schema(&rp.pool, service, method))
+    }
+}
+
 impl ProtocolAdapter for GrpcWebAdapter {
     fn capability_id(&self) -> &str {
         Self::CAPABILITY_ID
@@ -312,9 +504,30 @@ impl ProtocolAdapter for GrpcWebAdapter {
     /// signature takes HTTP headers — F3). Observe-only: `grpc-status:0` (from the body trailer
     /// frame) ⇒ ONE `Observed` op; a non-zero / absent / malformed / non-base64 status ⇒ NO op
     /// (panic-free — the codec is bounds-checked). Pure; NO protobuf decode.
+    ///
+    /// P97 (GRPCWEB-08, gated `proto-grpcweb-reflect`, composed with `discover`): when the adapter
+    /// carries reflection-recovered descriptor pools ([`GrpcWebAdapter::with_reflect_pools`] /
+    /// [`GrpcWebAdapter::enrich_surface_reflect`]), enrich each recovered op's
+    /// `inferred_schema` with the decoded method I/O field NAMES + TYPES (NEVER values). An op whose
+    /// service/method is not covered by any cached pool keeps `inferred_schema = None` (honest —
+    /// still the observe-only fact). Without `proto-grpcweb-reflect` this is the unchanged P89
+    /// observe-only path.
     #[cfg(feature = "discover")]
     fn normalize(&self, observation: &ProtocolObservation) -> Vec<RecoveredOperation> {
-        grpcweb_normalize(observation)
+        #[cfg(not(feature = "proto-grpcweb-reflect"))]
+        {
+            grpcweb_normalize(observation)
+        }
+        #[cfg(feature = "proto-grpcweb-reflect")]
+        {
+            let mut ops = grpcweb_normalize(observation);
+            for op in &mut ops {
+                if let Some((service, method)) = grpcweb_path_parts(&op.endpoint) {
+                    op.inferred_schema = self.schema_for(&service, &method);
+                }
+            }
+            ops
+        }
     }
 
     /// GRPCWEB-03 (v15.0 P89): HONESTLY EMPTY correlate. A gRPC-Web message body is protobuf-opaque;

@@ -36,7 +36,7 @@
 //! half-close. The codec + door here are correct and net-free-provable; whether the transport
 //! carries them is per-server-surface and recorded as a `gate_result` matrix in the phase SUMMARY.
 
-use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor};
+use prost_reflect::{DescriptorPool, DynamicMessage, Kind, MessageDescriptor};
 
 use super::grpcweb::GrpcWebAdapter;
 
@@ -345,4 +345,67 @@ pub fn resolve_message(pool: &DescriptorPool, name: &str) -> Option<MessageDescr
 /// A decode miss ⇒ `None` (fail-safe `Degraded`, never a fabricated witness). Panic-free.
 pub fn decode_message(desc: &MessageDescriptor, body: &[u8]) -> Option<DynamicMessage> {
     DynamicMessage::decode(desc.clone(), body).ok()
+}
+
+// ── P97 schema-aware discovery (GRPCWEB-08) — field NAMES + TYPES only, NEVER values ──────────────
+
+/// A schema recovered for one service via read-safe reflection recon: the fully-qualified service
+/// name + the `DescriptorPool` that covers it. Cached on [`GrpcWebAdapter`] (gated) so the trait
+/// `normalize` can enrich `RecoveredOperation.inferred_schema` with decoded method I/O field
+/// NAMES + TYPES. Owned + `Clone` (the pool is cheap-clone, `Arc`-backed).
+#[derive(Debug, Clone)]
+pub struct ReflectedService {
+    /// The fully-qualified `pkg.Service` this pool covers.
+    pub service: String,
+    /// The `prost-reflect` `DescriptorPool` (NO codegen) covering `service`.
+    pub pool: DescriptorPool,
+}
+
+/// Serialize a method's input + output field NAMES + protobuf TYPE labels as a JSON `InferredSchema`
+/// string, resolved from `pool` for `<service>/<method>`. `None` when the service/method is not
+/// covered by the pool.
+///
+/// **SEC-02 (value redaction begins here):** ONLY descriptor-derived field names + type labels are
+/// emitted — this function never touches a decoded message *body*, so no decoded value can enter the
+/// schema string. A `Kind::Message`/`Kind::Enum` field is labelled by its TYPE name (`message:<fqn>`
+/// / `enum:<fqn>`), never a value. Panic-free.
+pub fn method_io_schema(pool: &DescriptorPool, service: &str, method: &str) -> Option<String> {
+    let svc = pool.get_service_by_name(service)?;
+    let m = svc.methods().find(|m| m.name() == method)?;
+    let field_types = |md: &MessageDescriptor| -> Vec<serde_json::Value> {
+        md.fields()
+            .map(|f| serde_json::json!({ "name": f.name(), "type": kind_label(&f.kind()) }))
+            .collect()
+    };
+    let schema = serde_json::json!({
+        "service": service,
+        "method": method,
+        "input": field_types(&m.input()),
+        "output": field_types(&m.output()),
+    });
+    Some(schema.to_string())
+}
+
+/// Map a protobuf field `Kind` to a stable, value-free type label. Message/enum fields are labelled
+/// by their fully-qualified TYPE name (never a value).
+fn kind_label(kind: &Kind) -> String {
+    match kind {
+        Kind::Double => "double".to_string(),
+        Kind::Float => "float".to_string(),
+        Kind::Int32 => "int32".to_string(),
+        Kind::Int64 => "int64".to_string(),
+        Kind::Uint32 => "uint32".to_string(),
+        Kind::Uint64 => "uint64".to_string(),
+        Kind::Sint32 => "sint32".to_string(),
+        Kind::Sint64 => "sint64".to_string(),
+        Kind::Fixed32 => "fixed32".to_string(),
+        Kind::Fixed64 => "fixed64".to_string(),
+        Kind::Sfixed32 => "sfixed32".to_string(),
+        Kind::Sfixed64 => "sfixed64".to_string(),
+        Kind::Bool => "bool".to_string(),
+        Kind::String => "string".to_string(),
+        Kind::Bytes => "bytes".to_string(),
+        Kind::Message(md) => format!("message:{}", md.full_name()),
+        Kind::Enum(ed) => format!("enum:{}", ed.full_name()),
+    }
 }

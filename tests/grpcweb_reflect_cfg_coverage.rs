@@ -26,6 +26,10 @@ const REFLECT_MARKERS: &[&str] = &[
     "encode_server_reflection_request_bytes",
     "descriptor_pool_from_files",
     "inject_proto_read",
+    // P97 (GRPCWEB-05/08) production recon + schema-aware discovery symbols.
+    "reflect_service",
+    "enrich_surface_reflect",
+    "method_io_schema",
 ];
 
 /// The pinned HEAD `cargo tree -e no-dev` default-graph sha256 (BUILD-31 / constraint 1). The
@@ -126,6 +130,32 @@ fn negative_control_reflect_rlib_contains_reflect_symbols() {
         "negative-control FAILED: proto-grpcweb-reflect-only symbols MISSING from the \
          --features proto-grpcweb-reflect rlib: {missing:?} — the marker set is stale (pick symbols \
          the reflect build actually emits)"
+    );
+}
+
+/// P97 (GRPCWEB-08 cfg proof): a plain `--features discover` build (NO `proto-grpcweb-reflect`)
+/// compiles prost OUT and carries NONE of the reflection recon / schema-lift symbols — so a
+/// descriptor-covered endpoint can NEVER be lifted to `supported` under `discover` alone; only the
+/// `discover,proto-grpcweb-reflect` combo activates the lift. This is the byte-level guarantee behind
+/// the runtime `discover_only_covered_endpoint_stays_degraded` behavior test.
+#[test]
+fn discover_only_build_has_no_reflect_lift_symbols() {
+    let rlib = build_rlib(&["discover"], "cfg-cov-discover-only");
+    let syms = nm_symbols(&rlib);
+    assert!(
+        syms.contains("run_scan"),
+        "nm returned no symbols for the --features discover rlib — gate is vacuous"
+    );
+    let leaked: Vec<&str> = REFLECT_MARKERS
+        .iter()
+        .filter(|m| syms.contains(*m))
+        .copied()
+        .collect();
+    assert!(
+        leaked.is_empty(),
+        "cfg-coverage FAILED: proto-grpcweb-reflect-only symbols present in a plain `--features \
+         discover` rlib: {leaked:?} — the schema-lift machinery must be compiled OUT under `discover` \
+         alone (only `discover,proto-grpcweb-reflect` lifts a covered endpoint)"
     );
 }
 

@@ -481,6 +481,26 @@ async fn main() -> Result<()> {
             #[cfg(feature = "proto-grpcweb")]
             evocrawl::protocol::grpcweb::GrpcWebAdapter::enrich_surface(&mut attack_surface);
 
+            // 3e'. gRPC-Web reflection recon enrichment (P97, proto-grpcweb-reflect): for each
+            //      discovered grpc-go-class endpoint, fetch its schema (FileDescriptorSet) through the
+            //      gated read door `Harness::inject_proto_read` (read-safe recon; gate 2 skipped) and
+            //      lift `schema_coverage` degraded→supported on the RUNTIME per-endpoint axis for
+            //      descriptor-covered services. Envoy/grpcwebproxy/traefik/reflection-off/non-grpc-go
+            //      stay Degraded by construction (FORK 1 Option A). Gated — absent from the default
+            //      binary. Recovery only (no destructive send); the static import row stays Degraded.
+            #[cfg(feature = "proto-grpcweb-reflect")]
+            {
+                let reflect_harness = evocrawl::detect::harness::Harness {
+                    config: config.clone(),
+                    identity: identity.clone(),
+                };
+                evocrawl::protocol::grpcweb::GrpcWebAdapter::enrich_surface_reflect(
+                    &mut attack_surface,
+                    &reflect_harness,
+                )
+                .await;
+            }
+
             // 3f. AsyncAPI recovery enrichment (P63, proto-asyncapi): fetch the doc URL (if any) +
             //     observed asyncapi.* docs through the harness read door, parse 2.6/3.0, fold ws/http
             //     channels into the surface. Gated — absent from the default binary. Broker bindings
