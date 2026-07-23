@@ -163,6 +163,7 @@ fn reflect_output_report() -> ScanReport {
         // RUNTIME per-endpoint axis lifted degraded→supported by reflection (P97).
         schema_coverage: "supported".to_string(),
         reachable: false,
+        reflect_transport: String::new(),
     });
 
     ScanReport {

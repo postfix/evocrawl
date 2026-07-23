@@ -218,6 +218,8 @@ impl GrpcWebAdapter {
                     content_subtype: "grpc-web-text".to_string(),
                     schema_coverage: CapabilityStatus::Degraded.as_str().to_string(),
                     reachable: false,
+                    // Schema-free discovery: no reflection lift yet ⇒ no achieving transport.
+                    reflect_transport: String::new(),
                 });
             }
         }
@@ -292,6 +294,12 @@ enum ReflectOutcome {
 
 #[cfg(feature = "proto-grpcweb-reflect")]
 impl GrpcWebAdapter {
+    /// H2GRPC-04 transport-label for the v17 grpc-web-text read door (the first-socket lift).
+    const TRANSPORT_GRPC_WEB_TEXT: &'static str = "grpc-web-text";
+    /// H2GRPC-04 transport-label for the walled native-h2 SECOND physical egress (the second-socket
+    /// lift). Recorded on the endpoint so the disclosed second-egress delta is auditable.
+    #[cfg(feature = "proto-h2-reflect")]
+    const TRANSPORT_NATIVE_H2: &'static str = "native-h2";
     /// Construct an adapter pre-loaded with reflection-recovered descriptor pools (P97, GRPCWEB-08).
     /// The trait `normalize` consults these to enrich `RecoveredOperation.inferred_schema`.
     #[cfg(feature = "discover")]
@@ -420,12 +428,18 @@ impl GrpcWebAdapter {
             #[cfg(feature = "discover")]
             if pools.iter().any(|rp| rp.service == ep.service) {
                 ep.schema_coverage = CapabilityStatus::Supported.as_str().to_string();
+                if ep.reflect_transport.is_empty() {
+                    ep.reflect_transport = Self::TRANSPORT_GRPC_WEB_TEXT.to_string();
+                }
                 continue;
             }
             if let Some(pool) = adapter.reflect_service(harness, &ep.endpoint, &ep.service).await
                 && pool.get_service_by_name(&ep.service).is_some()
             {
                 ep.schema_coverage = CapabilityStatus::Supported.as_str().to_string();
+                if ep.reflect_transport.is_empty() {
+                    ep.reflect_transport = Self::TRANSPORT_GRPC_WEB_TEXT.to_string();
+                }
                 #[cfg(feature = "discover")]
                 pools.push(ReflectedService {
                     service: ep.service.clone(),
@@ -440,6 +454,118 @@ impl GrpcWebAdapter {
         #[cfg(not(feature = "discover"))]
         {
             adapter
+        }
+    }
+
+    /// **H2GRPC-04 (v18.0 P105, Leg 1) — native-h2 reflection enrichment over the discovered surface.**
+    /// The runtime per-endpoint reach lift via the walled SECOND physical egress socket. For each
+    /// distinct service whose endpoint is still `degraded` (i.e. the v17 grpc-web-text pass did NOT
+    /// already lift it — this is the OR-merge), drive one native-h2 `ServerReflectionInfo` recon
+    /// through the gated read door [`Harness::inject_h2_reflect`]; when a `DescriptorPool` covers the
+    /// service, lift its endpoints `degraded`→`supported` and RECORD `reflect_transport = "native-h2"`
+    /// (second-socket auditability). Origins that do NOT answer native `application/grpc` + reflect
+    /// (grpc-web-only-proxy / reflection-off / reflection-behind-auth / transport-unreachable) recover
+    /// nothing ⇒ stay `degraded` by construction (never faked). Returns an adapter carrying the
+    /// native-h2-recovered pools (under `discover`) so the caller can merge them for `normalize`.
+    ///
+    /// **STATIC axis untouched:** this lifts ONLY the per-endpoint RUNTIME `schema_coverage`; the
+    /// static `report_capability` rows are unchanged (H2GRPC-04 is a runtime-axis observation).
+    #[cfg(feature = "proto-h2-reflect")]
+    pub async fn enrich_surface_reflect_h2(surface: &mut AttackSurface, harness: &Harness) -> Self {
+        // Distinct still-degraded services (OR-merge: skip anything the grpc-web-text pass lifted).
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        let targets: Vec<(String, String)> = surface
+            .grpcweb_endpoints
+            .iter()
+            .filter(|e| {
+                !e.service.is_empty()
+                    && e.schema_coverage != CapabilityStatus::Supported.as_str()
+                    && seen.insert(e.service.clone())
+            })
+            .map(|e| (e.service.clone(), e.endpoint.clone()))
+            .collect();
+        #[cfg(feature = "discover")]
+        let mut pools: Vec<ReflectedService> = Vec::new();
+        for (service, endpoint) in targets {
+            if let Some(pool) = Self::reflect_service_h2(harness, &endpoint, &service).await {
+                Self::lift_native_h2(surface, &pool);
+                #[cfg(feature = "discover")]
+                pools.push(ReflectedService { service, pool });
+            }
+        }
+        #[cfg(feature = "discover")]
+        {
+            Self::with_reflect_pools(pools)
+        }
+        #[cfg(not(feature = "discover"))]
+        {
+            Self::new()
+        }
+    }
+
+    /// One native-h2 reflection recon for `service`, deriving the connect authority SOLELY from the
+    /// endpoint URL's origin (NO redirect / alt-svc following) and routing through the gated read door.
+    /// Returns a `DescriptorPool` when the origin answered native `application/grpc` AND reflected a
+    /// covering descriptor set; `None` on gate-deny / transport error / non-reflecting / empty reply /
+    /// decode miss — the honest fail-safe, NEVER a fabricated descriptor.
+    #[cfg(feature = "proto-h2-reflect")]
+    async fn reflect_service_h2(
+        harness: &Harness,
+        base_url: &str,
+        service: &str,
+    ) -> Option<DescriptorPool> {
+        let authority = match url::Url::parse(base_url) {
+            Ok(u) => u.origin().ascii_serialization(),
+            Err(_) => base_url.trim_end_matches('/').to_string(),
+        };
+        let resp = harness.inject_h2_reflect(&authority, service).await.ok()?;
+        if resp.file_descriptor_protos.is_empty() {
+            return None; // reflection-off / UNIMPLEMENTED / error ⇒ honest None (no fabrication)
+        }
+        grpcweb_reflect::descriptor_pool_from_files(&resp.file_descriptor_protos)
+    }
+
+    /// Apply a native-h2-recovered `pool` to the surface (the net-free-testable lift MECHANISM):
+    /// every endpoint whose service the pool COVERS lifts `degraded`→`supported` and — if not already
+    /// tagged by an earlier transport (OR-merge) — records `reflect_transport = "native-h2"`. Returns
+    /// the count of endpoints NEWLY lifted (was not `supported`). Uncovered endpoints are untouched.
+    #[cfg(feature = "proto-h2-reflect")]
+    pub fn lift_native_h2(surface: &mut AttackSurface, pool: &DescriptorPool) -> usize {
+        let mut lifted = 0usize;
+        for ep in &mut surface.grpcweb_endpoints {
+            if ep.service.is_empty() || pool.get_service_by_name(&ep.service).is_none() {
+                continue;
+            }
+            if ep.schema_coverage != CapabilityStatus::Supported.as_str() {
+                lifted += 1;
+            }
+            ep.schema_coverage = CapabilityStatus::Supported.as_str().to_string();
+            if ep.reflect_transport.is_empty() {
+                ep.reflect_transport = Self::TRANSPORT_NATIVE_H2.to_string();
+            }
+        }
+        lifted
+    }
+
+    /// Merge the native-h2-recovered pools from `other` into `self` (dedup by service), so a single
+    /// adapter carries BOTH transports' recovered descriptors for the trait `normalize` / the oracle.
+    /// Under a build without `discover` the adapter carries no pools ⇒ this returns `self` unchanged.
+    #[cfg(feature = "proto-h2-reflect")]
+    pub fn merged_with(self, other: Self) -> Self {
+        #[cfg(feature = "discover")]
+        {
+            let mut pools = self.reflect_pools;
+            for rp in other.reflect_pools {
+                if !pools.iter().any(|p| p.service == rp.service) {
+                    pools.push(rp);
+                }
+            }
+            Self::with_reflect_pools(pools)
+        }
+        #[cfg(not(feature = "discover"))]
+        {
+            let _ = other;
+            self
         }
     }
 

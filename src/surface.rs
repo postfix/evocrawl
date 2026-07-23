@@ -307,6 +307,14 @@ pub struct GrpcWebEndpoint {
     pub schema_coverage: String,
     /// Confirmed reachable only after a live `exercise` (H3).
     pub reachable: bool,
+    /// H2GRPC-04 (v18.0 P105) second-socket auditability: WHICH transport recovered the schema that
+    /// lifted `schema_coverage` to `supported` — `"native-h2"` (the walled second physical egress) or
+    /// `"grpc-web-text"` (the v17 read door). Empty when no reflection lift occurred (still
+    /// `degraded`). The native-h2 and grpc-web-text lifts are OR-merged on the same per-endpoint axis;
+    /// this records which one won, so the disclosed second-egress delta is auditable. `#[serde(default,
+    /// skip_serializing_if)]` ⇒ omitted when empty (non-h2 / pre-reflection output is byte-unchanged).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reflect_transport: String,
 }
 
 /// A recovered AsyncAPI channel/operation (P63, ASYNCAPI-01/02). Recovered from a 2.6/3.0 doc; ws/wss

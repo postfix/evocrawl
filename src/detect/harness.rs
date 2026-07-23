@@ -696,6 +696,59 @@ impl Harness {
             .await
     }
 
+    /// **H2GRPC-03 — the gated native-h2 server-reflection READ door (v18.0 P105, Leg 1).** The
+    /// anonymous, read-only recon path to the walled SECOND physical egress socket
+    /// ([`crate::transport::h2grpc`]). Runs the SAME read-classified gate chain
+    /// (scope → **skip method** [reflection is a read] → destructive-URL → budget → rate), then
+    /// DELEGATES to the transport — so `harness.rs` holds only the call + the gate chain, no raw `h2`
+    /// token (`no_smuggle` stays green over `src/detect/**`). The transport connects ONLY to the
+    /// gate-1-approved `authority` (NO redirect / alt-svc following) and issues ONE fixed-path
+    /// `ServerReflectionInfo` request-then-half-close.
+    ///
+    /// **Returns a NON-transport type** — a decoded [`crate::protocol::grpcweb_reflect::ServerReflectionResponse`]
+    /// (owned `Vec<u8>` descriptor bytes / service names / an honest error), NEVER an `h2`
+    /// `SendStream`/`Connection` handle. This is what lets the caller-scope scan
+    /// (`tests/sec_regression.rs`) ban the bare `h2grpc` identifier everywhere except {this file,
+    /// `src/transport/**`}: no non-door caller can name the walled module.
+    ///
+    /// **Anonymous by construction:** unlike the other read doors this door takes NO
+    /// identity — the raw h2 socket carries no seed credentials (SEC-02 auth-attachment is sidestepped
+    /// by scoping recon to unauthenticated reads). A gate denial returns `Err(HarnessError)` (neutral:
+    /// no socket opened); a connect/TLS/h2 failure maps to `HarnessError::Request` (honest `Degraded`
+    /// at the caller). `authority` is an origin URL (`scheme://host[:port]`).
+    #[cfg(feature = "proto-h2-reflect")]
+    pub async fn inject_h2_reflect(
+        &self,
+        authority_url: &str,
+        service: &str,
+    ) -> Result<crate::protocol::grpcweb_reflect::ServerReflectionResponse, HarnessError> {
+        let base_url = Url::parse(authority_url).map_err(|e| {
+            HarnessError::Request(anyhow::anyhow!("invalid h2-reflect authority: {e}"))
+        })?;
+
+        // Gate 1 — Scope (SEC-01 / SEC-03).
+        if !self.config.scope.in_scope(&base_url) {
+            return Err(HarnessError::OutOfScope(authority_url.to_string()));
+        }
+        // Gate 2 — Method: SKIPPED. Server reflection is a READ (like the grpc-web-text read door).
+        // Gate 3 — Destructive-URL filter (SEC-04): applies even to a read.
+        if is_destructive(&base_url, &self.config.destructive_blocklist) {
+            return Err(HarnessError::DestructiveUrl(authority_url.to_string()));
+        }
+        // Gate 4 — Budget (ENGINE-03): spend one unit from the shared detect budget (neutral on deny).
+        try_spend(&self.config.budget, self.config.budget_max)?;
+        // Gate 5 — Rate limit (CRAWL-05): per-host GCRA on the gate-approved authority.
+        let auth_str = authority(&base_url)
+            .unwrap_or_else(|| base_url.host_str().unwrap_or("unknown").to_string());
+        self.config.rate_limiter.wait(&auth_str).await;
+
+        // Delegate to the walled transport (the SECOND physical egress). Connects ONLY to the
+        // gate-approved authority; returns a decoded NON-transport `ServerReflectionResponse`.
+        crate::transport::h2grpc::reflect(&base_url, service)
+            .await
+            .map_err(HarnessError::Request)
+    }
+
     /// Metered POST-body door for SOAP discovery (SOAP-04, FORK 3, v15.0 P87) — the reserved-budget
     /// sibling of [`Harness::inject_proto`]. Builds the IDENTICAL [`Locus::ProtoBody`] candidate
     /// (same allowlisted header set, same content-type) but routes it through

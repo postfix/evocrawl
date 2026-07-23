@@ -42,6 +42,15 @@ governor = "0.10"
 # by default (`dep:h2` under proto-h2-reflect) ⇒ the default `-e no-dev` graph is byte-unchanged; the
 # existing `[dev-dependencies]` h2 (h2probe fixtures) is KEPT unchanged. Pure-Rust, musl-clean.
 h2 = { version = "0.4", optional = true }
+# v18.0 Leg-1 (P105): the walled native-h2 reflection transport (src/transport/h2grpc.rs) needs
+# `bytes::Bytes` for the single `SendStream::send_data` half-close frame and `tokio-rustls` for the
+# raw async rustls(ring) ALPN-`h2` TLS. BOTH are ALREADY in the DEFAULT `-e no-dev` graph (bytes via
+# hyper/reqwest; tokio-rustls via reqwest's rustls-tls), so declaring them `optional` under
+# `proto-h2-reflect` adds ZERO crate to the default graph (byte-unchanged; the 9-crate reflect+h2
+# union pinned by banned_dep_gate is a delta-over-DEFAULT set, and neither is new there) and ZERO to
+# Cargo.lock. The existing `[dev-dependencies]` entries (h2probe/spike fixtures) are KEPT unchanged.
+bytes = { version = "1", optional = true }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"], optional = true }
 http = "1"
 mimalloc = { version = "0.1.52", default-features = false, optional = true }
 # P22 multipart upload: derive each synthesized file part's MIME from its filename (pure-Rust,
@@ -298,8 +307,10 @@ h2probe     = ["inject", "reqwest/http2"]
 proto-grpcweb-import = ["proto-grpcweb-reflect", "discover"]
 proto-grpcweb-mutate = ["proto-grpcweb-reflect", "discover"]
 # Leg 1 native-h2 reflection transport (P104 spike → P105 build): reflect + the DIRECT optional `h2`
-# client (the tonic-free second socket). `h2` enters ONLY this graph (`dep:h2`, off by default).
-proto-h2-reflect = ["proto-grpcweb-reflect", "dep:h2"]
+# client (the tonic-free second socket) + `bytes`/`tokio-rustls` (the walled transport's frame +
+# raw ALPN-`h2` TLS). `h2` enters ONLY this graph (`dep:h2`, off by default); `bytes`/`tokio-rustls`
+# are already in the DEFAULT graph so they add ZERO crate here (the 9-crate reflect+h2 delta holds).
+proto-h2-reflect = ["proto-grpcweb-reflect", "dep:h2", "dep:bytes", "dep:tokio-rustls"]
 # `.proto`-text import sub-feature STUB (IMPORT-04 fork; resolved P102). Composes the FDS import leg
 # so it is a valid sub-feature stub; adds NO new dep here (protox et al. land ONLY if P102 ships it).
 proto-grpcweb-import-text = ["proto-grpcweb-import"]

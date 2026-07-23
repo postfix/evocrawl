@@ -29,7 +29,7 @@ use std::process::Command;
 /// in that feature's rlib and is ABSENT from the default rlib. They CANNOT go in `REFLECT_MARKERS`
 /// (whose negative control builds `--features proto-grpcweb-reflect` only, which enables none of
 /// these). P102/P103/P105 replace the reserved bodies with real symbols (extend these sets then).
-const H2_REFLECT_MARKERS: &[&str] = &["h2_reflect_transport_reserved"];
+const H2_REFLECT_MARKERS: &[&str] = &["h2_reflect_transport_marker"];
 const IMPORT_MARKERS: &[&str] = &["descriptor_pool_from_bytes"];
 const MUTATE_MARKERS: &[&str] = &[
     "mutate_injection_verdict",

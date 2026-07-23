@@ -506,6 +506,32 @@ async fn main() -> Result<()> {
                 .await
             };
 
+            // 3e'''. Native-h2 gRPC reflection enrichment (P105, proto-h2-reflect, H2GRPC-04): the
+            //        walled SECOND physical egress socket. For each still-`degraded` endpoint whose
+            //        origin answers native `application/grpc` AND reflects, drive one reflection recon
+            //        through the gated read door `Harness::inject_h2_reflect` (anonymous read-only;
+            //        connects ONLY to the gate-approved authority) and lift `schema_coverage`
+            //        degraded→supported on the RUNTIME per-endpoint axis, recording
+            //        reflect_transport="native-h2" — OR-merged with the grpc-web-text pass above.
+            //        grpc-web-only-proxy / reflection-off / reflection-behind-auth / unreachable stay
+            //        Degraded by construction. Native-h2-recovered pools are merged into the adapter so
+            //        `normalize`/the oracle see them. Gated ⇒ absent from the default binary; the
+            //        static §9.3 rows stay unchanged (runtime-axis observation only).
+            #[cfg(feature = "proto-h2-reflect")]
+            #[cfg_attr(not(feature = "discover"), allow(unused_variables))]
+            let grpcweb_reflect_adapter = {
+                let h2_reflect_harness = evocrawl::detect::harness::Harness {
+                    config: config.clone(),
+                    identity: identity.clone(),
+                };
+                let h2_adapter = evocrawl::protocol::grpcweb::GrpcWebAdapter::enrich_surface_reflect_h2(
+                    &mut attack_surface,
+                    &h2_reflect_harness,
+                )
+                .await;
+                grpcweb_reflect_adapter.merged_with(h2_adapter)
+            };
+
             // 3e''. gRPC-Web local descriptor import (P102, proto-grpcweb-import, IMPORT-01/02/03):
             //       read the operator-supplied `--grpc-descriptor <PATH.pb>` FileDescriptorSet
             //       file(s) — local read ONLY, no egress, zero codegen — and fold the decoded pool

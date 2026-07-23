@@ -430,6 +430,7 @@ fn grpcweb_runtime_status_matrix_renders_across_json_ndjson_sarif() {
             content_subtype: "grpc-web-text".into(),
             schema_coverage: st.to_string(),
             reachable: false,
+            reflect_transport: String::new(),
         })
         .collect();
     let want: BTreeSet<String> = statuses.iter().map(|s| s.to_string()).collect();
