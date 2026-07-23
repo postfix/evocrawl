@@ -935,6 +935,91 @@ smuggling/DoS families are honestly `Unavailable`; rapid-reset tops out at `Degr
 h2probe`) is a static-PIE binary (`ldd` → statically linked); the reproducible-hash leg is mandatory
 in CI (carried v4-v15 caveat when the musl toolchain/linker is absent locally).
 
+## v17.0 — gRPC-Web reflection & schema-aware BOLA/IDOR
+
+Lifts the v10 gRPC-Web adapter above its observe-only `Degraded` ceiling by recovering the protobuf
+message **schema** at runtime via gRPC **server reflection**, then decoding response bodies to typed
+fields with a pure-Rust `prost-reflect` runtime `DescriptorPool` — **NO** protoc/prost-build/tonic/
+codegen. With a real `MessageDescriptor` in hand, a schema-aware cross-tenant BOLA/IDOR oracle turns
+the adapter to an honest `Supported`. Everything is behind the off-by-default `proto-grpcweb-reflect =
+["proto-grpcweb","dep:prost","dep:prost-reflect"]` feature; the whole `grpcweb_reflect` module + the
+`grpcweb_oracle` + every reflect line in an always-compiled file is `#[cfg]`-gated, so the default
+single-static-musl binary compiles/links NONE of it (nm cfg-coverage 4/4 + cargo-tree default-graph
+sha256 `a7753795…` unchanged + no-always-compiled-source-diff guard, `tests/grpcweb_reflect_cfg_coverage.rs`).
+**Honesty distinction (stated, not hidden):** this IS a milestone that adds new crates — `prost`/
+`prost-reflect`/`prost-types`/`prost-derive`/`itertools` — but ONLY in the reflect graph; the default
+`-e no-dev` graph gains no crate, and `protoc`/`tonic`/`prost-build` (runtime) never enter any graph.
+
+**FORK 1 = Option A (co-driver-ratified) — the honest ceiling.** `ServerReflectionInfo` is a
+**bidi-streaming** RPC; gRPC-Web structurally supports only unary + server-streaming, so a
+spec-compliant grpc-web front-end (Envoy's grpc-web filter, grpcwebproxy/traefik) CANNOT invoke it.
+Reflection therefore works ONLY against a **grpc-go-class** permissive wrapper (grpc-go's built-in
+grpc-web handler accepting a single-frame client stream + half-close). Consequently: no native-h2
+client is built (the `no_smuggle` build-time invariant stays intact), and reflection-off /
+non-grpc-go / spec-compliant-grpc-web targets stay `Degraded` **by construction** — an honest
+degradation, never a gap. The codec + doors are correct and net-free-provable; whether the transport
+carries them is per-server-surface and recorded as a `gate_result` matrix.
+
+- **Reflect codec + runtime decode (`protocol/grpcweb_reflect.rs`; GRPCWEB-05/06/07)** — a
+  hand-rolled **bounds-checked, panic-free, skip-unknown** protobuf wire codec for the reflection
+  messages (`encode_server_reflection_request` reuses the EXISTING `-text` frame codec, no new frame
+  codec) + a NO-codegen `descriptor_pool_from_files`/`decode_message`. It ingests
+  **attacker-controlled** reflection responses, so every miss (bad varint, length past the buffer,
+  unexpected wire-type, decode failure) returns `None` — a fail-safe `Degraded`, NEVER a panic and
+  NEVER a partial-fabricated descriptor. `method_io_schema` serializes recovered method I/O field
+  NAMES + protobuf TYPE labels (`message:<fqn>`/`enum:<fqn>`) — never a message body, so no decoded
+  value can enter the schema (SEC-02 begins at the schema-derivation layer).
+- **The one gated door, extended (`detect/harness.rs`, SEC-18)** — reflection recon rides a NEW
+  read-classified door `inject_proto_read`, the reflect sibling of `inject_json_read`: it builds the
+  IDENTICAL `Locus::ProtoBody` candidate and routes through the SAME private `inject_as_gated` chain
+  with **gate 2 (destructive-method) skipped** — gates 1/3/4/5 (scope/destructive-URL/budget/rate) +
+  the sole `send()` ALL kept — because a `ServerReflectionRequest` is a READ the protocol overloads
+  onto a POST body. The destructive **exercise** instead rides the EXISTING `inject_proto` (gate 2
+  enforced ⇒ `PolicyBlocked` without `--allow-destructive`). NO new client, NO 2nd egress, NO
+  `te:trailers`; the send-monopoly is an extension of the door set, never a new egress.
+- **Reflection recon + schema-aware exercise (`protocol/grpcweb.rs`; GRPCWEB-08/09/11)** —
+  `reflect_service` drives a `file_containing_symbol` query (v1→v1alpha fallback only on
+  UNIMPLEMENTED) through the read door and builds a NO-codegen pool; `enrich_surface_reflect` lifts
+  each covered endpoint's **runtime** `schema_coverage` `degraded → supported` while the **static**
+  `import` capability row stays `Degraded`. `synthesize_frame` is the ONLY message-body builder
+  (INPUT descriptor → typed `DynamicMessage`), reused by both the trait `synthesize` and the oracle.
+  `correlate` emits NAMES-ONLY producer→consumer `EffectLink`s (a decoded VALUE is read only to test
+  field presence, never emitted; `identifier` is the shared field NAME).
+- **The schema-aware BOLA/IDOR oracle (`detect/grpcweb_oracle.rs`; GRPCWEB-10) — the honest
+  `Supported`** — runs in the `Command::Scan` detect path (where the recovered pools, the operator
+  2nd identity `trialB`, and the gated destructive door coexist), reusing the v5 cross-tenant
+  METHODOLOGY (`trialB` + `ctrlB2` noise-subtraction). Per covered endpoint: pick a schema-typed ID
+  field from the INPUT descriptor → synthesize a peer-identity message over a bounded deterministic
+  ID window (RNG-free ⇒ seed-reproducible) → send under owner/`trialB`/`ctrlB2` through the gated
+  `inject_proto` → decode against the OUTPUT descriptor → **FIRE ONLY on a decoded cross-tenant
+  witness** (schema-typed ID-field match + byte-identical distinct-tenant data + `ctrlB2`
+  subtraction). A `PERMISSION_DENIED` / identical-across-all-tenants response does NOT fire (the
+  firing negative control). Status: fired hit ⇒ `Supported`; applicable-no-hit ⇒ `NotObserved`;
+  gate-denied ⇒ `PolicyBlocked`; uncovered/undecodable ⇒ `Degraded`.
+- **SEC-02 (decoded VALUE redaction)** — decoded response field VALUES are read TRANSIENTLY for the
+  cross-tenant comparison and are NEVER stored: the emitted `Finding` cites ONLY field NAMES +
+  protobuf TYPE labels + `grpc-status` + a boolean cross-tenant verdict. No decoded value reaches a
+  `Finding`, a log, correlate output, or any serializer — proven non-vacuously by planting a
+  decodable VALUE and asserting it appears in NONE of JSON/NDJSON/SARIF (`grpcweb_reflect_output.rs`).
+- **Two capability axes, kept separate (§9.3, OUT-19)** — the STATIC per-adapter
+  `adapter_capabilities` table (`import` Degraded, unchanged) renders as
+  `runs[0].properties["evocrawl/adapter_capabilities"]`; the RUNTIME per-endpoint `schema_coverage`
+  axis (`degraded → supported` after reflection; `PolicyBlocked`/`NotObserved`/`Supported`/`Degraded`)
+  renders as its OWN, DISTINCT PropertyBag `evocrawl/grpcweb_runtime_status`. Findings stay `results`.
+  Both are added only when non-empty ⇒ byte-identical output for a run with no gRPC-Web surface.
+
+**Honest fidelity + limits (v17).** Black-box + read-safe by default; net-free tests only
+(in-process `FixtureServer` transport matrix, canned FDP-byte pools). Reflection lifts capability
+ONLY against grpc-go-class servers; everything else stays honestly `Degraded`. The oracle's
+destructive exercise is `PolicyBlocked` without `--allow-destructive`. No native-h2 client is
+introduced (`no_smuggle` intact); the untrusted-input decoder is panic-free/bounds-checked/fail-safe.
+`banned-dep-gate.sh` gains a reflect clause: the reflect graph PERMITS `prost`/`prost-reflect`/
+`prost-types`/`prost-derive`/`itertools` but still bans `protoc`/`tonic`/`prost-build`(runtime)/
+`aws-lc`/`*-sys`/native-tls/libxml/serde_yaml, while `PROTOBUF_BANNED` keeps prost OUT of the plain
+`proto-grpcweb`/`discover` graphs. The `--release --target x86_64-unknown-linux-musl` build (default
+AND `--features proto-grpcweb-reflect`) is a static-PIE binary; the reproducible-hash leg is
+CI-mandatory (carried caveat when the musl toolchain is absent locally).
+
 ## Data / control flow (one crawl)
 
 
@@ -974,6 +1059,7 @@ flowchart TD
 | `discover` (v13; extended v15) | off | Evolutionary API/schema operation discovery: `Action::Invoke` gene + `normalize`/`correlate`/`discover` adapter impls (schema inference + producer-consumer `EffectLink`s + K=3 ≥2-of-3 active-probe reachability) + op-level loop closure + the `w_discover` fitness dimension + honest two-axis output (SOURCING + EVIDENCE-STATUS) + the per-family discovery-coverage table. **v15** makes the realize loop real (trio witness) + composes all six families (`+proto-soap`/`+proto-asyncapi`/`+proto-grpcweb`, each at its honest ceiling) + the two reserved-budget metered doors (`inject_proto_metered`/`ws_send_metered`). Zero new crate DECLARATION; the extended `discover` graph pulls the v10-vetted `quick-xml`/`serde_norway`/`base64` (default binary byte-unchanged; positive membership gate). | yes |
 | `race` (v14) | off | Concurrent-request race / TOCTOU detection: `Harness::race_burst` (K concurrent sends through the EXISTING `inject_as_gated` via `futures::join_all`, reserved-budget-metered) + the pure `RaceContract::verdict`/`duplicate_verdict` (`RaceVerdict` enum) + two oracles (`race-limit-overrun` CWE-367, `race-duplicate-resource` CWE-362) + the Declared-only balance-TOCTOU leg (`race,proto`) + `--race-k`/`--race-rounds`/`--race-margin` knobs + honest `family_coverage`. Feature-composition only (= `inject`) — **zero new crate in any graph** (`futures` already direct+default). | yes |
 | `h2probe` (v16) | off | HTTP/2 transport + a safe read-only h2 detection family (`h2desync`): cfg-gated ALPN in the shared `rustls_config()`, a version-pinned h2/h1 client PAIR through the ONE gated door, `HarnessResult.version` negotiated readback, and the `hidden-h2`/`downgrade`/`rapid-reset` oracles + the `tunnelling`/malformed reserved families (honest `DiscoveryOnly`/`Degraded`/`Unavailable` ceilings). Adds **`h2`** (via `reqwest/http2`) in the `h2probe` graph ONLY — default `-e no-dev` graph byte-unchanged, no `aws-lc`; membership pinned to `{fnv, h2, tokio-util}`. | yes |
+| `proto-grpcweb-reflect` (v17) | off | gRPC-Web server-reflection schema recovery: a hand-rolled bounds-checked/panic-free reflection-message wire codec + a NO-codegen `prost-reflect` runtime `DescriptorPool` decode (`protocol/grpcweb_reflect.rs`), the read-classified `Harness::inject_proto_read` door (gate 2 skipped), `reflect_service`/`enrich_surface_reflect` recon lifting the RUNTIME `schema_coverage` `degraded → supported`, `synthesize_frame` + the destructive `execute` (via the EXISTING gated `inject_proto`), the NAMES-ONLY `correlate`, and the schema-aware cross-tenant BOLA/IDOR oracle (`detect/grpcweb_oracle.rs`, the honest `Supported`; SEC-02 value redaction; `PolicyBlocked` without `--allow-destructive`). FORK 1 = Option A: grpc-go-class only; no native-h2; reflection-off/non-grpc-go/spec-compliant stay `Degraded`. Adds **`prost`/`prost-reflect`/`prost-types`/`prost-derive`/`itertools`** in the reflect graph ONLY — default `-e no-dev` graph byte-unchanged; `protoc`/`tonic`/`prost-build`(runtime) never pulled. | yes |
 
 The **Tier-5 browser sidecar** ships as a **separate workspace member** (`evocrawl-sidecar`, a
 GNU-target binary carrying `chromiumoxide`), NOT a feature of the core — so the default `evocrawl`

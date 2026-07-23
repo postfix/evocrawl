@@ -713,3 +713,48 @@ proven not faked.** HEAD `85c40aa` (+ close artifacts).
 **Deferred beyond v16.0:** a genuine h2-desync tunnelling oracle would require a 2nd raw-framing egress
 stack (h2 `SendStream`) — a hard single-chokepoint violation; remains architecturally out of scope while
 the one-gated-client invariant holds. See PROJECT.md backlog.
+
+## ✅ v17.0 — gRPC-Web descriptor lift (SHIPPED 2026-07-23)
+
+**Scope:** lift the gRPC-Web adapter above its observe-only `Degraded` ceiling to an honest `Supported` by
+recovering the protobuf message SCHEMA via gRPC server-reflection + a schema-aware detection oracle.
+Reshaped at intake (FORK 0, co-driver "detection/Supported"); the transport wall was resolved EMPIRICALLY at
+the P96 feasibility spike. 5 phases (96–100), 12 requirements.
+
+**Delivered:** off-by-default `proto-grpcweb-reflect` (adds prost/prost-reflect ONLY to that graph — default
+binary byte-unchanged). Hand-rolled bounds-checked panic-free ServerReflection wire codec + `prost-reflect`
+`DescriptorPool` runtime decode (NO codegen/protoc/tonic). NEW read-classified gated door `inject_proto_read`
+(mirrors `inject_json_read`); read-safe reflection recon (`reflect_service`, v1→v1alpha) lifts RUNTIME
+per-endpoint `schema_coverage` `degraded`→`supported` for grpc-go-class targets (STATIC `import` row stays
+Degraded). Schema-aware `synthesize`+destructive-gated `execute`; a NEW Scan-path cross-tenant BOLA/IDOR
+oracle (reusing v5 `RelationTrials`) that FIRES on a decoded cross-tenant witness (`Supported` only on the
+fired hit; PERMISSION_DENIED/identical-data firing negative control); `Locus::ProtoBody` made ID-bearing.
+Names-only producer-consumer `correlate` EffectLinks; §9.3 static/runtime honesty matrix across
+JSON/NDJSON/SARIF. GRPCWEB-04 rewritten (send-monopoly delegated to the `sec_regression` scan). SEC-02:
+decoded field VALUES never enter evidence/logs/output (names+types+grpc-status+boolean verdict only).
+
+**FORK 1 = Option A (co-driver-ratified):** `ServerReflectionInfo` is bidi-streaming and grpc-web cannot
+invoke bidi methods ⇒ grpc-web-text reflection is viable ONLY against grpc-go's permissive wrapper,
+infeasible over spec-compliant grpc-web (Envoy/grpcwebproxy). Accepted the grpc-web-text `Degraded` ceiling
+— NO native-h2 client, `no_smuggle` intact; reflection-off/non-grpc-go/spec-compliant targets stay
+`Degraded` by construction. (Native-h2 reflection = deferred post-v17.)
+
+**Evidence:** 12/12 requirements (GRPCWEB-05/06/07/08/09/10/11/12 · SEC-18 · OUT-19 · BUILD-31/32) validated;
+default `cargo tree -e no-dev` sha **`a7753795…` byte-unchanged** across all 5 phases (empty `Cargo.lock`
+diff — prost family only in the reflect graph); `--features discover,proto-grpcweb-reflect` suite green
+(666/0; default 388/0); banned-dep gate + positive membership + firing controls PASS + `PROTOBUF_BANNED`
+intact; nm cfg-coverage 5/5; `sec_regression` 14/0 + `no_smuggle` 1/0 with `test-bypass` firing controls;
+the honest-`Supported` oracle FIRES end-to-end through the real Scan production path
+(`oracle_fires_end_to_end_through_scan_path` — anti-stub proven, not a unit-test mock); determinism leg
+byte-identical; musl static-PIE release (default + reflect) built locally + ldd-verified static; clippy 0
+new. Independent security review **PASSED** (0 Critical/High/Medium/Low; 3 Info accepted/tracked);
+MILESTONE-AUDIT-v17 = **PASS** (HIGH grounding — driver re-verified gates per-phase + qa 5×passed + code
+re-read). Autonomous driver-loop (per-phase execute→verify subagents → independent driver gate
+re-verification → driver commit; 2 in-flight architecture forks resolved to the Scan path). **Carried
+caveat:** ledger-witness typed records partial (OMP `agents_installed:false` ⇒ VERIFICATION.md verdicts on
+disk, machine-typed `gate_result` not emitted); Info-01 `inject_proto_read` door-body scan-parity tracked;
+musl reproducible-hash leg CI-only. HEAD `d898cf3` (+ close artifacts).
+
+**Deferred beyond v17.0:** native-h2 gRPC reflection transport (FORK 1 Option B — reaches spec-compliant
+grpc-web but requires a 2nd egress revising `no_smuggle`); `.proto`/FileDescriptorSet file import for
+reflection-off targets; protobuf-body mutation/fuzzing. See PROJECT.md backlog.

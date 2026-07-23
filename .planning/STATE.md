@@ -1,9 +1,9 @@
 ---
 gsd_state_version: 1.0
-status: "v17.0 BUILD SPAN COMPLETE. All 5 phases (96-100) done + qa-verified (P100 commit a563bc9). Honest gRPC-Web Supported via schema-aware BOLA/IDOR oracle; default byte-unchanged; musl release static. ENTERING CLOSE: security review + archaeologist docs + MILESTONE-AUDIT."
-stopped_at: "P100 closed (qa passed). Build span complete. Milestone-close gate: awaiting co-driver go on security review, then docs refresh + MILESTONE-AUDIT. NOTE: ledger witness records partially absent (OMP task-subagent verification; VERIFICATION.md on disk, typed gate_result not emitted — agents_installed:false)."
+status: "v17.0 SHIPPED+CLOSED (2026-07-23). gRPC-Web descriptor lift: honest Supported via schema-aware BOLA/IDOR oracle (fires e2e in Scan path); FORK 1 = Option A (grpc-go-class; no native-h2; no_smuggle intact). 12/12 reqs; default byte-unchanged (sha a7753795…); security review PASSED (0 Crit/High/Med/Low, 3 Info); MILESTONE-AUDIT-v17 = PASS (HIGH). HEAD d898cf3 + close."
+stopped_at: "v17.0 CLOSED. Next milestone TBD (co-driver). Backlog: native-h2 gRPC reflection (FORK 1 Option B), .proto/FDS file import, protobuf-body mutation. Tracked debt: Info-01 inject_proto_read door-body scan-parity; ledger-witness typed records partial (OMP agents_installed:false)."
 last_updated: "2026-07-23T08:51:28.031Z"
-last_activity: 2026-07-23 - P100 executed + verified (passed); v17 build span complete; entering close.
+last_activity: 2026-07-23 - v17.0 SHIPPED+CLOSED (security review PASSED, docs refreshed, MILESTONE-AUDIT-v17 = PASS).
 progress:
   total_phases: 0
   completed_phases: 0
@@ -20,20 +20,20 @@ See: .planning/PROJECT.md (updated 2026-07-23)
 
 **Core value:** Reach the surface other crawlers can't — authenticated + JS-derived — as one fast static Rust binary.
 **Current focus:** v17.0 gRPC-Web descriptor lift — recover the protobuf message SCHEMA via gRPC server-reflection (read-safe, grpc-web-text through the ONE gated door) + a pure-Rust `prost-reflect` runtime decode (NO protoc/prost-build/tonic) + a schema-aware detection oracle to an honest `Supported`. Reflection-off/undecodable stay `Degraded`.
-**Status:** v17.0 IN PROGRESS. P96 done + FORK 1 RATIFIED (Option A: grpc-web-text Degraded ceiling, no_smuggle intact). Driving P97 (grpc-go-only reflection recon).
+**Status:** v17.0 SHIPPED+CLOSED (2026-07-23). Security review PASSED, docs refreshed, MILESTONE-AUDIT-v17 = PASS (HIGH). Next milestone TBD.
 
 ## Current Position
 
-Phase: **P96 COMPLETE + verified (commit `1092aa3`).** SC1 dep-neutrality PASS (default sha `a7753795…` unchanged, Cargo.lock pure-additions, prost only in reflect graph, nm cfg-coverage 4/4, MSRV unaffected). SC2 codec+decode PASS (hand-rolled ServerReflectionResponse decode → prost-reflect DescriptorPool → DynamicMessage field read). SC3 transport matrix: grpc-go=viable(conditional/net-controlled); Envoy + grpcwebproxy=infeasible (bidi ServerReflectionInfo not invocable over spec-compliant grpc-web). qa verdict: **passed**. **Verdict: design_fork → PAUSED for co-driver FORK 1.**
-Plan: .planning/phases/96/PLAN.md (executed).
-Milestone: **v17.0 gRPC-Web descriptor lift.** 12 reqs (GRPCWEB-05..12, SEC-18, OUT-19, BUILD-31/32) across 5 phases: P96 ✅ feasibility spike (design_fork); P97 reflection client + schema recovery (read-safe, gated on FORK 1 ruling); P98 schema-aware exercise + BOLA/IDOR oracle (destructive-gated; GRPCWEB-04 rewrite; decoded-PII redaction); P99 correlate + discovery-loop + honesty matrix; P100 output + gates + release + docs.
-Status: **P96 closed; FORK 1 = Option A (co-driver ratified). Driving P97.**
-Last activity: 2026-07-23 - v17.0 kickoff authored + folded.
+Phase: **v17.0 CLOSED — all 5 phases (96-100) shipped + qa-verified + security-reviewed + audited.** P96 feasibility spike (design_fork→FORK1=A); P97 read-safe reflection recon; P98 schema-aware BOLA/IDOR oracle (honest Supported, fires e2e); P99 names-only correlate + honesty matrix; P100 output + gates + musl release + docs. Independent security review PASSED (0 Crit/High/Med/Low, 3 Info accepted); MILESTONE-AUDIT-v17 = PASS (HIGH grounding).
+Plan: — (milestone complete).
+Milestone: **v17.0 gRPC-Web descriptor lift — SHIPPED+CLOSED.** 12/12 reqs. FORK 1 = Option A (grpc-go-class; no native-h2; no_smuggle intact). Default byte-unchanged (sha a7753795…). HEAD d898cf3 + close artifacts.
+Status: **v17.0 SHIPPED+CLOSED. Next milestone awaiting co-driver.**
+Last activity: 2026-07-23 - v17.0 closed (security review + docs + MILESTONE-AUDIT).
 
 Total Phases: v1.0=8 (1-8), v2.0=5 (9-13), v3.0=7 (14-20), v4.0=6 (21-26), v5.0=6 (27-32), v6.0=7 (33-39), v7.0=6 (40-45), v8.0=7 (46-52), v9.0=7 (53-59), v10.0=5 (60-64), v11.0=5 (65-69), v12.0=4 (70-73), v13.0=6 (74-79), v14.0=4 (80-83), v15.0=7 (84-90), v16.0=5 (91-95), v17.0=5 (96-100).
 Completed Phases (all milestones): 1-100. **v16.0 SHIPPED+CLOSED; v17.0 BUILD SPAN COMPLETE (96-100 all done + qa-verified); entering close.**
 
-Progress (v17.0): [██████████] 100% build — 5/5 phases done + qa-verified. Milestone close pending (security review + docs + audit).
+Progress (v17.0): [██████████] 100% — 5/5 phases SHIPPED+CLOSED. Security review PASSED; MILESTONE-AUDIT-v17 = PASS.
 
 ## Performance Metrics
 

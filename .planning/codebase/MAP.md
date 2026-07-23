@@ -690,3 +690,149 @@ line); NO `race,multistep` graph (FORK 3).
 `tests/race_output.rs` (JSON/NDJSON/SARIF §9.3 round-trip), `tests/race_cfg_coverage.rs` (nm
 cfg-coverage — default rlib carries no race symbol), plus the `race_burst`-body + grandchild
 send-monopoly controls in `tests/sec_regression.rs`. Default 375 / `race` 520 / `race,proto` 539.
+
+---
+
+# v17.0 addendum — gRPC-Web reflection & schema-aware BOLA/IDOR (`src/protocol/grpcweb_reflect.rs`, `src/detect/grpcweb_oracle.rs`, phases 96–100)
+
+> Map note: this addendum covers only the v17.0 gRPC-Web reflection subsystem; `docs/ARCHITECTURE.md`
+> (§ "v17.0 — gRPC-Web reflection & schema-aware BOLA/IDOR") carries the full prose section. HEAD
+> `d898cf3`.
+
+## One-paragraph orientation
+v17.0 lifts the gRPC-Web adapter above its v10 observe-only `Degraded` ceiling by recovering the
+protobuf message **schema** at runtime via gRPC **server reflection** — read-safe, grpc-web-text,
+through the ONE gated door — then a pure-Rust `prost-reflect` **runtime** `DescriptorPool` decode
+(NO protoc/prost-build/tonic/codegen). With a real `MessageDescriptor` in hand, a schema-aware
+cross-tenant BOLA/IDOR oracle turns the adapter to an honest `Supported`. Everything is behind the
+off-by-default `proto-grpcweb-reflect = ["proto-grpcweb", "dep:prost", "dep:prost-reflect"]` feature
+(`Cargo.toml:192`). This IS the milestone that adds new crates (`prost`/`prost-reflect`/`prost-types`/
+`prost-derive`/`itertools`), but ONLY in the reflect graph — the default single-static-musl binary is
+byte-unchanged (`cargo tree -e no-dev` sha256 `a7753795…`; nm cfg-coverage 4/4). FORK 1 = Option A:
+only a **grpc-go-class** permissive wrapper yields a pool; Envoy/grpcwebproxy/traefik/reflection-off/
+non-grpc-go stay `Degraded` by construction; no native-h2 client; `no_smuggle` intact.
+
+## The reflect codec + runtime decode (`src/protocol/grpcweb_reflect.rs`, reflect-gated)
+A hand-rolled, **bounds-checked, panic-free, skip-unknown** protobuf wire codec for the reflection
+messages + a NO-codegen `prost-reflect` decode. Pure — the ONLY egress is the caller routing through
+the gated door. Ingests ATTACKER-CONTROLLED reflection responses ⇒ every miss is `None` (fail-safe
+`Degraded`), never a panic, never a partial-fabricated descriptor.
+- **Encode:** `encode_server_reflection_request_bytes` (`:118`) builds the minimal
+  `ServerReflectionRequest` (`list_services:"*"` / `file_containing_symbol:<pkg.Service>`) from raw
+  field tags (`:47-65`); `encode_server_reflection_request` (`:135`) wraps it in the EXISTING
+  `GrpcWebAdapter::encode_text_frame` (`grpcweb.rs:100`, base64 `-text`, `0x00` data-frame flag) — no
+  new frame codec. `put_varint`/`put_len_field` are the panic-free LEB128 writers.
+- **Decode (bounds-checked walk):** `read_varint` (`:144`, `None` on truncated/>10-byte),
+  `read_len_payload` (`:163`, `None` if declared length runs past the buffer), `skip_field` (`:177`,
+  forward-compat unknown-field skip; groups/wire-3-4 ⇒ malformed `None`), `read_tag` (`:211`).
+  `decode_server_reflection_response` (`:224`) is the top walk → `decode_file_descriptor_response`
+  (`:252`, repeated `FileDescriptorProto` bytes) / `decode_list_service_response` (`:268`) /
+  `decode_error_response` (`:300`, `error_code=12` ⇒ UNIMPLEMENTED).
+- **Runtime decode (GRPCWEB-07, NO codegen):** `descriptor_pool_from_files` (`:326`) re-frames the
+  extracted per-file descriptors into a `FileDescriptorSet` wire and hands it to
+  `DescriptorPool::decode`; `resolve_message` (`:340`), `decode_message` (`:346`,
+  `DynamicMessage::decode(...).ok()` — decode miss ⇒ `None`).
+- **Schema discovery, NAMES+TYPES only (GRPCWEB-08, SEC-02 begins here):** `ReflectedService` (`:356`,
+  service name + `Arc`-backed pool, cached on the adapter); `method_io_schema` (`:372`) serializes a
+  method's input+output field NAMES + protobuf TYPE labels as an `InferredSchema` JSON string —
+  **never touches a message body**, so no decoded value can enter the schema; `kind_label` (`:391`)
+  labels message/enum fields by TYPE fqn (`message:<fqn>`/`enum:<fqn>`), never a value.
+
+## The read-classified door (`src/detect/harness.rs`, reflect-gated) — the send-monopoly extension
+`Harness::inject_proto_read` (`:669`) is a NEW gated door mirroring `inject_json_read`: it builds the
+IDENTICAL `Locus::ProtoBody` candidate (same allowlisted header set via `allowlist_proto_headers`
+`:1755`, same content-type) and routes through the SAME private `inject_as_gated` chain with
+`enforce_method_gate = false` (`:695`) — **gate 2 (destructive-method) SKIPPED**, gates 1/3/4/5
+(scope/destructive-URL/budget/rate) + the sole `identity.auth_ctx.send()` ALL kept — because a
+`ServerReflectionRequest` is a READ the protocol overloads onto a POST body. NO new client, NO 2nd
+egress, NO `te:trailers`. The destructive exercise instead rides the EXISTING `inject_proto` (`:636`,
+gate 2 enforced ⇒ `PolicyBlocked` without `--allow-destructive`). A `#[cfg(feature="test-bypass")]`
+in-body `reqwest::Client::new()` (`:682`) makes the door-body-scoped `sec_regression.rs` scan FIRE
+(harness.rs is scan-exempt).
+
+## Reflection recon + schema-aware exercise (`src/protocol/grpcweb.rs`, reflect-gated)
+- **Recon (GRPCWEB-05, read-safe):** `reflect_service` (`:316`) issues a `file_containing_symbol`
+  query to `<authority>/grpc.reflection.{v1,v1alpha}.ServerReflection/ServerReflectionInfo`
+  (`reflection_url` `:341`; v1→v1alpha fallback ONLY on UNIMPLEMENTED) through `inject_proto_read`
+  and builds a NO-codegen pool. `reflect_query` (`:352`) reads `grpc-status` from the body TRAILER
+  frame OR the retained trailers-only header, strips the DATA frame, decodes via the P96 seed.
+  Returns `None` on ANY of {gate-deny, transport error, empty reply, spec-compliant grpc-web wall,
+  non-grpc-go, decode miss} — the honest fail-safe (FORK 1 Option A). `enrich_surface_reflect`
+  (`:409`) drives recon over every discovered endpoint, lifting the RUNTIME per-endpoint
+  `schema_coverage` `degraded → supported` (one recon per distinct service) — the **STATIC**
+  `report_capability` `import` row (`:588`) stays `Degraded`.
+- **Message synthesis (GRPCWEB-09):** `synthesize_frame` (`:551`, discover-gated) is the ONLY
+  message-body builder — sets each `bindings` field on a fresh `DynamicMessage` from the INPUT
+  descriptor and re-encodes; reused by BOTH the trait `synthesize` (`:683`) and the BOLA oracle so
+  the peer-identity message is byte-identical. `input_descriptor`/`output_descriptor` (`:537`).
+- **Destructive exercise:** the trait `execute` (`:705`) sends a synthesized message through the
+  EXISTING gated `inject_proto` (destructive-gated) and folds the reply into ONE observation; a
+  gate-denied/failed send ⇒ EMPTY (no fabricated observation). `report_capability` (`:575`):
+  `discover` Supported / `import` Degraded / `execute` Supported / `mutate` PolicyBlocked.
+- **Names-only correlate (GRPCWEB-11):** `correlate` dispatch (`:663`) picks
+  `grpcweb_correlate_with_pools` (`:858`) under reflect else the empty `grpcweb_correlate` (`:843`).
+  The pooled version emits `EffectLink { producer, consumer, identifier }` where a PRODUCER (OUTPUT)
+  field NAME of op A equals a CONSUMER (INPUT) field NAME of op B; the producer set is refined to
+  fields actually PRESENT in a decoded response (`decoded_present_output_names` `:910` — the decoded
+  VALUE is read ONLY to test presence, NEVER emitted; SEC-02). `identifier` is the shared NAME only.
+  BTreeSet-deduped + deterministically sorted.
+
+## The Scan-path BOLA/IDOR oracle (`src/detect/grpcweb_oracle.rs`, `all(reflect, discover)`-gated) — the honest `Supported`
+A schema-aware cross-tenant BOLA/IDOR oracle (`Command::Scan` detect path, where the recovered pools,
+the operator 2nd identity `trialB`, and the gated `inject_proto` door coexist — the evo op-loop has
+none of these). Reuses ONLY the v5 cross-tenant METHODOLOGY (`RelationTrials.cross_tenant` = `trialB`
++ `ctrlB2` noise-subtraction, mirroring `idor::classify_cross_tenant`), NOT the GET-URL machinery.
+- `run` (`:69`) → `scan_endpoint` (`:89`) per reflection-covered endpoint: `pick_id_field` (`:167`,
+  first scalar field whose name contains `id`, else first scalar) → `synthesize_frame` a
+  peer-identity message over the bounded deterministic `ID_WINDOW = &[1, 2]` (`:48`, RNG-free ⇒
+  seed-reproducible) → `probe` (`:202`) sends under owner/`trialB`/`ctrlB2` through the gated
+  destructive `inject_proto` → `decode_data_frame` (`:252`) against the OUTPUT descriptor →
+  `classify` (`:292`).
+- **Fires ONLY on a decoded cross-tenant witness:** owner OK + `trialB` OK + schema-typed ID-field
+  match (`read_field_string` `:267`, transient) + byte-identical distinct-tenant data
+  (`same_object` `:283`), with `ctrlB2` subtraction (`ctrlB2` also sees it ⇒ globally-shared ⇒
+  suppress). A `PERMISSION_DENIED` / identical-across-all-tenants response does NOT fire (the firing
+  negative control). `OracleStatus` (`:34`): fired hit ⇒ `Supported`; applicable-no-hit ⇒
+  `NotObserved`; gate-denied send ⇒ `PolicyBlocked`; uncovered/undecodable ⇒ `Degraded`.
+- **SEC-02 (decoded VALUE redaction):** every VALUE-bearing field on `Probe` (`:50`) is transient
+  (read for the comparison, dropped with the struct); the emitted `Finding` cites ONLY field NAMES +
+  protobuf TYPE labels (`kind_type_label` `:185`) + `grpc-status` + a boolean cross-tenant verdict —
+  no decoded value reaches a `Finding`, a log, or output. The module constructs no client.
+- Wired in `src/main.rs:798` (Scan arm), folding fired findings into the report after `run_scan`.
+
+## `Locus::ProtoBody` made ID-bearing + the two capability axes
+- `Locus::ProtoBody` (`src/detect/candidate.rs:60`, `any(proto-soap,proto-grpcweb)`-gated) gained a
+  `field_path: Vec<u32>` locator; `key()` (`:82`) keys on `pb:<content_type>[:<field_path>]`.
+  `idor.rs` treats it as ID-bearing: `locus_value`/`rebuild` arms (`idor.rs:1382`/`:1444`) + the
+  `"proto_body"` locus tag (`idor.rs:332`).
+- **Static vs runtime capability axes (§9.3):** the STATIC per-adapter `adapter_capabilities` table
+  (`import` Degraded, unchanged) is rendered SEPARATELY from the RUNTIME per-endpoint
+  `schema_coverage` axis. `GrpcWebEndpoint.schema_coverage` (`src/surface.rs:307`) lifts
+  `degraded → supported` after a successful reflection; `sarif.rs:217-228` emits it as its OWN
+  run-level PropertyBag `evocrawl/grpcweb_runtime_status`, DISTINCT from `evocrawl/adapter_capabilities`
+  — findings stay `results`, the two capability axes stay separate. Both PropertyBags are added only
+  when non-empty ⇒ byte-identical output for a run with no gRPC-Web surface.
+
+## Send-monopoly + safety (unchanged invariants, re-verified)
+ONE gated send door: all egress rides `Harness::inject_proto_read` (read-classified, gate 2 skipped)
+/ `inject_proto` (destructive-gated). No native-h2 client, no 2nd egress, no `te:trailers`. The
+`sec_regression.rs` recursive monopoly scan covers `src/protocol/**` + `src/detect/grpcweb_oracle.rs`
+path-aware; the `inject_proto_read`-body-scoped control (harness.rs is scan-exempt) fires under
+`--features proto-grpcweb-reflect,test-bypass`; `h2desync_no_smuggle.rs` stays intact (no native h2).
+`banned-dep-gate.sh` reflect clause: the reflect graph PERMITS `prost`/`prost-reflect`/`prost-types`/
+`prost-derive`/`itertools` but still bans `protoc`/`tonic`/`prost-build`(runtime)/`aws-lc`/`*-sys`/
+native-tls/libxml/serde_yaml; `PROTOBUF_BANNED` keeps prost OUT of the plain `proto-grpcweb`/`discover`
+graphs. The untrusted-input decoder is panic-free/bounds-checked/fail-safe (miss ⇒ `None`/`Degraded`).
+
+## v17 test surface
+`tests/grpcweb_reflect_cfg_coverage.rs` (BUILD-31: nm cfg-coverage + cargo-tree default-graph sha256 +
+no-always-compiled-source-diff guard — default rlib carries no reflect symbol),
+`tests/grpcweb_reflect_transport.rs` (P96 feasibility spike: hand-rolled decode → prost-reflect pool →
+`DynamicMessage` e2e + the SC3 grpc-go-VIABLE / Envoy+grpcwebproxy-infeasible TRANSPORT matrix),
+`tests/grpcweb_reflect_recon.rs` (P97 production read-safe recon + v1→v1alpha fallback + the
+grpc-go-class-only capability lift, net-controlled `FixtureServer`), `tests/grpcweb_oracle.rs` (P98
+schema-aware BOLA/IDOR fires e2e through the PRODUCTION Scan path + `PERMISSION_DENIED`/shared-object
+firing negative controls), `tests/grpcweb_correlate.rs` (P99 NAMES-ONLY `correlate` EffectLinks),
+`tests/grpcweb_reflect_output.rs` (P100 OUT-19 JSON/NDJSON/SARIF round-trip + the SEC-02 non-vacuity
+control: a decoded VALUE appears in NONE of the three serializers), plus the reflect send-monopoly +
+banned-dep firing controls in `tests/sec_regression.rs` / `tests/banned_dep_gate.rs`.
