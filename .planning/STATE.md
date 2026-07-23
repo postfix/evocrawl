@@ -1,9 +1,9 @@
 ---
 gsd_state_version: 1.0
-status: "v17.0 IN PROGRESS. P96 ✅ P97 ✅ P98 ✅ (qa passed, schema-aware BOLA/IDOR oracle fires e2e in Scan path — the honest Supported; commit 7a9cce9). Driving P99 (Scan-path names-only correlate + honesty matrix; op-reveal-loop feeding deferred per co-driver Option A)."
-stopped_at: "P98 closed (qa passed; anti-stub oracle fires e2e). Driving P99 (GRPCWEB-11 Scan-path correlate + GRPCWEB-12 honesty matrix). Co-driver ruled Option A: names-only EffectLinks in Scan, defer Crawl op-reveal-loop feeding."
+status: "v17.0 IN PROGRESS. P96 ✅ P97 ✅ P98 ✅ P99 ✅ (qa passed, Scan-path names-only correlate + honesty matrix, commit f322d56). Driving P100 (output + final gates + musl release + docs) — the last phase."
+stopped_at: "P99 closed (qa passed). Driving P100 (OUT-19 + BUILD-31 final sweep + BUILD-32 musl release/determinism + docs). Then milestone close (security review + archaeologist docs + audit)."
 last_updated: "2026-07-23T08:51:28.031Z"
-last_activity: 2026-07-23 - P98 oracle executed + verified (passed); driving P99.
+last_activity: 2026-07-23 - P99 executed + verified (passed); driving P100 (final phase).
 progress:
   total_phases: 0
   completed_phases: 0
