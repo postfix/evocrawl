@@ -836,3 +836,176 @@ firing negative controls), `tests/grpcweb_correlate.rs` (P99 NAMES-ONLY `correla
 `tests/grpcweb_reflect_output.rs` (P100 OUT-19 JSON/NDJSON/SARIF round-trip + the SEC-02 non-vacuity
 control: a decoded VALUE appears in NONE of the three serializers), plus the reflect send-monopoly +
 banned-dep firing controls in `tests/sec_regression.rs` / `tests/banned_dep_gate.rs`.
+
+---
+
+# v18.0 addendum — gRPC completion: descriptor import, protobuf-body mutation & native-h2 reflection (`src/transport/h2grpc.rs`, `src/detect/grpcweb_mutate.rs`, `src/protocol/grpcweb_import.rs`, phases 101–106)
+
+> Map note: this addendum covers only the v18.0 gRPC-completion legs; `docs/ARCHITECTURE.md`
+> (§ "v18.0 — gRPC completion: import, mutation & native-h2 reflection") + `README.md`
+> (§ "gRPC completion — import, mutation & native-h2 reflection (v18…)") carry the full prose. HEAD
+> `194f277`.
+
+## One-paragraph orientation
+v18.0 finishes the gRPC story on top of the v17 reflection subsystem with THREE off-by-default legs,
+each earning ONLY what its code proves. The default single-static-musl binary is byte-unchanged
+(`cargo tree -e no-dev` sha256 `a7753795…`; `Cargo.lock`+`Cargo.toml` default diff empty). **Leg 2**
+(`proto-grpcweb-import`) imports a local `FileDescriptorSet`/`.pb` file via `--grpc-descriptor`
+(local read only, NO egress, zero codegen, zero new crate over reflect+discover). **Leg 3**
+(`proto-grpcweb-mutate`) is a destructive-gated protobuf-body mutation/fuzzing detection family, all
+sends through the EXISTING `Harness::inject_proto_metered` door. **Leg 1** (`proto-h2-reflect`) is a
+tonic-free native-`h2 0.4` gRPC server-reflection transport — a **SECOND physical egress socket**,
+walled OUTSIDE `src/detect/**` in `src/transport/h2grpc.rs`, reached ONLY through the new gated
+`Harness::inject_h2_reflect` read door (which returns a NON-transport type). All three keep the ONE
+gated send authority; the send-monopoly / caller-scope / no_smuggle machine-enforcement is EXTENDED
+to the transport tree. The STATIC §9.3 rows stay their honest ceilings (`import = Degraded`,
+`mutate = PolicyBlocked`); the lifts ride distinct RUNTIME axes.
+
+## The walled second-egress transport (`src/transport/**`, proto-h2-reflect-gated — NEW top-level subsystem)
+`pub mod transport` is registered in `src/lib.rs:77` (feature-gated) — the FIRST module outside
+`src/detect/**` that touches raw egress. It exists BECAUSE `tests/h2desync_no_smuggle.rs` bans raw
+`h2` frame control (`h2::client`/`SendStream`/`send_data(`) across `src/detect/**`, so the raw client
+structurally cannot live under detect.
+- `src/transport/mod.rs` — module doc = the BLOCKER-1/SEC-19 disclosure; `pub mod h2grpc` (`:22`) +
+  `_transport_bypass_direct_send` (`:33`, `#[cfg(test-bypass)]`) — the negative control that FIRES the
+  `src/transport/**` send-monopoly scan (proves the transport can't smuggle a third `reqwest` egress).
+- `src/transport/h2grpc.rs` (H2GRPC-02) — the production tonic-free reflection client. `reflect`
+  (`:89`, TLS from the shared `fetch::rustls_config()` + ALPN `h2`) is the production entry;
+  `reflect_with_config` (`:104`) is the net-free seam (loopback fixture injects an accept-any-cert
+  verifier — production `reflect` uses real webpki roots). `reflect_once` (`:133`) performs EXACTLY one
+  single-request-then-half-close `ServerReflectionInfo` round-trip (TCP → rustls(ring) ALPN-`h2` →
+  `h2::client::handshake` → `send_request(end=false)` → one `send_data(frame, end=true)` → drain DATA
+  → read trailers `grpc-status`), with v1→v1alpha fallback (`REFLECTION_VERSIONS` `:50`;
+  `GRPC_STATUS_UNIMPLEMENTED = 12` `:53`). Frame codec: `grpc_frame` (`:57`, native 5-byte
+  `[0x00][BE u32 len][protobuf]`, NOT base64 — the ONLY transport delta from grpc-web-text) /
+  `grpc_unframe` (`:66`, bounds-checked) / `grpc_status_of` (`:76`); the v17 reflection wire codec
+  (`crate::protocol::grpcweb_reflect`) is reused BYTE-FOR-BYTE. FIXED `:path`, no request body beyond
+  the one frame, no second RPC. nm marker `h2_reflect_transport_marker` (`:45`);
+  `_h2grpc_abuse_control` (`:202`, `#[cfg(test-bypass)]`) plants the four banned abuse primitives so
+  the `no_smuggle` companion clause fires.
+
+## The gated native-h2 read door (`src/detect/harness.rs`, proto-h2-reflect-gated) — H2GRPC-03
+`Harness::inject_h2_reflect` (`:720`) is the ONLY reach to the walled transport. It runs the
+read-classified gate chain scope (gate 1) → **method SKIPPED** (gate 2, reflection is a read) →
+destructive-URL (gate 3) → budget (gate 4, shared detect budget) → rate (gate 5), then DELEGATES to
+`transport::h2grpc::reflect` — so `harness.rs` holds only the gate chain + the call, NO raw `h2`
+token (`no_smuggle` stays green over `src/detect/**`). Returns
+`Result<grpcweb_reflect::ServerReflectionResponse, HarnessError>` — a NON-transport type (owned
+descriptor bytes / service names / honest error), NEVER an `h2` `SendStream`/`Connection` handle,
+which is what lets the caller-scope scan ban the bare `h2grpc` identifier outside {`harness.rs`,
+`src/transport/**`}. **Anonymous by construction** — takes NO identity; the raw socket carries no
+seed creds (SEC-02 sidestepped by scoping recon to unauthenticated reads). Connects ONLY to the
+gate-1-approved authority (no redirect/alt-svc).
+
+## Leg 2 — local descriptor import (`src/protocol/grpcweb_import.rs`, proto-grpcweb-import-gated)
+`descriptor_pool_from_bytes(&[Vec<u8>])` (`:34`, nm marker `IMPORT_MARKERS`) extracts each
+`FileDescriptorProto` (field 1, wire-type 2) from every FDS buffer via `extract_file_descriptor_protos`
+(`:46`, reusing the shipped bounds-checked `grpcweb_reflect` wire readers `read_tag`/`read_len_payload`/
+`skip_field`), merges them, and hands the set to `grpcweb_reflect::descriptor_pool_from_files` — the
+SINGLE `DescriptorPool::decode` chokepoint, NEVER duplicated. Multiple FDS files merge into one pool;
+malformed/empty/unresolvable ⇒ `None` (honest, panic-free, NO egress).
+- **Wiring:** `src/cli.rs:387` repeatable `--grpc-descriptor` (`grpc_descriptor: Vec<PathBuf>`) on
+  Scan; `src/main.rs` reads the file(s) (fail-fast on IO error) and folds via
+  `GrpcWebAdapter::enrich_with_imported_descriptors` (`grpcweb.rs:585`), which mirrors
+  `enrich_surface_reflect`: lifts the RUNTIME per-endpoint `schema_coverage` degraded→supported ONLY
+  for pool-covered services and caches covered pools into `reflect_pools`, so `normalize`/`synthesize`/
+  the v17 BOLA oracle/`correlate`/the v18 mutation family light up for REFLECTION-OFF targets. STATIC
+  §9.3 `import` row stays `Degraded` (runtime-only lift, IMPORT-03; `report_capability` untouched).
+  `.proto`-text import DEFERRED (IMPORT-04, a documented +4-crate cost choice; `proto-grpcweb-import-text`
+  reserved stub kept).
+
+## Leg 3 — protobuf-body mutation family (`src/detect/grpcweb_mutate.rs`, proto-grpcweb-mutate-gated)
+A REAL destructive-gated detection family backing the honest `mutate = PolicyBlocked` row with a
+runtime per-family axis + firing oracles + discriminating controls. `proto-grpcweb-mutate` composes
+`reflect+discover` (NOT `inject`), so `sqli.rs`/`ssti.rs` (inject-gated) are UNAVAILABLE — the
+injection oracle here REUSES their METHODOLOGY + curated corpus (`SQL_ERRORS` `:113`,
+`SQLI_SYNTAX_BREAKERS` `:107`, arithmetic-product SSTI), on the DEFAULT-graph crates `regex`/`rand`/
+`rand_chacha` ⇒ zero crate cost. Lives INSIDE `src/detect/**` ⇒ covered by the recursive
+`sec_regression.rs` send-monopoly scan path-aware.
+- **Strategy engine (MUTATE-01):** `plan_mutations` (`:294`, `ChaCha8Rng::seed_from_u64`,
+  `DEFAULT_SEED = 0x4D555433` `:59`) builds a deterministic, bounded plan. TYPED strategies (`Strategy`
+  enum `:149`): string-injection, boundary scalars (`boundary_values` `:244`), enum-out-of-range,
+  required-field omission, oversized (`OVERSIZED_CAP = 4096` `:103`), mass-assignment — all via
+  `try_set_field` on a `DynamicMessage` (`SetFieldError` handled, NEVER `.unwrap`; `baseline_message`
+  `:224`) → `encode_to_vec` → `encode_text_frame`. RAW-WIRE strategies `type_confusion_frame` (`:267`,
+  wrong wire type) + `truncated_frame` (`:285`, post-encode byte chop) — paths `try_set_field`
+  structurally can't produce.
+- **Send door:** `send` (`:716`) routes EVERY frame through `Harness::inject_proto_metered` — the
+  reserved-`EnumBudget` (`MUTATE_BUDGET = 128` `:64`) sibling of `inject_proto` (SAME `Locus::ProtoBody`,
+  SAME 5-gate chain, gate-2 destructive ENFORCED ⇒ `PolicyBlocked` without `--allow-destructive`, no
+  byte leaves; shared detect budget never starved). NO new door.
+- **Oracles (each with a firing + non-firing control):** Oracle A injection — `mutate_injection_verdict`
+  (`:509`, SQLi CWE-89, DBMS error-fingerprint differential + benign-control + reflection-exclusion ⇒
+  **Firm**) + `mutate_ssti_fires` (`:538`, SSTI CWE-1336, materialized arithmetic product vs echo ⇒
+  **Firm**); NoSQLi CWE-943 **CUT** (MUTATE-02, no clean protobuf operator plane). Oracle B —
+  `mutate_mass_assignment_verdict` (`:562`, CWE-915, decoded typed witness vs without-field control ⇒
+  Firm|Tentative; `PRIVILEGED_FIELDS` `:142`). Oracle C — `mutate_robustness_verdict` (`:594`, CWE-20,
+  500/grpc-status-13 differential vs valid baseline ⇒ **Tentative ceiling**; Degraded if baseline
+  errors). Finding kinds `grpcweb-mutate-{sqli,ssti,mass-assignment,robustness}` (`:935`/`:961`/`:1013`/
+  `:1050`); NEVER CWE-840.
+- **SEC-02:** decoded response VALUES are read TRANSIENTLY (`response_search_text` `:618`,
+  `witness_privileged` `:666`) for the differential and dropped — the emitted `Finding` cites ONLY field
+  NAMES, `grpc-status`, the boolean verdict, and OUR authored payload / computed product.
+- **Wiring:** `run` (`:745`)/`scan_endpoint` (`:769`) over every descriptor-covered endpoint;
+  `src/main.rs` Scan path folds fired findings + the per-endpoint `OracleStatus` after `run_scan`.
+  `_h2grpc_caller_scope_control` (`:1073`, `#[cfg(test-bypass)]`) — this NON-exempt caller plants a bare
+  `h2grpc` reference so the caller-scope scan FIRES.
+
+## Runtime reach lift + the two capability axes (`src/protocol/grpcweb.rs`, `src/surface.rs`)
+- **Native-h2 lift (H2GRPC-04):** `enrich_surface_reflect_h2` (`grpcweb.rs:474`) drives native-h2 recon
+  over still-`degraded` endpoints via `reflect_service_h2` (`:512`, the door) → `lift_native_h2`
+  (`:533`) lifts `schema_coverage` degraded→supported tagging `reflect_transport = "native-h2"`
+  (`TRANSPORT_NATIVE_H2` `:302`); the v17 `enrich_surface_reflect` (`:417`) now tags its lift
+  `"grpc-web-text"` (`TRANSPORT_GRPC_WEB_TEXT` `:298`). `merged_with` (`:554`) OR-merges the two passes
+  (native-h2 pools merged for `normalize`/the oracle); `main.rs` runs native-h2 AFTER the grpc-web-text
+  pass, recording WHICH transport won (second-socket auditability).
+- **Surface field:** `GrpcWebEndpoint.reflect_transport` (`src/surface.rs:317`, `#[serde(default,
+  skip_serializing_if = "String::is_empty")]` ⇒ byte-identical output when no lift) records the achieving
+  transport; `schema_coverage` (`:307`) is the runtime per-endpoint axis (v17 GRPCWEB-12).
+
+## Honest output (OUT-20 — `src/detect/mod.rs`, `src/detect/sarif.rs`)
+P103 shipped the mutate `OracleStatus` verdict but only LOGGED it (an OUT-20 false-clean gap); P106
+surfaces it. `GrpcWebMutateStatus{endpoint, status}` (`grpcweb_mutate.rs:72`) +
+`oracle_status_label` (`:91`, the shared §9.3 vocabulary) → gated `ScanReport.grpcweb_mutate_status`
+(`detect/mod.rs`, `skip_serializing_if` empty) renders across JSON, NDJSON
+(`kind:"grpcweb_mutate_status"` `detect/mod.rs:423`), and SARIF (`evocrawl/grpcweb_mutate_status`
+PropertyBag `sarif.rs:237`) — DISTINCT from the STATIC `evocrawl/adapter_capabilities` (`:213`,
+NDJSON `kind:"adapter_capability"` `:365`) and the reflection/import runtime
+`evocrawl/grpcweb_runtime_status` (`:225`, `schema_coverage` + `reflect_transport`). The four STATIC
+§9.3 rows stay their honest ceilings; all PropertyBags added only when non-empty ⇒ byte-identical
+output for a no-gRPC run.
+
+## Send-monopoly + safety (ONE authority, EXTENDED — BLOCKER-1 / SEC-19)
+All three legs ride a gated door: Leg 1 `inject_h2_reflect` (read-classified, gate-2 skipped), Leg 3
+`inject_proto_metered` (destructive, gate-2 enforced), Leg 2 read-only (no send). The machine
+enforcement is EXTENDED, never bypassed:
+- `tests/sec_regression.rs` — the send-monopoly coverage set gains `src/transport/**`; a caller-scope
+  scan bans the bare `h2grpc` identifier across `src/**` except {`src/detect/harness.rs`,
+  `src/transport/**`}. Firing controls: `_transport_bypass_direct_send` (transport/mod.rs) +
+  `_h2grpc_caller_scope_control` (grpcweb_mutate.rs) FIRE under `test-bypass`.
+- `tests/h2desync_no_smuggle.rs` — a NEGATIVE companion clause bans the abuse primitives (arbitrary
+  path / request-body stream / second RPC / client trailers) in `h2grpc.rs`; `_h2grpc_abuse_control`
+  fires it. Bare-`h2::client`/`SendStream` stay banned in `src/detect/**`.
+- `tests/banned_dep_gate.rs` — `proto-h2-reflect` = the EXACT 9-crate reflect+h2 union `{either, fnv,
+  h2, itertools, prost, prost-derive, prost-reflect, prost-types, tokio-util}` (`bytes`/`tokio-rustls`
+  already resolve in the DEFAULT graph ⇒ NOT in the delta, though declared in the feature);
+  `proto-grpcweb-import`/`proto-grpcweb-mutate` add ZERO over the reflect+discover baseline;
+  `PROTOBUF_BANNED` keeps prost OUT of plain `proto-grpcweb`/`discover`.
+- **Features (`Cargo.toml`):** `proto-grpcweb-import = ["proto-grpcweb-reflect","discover"]` (`:307`),
+  `proto-grpcweb-mutate = ["proto-grpcweb-reflect","discover"]` (`:308`),
+  `proto-h2-reflect = ["proto-grpcweb-reflect","dep:h2","dep:bytes","dep:tokio-rustls"]` (`:313`),
+  `proto-grpcweb-import-text = ["proto-grpcweb-import"]` (`:316`, reserved stub); `h2 = { version =
+  "0.4", optional = true }` (`:44`).
+
+## v18 test surface
+`tests/v18_cfg_coverage.rs` (SEPARATE per-feature nm marker sets — IMPORT/MUTATE/H2_REFLECT — +
+default-sha pin + no-always-compiled-source-diff guard over `lib.rs`/`protocol/mod.rs`/`detect/mod.rs`/
+`main.rs`/`cli.rs`/`sarif.rs`), `tests/grpcweb_import.rs` (P102 net-free lift + firing controls),
+`tests/grpcweb_mutate.rs` (P103 determinism + per-oracle firing/non-firing controls + PolicyBlocked
+net-free + SEC-02 hygiene + static-row), `tests/h2grpc_spike.rs` (P104 net-free feasibility spike:
+native-h2 decode where grpc-web-text is bidi-blocked + v1→v1alpha), `tests/h2grpc_transport.rs` (P105
+net-free transport + door-gate + reflect/reflection-off/behind-auth/unreachable lift matrix + OR-merge),
+`tests/grpcweb_v18_output.rs` (P106 OUT-20 JSON/NDJSON/SARIF round-trip + no-CWE-840 + deterministic
+order), plus the transport send-monopoly / caller-scope / no_smuggle / banned-dep firing controls in
+`tests/sec_regression.rs` / `tests/h2desync_no_smuggle.rs` / `tests/banned_dep_gate.rs`. Default sha
+`a7753795…` held; musl static-PIE release builds (default + all three legs) ldd-clean.

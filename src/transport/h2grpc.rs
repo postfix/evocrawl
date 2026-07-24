@@ -28,6 +28,7 @@
 //! v17 base64 `-text` frame).
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use tokio::net::TcpStream;
@@ -51,6 +52,19 @@ const REFLECTION_VERSIONS: &[&str] = &["v1", "v1alpha"];
 
 /// gRPC UNIMPLEMENTED — the v1 → v1alpha fallback trigger.
 const GRPC_STATUS_UNIMPLEMENTED: i64 = 12;
+
+/// Maximum native-h2 reflection response bytes accumulated before the drain aborts with a bounded
+/// error (MED-01, SEC-EXHAUSTION). Mirrors `src/detect/harness.rs::MAX_INJECTION_BODY_BYTES`
+/// (10 MiB) — that constant is private to `harness.rs`, so the equivalent cap is redefined here at
+/// the SECOND physical egress socket. Without it a hostile/compromised reflection endpoint (the
+/// untrusted party a DAST tool is pointed at) can stream unbounded DATA frames and OOM the scan.
+const MAX_REFLECT_RESPONSE_BYTES: usize = 10 * 1024 * 1024; // 10 MiB
+
+/// Whole-round-trip timeout for ONE reflection recon (connect + TLS + h2 handshake + request +
+/// response drain + trailers) (MED-01). The walled second socket inherits NONE of reqwest's
+/// `.timeout(30s)` (`src/detect/harness.rs`), so it MUST bound its own round-trip or a slow-loris
+/// trickle hangs the scan indefinitely. Mirrors the 30s the reqwest doors use.
+const REFLECT_ROUND_TRIP_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Frame a raw protobuf message as a native gRPC length-delimited message: `[compressed:u8=0][len:BE
 /// u32][protobuf]` — a single DATA frame (NOT base64; that is the grpc-web-text delta). Panic-free.
@@ -124,13 +138,36 @@ pub async fn reflect_with_config(
     Ok(last)
 }
 
+/// Timeout wrapper (MED-01): bounds the WHOLE round-trip (connect + TLS + handshake + request +
+/// drain + trailers) so a slow/hostile endpoint cannot hang the scan. On elapse returns an honest
+/// bounded error (NOT a panic / never `.unwrap()` on the hostile path).
+async fn reflect_once(
+    authority: &url::Url,
+    path: &str,
+    service: &str,
+    cfg: Arc<rustls::ClientConfig>,
+) -> anyhow::Result<(i64, ServerReflectionResponse)> {
+    match tokio::time::timeout(
+        REFLECT_ROUND_TRIP_TIMEOUT,
+        reflect_once_inner(authority, path, service, cfg),
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(_elapsed) => Err(anyhow::anyhow!(
+            "h2-reflect round-trip timed out after {}s (slow/hostile reflection endpoint)",
+            REFLECT_ROUND_TRIP_TIMEOUT.as_secs()
+        )),
+    }
+}
+
 /// ONE single-request-then-half-close `ServerReflectionInfo` round-trip against `path`. Connects a
 /// fresh TLS(ALPN `h2`) socket to `authority`, opens the stream WITHOUT end-of-stream, sends EXACTLY
 /// one 5-byte-prefixed `ServerReflectionRequest` DATA frame with `end_of_stream = true` (the
-/// half-close), drains the response DATA, reads the trailers-only `grpc-status`, and decodes the reply
-/// with the reused v17 codec. Returns `(grpc_status, decoded_response)`. Read-only, single fixed-path
-/// request, no second RPC.
-async fn reflect_once(
+/// half-close), drains the response DATA (capped, see [`MAX_REFLECT_RESPONSE_BYTES`]), reads the
+/// trailers-only `grpc-status`, and decodes the reply with the reused v17 codec. Returns
+/// `(grpc_status, decoded_response)`. Read-only, single fixed-path request, no second RPC.
+async fn reflect_once_inner(
     authority: &url::Url,
     path: &str,
     service: &str,
@@ -177,6 +214,17 @@ async fn reflect_once(
     let mut buf = Vec::new();
     while let Some(chunk) = recv.data().await {
         let chunk = chunk?;
+        // MED-01: only replenish the flow-control window up to the bytes we are still willing to
+        // accept — never invite more than the remaining cap. When a chunk would push us past the
+        // cap, abort with an honest bounded error (NOT a panic) WITHOUT releasing capacity, so the
+        // peer is back-pressured instead of encouraged to stream more.
+        let remaining = MAX_REFLECT_RESPONSE_BYTES.saturating_sub(buf.len());
+        if chunk.len() > remaining {
+            return Err(anyhow::anyhow!(
+                "h2-reflect response exceeded {MAX_REFLECT_RESPONSE_BYTES}-byte cap \
+                 (hostile/oversized reflection endpoint)"
+            ));
+        }
         let _ = recv.flow_control().release_capacity(chunk.len());
         buf.extend_from_slice(&chunk);
     }

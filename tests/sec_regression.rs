@@ -1592,3 +1592,69 @@ fn h2grpc_caller_scope_no_bare_identifier_outside_door_and_transport() {
         violations.join("\n")
     );
 }
+
+/// BLOCKER-1 (C) / LOW-01 hardening: the bare-`h2grpc`-token ban (test B) is evadable by an
+/// alias/re-export placed INSIDE an exempt file — e.g. `pub use h2grpc::reflect as recon;` in
+/// `src/transport/mod.rs`, which lets a non-exempt file call `crate::transport::recon(..)` and reach
+/// the raw h2 socket WITHOUT ever writing the token `h2grpc`, bypassing the harness door + its whole
+/// gate chain. This control closes that gap: inside the exempt files {harness.rs, transport/**} it
+/// bans any `use`/`pub use` line that RE-EXPORTS or ALIASES a `h2grpc` item outward (a line naming
+/// `h2grpc` together with `pub use` or ` as `). The legit `pub mod h2grpc;` declaration and the
+/// door's fully-qualified `crate::transport::h2grpc::reflect(..)` CALL are untouched (neither is a
+/// `pub use` nor an ` as ` alias). Fireable: `--features test-bypass` compiles the
+/// `_h2grpc_reflect_alias_control` re-export in `src/transport/mod.rs`, which this scan then counts.
+#[test]
+fn h2grpc_caller_scope_no_reexport_or_alias_from_exempt_files() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let exempt_files = {
+        let mut v = vec![src.join("detect/harness.rs")];
+        collect_rs_files(&src.join("transport"), &mut v);
+        v
+    };
+    // A line SMUGGLES the walled transport out iff it re-exports/aliases an `h2grpc` item: it names
+    // `h2grpc` AND is a `pub use` re-export OR an ` as ` alias. `pub mod h2grpc;` and the door's
+    // fully-qualified call are neither.
+    let is_smuggle = |t: &str| t.contains("h2grpc") && (t.contains("pub use") || t.contains(" as "));
+    let mut real = Vec::new();
+    let mut control = Vec::new();
+    for p in &exempt_files {
+        let source = std::fs::read_to_string(p).expect("read exempt source file");
+        let mut pending_bypass = false;
+        for (lineno, line) in source.lines().enumerate() {
+            let t = line.trim();
+            if t.starts_with("//") || t.starts_with("*") || t.starts_with("/*") {
+                continue;
+            }
+            if t == "#[cfg(feature = \"test-bypass\")]" {
+                pending_bypass = true;
+                continue;
+            }
+            if is_smuggle(t) {
+                let entry = format!("{}:{}: `{t}`", p.display(), lineno + 1);
+                if pending_bypass {
+                    control.push(entry);
+                } else {
+                    real.push(entry);
+                }
+            }
+            // Any non-comment, non-cfg line resolves the pending test-bypass attribute.
+            pending_bypass = false;
+        }
+    }
+    // Sanity: the planted `_h2grpc_reflect_alias_control` re-export must exist so this gate can fire.
+    assert!(
+        !control.is_empty(),
+        "expected the `_h2grpc_reflect_alias_control` test-bypass re-export in src/transport/mod.rs"
+    );
+    let mut violations = real;
+    if cfg!(feature = "test-bypass") {
+        violations.extend(control);
+    }
+    assert!(
+        violations.is_empty(),
+        "caller-scope re-export smuggle — an exempt file re-exports/aliases the walled `h2grpc` \
+         transport outward, letting a non-door caller reach it under a different name (reach it ONLY \
+         through Harness::inject_h2_reflect):\n{}",
+        violations.join("\n")
+    );
+}

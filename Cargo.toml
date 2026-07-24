@@ -327,7 +327,7 @@ strip         = "symbols"
 figment = { version = "0.10.19", features = ["test"] }
 # Test-only: the integration test stands up an in-process HTTP/1.1 fixture server, which needs
 # io-util (AsyncRead/Write ext). Kept out of the release binary's tokio feature set.
-tokio = { version = "1.52.3", default-features = false, features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util"] }
+tokio = { version = "1.52.3", default-features = false, features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util", "test-util"] }
 # Test-only: server-side HTTP Digest verification in the auth integration test (proves diqwest
 # computed a correct challenge response, not just that it sent *something*).
 md-5 = "0.10"

@@ -1049,7 +1049,7 @@ single-static-musl binary compiles/links NONE of it — proven locally by the nm
   `OracleStatus` verdict is a distinct axis; the STATIC `mutate` row stays `PolicyBlocked`. SEC-02:
   decoded response VALUES are read transiently and NEVER emitted. **CWE mapping never emits CWE-840.**
 - **Leg 1 — native-HTTP/2 server-reflection (`proto-h2-reflect = ["proto-grpcweb-reflect",
-  "dep:h2"]`; H2GRPC-01..04).** A P0 feasibility spike (net-free) first proved `protocol_viable=true`
+  "dep:h2", "dep:bytes", "dep:tokio-rustls"]`; H2GRPC-01..04).** A P0 feasibility spike (net-free) first proved `protocol_viable=true`
   (tonic-free `h2 0.4` + rustls(ring) ALPN-`h2`, single-request-then-half-close `ServerReflectionInfo`,
   v1→v1alpha, decodes a `FileDescriptorProto` set with the v17 codec reused byte-for-byte) where the
   grpc-web-text path is bidi-blocked; reachability against a real Envoy stays UNSETTLED-BY-SPIKE (a

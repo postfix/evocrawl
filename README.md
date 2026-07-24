@@ -1065,7 +1065,7 @@ h2probe      = ["inject","reqwest/http2"]  # v16 HTTP/2 transport + safe h2 dete
 proto-grpcweb-reflect = ["proto-grpcweb","dep:prost","dep:prost-reflect"]  # v17 read-safe gRPC-Web server-reflection schema recovery — OFF; prost/prost-reflect enter ONLY this graph
 proto-grpcweb-import  = ["proto-grpcweb-reflect","discover"]  # v18 Leg 2 local FDS/.pb descriptor import (--grpc-descriptor) — OFF; ZERO new crate over reflect+discover
 proto-grpcweb-mutate  = ["proto-grpcweb-reflect","discover"]  # v18 Leg 3 destructive-gated protobuf-body mutation family — OFF; ZERO new crate over reflect+discover
-proto-h2-reflect      = ["proto-grpcweb-reflect","dep:h2"]  # v18 Leg 1 native-HTTP/2 reflection (second physical egress, gated door) — OFF; discloses the 9-crate reflect+h2 delta, default byte-unchanged
+proto-h2-reflect      = ["proto-grpcweb-reflect","dep:h2","dep:bytes","dep:tokio-rustls"]  # v18 Leg 1 native-HTTP/2 reflection (second physical egress, gated door) — OFF; bytes/tokio-rustls already resolve in the default graph, so the disclosed delta is 9 crates {either,fnv,h2,itertools,prost,prost-derive,prost-reflect,prost-types,tokio-util}, default byte-unchanged
 ```
 
 `jstier4_qjs` and `perf-alloc` and `jstier2_ts` all keep the binary fully static (their C deps link

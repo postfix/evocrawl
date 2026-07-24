@@ -62,6 +62,13 @@ enum FixtureMode {
     ReflectionOff,
     /// Reflection is behind auth; the anonymous client is rejected: UNAUTHENTICATED(16), no schema.
     AuthGated,
+    /// MED-01: a hostile origin that streams a response FAR past the client's
+    /// `MAX_REFLECT_RESPONSE_BYTES` (10 MiB) cap — proves the drain aborts with a bounded error
+    /// instead of OOM-ing.
+    Oversized,
+    /// MED-01: a slow-loris origin that answers headers then never sends DATA or trailers, holding
+    /// the stream open forever — proves the round-trip timeout fires instead of hanging the scan.
+    Hang,
 }
 
 // ── minimal protobuf wire encoders (response side) ──────────────────────────────────────────────
@@ -312,6 +319,18 @@ async fn spawn_reflection_server(mode: FixtureMode) -> u16 {
                             // Reflection behind auth: the anonymous client is rejected, no schema.
                             trailers.insert("grpc-status", "16".parse().unwrap());
                         }
+                        FixtureMode::Oversized => {
+                            // Stream 11 MiB (> the 10 MiB client cap) in one buffered send_data,
+                            // no trailers — the client must abort the drain with a bounded error.
+                            let blob = Bytes::from(vec![0u8; 11 * 1024 * 1024]);
+                            let _ = stream.send_data(blob, false);
+                            trailers.insert("grpc-status", "0".parse().unwrap());
+                        }
+                        FixtureMode::Hang => {
+                            // Never send DATA or trailers; hold the stream (and the whole task) open
+                            // forever so the client's round-trip timeout is the only escape.
+                            std::future::pending::<()>().await;
+                        }
                     }
                     let _ = stream.send_trailers(trailers);
                 }
@@ -384,6 +403,51 @@ async fn native_h2_transport_recovers_descriptors_via_v1alpha_fallback() {
     assert!(
         pool.get_service_by_name(SPIKE_SERVICE).is_some(),
         "the recovered pool covers the reflected service"
+    );
+}
+
+// ── MED-01: the anti-exhaustion invariant — the drain is capped, the round-trip is timed out ──────
+
+#[tokio::test]
+async fn oversized_response_aborts_with_bounded_error_not_oom() {
+    // A hostile origin streams 11 MiB (past the 10 MiB MAX_REFLECT_RESPONSE_BYTES cap). The drain
+    // MUST stop and return a bounded error (honest Degraded at the caller), NEVER OOM.
+    let port = spawn_reflection_server(FixtureMode::Oversized).await;
+    let authority = url::Url::parse(&format!("https://127.0.0.1:{port}")).unwrap();
+
+    let err = evocrawl::transport::h2grpc::reflect_with_config(
+        &authority,
+        SPIKE_SERVICE,
+        loopback_client_config(),
+    )
+    .await
+    .expect_err("an oversized reflection response must be a bounded error, not a success/OOM");
+
+    assert!(
+        err.to_string().contains("cap"),
+        "the error names the byte cap, proving the drain aborted on exhaustion (got: {err})"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_loris_response_times_out_instead_of_hanging() {
+    // A slow-loris origin answers headers then never sends DATA/trailers. With the tokio test clock
+    // paused, the runtime auto-advances to the round-trip timeout deadline; the call MUST return a
+    // timeout error rather than hanging the scan forever.
+    let port = spawn_reflection_server(FixtureMode::Hang).await;
+    let authority = url::Url::parse(&format!("https://127.0.0.1:{port}")).unwrap();
+
+    let err = evocrawl::transport::h2grpc::reflect_with_config(
+        &authority,
+        SPIKE_SERVICE,
+        loopback_client_config(),
+    )
+    .await
+    .expect_err("a slow-loris reflection endpoint must time out, not hang");
+
+    assert!(
+        err.to_string().contains("timed out"),
+        "the error is a round-trip timeout, proving the transport bounds a hung endpoint (got: {err})"
     );
 }
 

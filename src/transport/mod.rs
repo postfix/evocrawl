@@ -34,3 +34,11 @@ pub async fn _transport_bypass_direct_send(url: &str) -> anyhow::Result<reqwest:
     let client = reqwest::Client::new();
     Ok(client.get(url).send().await?)
 }
+
+/// NEGATIVE CONTROL (LOW-01) — a planted alias re-export of the transport's `reflect` entrypoint
+/// under a non-door name. Compiled only under `--features test-bypass` (never in production / normal
+/// test builds). It exists solely so the strengthened caller-scope scan in `tests/sec_regression.rs`
+/// (`h2grpc_caller_scope_no_reexport_or_alias_from_exempt_files`) counts an alias/re-export smuggle
+/// that the bare-`h2grpc`-token ban (test B) would miss — and thereby FIRES under `test-bypass`.
+#[cfg(feature = "test-bypass")]
+pub use h2grpc::reflect as _h2grpc_reflect_alias_control;
