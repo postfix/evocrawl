@@ -1,14 +1,14 @@
 ---
 gsd_state_version: 1.0
-status: completed
-stopped_at: "v18.0 SHIPPED+CLOSED (phases 101-106; security review gaps_found→both resolved; MILESTONE-AUDIT PASS). NEXT: `/anvil-new-milestone` for v19.0."
-last_updated: "2026-07-23T18:40:00.000Z"
+status: in_progress
+stopped_at: "v19.0 KICKOFF IN PROGRESS. Scope + reuse mandate LOCKED (FORK 0). Intake research + requirements-interrogation + roadmap-red-team pending, then REQUIREMENTS.md + ROADMAP.md (phases from 107)."
+last_updated: "2026-07-23T00:00:00.000Z"
 progress:
-  total_phases: 106
-  completed_phases: 106
-  total_plans: 6
-  completed_plans: 6
-  percent: 100
+  total_phases: 0
+  completed_phases: 0
+  total_plans: 0
+  completed_plans: 0
+  percent: 0
 ---
 
 # Project State
@@ -18,57 +18,62 @@ progress:
 See: .planning/PROJECT.md (updated 2026-07-23)
 
 **Core value:** Reach the surface other crawlers can't — authenticated + JS-derived — as one fast static Rust binary.
-**Current focus:** v18.0 gRPC completion — the three v17-backlog legs: (1) native-h2 gRPC server-reflection to reach spec-compliant grpc-web; (2) `.proto`/FileDescriptorSet local-file import; (3) destructive-gated protobuf-body mutation/fuzzing. Single-static-musl default byte-unchanged; ONE gated send authority; honest §9.3 statuses.
-**Status:** v18.0 SHIPPED+CLOSED (2026-07-23). All 3 gRPC legs shipped at honest ceilings; security review gaps_found→both resolved; MILESTONE-AUDIT-v18 = PASS. NEXT: `/anvil-new-milestone` for v19.0.
+**Current focus:** v19.0 — evolutionary undocumented-operation discovery. REUSE the shipped GA engine (`src/evo/*` + v13/v15 runtime discovery loop) to actively SEARCH for undocumented operations/parameters/schema-fields on the recovered OpenAPI/REST + GraphQL surface — a new candidate/gene-source + `w_discover`-class fitness term + a Confirmed-only-on-differential-witness oracle steering the EXISTING populations; NOT a second search engine. Default binary byte-unchanged; ONE gated send chokepoint on the reserved DiscoveryBudget; black-box/read-safe; honest two-axis coverage.
+**Status:** v19.0 KICKOFF IN PROGRESS (2026-07-23). Scope + reuse mandate LOCKED. Next artifacts: intake research → requirements-interrogation → REQUIREMENTS.md → ROADMAP.md (phases from 107) → roadmap-red-team → approval.
 
 ## Current Position
 
-Phase: **v18.0 COMPLETE — all 6 phases (101-106) shipped, verified, committed (3f99649→7b3cee9).** P101 foundation+spine; P102 import (runtime lift); P103 mutation family; P104 spike (protocol_viable=true); P105 native-h2 transport (VIABLE); P106 output/safety/release/docs.
-Plan: — (milestone closed).
-Milestone: **v18.0 gRPC completion — SHIPPED+CLOSED.** 17/17 requirements at honest ceilings. Static §9.3 import=Degraded, mutate=PolicyBlocked (lifts ride runtime axes); native-h2 second socket disclosed+machine-enforced; reachability UNSETTLED-BY-SPIKE.
-Status: **v18.0 SHIPPED+CLOSED. NEXT: `/anvil-new-milestone` for v19.0.**
+Phase: **Not started (defining v19.0 requirements).**
+Plan: —
+Milestone: **v19.0 — evolutionary undocumented-operation discovery.** Co-driver scope LOCK (FORK 0, 2026-07-23): GA-driven undocumented-op/param/schema search over OpenAPI/REST + GraphQL, reusing the shipped evolutionary engine (reuse-not-rebuild).
+Status: **Defining requirements (kickoff).**
 
-Total Phases: v1.0=8 (1-8), v2.0=5 (9-13), v3.0=7 (14-20), v4.0=6 (21-26), v5.0=6 (27-32), v6.0=7 (33-39), v7.0=6 (40-45), v8.0=7 (46-52), v9.0=7 (53-59), v10.0=5 (60-64), v11.0=5 (65-69), v12.0=4 (70-73), v13.0=6 (74-79), v14.0=4 (80-83), v15.0=7 (84-90), v16.0=5 (91-95), v17.0=5 (96-100), v18.0=6 (101-106).
-Completed Phases (all milestones): 1-106. **v17.0 + v18.0 SHIPPED+CLOSED.**
-
-Progress (v18.0): [██████████] 100% — 6/6 phases. Default byte-unchanged (sha a7753795); full default `cargo test` 126 binaries ok; security review resolved (no open findings ≥ medium); musl static-PIE ldd-clean.
+Total Phases: v1.0=8 (1-8), v2.0=5 (9-13), v3.0=7 (14-20), v4.0=6 (21-26), v5.0=6 (27-32), v6.0=7 (33-39), v7.0=6 (40-45), v8.0=7 (46-52), v9.0=7 (53-59), v10.0=5 (60-64), v11.0=5 (65-69), v12.0=4 (70-73), v13.0=6 (74-79), v14.0=4 (80-83), v15.0=7 (84-90), v16.0=5 (91-95), v17.0=5 (96-100), v18.0=6 (101-106). **v19.0 numbers from 107.**
+Completed Phases (all milestones): 1-106. **v1.0-v18.0 SHIPPED+CLOSED.**
 
 ## Accumulated Context
 
 ### Decisions
 
-Full log in PROJECT.md. v1.0–v17.0 as before. **v18.0 (kickoff, 2026-07-23):**
+Full log in PROJECT.md. v1.0-v18.0 as before. **v19.0 (kickoff, 2026-07-23):**
 
-- **Scope [FORK 0, co-driver]:** gRPC completion — all three v17-backlog legs (native-h2 reflection + FDS/`.proto` import + protobuf mutation). Native-h2 (Leg 1) is **feasibility-spike-gated with an honest-Degraded Branch-B fallback** (v16-P91 discipline) — chosen over "commit to revising no_smuggle now" and "drop native-h2, import+mutation only."
-- **Intake research (4-agent, HIGH/source-verified, `.planning/research/v18-*.md`):** native-h2 reflection FEASIBLE-BUT-COSTLY (single-request-half-close, not bidi; reach PARTIAL/runtime-contingent; 2nd physical socket cost); FDS import zero-crate (reuse `prost-reflect DescriptorPool::decode`); `.proto`-text clean via `protox` (+4 pure-Rust crates, fork); DynamicMessage mutation zero-crate.
-- **Requirements-interrogation (GO-WITH-FOLDS; 1 BLOCKER + 4 MAJOR + 6 MINOR, all folded):** BLOCKER-1 = the 2nd socket must be machine-enforced (send-monopoly coverage extended to `src/transport/**` + caller-scope control), not code-review discipline; H2GRPC-01 verdict split protocol_viable vs reachability; H2GRPC-02/03/04 depend-on spike; "zero-new-crate in ANY graph" corrected to DEFAULT-graph only.
-- **Roadmap-red-team (RESHAPE-NEEDED, narrow; 1 BLOCKER + 4 MAJOR + 4 MINOR, all folded):** BLOCKER-A = the §9.3 STATIC table is built from a STATELESS `GrpcWebAdapter::new()` with a golden control banning `import != Supported` ⇒ the honest lift is the RUNTIME per-endpoint/per-family axis (v17 GRPCWEB-12 pattern), not a static-row flip; MAJOR-B `proto-h2-reflect` pin = the 9-crate reflect+h2 union (NOT the `{fnv,h2,tokio-util}` h2-increment); MAJOR-C `proto-grpcweb-mutate` composes reflect+discover (not reflect-only); MAJOR-D extend the whole source-diff cfg-coverage guard suite; MAJOR-E caller mechanism (bare-`h2grpc` scan + non-transport door return type) finalized in P105.
+- **Scope [FORK 0, co-driver]:** GA-driven undocumented-operation/parameter/schema-field discovery over the recovered **OpenAPI/REST + GraphQL** surface — the evolutionary SEARCH for surface NOT in the spec/introspection, which v6's deterministic evidence-fusion recovery structurally cannot do and v15's dispatch loop (over KNOWN ops) did not attempt. North-star §8 GA ↔ protocol-recovery cooperative op-discovery.
+- **Reuse mandate [co-driver, load-bearing]:** REUSE the shipped evolutionary engine — `src/evo/{gene,fitness,discover,default_executor,execute,deps}.rs` (v3 GA core + v13/v15 runtime discovery loop `realize_invoke_metered` on the reserved `DiscoveryBudget`) over the production `OpenApiAdapter`/`GraphQlAdapter`. v19.0 adds a new candidate/gene-source + a fitness dimension + a Confirmed-witness oracle; it does NOT introduce a second search engine.
+- **Honest ceiling:** a discovered op/param/field earns `Confirmed` ONLY on an executed differential witness (behavioral/reflection/status delta vs a benign baseline, FP-guarded); else `Unconfirmed`/`Degraded`. Existence ≠ reachability; per-family firing negative controls.
+- **GraphQL field-name binding** — the reason v15 dropped GraphQL to `Unconfirmed` — is explicitly in-scope to revisit.
 
-### Subsystem extension points (what v18 touches — from `.planning/research/v18-subsystem-map.md`)
+### Locked invariants (carried, all milestones)
 
-- **New `src/transport/h2grpc.rs`** (Leg 1, OUTSIDE `src/detect/**`) — the tonic-free native-h2 reflection client; reached ONLY via a new gated harness door `Harness::inject_h2_reflect` (mirrors `inject_proto_read` gate chain, returns a NON-transport type).
-- **`src/protocol/grpcweb.rs`** — `report_capability` §9.3 rows (:575-605, import Degraded/mutate PolicyBlocked STATIC — stay honest; runtime axis lifts); `with_reflect_pools` (:298, import carrier); `proto_body_set_field` (:483, raw-wire mutate); `synthesize_frame` (:551).
-- **`src/protocol/grpcweb_reflect.rs`** — `descriptor_pool_from_files` (:326, Leg-2 FDS reuse point); reflection wire codec (reused byte-for-byte by native-h2).
-- **`src/detect/harness.rs`** — `inject_proto` (:636, Leg-3 destructive door); the 5-gate chain `inject_as_gated` (:456); PROTO_ALLOWED_HEADERS.
-- **New mutation engine** beside `src/detect/grpcweb_oracle.rs` (Leg 3); reuses v17 OracleStatus/redaction + v2 sqli/ssti corpora.
-- **Gates to extend (never bypass):** `tests/sec_regression.rs` (send-monopoly → add `src/transport/**` + caller-scope control); `tests/h2desync_no_smuggle.rs` (negative companion clause for the transport module); `tests/banned_dep_gate.rs` (per-graph membership pins); `tests/grpcweb_reflect_cfg_coverage.rs` (NON_DEFAULT_CFGS + ALWAYS_COMPILED_EDITED + per-feature nm marker sets); golden `tests/discover_grpcweb.rs:289-309` (rewrite conditionally IF static row state-threaded).
+- Single-static-musl **default binary byte-unchanged** (sha `a7753795…`); feature-gate everything (under/beside off-by-default `discover`); **zero new default-graph crate** (nm cfg-coverage + cargo-tree gates).
+- **ONE gated send chokepoint** `src/detect/harness.rs` (scope→method→destructive→budget→rate); extend never bypass; fires under `test-bypass`. All v19 probes ride the reserved `DiscoveryBudget` partition (detect budget untouched).
+- Black-box / read-safe; mutating ops stay `PolicyBlocked` without `--allow-destructive`.
+- Deterministic (seeded ChaCha) net-free tests; honest coverage (`NotObserved`≠`NotPresent`); every family ships with a real oracle + a firing negative control.
+
+### Subsystem reuse points (v19 touches — verify against `.planning/codebase/MAP.md` + intake research)
+
+- `src/evo/gene.rs` — gene/sequence types; new undocumented-op candidate/gene-source folds here.
+- `src/evo/fitness.rs` — `w_discover`-class fitness term for novel-surface reveal (extend, don't destabilize the shipped contract).
+- `src/evo/discover.rs` + `src/evo/default_executor.rs` (`realize_invoke_metered`) + `src/evo/execute.rs` — the v13/v15 runtime discovery loop + reserved `DiscoveryBudget` dispatch.
+- `src/protocol/openapi.rs` (`OpenApiAdapter`) + `src/protocol/graphql.rs` (`GraphQlAdapter`) — adapter `synthesize`/`normalize`/`correlate`; candidate widening for undocumented paths/params/fields.
+- `src/detect/harness.rs` — the ONE gated door (`inject_*_metered` on `DiscoveryBudget`).
+- Gates to extend (never bypass): `tests/sec_regression.rs` (send-monopoly), the nm cfg-coverage gate, banned-dep gate, per-family firing controls, discover-graph membership gate.
 
 ### Pending Todos
 
-None blocking. v18.0 requirements + roadmap LOCKED; both independence gates folded. NEXT: `/anvil-discuss-phase 101`.
+None blocking. NEXT: run intake research (4-dim) → requirements-interrogation gate → author REQUIREMENTS.md → draft ROADMAP.md (phases from 107) → roadmap-red-team gate → `anvil-cc state reconcile` → approval + commit.
 
 ### Blockers/Concerns
 
-- **Native-h2 (Leg 1) is the only high-uncertainty leg — spike-gated.** P104 records a typed `gate_result` (protocol_viable vs reachability); on infeasible, P105 is proven-Degraded Branch-B and legs 2/3 (already shipped by then) are unaffected. Reachability is NEVER asserted by the net-free spike — it is a runtime per-target observation.
-- **Second physical egress socket (Leg 1)** is a disclosed locked-constraint honesty delta; machine-enforced via extended send-monopoly coverage + caller-scope control (NOT code-review discipline).
-- **STATIC §9.3 row lift is architecturally gated** — `report_capability` is stateless + a golden control bans `import != Supported`; import/mutate lift the RUNTIME axis (v17 GRPCWEB-12), the static row only via a deliberate golden-rewritten state-threaded change.
-- Substrate note: SMTC LSP may be cold — cap cert tiers at Structural, cargo authoritative for Rust. OMP `agents_installed:false` ⇒ machine-typed `gate_result` records partial (VERIFICATION.md verdicts on disk).
+- **FP risk is the central hazard** — "undocumented op exists" is easy to overclaim; the Confirmed-witness oracle + firing negative controls are the load-bearing discipline (intake research + requirements-interrogation must stress this).
+- **Fitness-contract stability** — the new `w_discover`-class term must not destabilize the shipped GA fitness / determinism (v15 ablation discipline).
+- **Byte-unchanged default** — all new search/oracle code must be feature-gated; nm cfg-coverage + cargo-tree gates re-verified.
+- Substrate note: SMTC LSP may be cold — cap cert tiers at Structural; cargo authoritative for Rust. OMP `agents_installed:false` ⇒ machine-typed `gate_result` records partial (VERIFICATION.md verdicts on disk); subagents via OMP `task`, not `anvil-cc spawn`.
 - Untracked SMTC memory notes (`.smtc/memories/architect-*`) from prior closes remain untracked (do not sweep).
 
 ## Session Continuity
 
-Last session: 2026-07-23 (v18.0 kickoff — 4-agent intake research + requirements-interrogation + roadmap-red-team authored + folded into PROJECT/REQUIREMENTS/ROADMAP).
-Stopped at: v18.0 KICKOFF COMPLETE. NEXT: `/anvil-discuss-phase 101`.
+Last session: 2026-07-23 (v19.0 kickoff — scope + reuse mandate locked with co-driver; PROJECT.md updated).
+Stopped at: v19.0 KICKOFF IN PROGRESS. NEXT: intake research → requirements-interrogation → REQUIREMENTS.md → ROADMAP.md.
 
 ---
-*Project state — v18.0 gRPC completion KICKOFF COMPLETE (2026-07-23). 17 requirements across 6 phases (101-106); intake research + both independence gates folded. P104 feasibility spike gates the native-h2 leg (Branch-B fallback). Last updated: 2026-07-23.*
+*Project state — v19.0 evolutionary undocumented-operation discovery KICKOFF IN PROGRESS (2026-07-23). Scope + reuse mandate LOCKED (FORK 0); intake research + both independence gates pending. Phases number from 107. Last updated: 2026-07-23.*
