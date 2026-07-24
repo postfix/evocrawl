@@ -5,7 +5,9 @@
 > four depth axes — KEEP chromiumoxide, NO engine swap."** Shaped by a 4-agent intake research pass
 > (`.planning/research/v20-{STACK,FEATURES,ARCHITECTURE,PITFALLS,SUMMARY}.md`, all HIGH-confidence) and an
 > adversarial **requirements-interrogation (RESHAPE-NEEDED; 1 BLOCKER + 6 MAJOR + 7 MINOR —
-> `.planning/REQUIREMENTS-INTERROGATION-v20.md`; ✎I)** — all folded inline below.
+> `.planning/REQUIREMENTS-INTERROGATION-v20.md`; ✎I)** and a **roadmap-red-team (RESHAPE-NEEDED; 1 BLOCKER
+> + 5 MAJOR + 5 MINOR — `.planning/ROADMAP-REDTEAM-v20.md`; ✎RT — 8/8 reuse anchors re-verified)** — all
+> folded (see the roadmap for phase-level ✎RT folds; ✎RT-B1 reflected in DOMFIT-01 below).
 
 Milestone type: **brownfield build** on the shipped v1.0–v19.0 foundation. Extends the v4 (phase 24)
 Tier-5 DOM-taint capability from *detection-only* to *deep client-side detection that steers the GA*.
@@ -46,8 +48,13 @@ ONLY self-containment breaker, disjoint from the default graph (BUILD-06).
   and elaborates them; because v4 Firm-tiering is **per-run** (one executing XSS marks all co-occurring
   flows `Firm`), run-level attribution is a **documented ceiling** — optionally tightened by adding
   per-flow execution linkage to the wire (planning decides; not required for v20). `w_dom` is wired to a
-  gadget family (Axis 3) ONLY after that family's oracle is proven non-vacuous. (Base `w_dom` has the
-  shipped v4 marker flows to reward at the foundation phase — no bootstrapping gap.)
+  gadget family (Axis 3) ONLY after that family's oracle is proven non-vacuous, and — **✎RT-B1
+  (load-bearing)** — a gadget-family flow earns `Firm` by **per-candidate oracle execution** recorded on
+  `WireTaintFlow.gadget_chain` with its OWN confidence, **decoupled from the coarse per-run global
+  `xss_execution`**; `w_dom`'s gadget contribution counts ONLY those per-candidate-confirmed executions,
+  never the run-level `taint_flow_count` Firm delta (which would falsely reward a benign gadget
+  co-occurring with any unrelated executing XSS). (Base `w_dom` has the shipped v4 marker flows to reward
+  at the foundation phase — no bootstrapping gap.)
 - [ ] **DOMFIT-02**: The `w_dom` term is `#[cfg(feature="dom-xss")]`-gated and appended as a `let-f` rebind
   (v19-P110 pattern) so the DEFAULT scalar fitness and `Weights` struct are byte-identical (no `dom-xss`
   feature). Proven by **TWO separate proofs** (✎I-M6): (1) a **net-free synthetic-outcome fitness
@@ -185,11 +192,17 @@ ONLY self-containment breaker, disjoint from the default graph (BUILD-06).
 
 | Requirement | Phase | Status |
 |---|---|---|
-| DOMFIT-01, DOMFIT-02 | (roadmap) | pending |
-| DOMSPA-01, DOMSPA-02, DOMSPA-03 | (roadmap) | pending |
-| DOMSINK-01, DOMSINK-02, DOMSINK-03, DOMSINK-04 | (roadmap) | pending |
-| DOMTAINT-01, DOMTAINT-02 | (roadmap) | pending |
-| OUT-22, SEC-21, BUILD-37, BUILD-38 | (roadmap) | pending |
+| DOMFIT-01 | 112 (base term) + 116 (gadget-family wiring) | pending |
+| DOMFIT-02 | 112 | pending |
+| DOMSPA-01, DOMSPA-02, DOMSPA-03 | 113 | pending |
+| DOMSINK-01, DOMSINK-02 | 114 | pending |
+| DOMSINK-03 | 115 | pending |
+| DOMSINK-04 | 116 | pending |
+| DOMTAINT-01, DOMTAINT-02 | 117 | pending |
+| OUT-22 | 118 (capability channel built P113) | pending |
+| SEC-21 | 118 (isolation P113; egress-denial P113/P115; spine) | pending |
+| BUILD-37, BUILD-38 | 118 (spine re-asserted every phase) | pending |
 
-*15 requirements across 6 families. Requirements-interrogation folded (1 BLOCKER + 6 MAJOR + 7 MINOR, ✎I).
-Traceability filled by the roadmap (phases number from 112).*
+*15 requirements across 6 families, mapped to 7 phases (112–118). Both independence gates folded:
+requirements-interrogation (1 BLOCKER + 6 MAJOR + 7 MINOR, ✎I) + roadmap-red-team (1 BLOCKER + 5 MAJOR +
+5 MINOR, ✎RT — 8/8 reuse anchors re-verified). Phases number from 112.*

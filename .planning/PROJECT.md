@@ -69,9 +69,14 @@ honest fidelity vocabulary preserved (`xss: taint` distinct from `xss: structura
 Firm = flow+execution, Tentative = flow-alone; `NotObserved` ≠ `NotPresent`); deterministic (seeded
 ChaCha) net-free tests; the GA fitness change carries a **pre-registered ablation** (v13/v15 discipline).
 
-**Status:** KICKOFF IN PROGRESS (2026-07-24). Scope + engine fork LOCKED (chromiumoxide; all four depth
-axes). Research-first selected — 4-agent intake research → requirements-interrogation → roadmap-red-team
-next. Phases number from **112**. **NEXT: define requirements → roadmap.**
+**Status:** KICKOFF COMPLETE (2026-07-24). Scope + engine fork LOCKED (chromiumoxide; all four depth axes).
+4-agent intake research (HIGH, zero-new-crate verdict) + requirements-interrogation (RESHAPE-NEEDED; 1
+BLOCKER + 6 MAJOR + 7 MINOR — ✎I) + roadmap-red-team (RESHAPE-NEEDED; 1 BLOCKER + 5 MAJOR + 5 MINOR — ✎RT;
+8/8 reuse anchors re-verified) all RAN + folded. 15 requirements (DOMFIT ×2, DOMSPA ×3, DOMSINK ×4,
+DOMTAINT ×2, OUT-22, SEC-21, BUILD-37/38) across 7 phases (112–118). Headline folds: gadget-family `Firm`
+is per-candidate oracle execution decoupled from the coarse per-run `xss_execution` (✎RT-B1); the
+`dom-xss` source extension is a NAMED nm-enrollable item (✎I-B1); the ablation splits synthetic +
+`#[ignore]` real-Chrome (✎I-M6). Phases number from **112**. **NEXT: `/anvil-discuss-phase 112`.**
 
 ## Backlog (post-v15 candidates — co-driver 2026-07-21)
 

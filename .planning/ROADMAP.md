@@ -1,245 +1,332 @@
-# Roadmap: EvoCrawl (Rust) — v19.0 evolutionary undocumented-operation discovery
+# Roadmap: EvoCrawl (Rust) — v20.0 Deep DOM-XSS: evolutionary taint, SPA reach & client-side gadget chains
 
 ## Overview
 
-**Use the ALREADY-SHIPPED evolutionary GA engine to actively SEARCH for undocumented operations,
-parameters, and schema-fields on the recovered OpenAPI/REST + GraphQL surface** — the evolutionary
-search v6's deterministic evidence-fusion recovery structurally cannot do, and which v15's runtime
-dispatch loop (over KNOWN spec/introspection ops) did not attempt. North-star §8 GA ↔ protocol-recovery
-cooperative op-discovery. Co-driver scope LOCK (kickoff 2026-07-23, FORK 0): **"REUSE the existing
-evolutionary engine, do not rebuild it"**; family scope **OpenAPI/REST + GraphQL only**.
+**Deepen the ALREADY-SHIPPED v4 Tier-5 chromiumoxide sidecar into a first-class deep client-side DOM-XSS
+detection capability — NO engine swap — across four axes:** (1) a `w_dom` GA fitness term that closes the
+v4-deferred detection↔fitness loop, (2) SPA/framework reach (client routing, open shadow DOM, web
+components), (3) a broadened sink/source oracle + client-side gadget families (Trusted-Types, DOM
+clobbering, prototype pollution), (4) higher-fidelity taint (char/substring provenance, partial flows,
+sanitizer-bypass). Co-driver scope LOCK (kickoff 2026-07-24, FORK 0): **"KEEP chromiumoxide, no engine
+swap; all four depth axes in-scope."**
 
-Both independence gates ran and are folded: a 4-agent intake research pass (reuse-map / technique /
-oracle / pitfalls, HIGH/source-verified — `.planning/research/v19-*.md`), an adversarial
-**requirements-interrogation (RESHAPE-NEEDED; 1 BLOCKER + 6 MAJOR + 4 MINOR — ✎I)**, and a
-**roadmap-red-team (RESHAPE-NEEDED; 1 BLOCKER + 3 MAJOR + 5 MINOR — ✎RT — `.planning/ROADMAP-REDTEAM-v19.md`)
-whose 10/10 reuse anchors re-verified with zero drift.** All folded below.
+Both independence gates ran and are folded: a 4-agent intake research pass (stack / features / architecture
+/ pitfalls, all HIGH/source-verified — `.planning/research/v20-*.md`), an adversarial
+**requirements-interrogation (RESHAPE-NEEDED; 1 BLOCKER + 6 MAJOR + 7 MINOR — ✎I —
+`.planning/REQUIREMENTS-INTERROGATION-v20.md`)**, and a **roadmap-red-team (RESHAPE-NEEDED; 1 BLOCKER + 5
+MAJOR + 5 MINOR — ✎RT — `.planning/ROADMAP-REDTEAM-v20.md`) whose 8/8 reuse anchors re-verified with 0
+wrong (2 minor text drifts).** All folded below.
 
-**Verdict: FEASIBLE, reuse is clean, zero new crate, GraphQL ceiling lifts** — with the honesty
-corrections both gates forced (all folded):
+**Verdict: FEASIBLE, ZERO new crates, DEFAULT dep-graph sha `a7753795…` byte-unchanged.** Every capability
+is a CDP command already generated in `chromiumoxide_cdp-0.9.1` (reachable via `Page::execute<T: Command>`)
+or richer JS injected into the sidecar `INIT_SCRIPT`, wired through the dep-free `proto` crate via
+`#[serde(default)]` fields (the v4 `taint_markers` pattern). The core-side `w_dom` term is pure GA math over
+an already-produced signal.
 
-- **The GraphQL work is TWO capabilities, not one (✎I-B1, ✎RT-verified).** `graphql_synthesize`
-  (`graphql.rs:757`) renders binding *keys* as selection-set subfields and *discards values* — **no
-  argument machinery**. Field-existence (UNDOC-04a, a type-error differential, buildable now) is separate
-  from argument binding+reflection (UNDOC-04b, new arg-rendering contingent on argument discovery).
-- **The REST oracle is NEW runtime code, not reuse (✎I-M1, ✎RT-verified).** The runtime path
-  (`realize_invokes`, `default_executor.rs:664`) confirms via single-shot `canary_echo`; the K=3
-  `reachability_verdict` (`discover.rs:1102`) is unwired and `status!=404` is spec-recovery-only
-  (`openapi.rs:347`). UNDOC-03's calibrated differential is new runtime code *plugged into* the loop.
-- **"byte-unchanged BINARY" is imprecise (✎I-refuted).** `a7753795…` is the cargo-tree **dependency-graph
-  sha** (`banned_dep_gate.rs:397`); no compiled-binary byte-diff gate exists. The invariant is
-  *dep-graph-sha unchanged* **+** *nm cfg-coverage (zero discover-only symbols in the default rlib)*.
-- **P107 is NOT automatically inert — guessed candidates must be QUARANTINED from the legacy confirm
-  path (✎RT-B1, load-bearing).** Routing a guessed param candidate over the existing metered path fires
-  the shipped `canary_echo`→`calibrated_ops`→`w_discover` chain (`default_executor.rs:664-669,949`;
-  `fitness.rs:113`) — a false confirm + a steering reward on a soft-404/blanket-echo target, the exact
-  hazard UNDOC-03 exists to kill. So P107 must isolate guessed candidates from `calibrated_ops` crediting
-  + `recovered_ops_detail` promotion + the shipped `w_discover` reward, deferring ALL confirm-crediting to
-  the P108/P109 calibrated oracles.
+**The two milestone-invalidating hazards (pitfalls research + both gates):**
+- **Client-side gadget-family false positives** — reachability ≠ exploitability; the most FP-prone class in
+  the DAST literature. Mitigation: per-family real oracle + a FIRING negative control; `Firm`=flow+execution
+  only; stage-1 (clobberable-name / pollutable-prop) is surface fact, never a `Firm` finding. **✎RT-B1
+  (load-bearing): the shipped `Firm` tier is per-RUN** (one executing XSS stamps all co-occurring flows
+  `Firm` — `sidecar_executor.rs:279-298`), so gadget-family `Firm` MUST be established by **per-candidate
+  oracle execution** on `gadget_chain`, decoupled from the global `xss_execution`, and `w_dom`'s gadget
+  reward counts ONLY those per-candidate-confirmed executions — never the coarse per-run `taint_flow_count`
+  delta.
+- **Real-Chrome non-determinism** — async settle / event-loop races. Mitigation: the v4 real-Chrome test
+  partition (`#[cfg(feature="sidecar")]`+`#[ignore]`, never in default `cargo test`); event-driven bounded
+  settle replacing the fixed 120 ms sleep; set-membership assertions.
 
-**Why this is tractable — the seams are shipped (HIGH, ✎RT re-verified 10/10, file:line).** The GA core,
-the runtime discovery loop (`realize_invoke_metered`→`execute_for_discovery`→metered door,
-`discover.rs:484`/`openapi.rs:787`/`graphql.rs:672`), the reserved scan-scoped `DiscoveryBudget`
-(`discover.rs:904`, one Arc built at `crawl.rs:1123`), `fold_ops_into_surface` `(method,path)` dedup
-(`discover.rs:1249`), `parse_field_suggestions` (`graphql.rs:290`), and the `let-f` rebind-at-END
-dead-code-under-default fitness mechanism (`fitness.rs:102-114`) all exist and are reused. `discover ⊇
-proto` (Cargo.toml:278) means `inject_json_read_metered` (`#[cfg(proto)]`) compiles under `discover` — no
-new gated door. `DiscoveryProvenance` (`mod.rs:158-174`) is wholly `#[cfg(discover)]`-gated ⇒ a new
-`Guessed` **value** is default-invisible. v19 adds only: a quarantined candidate/gene-source, a fitness
-term, two oracles (REST calibrated differential + GraphQL field-existence), the missing GraphQL
-arg-rendering, and the `Guessed` provenance tag.
+**Interrogation folds carried into the phases (✎I):** B1 — the source expansion is
+`#[cfg(feature="dom-xss")]`-gated so default `.rodata` is unchanged. M1 — `w_dom` rewards the **Firm-only**
+delta. M2 — the char-provenance anchor is **offset+length, never marker bytes**. M3 — Trusted-Types ships
+its own FIRING control. M4 — a capability-status+reason wire channel is added; DOM §9.3 rows feature-gated.
+M5 — fresh **browser context** per sequence. M6 — the ablation splits into a net-free synthetic test + a
+separate `#[ignore]` real-Chrome E2E.
 
-**Locked invariants (full text in REQUIREMENTS.md):** reuse-not-rebuild the GA; DEFAULT dep-graph-sha
-`a7753795…` unchanged + nm cfg-coverage; ZERO new `[dependencies]`; ONE gated send chokepoint on the
-reserved `DiscoveryBudget` (spends the reserved `EnumBudget` partition, never the detect budget —
-`harness.rs:490`, ✎RT-verified); black-box / read-safe (mutating discovered ops `PolicyBlocked`); honest
-two-axis coverage (`Confirmed` only on an executed differential witness; `NotObserved`≠`NotPresent`; zero
-new lattice variant); seeded net-free determinism; every family ships a real oracle + a FIRING negative
-control. Undocumented guessing is **opt-in** (`--undoc-discovery`, OFF even within a `discover` build).
+**Red-team folds carried into the phases (✎RT):** B1 — per-candidate gadget-execution attribution (above).
+M1 — DOMFIT-01 mapped to P112 (base) + P116 (gadget wiring). M2 — the capability-status wire channel lands
+in **P113** (first producer), P118 renders. M3 — fresh-browser-context isolation pulled to **P113**; the
+gadget phase split into P115 (clobbering) + P116 (prototype-pollution + `w_dom` wiring). M4 — the `dom-xss`
+source extension is a **NAMED `#[cfg(feature="dom-xss")]` item** (`DOM_XSS_TAINT_SOURCES`), nm-enrollable
+(cfg-attributed literals inside the anonymous-`.rodata` `TAINT_SOURCES` const would be nm-invisible). M5 —
+web-component `url_allowed` denial test → P113; clobbered-form denial → P115; P118 consolidated re-assert.
 
-**Scope note on "schema search" (✎RT-m5):** the goal's "schema search" is satisfied by GraphQL
-field/argument discovery (04a/04b) + REST parameter discovery. Undocumented REST *body-schema-field*
-discovery overlaps the shipped `authvuln` mass-assignment family and is OUT of v19 scope (REST = op /
-param / method).
+**Why this is tractable — the seams are shipped (HIGH, ✎RT re-verified 8/8, file:line).** The v4 taint
+machinery (`sidecar/src/main.rs` `INIT_SCRIPT`/`taintCheck`/`taint_seed_script`/`read_flows`/
+`spawn_interceptor`; `src/evo/sidecar_executor.rs` `absorb`/`TaintGen`/`Firm`-`Tentative`), the `let-f`
+rebind-at-END dead-code-under-default fitness mechanism (`src/evo/fitness.rs:126-133`) + cfg-gated `Weights`
+fields (fields `:39-49`, Default `:67-73`; default = 5 fields `:57-62`), the CDP Fetch egress interceptor
+(`url_allowed` order **`file:`-deny → scope → destructive-URL → method** — `main.rs:439-467`), the dep-free
+`proto` wire crate (`WireTaintFlow`={source,sink}, no per-flow execution linkage — `proto/src/lib.rs:108-116,165`),
+and the un-gated 5-entry `TAINT_SOURCES` const (`default_executor.rs:282-288`) all exist and are reused. The
+`sidecar/` crate + chromiumoxide remain the ONLY self-containment breaker, disjoint from the default graph
+(BUILD-06). v20 adds only: a `dom-xss`-gated `w_dom` term + its Firm-only delta counter, SPA/shadow reach +
+event-driven settle + per-sequence context isolation, broadened sinks (JS) + a NAMED `dom-xss`-gated source
+item, Trusted-Types-aware downgrade, two per-candidate gadget oracles, char/substring provenance,
+sanitizer-bypass witnesses, and the two-axis §9.3 output.
 
-**Sequencing (✎RT-confirmed correct in principle; edges fixed).** Foundation + honesty spine + quarantine
-+ gates first (P107; gates fireable before capability code; U1 source-pass hoisted here — ✎RT-m3). The two
-oracles (P108 REST, P109 GraphQL) precede the fitness term (P110) because `confirmed_undoc_ops` *depends
-on* an oracle witness (✎I-M2). Each oracle phase carries an IN-PHASE paired positive fixture so its
-negative control discriminates (✎RT-M1); P110 carries a minimal in-phase ablation fixture so its weight is
-derived/verified in-phase, not on a backward P111 edge (✎RT-M2). Output honesty, determinism, the
-comprehensive E2E ablation witness, release & close last (P111). All v19 code rides the existing `discover`
-feature (no new feature; discover is off the default build) — the zero-new-default-crate invariant holds
-by construction.
-
----
-
-## Phase details
-
-### Phase 107 — Foundation: opt-in gene-source, quarantine spine & gates
-
-**Goal:** Land the opt-in undocumented-candidate gene-source with its guessed candidates QUARANTINED from
-the legacy confirm/reward path, the provenance carrier, the named gated corpus, the extended gates, and
-the U1 GraphQL error-string survey — BEFORE any oracle code. Guessed candidates mint but are
-behaviourally inert: no `calibrated_ops` credit, no surface promotion, no `w_discover` reward, no findings.
-
-**Requirements:** UNDOC-01, BUILD-35 (spine), SEC-20 (spine).
-
-**Success criteria:**
-1. Runtime opt-in `--undoc-discovery` (Scan subcommand, OFF by default even under a `discover` build);
-   with it off, a `discover` scan is behaviourally byte-identical to v15/v18 (no undocumented probes).
-2. `#[cfg(feature="discover")] seed_undoc_op_genes()` (`src/evo/discover.rs`, beside `seed_op_genes` in
-   `crawl.rs::run_esm()`) mints **REST path-mutation / hidden-param + GraphQL query-field / argument**
-   candidates as `Action::Invoke` genes. **Method-widening candidates are NOT minted here** — they land in
-   P108 co-located with their 405/`Allow` witness (✎RT-m2).
-3. **✎RT-B1 QUARANTINE (load-bearing):** guessed candidates are isolated from the shipped confirm/reward
-   path — a guessed probe does NOT credit `calibrated_ops` (`default_executor.rs:664-669`), does NOT enter
-   `recovered_ops_detail` as recovered surface, and is NOT rewarded by the shipped `w_discover`
-   (`fitness.rs:113`). Concretely: guessed candidates carry non-canary bindings and a `Guessed` provenance
-   so the legacy `canary_echo` single-shot path cannot false-confirm them; ALL confirm-crediting is
-   deferred to the P108/P109 oracles. A test proves a guessed probe against a soft-404-everything fixture
-   yields zero `calibrated_ops`/zero surface promotion in P107.
-4. **Provenance carrier defined (✎RT-M3):** the `Guessed` tag rides the EXISTING free-form
-   `RestOperation.provenance: Vec<String>` evidence bag (`discover.rs:1263`) as a reserved evidence-string
-   — NOT a new typed always-compiled field (which would leak into the default rlib, invisible to both the
-   graph-sha and nm gates). A `#[cfg(discover)] DiscoveryProvenance::Guessed` value is added for the
-   discover-gated path (`mod.rs:158-174`, default-invisible). Output + dedup key on the evidence-string.
-5. Corpus + gates: the wordlist ships as a **NAMED `#[cfg(feature="discover")]` static/fn** in
-   `DISCOVER_MARKERS` (a bare `const &[&str]` is inlined/unsymbolized ⇒ invisible — `discover_cfg_coverage.rs:34`);
-   `tests/discover_cfg_coverage.rs` proves every new v19 symbol absent from the default rlib. DEFAULT
-   `cargo tree -e no-dev` sha256 == `a7753795…` + `Cargo.lock` diff EMPTY. `sec_regression` send-monopoly
-   (recursive `src/evo/**` + `src/protocol/**`, fires under `test-bypass`) + banned-dep zero-delta
-   re-asserted over the new files.
-6. **U1 source pass hoisted here (✎RT-m3):** survey `Cannot query field`-class error strings across
-   graphql-js / Apollo / async-graphql / graphql-ruby (pure research, recorded as a typed `decision`), so
-   P109's 04a `Confirmed` ceiling is validated BEFORE the oracle is designed; an engine suppressing both
-   suggestions and distinguishable errors is confirmed to stay honestly `Degraded`.
-7. **Probe-volume bound stated concretely (✎RT-m1):** a default candidate-cap `C` per scan; worst-case
-   `C × ~8` metered sends/candidate (≤3 calibration controls + candidate + ≤3 param-reflection + 1
-   non-param control) ≤ the reserved `DiscoveryBudget` ceiling (= `evo_cfg.egress.max_requests`, the single
-   shared Arc `crawl.rs:1123`); `--undoc-probe-budget` sizes `C`/the reserve. NOT a per-root sub-reserve
-   (an additive Arc — ✎I-M3).
-
-**Constraints:** dep-graph-sha unchanged; guessed candidates behaviourally inert (quarantined); every gate
-fireable before its capability code; opt-in off by default.
-
-### Phase 108 — REST Confirmed-witness oracle (calibrated differential)
-
-**Goal:** Ship the NEW runtime oracle that lets an undocumented REST operation/parameter/method reach
-`Confirmed` only on a false-positive-guarded differential witness, and lift the P107 quarantine for
-REST — the load-bearing anti-ghost-op discipline.
-
-**Requirements:** UNDOC-03.
-
-**Success criteria:**
-1. A NEW runtime calibrated status/body-shape differential (✎I-M1 — not the shipped single-shot
-   `canary_echo`, not `status!=404`) wired into the discovery path: fingerprint K≥3 known-absent control
-   paths first; an undocumented **operation** earns `Confirmed` only if it exceeds the miss-set variance,
-   **stable across K=3**. On confirm, the REST quarantine (P107) lifts: the op credits `calibrated_ops` +
-   folds as `Guessed`-tagged surface.
-2. An undocumented **parameter** earns `Confirmed` only on a ≥2-of-3 full-token reflection witness PAIRED
-   with a random-non-param-key negative control that must NOT reflect. **Method-widening** genes are minted
-   HERE (✎RT-m2) and a method earns `Confirmed` only on a 405/`Allow`-header differential.
-3. `status!=404` is never a discovery witness; the spec-recovery `confirm_reachable` (`openapi.rs:347`) is
-   untouched for spec ops and explicitly NOT reused for discovery.
-4. **Discriminating controls, IN-PHASE (✎RT-M1):** a PAIRED positive fixture (a real undocumented op +
-   param the oracle DOES `Confirm`) AND the firing negatives (soft-404-everything, WAF/rate-limit-200,
-   blanket-echo → all `Unconfirmed`) both land in P108, so the negative control provably discriminates (an
-   always-`Unconfirmed` oracle fails the positive).
-
-**Constraints:** read-safe (GET / read-classified); rides the reserved `DiscoveryBudget`; no new door;
-deterministic (seeded); dep-graph-unchanged default.
-
-### Phase 109 — GraphQL field-existence oracle (ceiling lift) + argument binding
-
-**Goal:** Lift GraphQL query-field discovery from v15's `Unconfirmed` ceiling to `Confirmed` via a
-type-error differential oracle (string-set already validated by P107's U1 pass), and build the missing
-argument-rendering for the contingent argument-reflection witness.
-
-**Requirements:** UNDOC-04a, UNDOC-04b.
-
-**Success criteria:**
-1. **UNDOC-04a:** a guessed query field is `Confirmed`-present iff it yields NO `Cannot query field X`-class
-   error (using the P107-locked string set) while a bogus control field DOES (type-error differential,
-   suggestion-INDEPENDENT); `parse_field_suggestions` (`graphql.rs:290`) is the Firm candidate-SOURCE
-   (Tentative witness only). GraphQL query-field discovery reaches `Confirmed` for the first time; an engine
-   suppressing both suggestions and distinguishable errors stays honestly `Degraded`.
-2. **UNDOC-04b (contingent):** the missing argument-rendering is built in `graphql_synthesize` (✎I-B1 — it
-   currently discards binding values / has no arg machinery, `graphql.rs:757`) to embed a discriminator as
-   an argument VALUE, enabling arg-reflection `Confirmed`; contingent on argument discovery, lands
-   `Degraded` if thin — never conflated with field-existence.
-3. **Discriminating controls, IN-PHASE (✎RT-M1):** a PAIRED positive fixture (a real undocumented field the
-   oracle DOES `Confirm`) AND the firing negatives (known-absent field → `Cannot query field` → `Unconfirmed`;
-   suggestions-disabled fixture → 04a still fires → `Degraded`, NOT absent) both land in P109.
-4. The shipped v15 GraphQL discover regression is re-asserted (✎I-m1: the `graphql_synthesize` change
-   touches the shipped discover path); default build byte/dep-graph-neutral (change is `#[cfg(discover)]`).
-
-**Constraints:** `#[cfg(feature="discover")]`; read-classified query POST via `inject_json_read_metered`
-(compiles under `discover ⊇ proto`); mutation/subscription discovery `PolicyBlocked` by construction;
-deterministic; dep-graph-unchanged default.
-
-### Phase 110 — Novel-surface fitness + cooperative feedback + provenance output
-
-**Goal:** Close the cooperative loop — reward novel-surface reveal in the GA fitness (so the search
-*steers* toward undocumented surface, consuming the P108/P109 oracle witnesses) and fold confirmed
-discoveries back into the frontier + detect surface, tagged distinctly.
-
-**Requirements:** UNDOC-02, UNDOC-05.
-
-**Success criteria:**
-1. A `#[cfg(feature="discover")] w_novel_ops` dimension on `Weights` (+ `novel_undoc_ops` /
-   `confirmed_undoc_ops` on `SequenceOutcome`, serde-default/skip-if-zero) appended at the END of
-   `WeightedFitness::score()` via the `let-f` rebind chain (never `let mut f` — ✎I-M2/H2). `confirmed_undoc_ops`
-   consumes the P108/P109 oracle witnesses (only confirmed discoveries are rewarded — the B1 quarantine
-   ensures guessed-but-unconfirmed candidates never credit the reward).
-2. **Ablation derived + verified IN-PHASE (✎RT-M2):** a MINIMAL in-phase ablation fixture (one confirmable
-   undocumented op + one confirmable field, discovery ON vs OFF) shows an attributable `w_novel_ops`
-   contribution (delta > 0), so the weight is derived and verified in P110 — NOT on a backward edge to
-   P111's comprehensive E2E fixture.
-3. **UNDOC-05:** Confirmed undocumented ops/params/fields fold back into the crawl frontier + the v2
-   detect-engine surface (extending v15 dispatch), tagged with the `Guessed` evidence-string on
-   `RestOperation.provenance` (the P107 carrier — ✎RT-M3); `fold_ops_into_surface` dedup keyed so a guessed
-   op does not collide with a spec op `(method,path)`. Unconfirmed candidates NEVER enter the frontier as
-   confirmed surface or become findings.
-4. Seeded-ChaCha determinism preserved end-to-end (fixed seed → byte-identical run); the reserved
-   `DiscoveryBudget` bounds total probe volume, detect budget untouched (asserted, `harness.rs:490`).
-
-**Constraints:** shipped fitness contract stable (existing terms unchanged under default); dep-graph
--unchanged default; opt-in gated.
-
-### Phase 111 — Honest output, determinism, comprehensive E2E witness, release & close
-
-**Goal:** Render the honest two-axis coverage, prove the whole loop net-free end-to-end (comprehensive
-ON/OFF ablation + firing controls), finalize the safety/build gates, and ship.
-
-**Requirements:** OUT-21, SEC-20 (final), BUILD-35 (final), BUILD-36.
-
-**Success criteria:**
-1. **OUT-21:** discovered undocumented surface + its `Confirmed`/`Unconfirmed`(→`NotObserved`)/`Degraded`/
-   `PolicyBlocked` status + `Guessed` provenance round-trip across JSON/NDJSON/SARIF 2.1.0 (discovered ops
-   are surface facts, never SARIF results); an EXPLICIT per-family ceiling statement — REST op/param via
-   calibration (**calibration-GUARDED, not immune to an adversarial selectively-reflecting WAF** — ✎RT-m4);
-   GraphQL field via 04a; GraphQL arg via 04b (possibly `Degraded`); method via 405/`Allow`; GraphQL
-   mutation/subscription `PolicyBlocked`. Zero new lattice variant.
-2. **BUILD-36 comprehensive E2E witness:** `tests/discover_undocumented.rs` — a loopback fixture serving
-   spec {A,B} + an undocumented op C + an undocumented GraphQL field, driven through the PRODUCTION adapters
-   over the real `*_metered` doors; discovery-ON reaches C + the field `Confirmed`, discovery-OFF does not
-   (ablation delta attributable). The full firing negative-control set (soft-404-everything, known-absent
-   field, suggestions-disabled, blanket-echo → all `Unconfirmed`/`Degraded`) + a reserved-budget-untouched
-   -detect assertion. Fixed-seed byte-identical re-run.
-3. **SEC-20 final / BUILD-35 final:** send-monopoly + no-new-egress + scope/SSRF dual-check re-asserted and
-   FIRING under `test-bypass`; DEFAULT `cargo tree -e no-dev` sha256 == `a7753795…` + nm cfg-coverage (zero
-   discover-only symbols in the default rlib) + banned-dep gate PASS across default + `discover`.
-4. musl static-PIE release (default + `discover`) ldd-clean (reproducible-hash leg CI-only, carried
-   caveat); clippy 0 new; README + docs/ARCHITECTURE refreshed with undocumented-discovery + the opt-in +
-   scope/consent/RoE; independent security review + MILESTONE-AUDIT.
-
-**Constraints:** honest labels only (no `NotPresent` for a not-observed op); dep-graph-unchanged default;
-every family ships a firing control; opt-in off by default.
+**Locked invariants (full text in REQUIREMENTS.md):** KEEP chromiumoxide; DEFAULT dep-graph sha `a7753795…`
+unchanged + nm cfg-coverage + ZERO new default-graph crate; ONE gated egress (CDP Fetch interceptor mirrors
+the core `Harness` order; mutating=`PolicyBlocked` w/o `--allow-destructive`; send-monopoly fires under
+`test-bypass`); honest fidelity (`xss: taint` distinct; `Firm`=flow+execution, `Tentative`=flow-alone;
+`NotObserved`≠`NotPresent`; every family ships a real oracle + a FIRING negative control); deterministic
+seeded net-free DEFAULT tests with real-Chrome tests `#[cfg(sidecar)]`+`#[ignore]`. All client-side depth is
+opt-in behind the off-by-default `dom-xss` (core carriers) + `sidecar` (real-Chrome worker) features
+(`w_dom` real-Chrome tests need `--features dom-xss,sidecar`); the `skip_serializing_if` helper is re-gated
+`any(discover, dom-xss)`.
 
 ---
 
-*Roadmap v19.0 — 5 phases (107–111), 10 requirements, 100% mapped (traceability in REQUIREMENTS.md).
-Intake research + requirements-interrogation (RESHAPE-NEEDED; ✎I) + roadmap-red-team (RESHAPE-NEEDED,
-10/10 anchors verified; ✎RT) all folded — B1 quarantine, M1 in-phase positives, M2 in-phase ablation, M3
-evidence-string carrier, m1-m5 tightening. Ready to lock.*
+### Phase 112 — Foundation: `w_dom` fitness loop closure (byte-stable default)
+
+**Goal:** Close the v4-deferred detection↔fitness loop — the flagship. Surface the Firm-only per-eval
+taint-flow delta into `SequenceOutcome`, add the `dom-xss`-gated `w_dom` term, and PROVE the default
+fitness/`Weights`/dep-graph are byte-unchanged. Highest-risk invariant (byte-stable default fitness) proven
+FIRST; rewards the shipped v4 Firm flows immediately (no bootstrapping gap — `location.hash→innerHTML` with
+execution sets `xss_execution`, stamping the flow `Firm`).
+
+**Requirements:** DOMFIT-01 (base term — completed in P116), DOMFIT-02.
+
+**Success criteria:**
+1. `#[cfg(feature="dom-xss")] SequenceOutcome.taint_flow_count: usize` (`src/evo/execute.rs`) = the per-eval
+   delta of NEW `Firm`-tier flows — `absorb` snapshots `pre_len` filtered on `confidence == Firm` before the
+   flow loop, writes the delta; `Tentative` flow-alone contributes zero (✎I-M1). `skip_serializing_if`
+   helper re-gated `#[cfg(any(feature="discover", feature="dom-xss"))]` (✎I-m1). Flow dedup identity stays
+   `(source, sink[, kind])` — provenance fields added later are NOT part of the `Eq` dedup key (✎RT-m4).
+2. `#[cfg(feature="dom-xss")] Weights.w_dom` appended AFTER the existing cfg-gated fields (`fitness.rs:39-49`
+   / Default `:67-73`); `WeightedFitness::score` appends `let f = f + (o.taint_flow_count as f64) * w.w_dom;`
+   at the END of the `let-f` chain (`:126-133`, v19-P110 pattern). Default `Weights` stays 5 fields; default
+   `score()` byte-identical; no new RNG draw.
+3. **Net-free synthetic-outcome fitness ablation (DEFAULT gate, ✎I-M6):** over synthetic
+   `SequenceOutcome{taint_flow_count:k}`, deterministic + multi-seed, ON−OFF delta == `k·w_dom` EXACTLY with
+   `w_dom=0` blind control (clones `discover_fitness.rs`). Pre-registered protocol + threshold written
+   BEFORE the run.
+4. **Separate `#[cfg(feature="sidecar")]`+`#[ignore]` real-Chrome E2E (✎I-M6):** the sidecar produces a
+   non-zero **Firm** `taint_flow_count` on a known-injectable fixture, asserting a **single isolated eval**
+   (multi-eval delta correctness lands with P113 context isolation — ✎RT-m2); set-membership, NOT in the
+   default gate.
+5. Honest steering wording: `w_dom` **reinforces execution-confirmed client-side-injectable lineages**;
+   run-level Firm attribution is a documented ceiling. `w_dom` is NOT yet wired to any gadget family
+   (deferred to P116, after each gadget oracle is non-vacuous AND per-candidate — ✎RT-B1).
+6. DEFAULT `cargo tree -e no-dev` sha256 == `a7753795…`; `Cargo.lock` default diff EMPTY; nm cfg-coverage
+   enrolls the new `dom-xss` symbols; default `cargo test` count unchanged; clippy 0 new.
+
+**Constraints:** dom-xss-gated (default byte-identical); no wire change (reuses shipped `taint_flows` +
+`xss_execution`); no new RNG draw; no new crate.
+
+---
+
+### Phase 113 — SPA / shadow reach + event-driven settle + per-sequence isolation + capability-status channel
+
+**Goal:** Reach the SPA surface deeper oracles need; land the determinism fix (bounded event-driven settle),
+the per-sequence browser-context isolation that makes the `w_dom` delta correct across evals, and the
+capability-status+reason wire channel — all BEFORE flaky async surface or gadget oracles arrive.
+
+**Requirements:** DOMSPA-01, DOMSPA-02, DOMSPA-03 (+ SEC-21 isolation spine; the capability-status wire
+channel that OUT-22 renders at close).
+
+**Success criteria:**
+1. `INIT_SCRIPT` (JS, disjoint graph) hooks `history.pushState`/`replaceState` + `hashchange`/`popstate` →
+   `st.spa_routes`; `SidecarResponse.spa_routes: Vec<String>` (`serde(default, skip_serializing_if=
+   "Vec::is_empty")` ⇒ default JSON byte-identical); the sidecar merges them into `discovered_urls`
+   (scope-filtered through the existing gate → crawl frontier). Navigation driven IN-PAGE; no `page.goto` to
+   a guessed URL (SEC-21).
+2. `attachShadow` re-hooked so **open** shadow-root sinks are covered; shared-prototype sink hooks fire
+   **mode-agnostically** (a marker→`innerHTML` inside a `mode:'closed'` root IS observed — ✎I-m4); only
+   closed-root **introspection / per-root sink discovery** is opaque and **records** `NotObserved` + a reason
+   sidecar-side (rendered at P118 — ✎RT-M2).
+3. **Capability-status+reason wire channel (✎RT-M2, ✎I-M4):** `SidecarResponse` gains a
+   `Vec<{family, status, reason}>` (`serde(default, skip_serializing_if="Vec::is_empty")`) so sidecar-only
+   reasons (closed-shadow-introspection / settle-timeout / un-traversed-framework) cross the stdio boundary;
+   P114–P117 populate it; P118 renders it. Default output byte-identical (skip-if-empty).
+4. **Event-driven bounded settle (✎I-m3):** MutationObserver quiescence + microtask-drain under a hard cap
+   replaces the fixed 120 ms sleep, idempotent append-dedup flow accumulation; optionally keyed on a
+   framework-router signal where reliably exposed (no acceptance hinges on it).
+5. **Per-sequence browser-context isolation (✎RT-M3, ✎I-M5):** a fresh browser context (incognito) per
+   sequence — OR clear `localStorage`/`sessionStorage`/cookies before each eval — so context-persisted
+   sources (`storage`, `cookie`, `windowName`) cannot game the `w_dom` per-eval delta. Makes the delta
+   correct from P113 onward.
+6. The DEFAULT suite stays deterministic + net-free (settle/isolation exercised only in
+   `#[cfg(sidecar)]`+`#[ignore]` tests); pure-Rust default tests assert flow **set membership**, never order.
+   `url_allowed` denial cases: pushState-triggered off-scope `fetch` **and web-component-internal request**
+   are DENIED (✎RT-M5).
+
+**Constraints:** SPA reach + isolation are sidecar JS/CDP (zero crate); default output byte-identical; no
+real-Chrome dependency in the default gate.
+
+---
+
+### Phase 114 — Broadened sink/source oracle + Trusted-Types awareness
+
+**Goal:** Widen the taint surface on the now-reachable DOM: broadened native sinks + a NAMED `dom-xss`-gated
+source item, and Trusted-Types-aware honest downgrade WITH its own firing control.
+
+**Requirements:** DOMSINK-01, DOMSINK-02.
+
+**Success criteria:**
+1. `INIT_SCRIPT` hooks the broadened **native** sink set — `document.writeln`,
+   `Range.createContextualFragment`, iframe `srcdoc`, `script.text`/`.textContent`, `Element.setAttributeNS`,
+   `window.open`, `fetch()`/`XMLHttpRequest.open` URLs — as distinct labeled sinks (JS, disjoint graph).
+2. **Sources extended via a NAMED `#[cfg(feature="dom-xss")]` item (✎RT-M4, ✎I-B1):** a
+   `#[cfg(feature="dom-xss")] const DOM_XSS_TAINT_SOURCES: &[&str]` (`document.cookie`, `window.opener`,
+   `location.searchParams`) chained into `mint_markers` — NOT cfg-attributed literals inside the
+   anonymous-`.rodata` `TAINT_SOURCES` (those are nm-invisible). Acceptance: the symbol appears in `nm` under
+   `--features dom-xss` and is **absent** from the default build; default `TAINT_SOURCES` stays 5-entry and
+   default `.rodata` byte-unchanged. `taint_seed_script` gains matching seed branches (sidecar JS).
+3. **Trusted-Types mode observation + honest downgrade WITH a paired FIRING negative control (✎I-M3):** an
+   enforcing `require-trusted-types-for 'script'` fixture where a marker→sink flow stays `NotObserved`
+   (TT-blocked, detected via throw-on-string-sink) — downgrade fires; a report-only/no-TT fixture where the
+   same flow IS reported live + note (detected via `SecurityPolicyViolationEvent.disposition==="report"`) —
+   the control that turns red if the downgrade over-fires. Records the TT reason into the P113 capability
+   channel.
+4. DEFAULT sha `a7753795…` + `Cargo.lock` diff EMPTY re-asserted; nm cfg-coverage green over the new source
+   symbol; per-family firing controls green.
+
+**Constraints:** sinks are JS (no crate); source extension is a named dom-xss item (default byte-identical);
+read-safe.
+
+---
+
+### Phase 115 — DOM-clobbering gadget family (FP headline, part 1)
+
+**Goal:** The first client-side gadget oracle — DOM clobbering — with a real oracle + a FIRING negative
+control and **per-candidate execution-gated `Firm`** (the ✎RT-B1 mechanism), introducing the per-candidate
+gadget-execution attribution the flagship's gadget reward will consume in P116.
+
+**Requirements:** DOMSINK-03.
+
+**Success criteria:**
+1. A DOM-clobbering named-collision oracle detects clobberable `document`/`window` named properties feeding
+   a sink. **Per-candidate execution attribution (✎RT-B1):** the oracle drives ONE candidate clobber state
+   and observes whether `__xss` fires for **that** probe (DOM-Invader PoC model), recording the result on a
+   NEW `WireTaintFlow.gadget_chain` field with its OWN per-candidate confidence — **decoupled from the global
+   `xss_execution`**. A clobberable name with no consuming gadget is surface fact / `Tentative`, NEVER `Firm`.
+2. FIRING negative control: a benign fixture with the clobberable name but NO consuming gadget stays
+   `NotObserved` (turns red if the oracle fires when the real gadget is removed).
+3. `WireTaintFlow.gadget_chain` (`serde(default, skip_serializing_if="Vec::is_empty")`) is NOT part of the
+   `Eq` dedup key `(source, sink[, kind])` (✎RT-m4). Clobbered-form auto-submit `url_allowed` denial case
+   lands HERE (✎RT-M5): a clobbered-form POST is DENIED / stays `PolicyBlocked` without `--allow-destructive`.
+4. DEFAULT sha + `Cargo.lock` re-asserted; send-monopoly fires under `test-bypass` over the new files.
+
+**Constraints:** oracle is sidecar JS + core mapping (no crate); `Firm` strictly per-candidate
+execution-gated; the family ships its firing control IN-PHASE.
+
+---
+
+### Phase 116 — Prototype-pollution gadget family + `w_dom` gadget wiring (FP headline, part 2)
+
+**Goal:** The second gadget oracle — prototype pollution — and the safe completion of the flagship: wire
+`w_dom` to the gadget families using the per-candidate gadget-execution signal (✎RT-B1), NEVER the coarse
+per-run `taint_flow_count` delta.
+
+**Requirements:** DOMSINK-04 (+ DOMFIT-01 gadget-wiring completion).
+
+**Success criteria:**
+1. **Prototype-pollution oracle across two DISTINCT finding kinds (✎I-m5):** (a) a `dom:
+   prototype-pollution-source` finding whose `Firm` basis is the **pollution primitive observably executing**
+   (a confirmed `Object.prototype.x` write) — NOT rendered as an XSS finding; (b) a gadget **chain** that is
+   a finding ONLY when the full source→gadget→sink path executes per-candidate (`__xss` fires for that
+   probe, recorded on `gadget_chain` per P115's mechanism). Known-gadget reachability only; **novel-gadget
+   discovery is OUT**. FIRING negative control per kind.
+2. **`w_dom` gadget wiring (DOMFIT-01 completion, ✎RT-B1):** a per-candidate-confirmed gadget execution
+   (clobbering P115 + prototype-pollution here) contributes to `w_dom` via a path that counts ONLY
+   `gadget_chain` per-candidate confirmations — SEPARATE from the coarse `taint_flow_count` Firm delta.
+   Wired ONLY after each family's oracle is proven non-vacuous. The P112 synthetic ablation is extended /
+   re-run to confirm the gadget contribution stays attributable (`delta == count·w_dom`).
+3. Fresh browser context per sequence (P113) confirmed load-bearing here: prototype-pollution state does not
+   leak across evals (SEC-21).
+4. DEFAULT sha + `Cargo.lock` re-asserted; per-family firing controls green; send-monopoly fires under
+   `test-bypass`.
+
+**Constraints:** oracle is sidecar JS + core mapping (no crate); gadget `Firm` per-candidate only; `w_dom`
+gadget reward decoupled from global `xss_execution`; each family ships its control IN-PHASE.
+
+---
+
+### Phase 117 — Higher-fidelity taint: char/substring provenance + sanitizer-bypass
+
+**Goal:** Raise the honest fidelity ceiling — char/substring provenance (non-leaking anchor) + partial-flow
+`Tentative`, and sanitizer-bypass witnesses that reach `Firm` only on an executing bypass.
+
+**Requirements:** DOMTAINT-01, DOMTAINT-02.
+
+**Success criteria:**
+1. `taintCheck` (sidecar JS) adds char/substring matching above a high-entropy sub-window threshold; the
+   anchor is a **non-leaking representation — matched-span offset+length (and/or a redacted source-prefix
+   token), NEVER the literal marker substring** (✎I-M2, SEC-21). `WireTaintMarker.anchor` +
+   `WireTaintFlow.partial` (serde-default, NOT in the `Eq` dedup key — ✎RT-m4). Partial flows are
+   `Tentative`; below-threshold matches are `NotObserved`. Needs only match position/length, NOT the
+   deferred value-context classification (✎I-m6). FIRING control: a benign string near a sink stays
+   `NotObserved`.
+2. **Sanitizer-bypass witnesses (DOMTAINT-02):** `Firm` ONLY when the bypass payload actually executes; a
+   fixture where the sanitizer CORRECTLY neutralizes (e.g. `encodeURI`/HTML-encode) stays
+   `NotObserved`/`Tentative` — the FIRING control. `WireTaintFlow.sanitizer_bypassed` (serde-default, not in
+   dedup key). Never `Firm` on a partial/char-provenance flow without execution.
+3. A SEC-21 redaction test proves the anchor never serializes marker bytes.
+4. Default output byte-identical (skip-if-empty carriers); default sha + `Cargo.lock` re-asserted.
+
+**Constraints:** provenance is sidecar JS + non-leaking wire metadata (no crate); `Firm` strictly
+execution-gated; deterministic.
+
+---
+
+### Phase 118 — Honest two-axis output + safety + determinism + musl release (close)
+
+**Goal:** Render + PROVE what the milestone built; re-assert every invariant with the full gate battery.
+
+**Requirements:** OUT-22, SEC-21, BUILD-37, BUILD-38.
+
+**Success criteria:**
+1. **Two-axis §9.3 coverage (OUT-22):** per-family **capability** status × per-observation **fidelity**
+   renders across JSON / NDJSON / SARIF 2.1.0, consuming the P113 capability-status+reason wire channel. DOM
+   §9.3 rows are **feature-gated (present only under `dom-xss`/`sidecar`)** so DEFAULT output is
+   byte-identical — a documented divergence from the always-present detect-family convention, recorded with
+   an **in-code comment in the coverage module**, not only the roadmap (✎RT-m3). `xss: taint` distinct from
+   `xss: structural`/`xss: execution`; `NotObserved`≠`NotPresent` (anti-status honesty, no `NotPresent` enum
+   variant).
+2. **Egress + safety (SEC-21):** the CDP Fetch interceptor gate order (**`file:`-deny → scope →
+   destructive-URL → method** — ✎RT-m1) is re-asserted with the CONSOLIDATED `url_allowed` denial suite
+   (pushState/web-component from P113 + clobbered-form from P115 + a `file:`-scheme case); mutating/destructive
+   stays `PolicyBlocked` w/o `--allow-destructive`; the core half issues no HTTP; send-monopoly fires under
+   `test-bypass`; marker hygiene (incl. the anchor) proven; per-sequence context isolation proven.
+3. **Dep-graph (BUILD-37):** DEFAULT `cargo tree -e no-dev` sha256 == `a7753795…`; `Cargo.lock` default diff
+   EMPTY; nm cfg-coverage over ALL new `dom-xss` symbols (incl. `DOM_XSS_TAINT_SOURCES`); banned-dep-class
+   gate + `.rodata`-guard hold; zero new default-graph crate.
+4. **Determinism + release (BUILD-38):** deterministic seeded net-free DEFAULT suite; every real-Chrome test
+   `#[cfg(sidecar)]`+`#[ignore]`; a comprehensive net-free E2E witness (pure-Rust halves end-to-end) + the
+   `#[ignore]` real-Chrome E2E; musl static-PIE release (default + `dom-xss` + `sidecar`) ldd-clean; clippy 0
+   new.
+5. README + `docs/ARCHITECTURE.md` + `.planning/codebase/MAP.md` refreshed for the v20 deep-DOM-XSS
+   capability.
+
+**Constraints:** output is read-only (renders, no new capability); default byte-identical; the close battery
+is the authoritative re-assertion of the per-phase clauses.
+
+---
+
+## Requirement Coverage (100%)
+
+| Requirement | Phase |
+|---|---|
+| DOMFIT-01 | 112 (base term) + 116 (gadget-family wiring) |
+| DOMFIT-02 | 112 |
+| DOMSPA-01 | 113 |
+| DOMSPA-02 | 113 |
+| DOMSPA-03 | 113 |
+| DOMSINK-01 | 114 |
+| DOMSINK-02 | 114 |
+| DOMSINK-03 | 115 |
+| DOMSINK-04 | 116 |
+| DOMTAINT-01 | 117 |
+| DOMTAINT-02 | 117 |
+| OUT-22 | 118 (capability-status channel built P113) |
+| SEC-21 | 118 (spine: isolation P113, egress-denial tests P113/P115, re-asserted throughout) |
+| BUILD-37 | 118 (spine re-asserted every phase) |
+| BUILD-38 | 118 (spine re-asserted every phase) |
+
+**15/15 requirements mapped.** 7 phases (112–118). Ordering: byte-stable `w_dom` foundation → SPA/shadow
+reach + determinism fix + isolation + capability channel → broadened sinks + Trusted-Types → DOM-clobbering
+gadget → prototype-pollution gadget + `w_dom` gadget wiring → higher-fidelity taint → honest output + close.
+Cross-cutting invariant clauses (BUILD-37/38, SEC-21) are re-asserted each phase and owned authoritatively
+at the close. Both independence gates (✎I requirements-interrogation, ✎RT roadmap-red-team) folded; 8/8
+reuse anchors re-verified.
