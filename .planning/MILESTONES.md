@@ -758,3 +758,47 @@ musl reproducible-hash leg CI-only. HEAD `d898cf3` (+ close artifacts).
 **Deferred beyond v17.0:** native-h2 gRPC reflection transport (FORK 1 Option B — reaches spec-compliant
 grpc-web but requires a 2nd egress revising `no_smuggle`); `.proto`/FileDescriptorSet file import for
 reflection-off targets; protobuf-body mutation/fuzzing. See PROJECT.md backlog.
+
+---
+
+## v18.0 gRPC completion — SHIPPED+CLOSED (2026-07-23)
+
+**Intent:** Complete the gRPC story from the v17 backlog via three legs, each earning only what it can
+honestly deliver: (1) native-h2 gRPC server-reflection to reach spec-compliant grpc-web; (2)
+`.proto`/FileDescriptorSet local-file import; (3) destructive-gated protobuf-body mutation/fuzzing.
+
+**Evidence:** 17/17 requirements (H2GRPC-01/02/03/04 · IMPORT-01/02/03/04 · MUTATE-01/02/03/04/05 · OUT-20 ·
+SEC-19 · BUILD-33/34) validated at honest ceilings; default `cargo tree -e no-dev` sha **`a7753795…`
+byte-unchanged** across all 6 phases + gap-closure (empty `Cargo.lock` default diff); `proto-h2-reflect`
+delta = EXACTLY the 9-crate union `{either,fnv,h2,itertools,prost,prost-derive,prost-reflect,prost-types,
+tokio-util}` (import-FDS/mutate zero-delta over reflect+discover); full default `cargo test` = 126 binaries
+`ok`, 0 failed; banned-dep + nm cfg-coverage per-feature marker sets PASS + `PROTOBUF_BANNED` intact;
+`sec_regression` + `h2desync_no_smuggle` hold with ALL `test-bypass` firing controls (transport
+send-monopoly + `h2grpc` caller-scope + re-export/alias ban + no-abuse companion) FIRING; the mutation
+family sends only through the destructive-gated `inject_proto` (`PolicyBlocked` w/o `--allow-destructive`);
+SEC-02 decoded VALUES never enter evidence; static §9.3 `import`=Degraded / `mutate`=PolicyBlocked stay
+honest ceilings (goldens untouched) while lifts ride RUNTIME axes; native-h2 reflection is reached ONLY
+through the gated `inject_h2_reflect` door (returns a non-transport type) over a DISCLOSED, machine-enforced
+second physical egress socket outside `src/detect/**`, with a 10 MiB drain cap + 30s timeout; musl static-PIE
+`--release` (default + all 3 features) built + ldd-verified static; clippy 0 new. Leg 1 P0 feasibility spike
+(P104) recorded `protocol_viable=true` / `reachability=UNSETTLED-BY-SPIKE` → VIABLE build branch.
+
+**Independent security review** (`.planning/SECURITY-REVIEW-v18.md`) = **gaps_found** (0 Critical/High;
+1 Medium DoS + 1 Low defense-in-depth) → **both RESOLVED** in a gap-closure pass
+(`.planning/phases/105/GAP-CLOSURE.md`); post-resolution: **no open findings ≥ medium**.
+**MILESTONE-AUDIT-v18** = **PASS** (HIGH grounding — driver re-verified gates per-phase + 6× VERIFICATION.md
+`passed` + code re-read + gap-closure). Autonomous driver-loop (fresh per-phase runner subagents → typed
+summaries → independent driver gate re-verification → driver commit; P104-CLOSE fork auto-resolved per
+co-driver LOCK; security gaps routed UP to the driver + closed).
+
+**Honest deferrals/cuts (documented, not faked):** `.proto`-text import (IMPORT-04) deferred as a +4-crate
+cost choice (a clean parser EXISTS); NoSQLi (CWE-943) CUT (no clean protobuf operator-differential control —
+no half-oracle shipped).
+
+**Carried caveats (non-blocking):** ledger-witness typed records partial (OMP `agents_installed:false` ⇒
+VERIFICATION.md verdicts on disk, machine-typed `gate_result` not emitted); fixed 30s transport timeout +
+static-substring LOW-01 scan (both tracked); musl reproducible-hash leg CI-only. Commits `3f99649→7b3cee9`.
+
+**Deferred beyond v18.0:** native-h2 for the execute/mutation path (v18 native-h2 is reflection-recon-only);
+reaching a dedicated grpc-web-only proxy (structurally unreachable, stays Degraded); full gRPC client/bidi
+streaming exercise; protobuf cleanup automation for destructive mutation. See PROJECT.md backlog.

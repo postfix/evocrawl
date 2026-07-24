@@ -1,14 +1,14 @@
 ---
 gsd_state_version: 1.0
 status: completed
-stopped_at: "v18.0 KICKOFF COMPLETE. NEXT: `/anvil-discuss-phase 101`."
-last_updated: "2026-07-23T17:09:02.640Z"
+stopped_at: "v18.0 SHIPPED+CLOSED (phases 101-106; security review gaps_found→both resolved; MILESTONE-AUDIT PASS). NEXT: `/anvil-new-milestone` for v19.0."
+last_updated: "2026-07-23T18:40:00.000Z"
 progress:
-  total_phases: 0
-  completed_phases: 0
-  total_plans: 0
-  completed_plans: 0
-  percent: 0
+  total_phases: 106
+  completed_phases: 106
+  total_plans: 6
+  completed_plans: 6
+  percent: 100
 ---
 
 # Project State
@@ -19,19 +19,19 @@ See: .planning/PROJECT.md (updated 2026-07-23)
 
 **Core value:** Reach the surface other crawlers can't — authenticated + JS-derived — as one fast static Rust binary.
 **Current focus:** v18.0 gRPC completion — the three v17-backlog legs: (1) native-h2 gRPC server-reflection to reach spec-compliant grpc-web; (2) `.proto`/FileDescriptorSet local-file import; (3) destructive-gated protobuf-body mutation/fuzzing. Single-static-musl default byte-unchanged; ONE gated send authority; honest §9.3 statuses.
-**Status:** v18.0 KICKOFF COMPLETE (2026-07-23). Scope LOCKED; both independence gates folded. NEXT: `/anvil-discuss-phase 101`.
+**Status:** v18.0 SHIPPED+CLOSED (2026-07-23). All 3 gRPC legs shipped at honest ceilings; security review gaps_found→both resolved; MILESTONE-AUDIT-v18 = PASS. NEXT: `/anvil-new-milestone` for v19.0.
 
 ## Current Position
 
-Phase: **Not started (v18.0 defined; requirements + roadmap LOCKED).** 6 phases (101-106): P101 Foundation & honesty spine; P102 Leg 2 descriptor import; P103 Leg 3 protobuf mutation; P104 Leg 1 native-h2 reflection feasibility spike; P105 Leg 1 transport build OR Branch-B; P106 output/safety/release/close.
-Plan: — (no phase planned yet).
-Milestone: **v18.0 gRPC completion — DEFINED.** 17 requirements (H2GRPC ×4, IMPORT ×4, MUTATE ×5, OUT ×1, SEC ×1, BUILD ×2). Co-driver scope LOCK: all three legs; native-h2 feasibility-spike-gated with honest-Degraded Branch-B fallback.
-Status: **v18.0 KICKOFF COMPLETE. NEXT: `/anvil-discuss-phase 101`.**
+Phase: **v18.0 COMPLETE — all 6 phases (101-106) shipped, verified, committed (3f99649→7b3cee9).** P101 foundation+spine; P102 import (runtime lift); P103 mutation family; P104 spike (protocol_viable=true); P105 native-h2 transport (VIABLE); P106 output/safety/release/docs.
+Plan: — (milestone closed).
+Milestone: **v18.0 gRPC completion — SHIPPED+CLOSED.** 17/17 requirements at honest ceilings. Static §9.3 import=Degraded, mutate=PolicyBlocked (lifts ride runtime axes); native-h2 second socket disclosed+machine-enforced; reachability UNSETTLED-BY-SPIKE.
+Status: **v18.0 SHIPPED+CLOSED. NEXT: `/anvil-new-milestone` for v19.0.**
 
-Total Phases: v1.0=8 (1-8), v2.0=5 (9-13), v3.0=7 (14-20), v4.0=6 (21-26), v5.0=6 (27-32), v6.0=7 (33-39), v7.0=6 (40-45), v8.0=7 (46-52), v9.0=7 (53-59), v10.0=5 (60-64), v11.0=5 (65-69), v12.0=4 (70-73), v13.0=6 (74-79), v14.0=4 (80-83), v15.0=7 (84-90), v16.0=5 (91-95), v17.0=5 (96-100), v18.0=6 (101-106, DEFINED).
-Completed Phases (all milestones): 1-100. **v17.0 SHIPPED+CLOSED; v18.0 DEFINED (not started).**
+Total Phases: v1.0=8 (1-8), v2.0=5 (9-13), v3.0=7 (14-20), v4.0=6 (21-26), v5.0=6 (27-32), v6.0=7 (33-39), v7.0=6 (40-45), v8.0=7 (46-52), v9.0=7 (53-59), v10.0=5 (60-64), v11.0=5 (65-69), v12.0=4 (70-73), v13.0=6 (74-79), v14.0=4 (80-83), v15.0=7 (84-90), v16.0=5 (91-95), v17.0=5 (96-100), v18.0=6 (101-106).
+Completed Phases (all milestones): 1-106. **v17.0 + v18.0 SHIPPED+CLOSED.**
 
-Progress (v18.0): [          ] 0% — 0/6 phases. Requirements + roadmap LOCKED; both independence gates folded.
+Progress (v18.0): [██████████] 100% — 6/6 phases. Default byte-unchanged (sha a7753795); full default `cargo test` 126 binaries ok; security review resolved (no open findings ≥ medium); musl static-PIE ldd-clean.
 
 ## Accumulated Context
 
