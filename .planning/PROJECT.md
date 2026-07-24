@@ -31,57 +31,47 @@ structured attack-surface inventory of a target app, as a single static Rust bin
 evolutionary state-exploration and the active vuln detectors (XSS/IDOR) are the product
 vision built ON this foundation — later milestones.
 
-## Current Milestone: v19.0 — Evolutionary undocumented-operation discovery
+## Current Milestone: v20.0 — Deep DOM-XSS: evolutionary taint, SPA reach & client-side gadget chains
 
-**Goal:** Use the **already-shipped** evolutionary GA engine to actively *search* for
-**undocumented** operations, parameters, and schema fields on the recovered **OpenAPI/REST +
-GraphQL** surface — the evolutionary search the deterministic v6 recovery (evidence-fusion +
-bounded probing) structurally cannot do — resting on v15's now-real runtime discovery loop +
-`w_discover` black-box fitness, at an honest ceiling (`Confirmed` only on an executed
-**differential witness**). This is the north-star §8 GA ↔ protocol-recovery cooperative
-op-discovery the post-v6 audit named as still-open (Key Decisions, 2026-07-17).
+**Goal:** Deepen the shipped Tier-5 **chromiumoxide** sidecar into a first-class **deep client-side
+detection** capability — **NO engine swap** — across four axes, holding every locked invariant (the
+default single-static-musl binary unchanged; the sidecar stays the ONLY self-containment breaker).
 
-**Co-driver scope LOCK (kickoff, 2026-07-23, FORK 0): "GA-driven undocumented-op/param/schema
-search over OpenAPI/REST + GraphQL — REUSE the existing evolutionary engine, do not rebuild
-it."** Family scope: OpenAPI/REST + GraphQL only (the two richest spec-bearing families; GraphQL's
-field-name binding — the reason v15 dropped it to `Unconfirmed` — is revisited here).
-
-**Reuse mandate (co-driver, kickoff — load-bearing):** the GA already exists and runs —
-`src/evo/{gene,fitness,discover,default_executor,execute,deps}.rs` (v3 GA core: genes / sequences /
-populations / crossover / mutation / seeded-ChaCha determinism, + the v13/v15 runtime discovery
-loop: `realize_invoke_metered` → adapter `synthesize`/`execute_for_discovery` → `replay_as_metered`
-on the reserved `DiscoveryBudget`) over the production `OpenApiAdapter` / `GraphQlAdapter`
-(`src/protocol/{openapi,graphql}.rs`). v19.0 adds a **new candidate/gene-source + a fitness
-dimension + a Confirmed-witness oracle** that steer the EXISTING populations toward undocumented
-surface; it does **NOT** introduce a second search engine.
+**Co-driver scope LOCK (kickoff, 2026-07-24, FORK 0):**
+- **Engine: KEEP chromiumoxide** (CDP → user-provided Chrome; opt-in `sidecar/` GNU member; graph
+  disjoint from the core, BUILD-06). NO pivot to WPE-WebKit/Servo, NO engine-trait/remote transport —
+  all milestone effort goes to DOM-XSS **depth**, not a render-substrate rewrite.
+- **Depth: ALL FOUR axes in-scope** (target features below).
 
 **Target features:**
-- **GA-driven undocumented-op/param/schema search** — evolve/mutate probe candidates (REST
-  paths + methods + params; GraphQL fields + args) that reveal surface **not** present in the
-  imported spec/introspection, feeding the existing GA populations via a new candidate/gene-source.
-- **Cooperative feedback** — newly-revealed ops/params fold back into the crawl frontier + the v2
-  detect-engine surface + the GA populations (extending v15's dispatch); a `w_discover`-class
-  fitness term rewards novel-surface reveal without destabilizing the shipped fitness contract.
-- **Honest two-axis coverage + Confirmed-witness oracle** — a discovered op/param/field earns
-  `Confirmed` ONLY on an executed **differential witness** (behavioral/reflection/status delta vs a
-  benign baseline, FP-guarded); otherwise `Unconfirmed`/`Degraded`. Existence ≠ reachability;
-  per-family firing negative controls discriminate.
-- Everything behind the off-by-default `discover` feature (guessing opt-in via `--undoc-discovery`);
-  **DEFAULT dependency-graph sha `a7753795…` unchanged + nm cfg-coverage** (zero discover-only symbols
-  in the default rlib — NOT compiled-binary byte-identity, no such gate exists); **zero new default-graph
-  crate** (cargo-tree gate); ONE gated send chokepoint (extended, never bypassed) on the reserved
-  `DiscoveryBudget`; black-box / read-safe (mutating ops stay `PolicyBlocked` w/o
-  `--allow-destructive`); seeded net-free determinism.
+- **DOM-XSS-reveal GA fitness term** — close the **v4-deferred detection↔fitness loop** so the
+  evolutionary GA actively STEERS toward client-side-injectable surface (a `w_dom`-class term mirroring
+  `w_discover`/`w_novel_ops`). Reuses the shipped taint (`src/evo/sidecar_executor.rs`, `proto/` wire) +
+  fitness (`src/evo/fitness.rs`) machinery; **pre-registered ablation**; MUST NOT destabilize the
+  shipped, byte-stable default fitness contract.
+- **SPA / framework-aware reach** — client-side routing (hash / history / `pushState`), React/Vue/Angular
+  view transitions, and shadow-DOM / web-component sink traversal, extending the sidecar's faithful-DOM +
+  MutationObserver dependency tracking.
+- **Broadened sink/source oracle + client-side gadget families** — Trusted-Types-aware detection, DOM
+  clobbering, and prototype-pollution→gadget chains; each ships with a real oracle + a **firing negative
+  control** + honest §9.3 coverage.
+- **Higher-fidelity taint** — char / sub-string provenance (beyond the current FULL-marker-only match),
+  partial-flow detection, and sanitizer-bypass witnesses; raises the honest **Firm/Tentative** ceiling
+  without inflating it.
 
-**Status:** KICKOFF COMPLETE (2026-07-23). Scope + reuse mandate LOCKED; 4-agent intake research done;
-requirements-interrogation (RESHAPE-NEEDED; 1 BLOCKER + 6 MAJOR + 4 MINOR) + roadmap-red-team
-(RESHAPE-NEEDED; 1 BLOCKER + 3 MAJOR + 5 MINOR — 10/10 reuse anchors re-verified, zero drift) both RAN +
-folded (✎I / ✎RT). 10 requirements (UNDOC ×6 incl. 04a/04b split, SEC ×1, OUT ×1, BUILD ×2) across 5
-phases (107–111). Headline folds: guessed candidates QUARANTINED from the legacy `canary_echo`→
-`calibrated_ops`→`w_discover` confirm/reward path until the calibrated oracle exists (✎RT-B1); GraphQL
-split into field-existence (04a) + arg-binding (04b); "byte-unchanged binary" corrected to dep-graph-sha
-`a7753795…` + nm cfg-coverage (no binary-byte gate exists). Phases number from **107**. **NEXT:
-`/anvil-discuss-phase 107`.**
+**Locked invariants (carried):** engine = chromiumoxide (no swap); all new client-side capability lives
+in the **disjoint sidecar graph** + feature-gated core carriers; **DEFAULT dependency-graph sha
+`a7753795…` unchanged + nm cfg-coverage; zero new default-graph crate** (any sidecar-graph additions are
+chromiumoxide-only); client-side scope→method→destructive egress policy enforced via **CDP Fetch
+interception** mirroring the ONE gated core `Harness` order (extend, never bypass; fires under
+`test-bypass`); black-box / read-safe (mutating ops stay `PolicyBlocked` w/o `--allow-destructive`);
+honest fidelity vocabulary preserved (`xss: taint` distinct from `xss: structural` / `xss: execution`;
+Firm = flow+execution, Tentative = flow-alone; `NotObserved` ≠ `NotPresent`); deterministic (seeded
+ChaCha) net-free tests; the GA fitness change carries a **pre-registered ablation** (v13/v15 discipline).
+
+**Status:** KICKOFF IN PROGRESS (2026-07-24). Scope + engine fork LOCKED (chromiumoxide; all four depth
+axes). Research-first selected — 4-agent intake research → requirements-interrogation → roadmap-red-team
+next. Phases number from **112**. **NEXT: define requirements → roadmap.**
 
 ## Backlog (post-v15 candidates — co-driver 2026-07-21)
 
@@ -317,6 +307,53 @@ new. Independent security review **PASSED** (0 Critical/High/Medium/Low; 3 Info 
 MILESTONE-AUDIT-v16 = **PASS** (HIGH grounding). `debt=0`. Autonomous driver-loop. See MILESTONES.md /
 MILESTONE-AUDIT-v16.md.
 
+### Validated (v17.0 — gRPC-Web descriptor lift, SHIPPED 2026-07-23)
+
+**v17.0 (5 phases, 96–100; 12 requirements)** — all validated (GRPCWEB-05..12 / SEC-18 / OUT-19 /
+BUILD-31/32): lifted the gRPC-Web adapter from observe-only `Degraded` to honest `Supported` by recovering
+the protobuf message SCHEMA via read-safe gRPC server-reflection (grpc-web-text through a NEW
+read-classified gated door `inject_proto_read`) + a `prost-reflect` runtime `DescriptorPool` decode (NO
+protoc/prost-build/tonic) + a schema-aware detection oracle incl. a cross-tenant BOLA/IDOR witness (reusing
+v5 `RelationTrials`). Off-by-default `proto-grpcweb-reflect` (prost family in that graph only) ⇒ default
+`cargo tree` sha `a7753795…` byte-unchanged; `discover,proto-grpcweb-reflect` 666/0 (default 388/0);
+`PROTOBUF_BANNED` intact; nm cfg-coverage 5/5; oracle FIRES end-to-end through the real Scan path. FORK 1 =
+Option A (co-driver): reflection viable only vs grpc-go's permissive wrapper — spec-compliant grpc-web
+(Envoy/grpcwebproxy) stays `Degraded` by construction (no native-h2 client, `no_smuggle` intact); decoded
+field VALUES never enter evidence (SEC-02). Independent security review **PASSED** (0 Critical/High/
+Medium/Low; 3 Info); MILESTONE-AUDIT-v17 = **PASS** (HIGH grounding). See MILESTONES.md.
+
+### Validated (v18.0 — gRPC completion, SHIPPED 2026-07-23)
+
+**v18.0 (6 phases, 101–106; 17 requirements)** — all validated (H2GRPC-01..04 / IMPORT-01..04 /
+MUTATE-01..05 / OUT-20 / SEC-19 / BUILD-33/34): completed the gRPC story via three legs — native-h2 gRPC
+server-reflection (reaching spec-compliant grpc-web over a DISCLOSED, machine-enforced second physical
+egress OUTSIDE `src/detect/**`, via the gated `inject_h2_reflect` door, 10 MiB drain cap + 30s timeout),
+`.proto`/FileDescriptorSet local-file import (`prost-reflect`, zero codegen), and destructive-gated
+protobuf-body mutation/fuzzing (`inject_proto`, `PolicyBlocked` w/o `--allow-destructive`). Default sha
+`a7753795…` byte-unchanged; `proto-h2-reflect` delta = exactly the 9-crate prost/h2 union; full default
+`cargo test` 126 binaries green; `PROTOBUF_BANNED` intact; send-monopoly + `h2desync_no_smuggle` +
+transport controls all FIRE under `test-bypass`. Independent security review = **gaps_found** (0
+Critical/High; 1 Medium DoS + 1 Low) → **both RESOLVED** in a gap-closure pass (no open findings ≥ medium);
+MILESTONE-AUDIT-v18 = **PASS** (HIGH grounding). Honest cuts: `.proto`-text import + NoSQLi (CWE-943)
+deferred/CUT (no half-oracle shipped). See MILESTONES.md.
+
+### Validated (v19.0 — Evolutionary undocumented-operation discovery, SHIPPED 2026-07-24)
+
+**v19.0 (5 phases, 107–111; 10 requirements)** — all validated (UNDOC ×6 incl. 04a/04b split / SEC /
+OUT-21 / BUILD-35/36): reused the shipped evolutionary GA (`src/evo/*` + v13/v15 discovery loop) to
+actively SEARCH for undocumented REST ops/params/methods + GraphQL fields/args on the recovered
+OpenAPI/REST + GraphQL surface — a new opt-in `--undoc-discovery` candidate/gene-source + a calibrated
+Confirmed-only-on-differential-witness oracle + a `w_novel_ops` fitness term steering the EXISTING
+populations (NOT a second engine; co-driver FORK-0 reuse-not-rebuild). Guessed candidates QUARANTINED
+(non-canary bindings + `DiscoveryProvenance::Guessed` + executor guard) until the oracle Confirms; GraphQL
+04a field-existence Confirmed for the first time via a suggestion-independent type-error differential;
+confirmed-only fold-back into the crawl frontier + v2 detect surface. Off-by-default `discover` ⇒ default
+dep-graph sha `a7753795…` unchanged; zero new `[dependencies]`; default 401/0, discover 684/0; ONE gated
+chokepoint (send-monopoly green + fires under `test-bypass`); debt=0. Two co-driver-ratified honesty
+deviations (D108-METHOD, D110-DOUBLE-CREDIT). Independent security review **PASSED** (no finding ≥ medium;
+2 Info accepted); MILESTONE-AUDIT-v19 = **PASS** (HIGH grounding). Autonomous run. See MILESTONES.md /
+MILESTONE-AUDIT-v19.md.
+
 ## Key Decisions
 
 | Decision | Rationale | Outcome |
@@ -364,4 +401,4 @@ invalidated → Out of Scope with reason; new ones → Active; decisions → Key
 **After each milestone:** full review; Core Value still right?; audit Out of Scope; update Context.
 
 ---
-*Last updated: 2026-07-23 — v19.0 (evolutionary undocumented-operation discovery) KICKOFF COMPLETE. Co-driver scope LOCK (FORK 0): GA-driven undocumented-op/param/schema search over OpenAPI/REST + GraphQL, REUSING the shipped evolutionary engine (`src/evo/*` + v13/v15 discovery loop) — new candidate/gene-source + `w_novel_ops` fitness + a Confirmed-only-on-differential-witness oracle, not a second search. 4-agent intake research + requirements-interrogation (RESHAPE-NEEDED, folded) + roadmap-red-team (RESHAPE-NEEDED, 10/10 reuse anchors verified, folded). 10 requirements / 5 phases (107–111). Invariant corrected: DEFAULT dependency-graph sha `a7753795…` unchanged + nm cfg-coverage (NOT compiled-binary byte-identity — no such gate). ONE gated chokepoint on the reserved DiscoveryBudget; black-box/read-safe; honest two-axis coverage; guessed candidates quarantined from the legacy confirm path (✎RT-B1). NEXT: `/anvil-discuss-phase 107`.*
+*Last updated: 2026-07-24 — v20.0 (Deep DOM-XSS: evolutionary taint, SPA reach & client-side gadget chains) KICKOFF. Co-driver scope LOCK (FORK 0): KEEP chromiumoxide (no engine swap) + all four depth axes — feed DOM taint into the evo GA fitness loop, SPA/framework-aware reach (client routing, shadow DOM, web components), broaden sinks/sources into client-side gadget chains (Trusted-Types, DOM clobbering, prototype pollution), and higher-fidelity taint (char provenance, partial flows, sanitizer-bypass). Sidecar stays the ONLY self-containment breaker; DEFAULT dep-graph sha `a7753795…` unchanged + nm cfg-coverage + zero new default-graph crate; v17/v18/v19 backfilled into Validated. Research-first selected. Phases number from 112.*
