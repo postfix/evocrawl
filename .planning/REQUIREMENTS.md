@@ -3,10 +3,11 @@
 > **STATUS: LOCKED — 2026-07-23.** Scope LOCKED by the co-driver (FORK 0): **"GA-driven
 > undocumented-op/param/schema search over OpenAPI/REST + GraphQL — REUSE the existing evolutionary
 > engine, do not rebuild it."** Shaped by a 4-agent intake research pass (reuse-map / technique /
-> oracle / pitfalls — `.planning/research/v19-*.md`) and an adversarial **requirements-interrogation
-> (RESHAPE-NEEDED; 1 BLOCKER + 6 MAJOR + 4 MINOR — `.planning/REQUIREMENTS-INTERROGATION-v19.md`),
-> all folded (✎I notes inline).** The interrogation refuted three overstated draft claims and reshaped
-> the roster; see the Reshape section.
+> oracle / pitfalls — `.planning/research/v19-*.md`), an adversarial **requirements-interrogation
+> (RESHAPE-NEEDED; 1 BLOCKER + 6 MAJOR + 4 MINOR — `.planning/REQUIREMENTS-INTERROGATION-v19.md`; ✎I),**
+> and a **roadmap-red-team (RESHAPE-NEEDED; 1 BLOCKER + 3 MAJOR + 5 MINOR — `.planning/ROADMAP-REDTEAM-v19.md`;
+> ✎RT — 10/10 reuse anchors re-verified, zero drift)** — all folded inline. The gates refuted three
+> overstated draft claims and reshaped the roster; see the Reshape section.
 
 Milestone type: **brownfield build** on the shipped v1.0–v18.0 foundation.
 
@@ -48,7 +49,14 @@ lifts** — with three honesty corrections the interrogation forced:
   structural GA change). ✎I-M5: minting is behind a **runtime opt-in** (`--undoc-discovery`, OFF even
   within a `discover` build) so aggressive guessing never fires implicitly. ✎I-M6: HTTP-method-widening
   candidates are minted ONLY paired with the 405/`Allow`-header method-enumeration witness (UNDOC-03);
-  absent that witness, method-widening is scoped OUT (never a bare guess).
+  absent that witness, method-widening is scoped OUT (never a bare guess) — minting activates in the
+  P108 oracle phase, co-located with the witness (✎RT-m2). **✎RT-B1 (load-bearing) QUARANTINE:** a
+  guessed candidate routed over the existing metered path would otherwise fire the shipped single-shot
+  `canary_echo`→`calibrated_ops` (`default_executor.rs:664-669`) + the shipped `w_discover` reward
+  (`fitness.rs:113`) + `recovered_ops_detail` promotion — a false confirm + steering signal BEFORE the
+  calibrated oracle exists (the soft-404 hazard UNDOC-03 kills). So guessed candidates are ISOLATED
+  from `calibrated_ops`/`w_discover`/`recovered_ops_detail` (non-canary bindings + `Guessed` provenance);
+  ALL confirm-crediting is deferred to the UNDOC-03/04a oracles.
 
 - [ ] **UNDOC-02**: **Novel-surface fitness term (ablation-derived).** A `#[cfg(discover)] w_novel_ops`
   dimension on `Weights` (+ `novel_undoc_ops` and `confirmed_undoc_ops` on `SequenceOutcome`,
@@ -89,8 +97,12 @@ lifts** — with three honesty corrections the interrogation forced:
   dispatch), tagged with a NEW `DiscoveryProvenance::Guessed` **value** (✎I-m2 — a provenance value,
   NOT a new `CapabilityStatus`/`DiscoveryEvidence` lattice variant) so guessed surface is distinguishable
   from spec surface and cannot silently collide with a spec op under `fold_ops_into_surface`'s
-  `(method,path)` dedup (`discover.rs:1231`). Unconfirmed candidates NEVER enter findings; discovered
-  ops are SARIF **surface facts**, never SARIF results.
+  `(method,path)` dedup (`discover.rs:1249`). **✎RT-M3 carrier:** the `Guessed` tag rides the EXISTING
+  free-form `RestOperation.provenance: Vec<String>` evidence bag (`discover.rs:1263`) as a reserved
+  evidence-string (byte-safe on the always-compiled surface type; output + dedup key on it), NOT a new
+  typed always-compiled field (which would leak into the default rlib, invisible to both gates); the
+  `#[cfg(discover)] DiscoveryProvenance::Guessed` value is the discover-gated companion. Unconfirmed
+  candidates NEVER enter findings; discovered ops are SARIF **surface facts**, never SARIF results.
 
 ### Cross-cutting — safety, output, build
 
@@ -111,7 +123,9 @@ lifts** — with three honesty corrections the interrogation forced:
   change). ✎I-m3: the output/coverage table states the **per-family ceiling explicitly** — REST op/param
   `Confirmed` via calibration; GraphQL query-field `Confirmed` via UNDOC-04a; GraphQL arg via UNDOC-04b
   (possibly `Degraded`); undocumented-method via 405/`Allow`; GraphQL mutation/subscription
-  `PolicyBlocked` by construction.
+  `PolicyBlocked` by construction. **✎RT-m4:** the REST ceiling line carries the residual caveat —
+  calibration-**GUARDED**, not FP-immune (an adversarial selectively-reflecting WAF can force a
+  low-probability false `Confirmed`; inherent to any black-box oracle).
 
 - [ ] **BUILD-35**: **Dependency-graph-unchanged default + zero new crate + NON-VACUOUS gates.** ✎I-refuted:
   the invariant is the DEFAULT cargo-tree **dependency-graph sha `a7753795…` unchanged**
