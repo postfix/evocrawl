@@ -66,15 +66,22 @@ surface; it does **NOT** introduce a second search engine.
   `Confirmed` ONLY on an executed **differential witness** (behavioral/reflection/status delta vs a
   benign baseline, FP-guarded); otherwise `Unconfirmed`/`Degraded`. Existence ≠ reachability;
   per-family firing negative controls discriminate.
-- Everything behind an off-by-default feature (under/beside `discover`); **DEFAULT binary
-  byte-unchanged** (sha `a7753795…`); **zero new default-graph crate** (nm cfg-coverage +
-  cargo-tree gates); ONE gated send chokepoint (extended, never bypassed) on the reserved
+- Everything behind the off-by-default `discover` feature (guessing opt-in via `--undoc-discovery`);
+  **DEFAULT dependency-graph sha `a7753795…` unchanged + nm cfg-coverage** (zero discover-only symbols
+  in the default rlib — NOT compiled-binary byte-identity, no such gate exists); **zero new default-graph
+  crate** (cargo-tree gate); ONE gated send chokepoint (extended, never bypassed) on the reserved
   `DiscoveryBudget`; black-box / read-safe (mutating ops stay `PolicyBlocked` w/o
   `--allow-destructive`); seeded net-free determinism.
 
-**Status:** KICKOFF IN PROGRESS (2026-07-23). Scope + reuse mandate LOCKED. Intake research +
-requirements-interrogation + roadmap-red-team PENDING (this session). Phases number from **107**
-(continuing from v18's 106; no `--reset-phase-numbers`).
+**Status:** KICKOFF COMPLETE (2026-07-23). Scope + reuse mandate LOCKED; 4-agent intake research done;
+requirements-interrogation (RESHAPE-NEEDED; 1 BLOCKER + 6 MAJOR + 4 MINOR) + roadmap-red-team
+(RESHAPE-NEEDED; 1 BLOCKER + 3 MAJOR + 5 MINOR — 10/10 reuse anchors re-verified, zero drift) both RAN +
+folded (✎I / ✎RT). 10 requirements (UNDOC ×6 incl. 04a/04b split, SEC ×1, OUT ×1, BUILD ×2) across 5
+phases (107–111). Headline folds: guessed candidates QUARANTINED from the legacy `canary_echo`→
+`calibrated_ops`→`w_discover` confirm/reward path until the calibrated oracle exists (✎RT-B1); GraphQL
+split into field-existence (04a) + arg-binding (04b); "byte-unchanged binary" corrected to dep-graph-sha
+`a7753795…` + nm cfg-coverage (no binary-byte gate exists). Phases number from **107**. **NEXT:
+`/anvil-discuss-phase 107`.**
 
 ## Backlog (post-v15 candidates — co-driver 2026-07-21)
 
@@ -357,4 +364,4 @@ invalidated → Out of Scope with reason; new ones → Active; decisions → Key
 **After each milestone:** full review; Core Value still right?; audit Out of Scope; update Context.
 
 ---
-*Last updated: 2026-07-23 — v19.0 (evolutionary undocumented-operation discovery) KICKOFF IN PROGRESS. Co-driver scope LOCK (FORK 0): GA-driven undocumented-op/param/schema search over OpenAPI/REST + GraphQL, REUSING the shipped evolutionary engine (`src/evo/*` + v13/v15 discovery loop) — new candidate/gene-source + `w_discover`-class fitness + a Confirmed-only-on-differential-witness oracle, not a second search. Default binary byte-unchanged; ONE gated chokepoint on the reserved DiscoveryBudget; black-box/read-safe; honest two-axis coverage. Phases number from 107. Intake research + requirements-interrogation + roadmap-red-team PENDING this session.*
+*Last updated: 2026-07-23 — v19.0 (evolutionary undocumented-operation discovery) KICKOFF COMPLETE. Co-driver scope LOCK (FORK 0): GA-driven undocumented-op/param/schema search over OpenAPI/REST + GraphQL, REUSING the shipped evolutionary engine (`src/evo/*` + v13/v15 discovery loop) — new candidate/gene-source + `w_novel_ops` fitness + a Confirmed-only-on-differential-witness oracle, not a second search. 4-agent intake research + requirements-interrogation (RESHAPE-NEEDED, folded) + roadmap-red-team (RESHAPE-NEEDED, 10/10 reuse anchors verified, folded). 10 requirements / 5 phases (107–111). Invariant corrected: DEFAULT dependency-graph sha `a7753795…` unchanged + nm cfg-coverage (NOT compiled-binary byte-identity — no such gate). ONE gated chokepoint on the reserved DiscoveryBudget; black-box/read-safe; honest two-axis coverage; guessed candidates quarantined from the legacy confirm path (✎RT-B1). NEXT: `/anvil-discuss-phase 107`.*
