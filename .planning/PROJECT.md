@@ -31,52 +31,48 @@ structured attack-surface inventory of a target app, as a single static Rust bin
 evolutionary state-exploration and the active vuln detectors (XSS/IDOR) are the product
 vision built ON this foundation — later milestones.
 
-## Current Milestone: v20.0 — Deep DOM-XSS: evolutionary taint, SPA reach & client-side gadget chains
+## Current Milestone: v21.0 — Secret / credential exposure detection
 
-**Goal:** Deepen the shipped Tier-5 **chromiumoxide** sidecar into a first-class **deep client-side
-detection** capability — **NO engine swap** — across four axes, holding every locked invariant (the
-default single-static-musl binary unchanged; the sidecar stays the ONLY self-containment breaker).
+**Goal:** A black-box, **passive** detection family that flags secrets the target itself exposes to the
+crawler — provider API keys/tokens, cloud credentials, private-key blocks, hardcoded internal endpoints —
+by scanning **already-fetched** served responses (JS bundles via the shipped Tier-2 oxc ladder, inline
+HTML scripts, JSON/config bodies) through the existing crawl surface with **no new egress**.
 
-**Co-driver scope LOCK (kickoff, 2026-07-24, FORK 0):**
-- **Engine: KEEP chromiumoxide** (CDP → user-provided Chrome; opt-in `sidecar/` GNU member; graph
-  disjoint from the core, BUILD-06). NO pivot to WPE-WebKit/Servo, NO engine-trait/remote transport —
-  all milestone effort goes to DOM-XSS **depth**, not a render-substrate rewrite.
-- **Depth: ALL FOUR axes in-scope** (target features below).
+**Co-driver scope LOCK (kickoff, 2026-07-25, FORK 0):**
+- **Passive / read-only:** analyze response bodies the crawler already fetched; NO active probing, NO new
+  egress path (the one gated `Harness` is untouched). The cleanest invariant fit to date.
+- **Reuse, don't rebuild:** v2 `Detector` trait + registry (plug point), Tier-2 oxc JS string/assignment
+  extraction (`jstier2`, default), the `src/detect/race/redact.rs` credential-redaction primitive, and the
+  hard SEC-02 no-secret-in-evidence invariant.
 
 **Target features:**
-- **DOM-XSS-reveal GA fitness term** — close the **v4-deferred detection↔fitness loop** so the
-  evolutionary GA actively STEERS toward client-side-injectable surface (a `w_dom`-class term mirroring
-  `w_discover`/`w_novel_ops`). Reuses the shipped taint (`src/evo/sidecar_executor.rs`, `proto/` wire) +
-  fitness (`src/evo/fitness.rs`) machinery; **pre-registered ablation**; MUST NOT destabilize the
-  shipped, byte-stable default fitness contract.
-- **SPA / framework-aware reach** — client-side routing (hash / history / `pushState`), React/Vue/Angular
-  view transitions, and shadow-DOM / web-component sink traversal, extending the sidecar's faithful-DOM +
-  MutationObserver dependency tracking.
-- **Broadened sink/source oracle + client-side gadget families** — Trusted-Types-aware detection, DOM
-  clobbering, and prototype-pollution→gadget chains; each ships with a real oracle + a **firing negative
-  control** + honest §9.3 coverage.
-- **Higher-fidelity taint** — char / sub-string provenance (beyond the current FULL-marker-only match),
-  partial-flow detection, and sanitizer-bypass witnesses; raises the honest **Firm/Tentative** ceiling
-  without inflating it.
+- **Provider-signature detectors** — a corpus of known-provider secret formats (AWS AKIA/ASIA + checksum,
+  GCP, Azure, GitHub `ghp_`/`gho_`, Slack `xox*`, Stripe `sk_live`, Google `AIza`, PEM private keys, JWT,
+  …) with structural validators (prefix + length + checksum where the format defines one) ⇒ **Firm**, low FP.
+- **Entropy heuristic** — Shannon-entropy + charset/length gating on candidate strings for unknown/custom
+  secrets ⇒ honest **Tentative/Degraded** ceiling (heuristic ≠ verified).
+- **Source-aware scanning** — reuse Tier-2 oxc for JS literals/assignments; scan inline `<script>`,
+  JSON/config response bodies; classify location (external bundle vs inline vs API response).
+- **Redaction & honesty (SEC-02 extension)** — evidence carries only provider-class + location + a
+  **redacted fingerprint**, NEVER the raw secret (reuse/extend `race/redact.rs`); Firm = structurally
+  validated, Tentative = entropy heuristic; `NotObserved` ≠ `NotPresent`; per-class firing negative control.
+- **Honest output** — a new `secret: exposed` finding (CWE-798 / CWE-312 / CWE-200) across JSON/NDJSON/SARIF
+  with the §9.3 coverage table.
 
-**Locked invariants (carried):** engine = chromiumoxide (no swap); all new client-side capability lives
-in the **disjoint sidecar graph** + feature-gated core carriers; **DEFAULT dependency-graph sha
-`a7753795…` unchanged + nm cfg-coverage; zero new default-graph crate** (any sidecar-graph additions are
-chromiumoxide-only); client-side scope→method→destructive egress policy enforced via **CDP Fetch
-interception** mirroring the ONE gated core `Harness` order (extend, never bypass; fires under
-`test-bypass`); black-box / read-safe (mutating ops stay `PolicyBlocked` w/o `--allow-destructive`);
-honest fidelity vocabulary preserved (`xss: taint` distinct from `xss: structural` / `xss: execution`;
-Firm = flow+execution, Tentative = flow-alone; `NotObserved` ≠ `NotPresent`); deterministic (seeded
-ChaCha) net-free tests; the GA fitness change carries a **pre-registered ablation** (v13/v15 discipline).
+**Locked invariants (carried):** passive/read-only ⇒ **zero new egress** (one gated `Harness` untouched);
+off-by-default `secretscan` feature ⇒ **DEFAULT single-static-musl binary + dep-graph sha `a7753795…`
+byte-unchanged + nm cfg-coverage; zero new default-graph crate** (regex-vs-hand-rolled matchers is a plan
+call); black-box / read-safe; honest coverage vocabulary preserved (`NotObserved` ≠ `NotPresent`; Firm =
+structurally validated, Tentative = entropy heuristic); deterministic net-free tests; SEC-02
+no-secret-in-evidence is a HARD gate with a firing redaction control.
 
-**Status:** KICKOFF COMPLETE (2026-07-24). Scope + engine fork LOCKED (chromiumoxide; all four depth axes).
-4-agent intake research (HIGH, zero-new-crate verdict) + requirements-interrogation (RESHAPE-NEEDED; 1
-BLOCKER + 6 MAJOR + 7 MINOR — ✎I) + roadmap-red-team (RESHAPE-NEEDED; 1 BLOCKER + 5 MAJOR + 5 MINOR — ✎RT;
-8/8 reuse anchors re-verified) all RAN + folded. 15 requirements (DOMFIT ×2, DOMSPA ×3, DOMSINK ×4,
-DOMTAINT ×2, OUT-22, SEC-21, BUILD-37/38) across 7 phases (112–118). Headline folds: gadget-family `Firm`
-is per-candidate oracle execution decoupled from the coarse per-run `xss_execution` (✎RT-B1); the
-`dom-xss` source extension is a NAMED nm-enrollable item (✎I-B1); the ablation splits synthetic +
-`#[ignore]` real-Chrome (✎I-M6). Phases number from **112**. **NEXT: `/anvil-discuss-phase 112`.**
+**Anti-features (explicit, out of scope):** active secret *validation* by calling the provider API (a new
+egress + third-party contact — honestly `NotObserved`, never called out); git-history / source-repo
+scanning (gitleaks' domain, not a black-box crawler); secret rotation / remediation.
+
+**Status:** KICKOFF IN PROGRESS (2026-07-25). Scope + FORK-0 (passive/read-only) LOCKED. Research-first
+selected — 4-agent intake research RUNNING (Stack / Features / Architecture / Pitfalls). Requirements +
+roadmap NEXT. Phases number from **119**. **NEXT (after research): define requirements → roadmap.**
 
 ## Backlog (post-v15 candidates — co-driver 2026-07-21)
 
@@ -359,6 +355,24 @@ deviations (D108-METHOD, D110-DOUBLE-CREDIT). Independent security review **PASS
 2 Info accepted); MILESTONE-AUDIT-v19 = **PASS** (HIGH grounding). Autonomous run. See MILESTONES.md /
 MILESTONE-AUDIT-v19.md.
 
+### Validated (v20.0 — Deep DOM-XSS: evolutionary taint, SPA reach & client-side gadget chains, SHIPPED 2026-07-25)
+
+**v20.0 (7 phases, 112–118; 15 requirements)** — all validated (DOMFIT-01/02 · DOMSPA-01/02/03 ·
+DOMSINK-01/02/03/04 · DOMTAINT-01/02 · OUT-22 · SEC-21 · BUILD-37/38): deepened the shipped Tier-5
+chromiumoxide sidecar into deep client-side DOM-XSS detection (NO engine swap) across four axes — a
+`w_dom` GA fitness term (base Firm-delta + separate per-candidate gadget sub-term) closing the
+v4-deferred detection↔fitness loop; SPA/shadow reach (pushState/hashchange routing merged through the
+single scope gate, open shadow-DOM sinks, event-driven settle, per-sequence incognito isolation);
+broadened native sinks + nm-enrolled `DOM_XSS_TAINT_SOURCES` + Trusted-Types downgrade; DOM-clobbering +
+prototype-pollution gadget oracles (per-candidate execution-gated Firm decoupled from the per-run stamp,
+✎RT-B1); and higher-fidelity taint (char/substring provenance via a NON-LEAKING `WireTaintMarker.anchor`
++ sanitizer-bypass witnesses). Off-by-default `dom-xss` (dep-free) ⇒ DEFAULT dep-graph sha `a7753795…`
+byte-unchanged, Cargo.lock empty, zero new crate any graph; still chromiumoxide (the sidecar remains the
+ONLY self-containment breaker). default 414/0, dom-xss 424/0; every real-Chrome test `#[cfg(sidecar)]` +
+`#[ignore]` (executed green on Chrome 150); debt=0. Independent security review **PASSED** (F-01 resolved
+at close); MILESTONE-AUDIT-v20 = **PASS** (HIGH grounding). Autonomous driver-loop. See MILESTONES.md /
+MILESTONE-AUDIT-v20.md.
+
 ## Key Decisions
 
 | Decision | Rationale | Outcome |
@@ -406,4 +420,4 @@ invalidated → Out of Scope with reason; new ones → Active; decisions → Key
 **After each milestone:** full review; Core Value still right?; audit Out of Scope; update Context.
 
 ---
-*Last updated: 2026-07-24 — v20.0 (Deep DOM-XSS: evolutionary taint, SPA reach & client-side gadget chains) KICKOFF. Co-driver scope LOCK (FORK 0): KEEP chromiumoxide (no engine swap) + all four depth axes — feed DOM taint into the evo GA fitness loop, SPA/framework-aware reach (client routing, shadow DOM, web components), broaden sinks/sources into client-side gadget chains (Trusted-Types, DOM clobbering, prototype pollution), and higher-fidelity taint (char provenance, partial flows, sanitizer-bypass). Sidecar stays the ONLY self-containment breaker; DEFAULT dep-graph sha `a7753795…` unchanged + nm cfg-coverage + zero new default-graph crate; v17/v18/v19 backfilled into Validated. Research-first selected. Phases number from 112.*
+*Last updated: 2026-07-25 — v21.0 (Secret / credential exposure detection) KICKOFF. Co-driver scope LOCK (FORK 0): PASSIVE / read-only — scan already-fetched served responses (JS bundles via Tier-2 oxc, inline scripts, JSON/config bodies) for exposed provider secrets, cloud creds, private keys, hardcoded endpoints; ZERO new egress (one gated Harness untouched). Provider-signature detectors (structural validators ⇒ Firm) + entropy heuristic (⇒ Tentative) + SEC-02 redacted-fingerprint honesty (reuse race/redact.rs) + honest §9.3 coverage. Off-by-default `secretscan` ⇒ DEFAULT dep-graph sha `a7753795…` + binary byte-unchanged + nm cfg-coverage + zero new default-graph crate. Anti-features: active provider-API validation, git-history scanning, rotation/remediation. v20.0 moved to Validated. Research-first selected. Phases number from 119.*
