@@ -81,6 +81,12 @@ cargo test -p evocrawl --test sec_regression
 `cargo-zigbuild` is required only on hosts without a musl C toolchain (ring links C statically).
 Tests run on the host target and do **not** need the musl toolchain. *(manual — `docs/BUILD.md`.)*
 
+**Verified 2026-08-29 (decision tier):** `cargo test -p evocrawl --no-fail-fast` = **414 passed,
+0 failed**, matching the v20 milestone record. It requires `SMTC_CLIENT_TIMEOUT_MS=0` on a machine
+whose SMTC index is cold — one test shells out to the SMTC `send-monopoly` spec and otherwise fails
+on a client-read timeout after ~600 s (see F-2 in `docs/plans/README.md`). `docs/BUILD.md`'s stated
+counts (341/352) are stale. Both clippy gates run clean apart from one documented exception below.
+
 ## Conventions
 
 - **Feature-gate everything new OFF the default graph.** Every optional subsystem is `optional =
@@ -141,6 +147,14 @@ These are load-bearing across every milestone; breaking one is a release blocker
   `find_sinks matched=0` when the LSP is degraded; when that happens the **source-scan tests**
   (`review03_send_monopoly_no_direct_reqwest_in_detect`,
   `evo_send_monopoly_no_direct_reqwest_in_evo`) are the load-bearing enforcement.
+- **`src/detect/sarif.rs` and the other always-compiled files cannot be edited in a working tree.**
+  `v18_cfg_coverage::no_always_compiled_source_diff_under_v18_cfg` diffs them against `git show
+  HEAD:<file>`, so *any* uncommitted change fails it — including adding an `#[allow]`. This is why a
+  known `manual_contains` clippy warning at `sarif.rs:171` is left unfixed. The guard's baseline
+  expired when v18 was committed; see F-1 in `docs/plans/README.md`.
+- **The default test gate is not self-contained.** It shells out to a live SMTC daemon and is
+  unbounded in time on a cold index; a daemon timeout is indistinguishable from a real
+  security-invariant failure at the exit code.
 - **Never enable `rquickjs`'s `rust-alloc`/`allocator` features** — they silently NO-OP
   `set_memory_limit`, removing the Tier-4 memory bound. *(`Cargo.toml`, features section.)*
 - Real-Chrome sidecar tests need a clean `/tmp/chromiumoxide-runner` and `--test-threads=1`
@@ -153,12 +167,8 @@ These are load-bearing across every milestone; breaking one is a release blocker
 
 ## Unknowns
 
-- **Current test counts are unverified here.** `docs/BUILD.md` states 341 default / 352 `persist`;
-  `.smtc/memories/architect-v20-close.md` records 414 default / 424 `dom-xss` after v20. The suite
-  was not executed during this onboarding, so neither number is confirmed and BUILD.md's is
-  probably stale.
-- No build, clippy, or `ldd` command was executed during onboarding — every command above is
-  manifest/document-verified, not run-verified.
+- No release build or `ldd` command has been executed here — the musl static-link and
+  reproducible-artifact legs remain document-verified only.
 - `src/lib.rs`'s crate doc comment still describes "Phase 1 … scaffold", which is stale prose
   relative to the shipped surface.
 - README's headline banner tops out at v5.0 while later sections describe v7/v9 families; the
