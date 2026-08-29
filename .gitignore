@@ -6,6 +6,7 @@ target/
 .smtc-cache/
 log/
 rod-cli.yaml
+rod/
 *.tgz
 
 # Legacy POC (reference) leftovers
