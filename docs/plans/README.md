@@ -69,13 +69,21 @@ should just be done, not gated.
   no `ScanConfig` timeout is threaded to **any** door, the reqwest ones included. Making it
   configurable is a cross-cutting change to every send path, not a one-line fix.
 
-**Open decision — repository-wide rustfmt drift.**
+**Blocked on F-1 — repository-wide rustfmt drift.**
 
-`cargo fmt --check` (a documented gate in `docs/BUILD.md`) currently fails with **1394 diffs across
-~170 files**, most in modules v19/v20 never touched, so the drift is long-standing. Running
-`cargo fmt` is mechanical but rewrites most of the repository and would need the full suite re-run
-to prove the source-scanning security tests (which read `src/**` as text) still hold. Left for an
-explicit decision rather than done unasked.
+`cargo fmt --check` (a documented gate in `docs/BUILD.md`) fails with **1394 diffs across ~170
+files**, most in modules v19/v20 never touched, so the drift is long-standing.
+
+This was attempted on 2026-08-29 and **reverted**: `cargo fmt` rewrites 3 of the 6 files the v18
+source guard protects — `src/detect/mod.rs` (156 lines), `src/main.rs` (146),
+`src/protocol/mod.rs` (22) — and `no_always_compiled_source_diff_under_v18_cfg` fails immediately.
+The whole change was 167 files, +6616/−2169.
+
+Committing anyway would make the guard pass, because its baseline is `HEAD` — but that is exactly
+the F-1 loophole, and using it would push a 6600-line rewrite of always-compiled files past a check
+whose entire purpose is proving those files unchanged. **Order of work: fix F-1 first (pin the
+baseline to the real pre-P101 commit), then format, then re-run the suite.** Formatting first would
+overwrite the baseline that F-1's fix needs to pin.
 
 **Deliberately not taken — the three v19 optional follow-ups.**
 
