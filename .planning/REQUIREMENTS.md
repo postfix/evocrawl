@@ -1,208 +1,229 @@
-# Requirements: EvoCrawl (Rust) — v20.0 Deep DOM-XSS: evolutionary taint, SPA reach & client-side gadget chains
+# Requirements: EvoCrawl (Rust) — v21.0 Secret / credential exposure detection
 
-> **STATUS: LOCKED — 2026-07-24 (co-driver approved).** Scope LOCKED by the co-driver (FORK 0):
-> **"deepen the shipped Tier-5 chromiumoxide sidecar into deep client-side DOM-XSS detection across all
-> four depth axes — KEEP chromiumoxide, NO engine swap."** Shaped by a 4-agent intake research pass
-> (`.planning/research/v20-{STACK,FEATURES,ARCHITECTURE,PITFALLS,SUMMARY}.md`, all HIGH-confidence) and an
-> adversarial **requirements-interrogation (RESHAPE-NEEDED; 1 BLOCKER + 6 MAJOR + 7 MINOR —
-> `.planning/REQUIREMENTS-INTERROGATION-v20.md`; ✎I)** and a **roadmap-red-team (RESHAPE-NEEDED; 1 BLOCKER
-> + 5 MAJOR + 5 MINOR — `.planning/ROADMAP-REDTEAM-v20.md`; ✎RT — 8/8 reuse anchors re-verified)** — all
-> folded (see the roadmap for phase-level ✎RT folds; ✎RT-B1 reflected in DOMFIT-01 below).
+> **STATUS: FOLDED — 2026-07-25 (pending co-driver LOCK).** Scope LOCKED by the co-driver (FORK 0):
+> **"a black-box, PASSIVE secret-exposure detection family — scan ALREADY-FETCHED served responses
+> (JS bundles via Tier-2 oxc, inline scripts, JSON/config bodies) for exposed provider secrets, cloud
+> credentials, private keys, and hardcoded internal endpoints; ZERO new egress; the one gated Harness is
+> untouched."** Shaped by a 4-agent intake research pass
+> (`.planning/research/v21-{STACK,FEATURES,ARCHITECTURE,PITFALLS,SUMMARY}.md`, all HIGH-confidence) and an
+> adversarial **requirements-interrogation** (`.planning/REQUIREMENTS-INTERROGATION-v21.md`; RESHAPE-NEEDED —
+> 1 BLOCKER + 6 MAJOR + 4 MINOR; ✎I) — **all folded below.** The roadmap-red-team fold lands at roadmap time.
 
-Milestone type: **brownfield build** on the shipped v1.0–v19.0 foundation. Extends the v4 (phase 24)
-Tier-5 DOM-taint capability from *detection-only* to *deep client-side detection that steers the GA*.
+Milestone type: **brownfield build** on the shipped v1.0–v20.0 foundation. Adds the product's first
+**passive, read-safe** detection family — every prior `Detector` re-fetched or injected through the gated
+`Harness`; v21 reads bytes the crawler already holds and sends nothing.
 
 ## Frame (intake research + interrogation — source-verified, HIGH confidence)
 
-The v4 sidecar ships DOM-taint as **detection-only**: it observes execution-XSS, MutationObserver reveal
-edges, and FULL-marker source→sink taint flows, but taint has **never fed the GA** (`SequenceOutcome`
-carries no taint count; `sidecar_executor.rs` returns 0 for every fitness counter). v20 deepens this across
-four axes, holding every locked invariant. **Research verdict: all four axes need ZERO new crates and leave
-the DEFAULT dependency-graph sha `a7753795…` byte-unchanged** — every capability is a CDP command already
-generated in `chromiumoxide_cdp-0.9.1` or richer injected `INIT_SCRIPT` JS, wired through the dep-free
-`proto` crate via `#[serde(default)]` fields (the v4 `taint_markers` pattern). The two milestone-invalidating
-hazards are **client-side gadget-family false positives** (reachability ≠ exploitability — the most FP-prone
-DAST class) and **real-Chrome non-determinism**; both are mitigated by the shipped discipline (per-family
-real oracle + FIRING negative control; `Firm`=flow+execution; `#[cfg(sidecar)]`+`#[ignore]` real-Chrome
-partition; event-driven settle).
+A passive secret scanner is the **cleanest invariant fit the project has seen**: it reads already-fetched
+served bodies ⇒ **zero new egress** (the one gated `src/detect/harness.rs` chokepoint is never touched),
+and it needs **zero new crates** — `regex` (default, Cargo.toml:96), `base64` (default transitively, usable
+via `dep:base64` under the feature at zero graph cost), `serde_json` (default), `ring`/`sha2` (default,
+for the one-way fingerprint), and the `jstier2` oxc ladder (default) cover everything; Shannon entropy +
+CRC32 + base32/base62 decode are hand-rolled pure-Rust. The DEFAULT dep-graph sha `a7753795…` stays
+byte-unchanged **by construction**. *(All four verified by `cargo tree -e no-dev` at HEAD: sha `a7753795b130…`,
+`base64 0.22.1` / `ring 0.17.14` / `sha2 0.10.9` all present in the default graph.)*
 
-**Feature carrier (✎I-m2, pinned):** an off-by-default **`dom-xss`** feature gates the core-side
-client-observation carriers — the `w_dom` fitness field, its `SequenceOutcome.taint_flow_count` counter, and
-the `dom-xss`-gated `TAINT_SOURCES` extension (✎I-B1). All three carriers sit behind this ONE flag. The
-real-Chrome worker path stays behind the existing off-by-default **`sidecar`** feature; real-Chrome `w_dom`
-tests require the composition `--features dom-xss,sidecar`. The `sidecar/` crate + chromiumoxide remain the
-ONLY self-containment breaker, disjoint from the default graph (BUILD-06).
+**The pivot — ✎I-BLOCKER-1 (load-bearing reshape):** `crawl` and `scan` are **separate CLI subcommands**.
+`Command::Scan` reads the surface from a JSON **file** and deserializes it (`main.rs:372-374`), so a
+secret-bearing body cannot survive crawl→file→scan, and a `#[serde(skip)]` retention field would be **empty
+at scan time ⇒ a silent, always-`NotObserved` false clean**. Therefore secretscan is an **IN-CRAWL passive
+pass**, exactly mirroring the shipped v19 precedent (`main.rs:361` — undoc-discovery "runs during CRAWL, not
+the static-surface Scan pass"): each response body is scanned **while it is live in the crawl worker**, then
+**discarded** — no content is retained on `AttackSurface`, accumulated in memory, or written to disk. Only
+**redacted findings** persist (serde-visible) into the crawl output. A standalone `Command::Scan` on a
+reloaded (body-less) surface reports secretscan **`Unavailable`** — never a false NotObserved/clean. *(This
+reshape also dissolves the aggregate-retention OOM hazard ✎I-MAJOR-3: bodies are scanned and dropped
+per-worker, never pooled.)*
 
----
+**The central honesty LOCK (Firm ⟺ self-check):** **Firm** is reserved for a known provider format whose
+**structural validator passes** — a per-provider CRC checksum (GitHub CRC32-base62 in the last 6 chars;
+GitLab-routable `.<len><crc32>`; npm CRC32-base62 — each a **distinct** validator, ✎I-MINOR-3),
+embedded-checksum/base32 decode (AWS access-key-ID), or STRUCT decode (GCP SA-JSON, OpenAI `T3BlbkFJ` infix,
+PEM, JWT header→JSON). A distinctive **PREFIX-only** match (Google `AIza`, Stripe, Slack, Twilio, SendGrid,
+Azure) caps at **Tentative**. The **entropy** heuristic is **Tentative/Degraded, never Firm**. Validity
+("is this key live?") is always **`NotObserved`** — active provider-API validation is a LOCKED anti-feature
+(new egress). `NotObserved` ≠ `NotPresent` everywhere.
 
-## v20.0 Requirements
+**SEC-02 is NEVER-CARRY, not scrub-after (✎I-MAJOR-1/5):** the primary mechanism is that a captured secret
+VALUE is **never placed into any finding field, log, or output** — evidence is constructed from our-side
+facts only (provider class, `source_kind`, serving URL, match offset). The redactor (`race/redact.rs`) is
+**defense-in-depth**, not the guarantee (a keyword scrubber cannot catch a novel entropy blob). The
+cross-location dedup **fingerprint is a one-way `ring`/`sha2` SHA-256 digest** (NOT the FNV-1a in
+`sarif.rs:49`, which is non-cryptographic and brute-forceable given masked ends + length); secrets shorter
+than a safe threshold are **fully masked** (no partial emitted). The firing negative control asserts the
+secret bytes are absent across **JSON, NDJSON, and SARIF** (the real SARIF vector is the `result_for`
+message string, `sarif.rs:92` — there is no SARIF `snippet`).
 
-### DOM-XSS-reveal GA fitness (Axis 1 — flagship)
-
-- [ ] **DOMFIT-01**: The evolutionary GA rewards newly-surfaced client-side DOM-XSS flows via a
-  `w_dom`-class fitness term over the **per-eval delta of NEW `Firm`-tier flows** — `Firm` = flow **+**
-  execution on the same run (`sidecar_executor.rs:279-283`) — **filtered on `confidence == Firm`, NOT the
-  raw `taint_findings.len()` delta** (✎I-M1). A `Tentative` flow-alone contributes **zero** weight
-  (mirrors `w_discover`/`w_novel_ops` rewarding only the confirmed subset). Steering intent (honest
-  wording): the term **reinforces execution-confirmed client-side-injectable lineages** so the GA revisits
-  and elaborates them; because v4 Firm-tiering is **per-run** (one executing XSS marks all co-occurring
-  flows `Firm`), run-level attribution is a **documented ceiling** — optionally tightened by adding
-  per-flow execution linkage to the wire (planning decides; not required for v20). `w_dom` is wired to a
-  gadget family (Axis 3) ONLY after that family's oracle is proven non-vacuous, and — **✎RT-B1
-  (load-bearing)** — a gadget-family flow earns `Firm` by **per-candidate oracle execution** recorded on
-  `WireTaintFlow.gadget_chain` with its OWN confidence, **decoupled from the coarse per-run global
-  `xss_execution`**; `w_dom`'s gadget contribution counts ONLY those per-candidate-confirmed executions,
-  never the run-level `taint_flow_count` Firm delta (which would falsely reward a benign gadget
-  co-occurring with any unrelated executing XSS). (Base `w_dom` has the shipped v4 marker flows to reward
-  at the foundation phase — no bootstrapping gap.)
-- [ ] **DOMFIT-02**: The `w_dom` term is `#[cfg(feature="dom-xss")]`-gated and appended as a `let-f` rebind
-  (v19-P110 pattern) so the DEFAULT scalar fitness and `Weights` struct are byte-identical (no `dom-xss`
-  feature). Proven by **TWO separate proofs** (✎I-M6): (1) a **net-free synthetic-outcome fitness
-  ablation** — deterministic, multi-seed, over synthetic `SequenceOutcome{taint_flow_count:k}`, asserting
-  ON−OFF delta == `count·w_dom` exactly with `w_dom=0` as the blind control (the byte-stable-default
-  centerpiece, in the DEFAULT gate, clones the `discover_fitness.rs` shape); and (2) a SEPARATE
-  `#[cfg(feature="sidecar")]`+`#[ignore]` real-Chrome E2E asserting the sidecar produces a non-zero **Firm**
-  `taint_flow_count` on a known-injectable fixture (set-membership, NOT in the default gate). No new RNG
-  draw (persist-resume determinism holds). The `skip_serializing_if` helper is re-gated
-  `#[cfg(any(feature="discover", feature="dom-xss"))]` so `dom-xss`-without-`discover` compiles (✎I-m1).
-
-### SPA / framework-aware reach (Axis 2)
-
-- [ ] **DOMSPA-01**: The sidecar reveals client-side routes reached during gene execution —
-  `history.pushState`/`replaceState`, `hashchange`, `popstate` — and folds them (scope-filtered through the
-  existing gate) into the crawl frontier. In-document navigations issue no network request; the requests a
-  route then triggers ride the existing CDP Fetch interceptor (SEC-21). Navigation is driven **in-page**
-  (dispatched events / history API) — never a `page.goto` to a guessed URL that skips the gate.
-- [ ] **DOMSPA-02**: The sidecar traverses **open** shadow-DOM roots + web-component subtrees to hook their
-  sinks. Honesty is scoped precisely (✎I-m4): shared-prototype sink hooks (`Element.prototype.innerHTML`
-  etc.) fire **mode-agnostically**, so a marker→sink flow inside a `mode:'closed'` root IS observed; only
-  the genuinely-unobservable slice — closed-root **introspection / per-root sink discovery**
-  (`element.shadowRoot === null`) — renders `NotObserved` with a reason (never `NotPresent`).
-  Closed-shadow tree-walk is an anti-feature.
-- [ ] **DOMSPA-03**: Route/DOM settling uses a **quiescence-based bounded wait** — MutationObserver
-  quiescence + microtask-drain under a hard cap — optionally keyed on a framework-router completion signal
-  **where one is reliably exposed** (research grades that signal MEDIUM/unknown, so no acceptance hinges on
-  it — ✎I-m3), with idempotent append-dedup flow accumulation. The DEFAULT test suite stays deterministic +
-  net-free and asserts flow **set membership**, never order.
-
-### Broadened sink/source oracle + client-side gadget families (Axis 3)
-
-- [ ] **DOMSINK-01**: The taint oracle hooks a broadened **native** sink set — `document.writeln`,
-  `Range.createContextualFragment`, iframe `srcdoc`, `script.text`/`.textContent`, `Element.setAttributeNS`,
-  `window.open`, `fetch()`/`XMLHttpRequest.open` URLs — in the sidecar `INIT_SCRIPT` (disjoint graph). The
-  expanded **sources** — `document.cookie`, `window.opener`, `location.searchParams` — extend
-  `TAINT_SOURCES` **only under `#[cfg(feature="dom-xss")]`** (✎I-B1): the DEFAULT `TAINT_SOURCES` stays the
-  5-entry shipped const and default `.rodata` is byte-unchanged; the new `dom-xss` source symbols are
-  enrolled in the nm cfg-coverage marker list (BUILD-37). (Resolves the DOMSINK-01 ↔ BUILD-37
-  self-contradiction: a content change to an always-compiled core const would silently pass the graph-blind
-  sha gate + the symbol-blind nm gate while changing default `.rodata` — the v19 ✎I-M4 trap.)
-- [ ] **DOMSINK-02**: The sidecar observes the target's **Trusted-Types** enforcement mode and downgrades
-  honestly, WITH a paired oracle + **FIRING negative control** (✎I-M3): (a) an **enforcing**
-  `require-trusted-types-for 'script'` fixture where a marker→sink flow stays `NotObserved` (TT-blocked) —
-  detected by throw-on-string-sink-write — the downgrade fires; (b) a **report-only** (or no-TT) fixture
-  where the same flow IS reported live + note — detected via `SecurityPolicyViolationEvent.disposition ===
-  "report"` — the control that turns red if the downgrade over-fires. Neither "always downgrade" nor "never
-  downgrade" passes both.
-- [ ] **DOMSINK-03**: A **DOM-clobbering** named-collision oracle detects clobberable `document`/`window`
-  named properties that feed a sink; a **finding requires execution confirmation** (a clobberable name with
-  no consuming gadget is surface fact / `Tentative`, never a `Firm` finding); ships a real oracle + a FIRING
-  negative control (benign fixture with the name but no gadget stays `NotObserved`).
-- [ ] **DOMSINK-04**: A **prototype-pollution** oracle detects client-side pollution and known-gadget
-  reachability across **two distinct finding kinds** (✎I-m5): (a) a `dom: prototype-pollution-source`
-  finding whose `Firm` basis is the **pollution primitive observably executing** (a confirmed write to
-  `Object.prototype.x`) — NOT rendered as an XSS finding; and (b) a gadget **chain** that is a finding ONLY
-  when the full source→gadget→sink path executes (`__xss` fires). **Novel-gadget discovery is an explicit
-  anti-feature.** Ships a real oracle + a FIRING negative control.
-
-### Higher-fidelity taint (Axis 4)
-
-- [ ] **DOMTAINT-01**: Taint matching adds **char/substring provenance** and **partial-flow** detection
-  (recorded as `Tentative`), above a high-entropy sub-window threshold; below-threshold matches are
-  `NotObserved` (the FP-flood / determinism guard). The anchor is a **non-leaking representation — matched
-  **span offset + length** (and/or a redacted source-prefix token), NEVER the literal high-entropy marker
-  substring** (✎I-M2, SEC-21). It needs only match-span **position/length**, NOT the deferred value-context
-  classification (✎I-m6). Ships a firing negative control (a benign string near a sink stays `NotObserved`).
-- [ ] **DOMTAINT-02**: **Sanitizer-bypass witnesses** raise confidence to `Firm` ONLY when the bypass
-  payload actually executes; a fixture where the sanitizer CORRECTLY neutralizes the payload (e.g.
-  `encodeURI` / HTML-encode) MUST stay `NotObserved`/`Tentative` (firing control). Never `Firm` on a
-  partial/char-provenance flow without execution.
-
-### Honest output, security, build (invariants)
-
-- [ ] **OUT-22**: Two-axis §9.3 coverage — per-family **capability** status × per-observation **fidelity** —
-  renders across JSON / NDJSON / SARIF 2.1.0. A **capability-status + reason wire channel** is added to
-  `SidecarResponse` (a `Vec<{family, status, reason}>`, `serde(default, skip_serializing_if="Vec::is_empty")`)
-  so sidecar-only reasons (closed-shadow-introspection opacity / settle-timeout / un-traversed-framework)
-  cross the stdio boundary (✎I-M4). The DOM-family §9.3 rows are **feature-gated (present only under
-  `dom-xss`/`sidecar`)** — an explicit, documented divergence from the always-present detect-family
-  convention — so DEFAULT (sidecar-off) output stays **byte-identical** (skip-if-empty carriers). `xss:
-  taint` stays distinct from `xss: structural` / `xss: execution`; `Firm`=flow+execution,
-  `Tentative`=flow-alone. `NotObserved` ≠ `NotPresent` is an **anti-status honesty rule** (there is no
-  `NotPresent` enum variant by design), rendered with a reason.
-- [ ] **SEC-21**: ALL sidecar egress (incl. SPA-nav-triggered, web-component-internal, clobbered-form
-  requests) routes through the CDP Fetch interceptor mirroring the ONE core `Harness` gate order — the true
-  order **scope → destructive-URL → method/destructive-default-deny** (`sidecar/src/main.rs:435-472`,
-  ✎I-m7); mutating/destructive client actions stay `PolicyBlocked` without `--allow-destructive`; the core
-  half (`src/evo/**`) issues no HTTP and the send-monopoly scan covers new files + FIRES under
-  `test-bypass`; `url_allowed` unit tests add denial cases for the new pushState/clobber/web-component
-  vectors. **Marker hygiene:** minted markers never leak into evidence/logs/output — including the
-  DOMTAINT-01 anchor, which carries position/length metadata only, with a redaction test in the marker
-  battery (✎I-M2). **Per-sequence isolation (✎I-M5):** because `w_dom`'s per-eval delta is corruptible by
-  context-persisted sources (`localStorage`/`sessionStorage`/`document.cookie`/`window.name` persist across
-  pages in the same browser context; markers are minted once per run), each sequence uses a **fresh browser
-  context** (incognito) OR clears storage/cookies before each eval OR excludes context-persisted sources
-  from the `Firm` delta. (A fresh *page* alone defeats only realm-scoped prototype-pollution carryover.)
-- [ ] **BUILD-37**: The DEFAULT `cargo tree -e no-dev` sha stays **`a7753795…`** with **zero new
-  default-graph crate** (cargo-tree gate) + empty default `Cargo.lock` diff; nm cfg-coverage enrolls every
-  new named `dom-xss`-carrier symbol (incl. the gated `TAINT_SOURCES` extension); the banned-dep-class gate
-  holds; any embedded JS payload / corpus on a default-carrier path is under the `dom-xss` cfg (the
-  `.rodata` blind-spot guard — sha is graph-blind, nm is symbol-blind); any unavoidable new crate lands ONLY
-  in the disjoint sidecar graph + is pure-Rust + banned-class-clean (research verdict: none needed).
-- [ ] **BUILD-38**: The DEFAULT test suite is deterministic (seeded ChaCha) + net-free with every
-  real-Chrome test partitioned `#[cfg(feature="sidecar")]` + `#[ignore]` (v4 `sidecar_exec_xss.rs` pattern)
-  — the default `cargo test` count never depends on real Chrome; per-family FIRING negative controls ship
-  with their family; musl static-PIE release (default + `sidecar`) is ldd-clean; clippy 0 new.
+**Feature carrier:** an off-by-default **`secretscan = []`** dep-free umbrella gates the entire
+`src/detect/secretscan/**` tree, the in-crawl pass + its worker hooks, the redacted-findings carrier, the
+`ScanReport.secret_coverage`/coverage render, and the oxc literal-harvest arm. `default = ["jstier2"]` is
+unchanged. **`.rodata` TRAP (✎I stress-axis-4 PASS, load-bearing):** the provider-signature corpus +
+entropy/allowlist tables MUST be `#[cfg(feature="secretscan")] static` (never a default-path `const`) — a
+`const` slice inlines into anonymous `.rodata` with no nm symbol and slips past BOTH the graph-sha gate and
+nm cfg-coverage while changing the default binary (v20 DOMSINK-01↔BUILD-37 resolution).
 
 ---
 
-## Future Requirements (deferred to v20.x / later)
+## v21.0 Requirements
 
-- **jQuery-family sink hooks** (`$()`, `.html()`, `.attr()`) — conditional-load hooks, dedup against native.
-- **Trusted-Types policy-violation event capture + default-policy fallback** — differentiator beyond mode
-  observation.
-- **Value-context classification at every sink** (HTML / attribute / URL / code) — broad capture refactor;
-  DOMTAINT-01 deliberately does NOT depend on it (✎I-m6).
-- **Per-flow execution linkage on the wire** — would lift DOMFIT-01's run-level Firm attribution to per-flow
-  (✎I-M1); optional.
-- **Curated known-gadget PP reachability corpus expansion** — beyond a minimal seeded set.
+### Detection foundation
 
-## Out of Scope (explicit exclusions — cannot be claimed honestly, or engine-locked)
+- [ ] **SECRET-01**: A `#[cfg(feature="secretscan")]` **in-crawl passive scan pass** runs during `crawl`
+  where response bodies are live in the worker (the fetch path where the body is currently moved into
+  `spawn_blocking`, `crawl.rs:~1769/1781`; capture points extended under the feature to also read JSON/config
+  and — scoped — non-success/error bodies, which the shipped success-only html/js path drops at
+  `crawl.rs:1707`, ✎I-MAJOR-2/MINOR-4). Each body (external JS bundle, inline `<script>`, JSON/config,
+  scoped others) is scanned **in-worker and then DISCARDED** — NO content is retained on `AttackSurface`,
+  pooled across workers, or written to disk (SEC-02 + no self-OOM, ✎I-BLOCKER-1/MAJOR-3). The pass emits
+  **redacted** findings persisted serde-visible into the crawl output; a standalone `Command::Scan` on a
+  reloaded body-less surface (`main.rs:372-374`) reports secretscan **`Unavailable`** (never a false
+  NotObserved). Integration shape (crawl-phase pass à la `run_esm` vs a Detector invoked in-crawl + its
+  enable toggle) is a plan-phase decision; the invariant here is: in-crawl, live-body, discard-after,
+  redacted-findings-only, reloaded-scan-`Unavailable`. Default build (no `secretscan`) is byte-unchanged.
+- [ ] **SECRET-02**: A **SEC-02 NEVER-CARRY redaction + fingerprint spine** lands with the first phase that
+  emits any secret finding (v14 MA-5 precedent — not deferred). The secret VALUE is never placed into
+  `Finding.evidence`/`payload`/`request.body`/any log or output — evidence is built from our-side facts only
+  (`Finding.payload=""`, `request.body=None`). A `Secret`-style redacted-`Debug` newtype prevents
+  `Debug`/`Display` spill; a `redact_secret(matched) -> fingerprint` emits **provider-class + length +
+  masked ends + a one-way SHA-256 digest** (`ring`/`sha2`, default graph — NOT FNV-1a; ✎I-MAJOR-1), with
+  secrets below a safe-length threshold **fully masked**. `race/redact.rs` is reused/extended as
+  defense-in-depth (not the guarantee, ✎I-MAJOR-5). A **mandatory FIRING negative control** per provider
+  class: a body with a real-shaped secret FIRES a finding, then the serialized **JSON, NDJSON, and SARIF**
+  (message string, `sarif.rs:92`) are each asserted to contain the fingerprint but **NOT** the secret bytes
+  (never a "no finding" tautology).
 
-- **Engine swap to WPE-WebKit / Servo, or an engine-trait / remote-browser transport** — co-driver FORK-0
-  lock: KEEP chromiumoxide.
-- **Novel-gadget discovery** (vs known-gadget reachability) — not black-box-honest.
-- **Closed shadow-DOM introspection / tree-walk** — `mode:'closed'` is a web-platform impossibility (shared
-  sink hooks still fire; only introspection is opaque — ✎I-m4).
-- **Full dynamic taint-tracking VM** — needs an instrumented JS engine; engine LOCKED to chromiumoxide.
-- **Lowering the substring threshold to "catch more"** — FP flood; determinism hazard.
-- **`Firm` on flow-alone / gadget-chain without execution** — breaks the shipped fidelity contract.
-- **New DEFAULT-graph crate of any kind** — the sha `a7753795…` invariant.
+### Provider-signature oracle
+
+- [ ] **SECRET-03**: A **Firm** provider oracle over scanned content matches known-provider signatures via a
+  single-pass `regex::bytes::RegexSet` (corpus as a gated `static`) and emits **Firm** ONLY when a
+  **per-provider structural validator passes** — a **distinct** validator each (✎I-MINOR-3): GitHub
+  CRC32-base62 (`ghp_/gho_/ghu_/ghs_/ghr_`, last-6 checksum), GitLab-routable `.<len><crc32>`, npm
+  CRC32-base62; AWS `AKIA/ASIA…` base32 + embedded-account-id decode; STRUCT decode (GCP service-account
+  JSON, OpenAI `T3BlbkFJ` infix, PEM private-key block, JWT header→JSON). All validators hand-rolled
+  pure-Rust (no `crc32fast`/`data-encoding`/`pem`/`jsonwebtoken`). Findings carry `confidence: Firm`,
+  CWE-798/312. Firm is a **structural** claim, never "live/valid/active."
+- [ ] **SECRET-04**: A **Tentative** provider oracle matches high-value **PREFIX-only** providers with no
+  self-check — Google `AIza`, Stripe `(sk|rk|pk)_(live|test|prod)_`, Slack `xox[baprs]-`/`xapp-`, Twilio
+  `SK`, SendGrid `SG.`, npm-classic, Azure `Q~` infix, Anthropic `sk-ant-…`. These cap at **Tentative**;
+  `_test_`/publishable variants downgrade in severity. Never labelled Firm on a bare prefix.
+- [ ] **SECRET-05**: An **entropy heuristic** catches unknown/custom secrets — hand-rolled Shannon entropy
+  (no crate) + per-charset floors (base64 ≥4.5, hex ≥3.0) + minimum length, **gated to assignment context**
+  (RHS of a `(?i)(api[_-]?key|secret|token|passwd|password|auth|credential)`-named identifier / JSON key,
+  extracted via the oxc AST) and filtered by a shipped **benign-shape allowlist** (UUID v4, git SHA-1/256,
+  CDN asset-hash shapes) + a **placeholder/stopword/known-example corpus** (AWS `AKIAIOSFODNN7EXAMPLE`,
+  `EXAMPLE`, `your-api-key-here`, `<...>`, `changeme`, `dummy`). Entropy hits are **Tentative/Degraded,
+  never Firm** (entropy ≠ secrecy), and — like every class — **never-carry** (SECRET-02 governs a novel blob).
+
+### Content sources
+
+- [ ] **SECRET-06**: **AST candidate extraction** over served JS — extend the Tier-2 oxc walk
+  (`jsanalyze.rs::UrlVisitor` `:124-232`, an additive/sibling visitor arm, gated `secretscan`) to harvest
+  all string literals + assignment RHS from external JS bundles and inline `<script>` bodies as scan
+  candidates (structural extraction, NOT regex over raw minified text). The `jstier2_ts` tree-sitter path
+  mirrors the harvest for unparseable/minified bundles when that feature is on.
+- [ ] **SECRET-07**: **JSON/config body scan** — walk `serde_json::Value` string values of scanned JSON /
+  config response bodies (the JSON key is the assignment-context signal); a bounded raw-body `RegexSet`
+  fallback covers non-JSON config bodies.
+- [ ] **SECRET-08**: **Source-context / location classification** in every finding —
+  `source_kind ∈ {ExternalBundle, InlineScript, ApiJson, ConfigBody}` + serving URL — used as a
+  **confidence** signal (AST literal > minified byte run; named-key value > floating blob), a **severity**
+  signal (first-party inline `<script>` > first-party bundle > third-party vendor bundle), and a **dedup**
+  key (the same fingerprint across bundle + API body is ONE finding with N locations).
+
+### Recon (own finding kind — NOT a "secret")
+
+- [ ] **SECRET-09**: **Hardcoded internal-endpoint detection** (in the co-driver goal) — signature-match
+  RFC1918 / `*.internal` / `localhost:port` / staging-host URLs in scanned JS/config content, emitted under
+  a **distinct finding kind `exposure: internal-endpoint`** (NOT `secret: exposed`, ✎I-MAJOR-6), low
+  severity, CWE-200 — an honest structural exposure finding, never conflated with or inflating the
+  secret-finding count.
+
+### Output, safety & build
+
+- [ ] **OUT-23**: A new **`secret: exposed`** finding (CWE-798/312/200, `confidence` Firm/Tentative) and the
+  distinct **`exposure: internal-endpoint`** finding (CWE-200) render across **JSON / NDJSON / SARIF 2.1.0**
+  data-driven (no SARIF code change — `sarif.rs` dedups by `kind`, `cwe_help_uri`/`confidence_str` handle
+  it). A **§9.3 coverage table** renders via a dedicated `#[cfg(feature="secretscan")] secret_coverage()`
+  hook + `ScanReport.secret_coverage` field (independent of the `inject`-gated `family_coverage`;
+  `capability.rs` module gate widened to `any(proto,inject,secretscan)`). **Coverage-status rule (✎I-MAJOR-4,
+  capability describes CAPABILITY not hit-count):** a provider class whose detector+validator ran =
+  **`Supported`** (we can detect that class) regardless of whether a hit fired; the entropy heuristic =
+  **`Degraded`** (structural ceiling); **validity = `NotObserved`** (never attempted — active validation is
+  an anti-feature); a class whose precondition is absent (e.g. `jstier2` off ⇒ no JS-literal source, or a
+  reloaded body-less `scan`) = **`Unavailable`**. `NotObserved` ≠ `NotPresent`; every status renders.
+- [ ] **SEC-22**: **Safety & honesty spine** — SEC-02 NEVER-CARRY is a HARD gate (SECRET-02 firing controls
+  per class assert value-absence across JSON/NDJSON/SARIF); the send-monopoly holds **by construction**
+  (`src/detect/secretscan/**` + the in-crawl pass have zero egress tokens; `sec_regression` review03 scan
+  passes; a `_secretscan_bypass_direct_send` firing control ships under `test-bypass` for non-vacuity); a
+  **curated FP-fixture acceptance** (minified bundle, base64 image, UUID, git SHA, AWS example key, docs
+  snippet) yields **ZERO** findings; a **non-false-clean test** proves a reloaded body-less `scan` reports
+  secretscan `Unavailable` (not a silent NotObserved, ✎I-BLOCKER-1); no finding string claims liveness
+  ("valid/live/active" banned).
+- [ ] **BUILD-39**: **Default binary byte-unchanged** — `secretscan = []` adds no `dep:` on the default
+  graph; DEFAULT `cargo tree -e no-dev` sha stays `a7753795…`; a new `tests/secretscan_cfg_coverage.rs`
+  enrolls the family's named symbols (corpus/tables as gated **`static`**, source-diff/`.rodata` guarded per
+  the v20 trap) and proves them absent from the default rlib + present under `--features secretscan`;
+  `scripts/banned-dep-gate.sh` gains a `secretscan` clause (empty graph-delta over default; no
+  C/`*-sys`/OpenSSL); zero new crate in any graph.
+- [ ] **BUILD-40**: **Release, determinism & bounds** — the family builds musl static-PIE (default AND
+  `--features secretscan`), ldd-clean; a net-free deterministic test suite over every scan path; **bounded
+  per-body scan** (byte cap + char-boundary-safe slicing, `chars().take(cap)` — the v7 multibyte-panic
+  precedent) + content-hash dedup of shared vendor bundles (no aggregate retention — bodies are scanned
+  in-worker and discarded, SECRET-01).
+
+---
+
+## Future Requirements (v21.x / deferred — earned by a finding, not built up front)
+
+- **AWS secret-access-key via proximity corroboration** — a bare 40-char base64 secret-key is un-provable;
+  Tentative→Firm ONLY when adjacent to a detected `AKIA…` id / `aws`-named assignment. Deferred until
+  AKIA-id detection + AST neighborhood are stable.
+- **Sourcemap-reference flag** (`//# sourceMappingURL=…`) — flag the *reference* only (fetching the `.map`
+  is new egress ⇒ anti-feature).
+- **Custom provider signatures** (`--secret-patterns` user file) — operator-extensible corpus without a rebuild.
+- **HTML attribute / comment scan** (`data-*`, `<!-- … -->`).
+- **First-party vs third-party severity weighting** by crawl-scope host model.
+- **Long-tail provider corpus** (toward secrets-patterns-db breadth) + **cross-body dedup graph**.
+
+## Out of Scope (anti-features — each breaks a LOCKed invariant; honestly `NotObserved`/`Unavailable`)
+
+- **Active provider-API validation** ("is the key live?") — a new egress + third-party contact from a leaked
+  secret; violates passive/read-only + zero-new-egress + untouched-Harness. Validity renders `NotObserved`,
+  never attempted. (A future, explicitly-scoped, opt-in "active validation" milestone only.)
+- **Git-history / source-repo scanning** — gitleaks' domain; a black-box crawler has no repo, only served bytes.
+- **Secret rotation / remediation / auto-revoke** — a customer workflow, not detection; needs provider write creds.
+- **Emitting the raw secret in evidence** — a direct SEC-02 violation (the report becomes an exfil vector).
+- **Fetching referenced sourcemaps / lazy chunks to scan them** — any un-fetched URL is new egress.
+- **Firm on a bare distinctive prefix** — no self-check ⇒ a look-alike / placeholder mis-fires as Firm;
+  PREFIX-only caps at Tentative.
+- **Whole ~1600-entry secrets-patterns-db corpus day one** — FP-prone unmaintained long tail; curated
+  high-value ~20–30 + user-extensible instead.
+
+---
 
 ## Traceability
 
-| Requirement | Phase | Status |
-|---|---|---|
-| DOMFIT-01 | 112 (base term) + 116 (gadget-family wiring) | pending |
-| DOMFIT-02 | 112 | pending |
-| DOMSPA-01, DOMSPA-02, DOMSPA-03 | 113 | pending |
-| DOMSINK-01, DOMSINK-02 | 114 | pending |
-| DOMSINK-03 | 115 | pending |
-| DOMSINK-04 | 116 | pending |
-| DOMTAINT-01, DOMTAINT-02 | 117 | pending |
-| OUT-22 | 118 (capability channel built P113) | pending |
-| SEC-21 | 118 (isolation P113; egress-denial P113/P115; spine) | pending |
-| BUILD-37, BUILD-38 | 118 (spine re-asserted every phase) | pending |
+*(Filled by the roadmap — each REQ-ID maps to exactly one phase; 100% coverage validated at roadmap time.)*
 
-*15 requirements across 6 families, mapped to 7 phases (112–118). Both independence gates folded:
-requirements-interrogation (1 BLOCKER + 6 MAJOR + 7 MINOR, ✎I) + roadmap-red-team (1 BLOCKER + 5 MAJOR +
-5 MINOR, ✎RT — 8/8 reuse anchors re-verified). Phases number from 112.*
+| REQ-ID | Phase | Status |
+|---|---|---|
+| SECRET-01 | — | pending |
+| SECRET-02 | — | pending |
+| SECRET-03 | — | pending |
+| SECRET-04 | — | pending |
+| SECRET-05 | — | pending |
+| SECRET-06 | — | pending |
+| SECRET-07 | — | pending |
+| SECRET-08 | — | pending |
+| SECRET-09 | — | pending |
+| OUT-23 | — | pending |
+| SEC-22 | — | pending |
+| BUILD-39 | — | pending |
+| BUILD-40 | — | pending |
+
+---
+*Requirements (interrogation-folded) for v21.0 (Secret / credential exposure detection) — 13 requirements
+across detection foundation, provider oracle, content sources, recon, and output/safety/build.
+Passive/read-only (FORK 0), IN-CRAWL pass (v19 precedent — ✎I-BLOCKER-1); zero new egress; zero new
+default-graph crate; Firm ⟺ self-check; SEC-02 never-carry with a SHA-256 fingerprint. Phases number from 119.*
