@@ -40,6 +40,10 @@ pub struct FixtureServer {
     _handle: tokio::task::JoinHandle<()>,
     routes: Arc<Mutex<HashMap<String, Handler>>>,
     raw_routes: Arc<Mutex<HashMap<String, RawHandler>>>,
+    /// Catch-all handler used when no exact route matches — lets a test serve a TRUE soft-404-
+    /// everything / blanket-echo-everything (v19.0 P108 oracle firing controls). `None` ⇒ the
+    /// default 404 (existing behavior preserved for every test that does not register one).
+    fallback: Arc<Mutex<Option<Handler>>>,
 }
 
 impl FixtureServer {
@@ -55,6 +59,7 @@ impl FixtureServer {
         let routes: Arc<Mutex<HashMap<String, Handler>>> = Arc::new(Mutex::new(HashMap::new()));
         let raw_routes: Arc<Mutex<HashMap<String, RawHandler>>> =
             Arc::new(Mutex::new(HashMap::new()));
+        let fallback: Arc<Mutex<Option<Handler>>> = Arc::new(Mutex::new(None));
 
         // Pre-register /echo — reflects q param + all received headers.
         {
@@ -95,6 +100,7 @@ impl FixtureServer {
 
         let routes_task = routes.clone();
         let raw_routes_task = raw_routes.clone();
+        let fallback_task = fallback.clone();
         let handle = tokio::spawn(async move {
             loop {
                 let Ok((mut stream, _)) = listener.accept().await else {
@@ -102,6 +108,7 @@ impl FixtureServer {
                 };
                 let routes = routes_task.clone();
                 let raw_routes = raw_routes_task.clone();
+                let fallback = fallback_task.clone();
                 tokio::spawn(async move {
                     // Read request (one read; fixtures send small requests).
                     let mut buf = vec![0u8; 16384];
@@ -130,11 +137,21 @@ impl FixtureServer {
                                 let (status, content_type, body) = handler(&req);
                                 (status, vec![("Content-Type".to_string(), content_type)], body)
                             } else {
-                                (
-                                    404,
-                                    vec![("Content-Type".to_string(), "text/plain".to_string())],
-                                    "Not Found".to_string(),
-                                )
+                                let fb = fallback.lock();
+                                if let Some(handler) = fb.as_ref() {
+                                    let (status, content_type, body) = handler(&req);
+                                    (
+                                        status,
+                                        vec![("Content-Type".to_string(), content_type)],
+                                        body,
+                                    )
+                                } else {
+                                    (
+                                        404,
+                                        vec![("Content-Type".to_string(), "text/plain".to_string())],
+                                        "Not Found".to_string(),
+                                    )
+                                }
                             }
                         }
                     };
@@ -163,6 +180,7 @@ impl FixtureServer {
             _handle: handle,
             routes,
             raw_routes,
+            fallback,
         }
     }
 
@@ -185,6 +203,13 @@ impl FixtureServer {
     #[allow(dead_code)] // used only by test crates that need custom response headers (open-redirect)
     pub fn register_raw(&self, path: &str, handler: RawHandler) {
         self.raw_routes.lock().insert(path.to_string(), handler);
+    }
+
+    /// Register (or replace) the CATCH-ALL fallback handler used when no exact route matches — a
+    /// TRUE soft-404-everything / blanket-echo-everything for the P108 oracle firing controls.
+    #[allow(dead_code)] // used only by the v19 undoc-oracle test crate
+    pub fn register_fallback(&self, handler: Handler) {
+        *self.fallback.lock() = Some(handler);
     }
 }
 

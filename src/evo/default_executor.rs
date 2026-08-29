@@ -287,6 +287,17 @@ pub const TAINT_SOURCES: &[&str] = &[
     "windowName",
 ];
 
+/// v20.0 P114 (DOMSINK-01, ✎RT-M4 / ✎I-B1): the client-side taint **sources** that exist ONLY under
+/// the off-by-default `dom-xss` feature — chained onto [`TAINT_SOURCES`] in [`mint_markers`]. It is a
+/// NAMED, `#[cfg]`-gated `static` (NOT cfg-attributed literals inside the anonymous-`.rodata`
+/// `TAINT_SOURCES` const, which would be nm-invisible AND would change default `.rodata`): a `static`
+/// emits an `nm` data symbol whereas a `const` is inlined and emits none (empirically verified), so
+/// the nm cfg-coverage gate can enroll `DOM_XSS_TAINT_SOURCES` as PRESENT under `--features dom-xss`
+/// and ABSENT from the default rlib — keeping the default `TAINT_SOURCES` a byte-unchanged 5-entry
+/// const. The sidecar's `taint_seed_script`/`taint_nav_url` switch on these exact names.
+#[cfg(feature = "dom-xss")]
+pub static DOM_XSS_TAINT_SOURCES: &[&str] = &["cookie", "opener", "searchParams"];
+
 /// A deterministic 64-bit mix (SplitMix64) — the same fixed constants Rust's own `SmallRng` uses.
 /// Pure + portable (no platform hash), so a fixed seed yields identical marker bytes everywhere.
 fn splitmix64(mut x: u64) -> u64 {
@@ -337,7 +348,17 @@ impl TaintGen {
     /// order. This is the request-side taint channel the core hands the sidecar (TAINT-03).
     pub fn mint_markers(seed: u64) -> Vec<(String, String)> {
         let mut tg = Self::new(seed);
-        TAINT_SOURCES
+        // DEFAULT: the 5-entry shipped source set (byte-unchanged). Under `dom-xss`, chain the NAMED
+        // `DOM_XSS_TAINT_SOURCES` extension (✎I-B1) — one marker minted per source, in fixed order.
+        #[cfg(not(feature = "dom-xss"))]
+        let sources: &[&str] = TAINT_SOURCES;
+        #[cfg(feature = "dom-xss")]
+        let sources: Vec<&str> = TAINT_SOURCES
+            .iter()
+            .copied()
+            .chain(DOM_XSS_TAINT_SOURCES.iter().copied())
+            .collect();
+        sources
             .iter()
             .map(|src| (src.to_string(), tg.next_marker(src)))
             .collect()
@@ -618,6 +639,7 @@ impl DefaultExecutor {
     #[cfg(feature = "discover")]
     async fn realize_invokes(&mut self, invokes: &[Gene]) -> DiscoveryTally {
         let mut tally = DiscoveryTally::default();
+        let mut miss_cache = std::collections::HashMap::new();
         for gene in invokes {
             let Some((adapter_id, _op_id)) = super::discover::parse_op_ref(&gene.element_ref)
             else {
@@ -627,6 +649,51 @@ impl DefaultExecutor {
                 continue;
             };
             let adapter_id = adapter_id.to_string();
+            // v19.0 UNDOC-03/04a (P108/P109): a guessed candidate is routed to the Confirmed-witness
+            // oracle — the REST calibrated differential (openapi) or the GraphQL type-error
+            // differential (P109). Confirmed ⇒ the P107 quarantine LIFTS (credit calibrated_ops + fold
+            // as a Guessed-tagged recovered op); UNCONFIRMED/DEGRADED ⇒ the P107 zero-credit path
+            // (contributes nothing — a soft-404 / masked-error target must NOT false-confirm a guess).
+            // Each oracle issues its OWN read-classified probes on the reserved DiscoveryBudget (the
+            // SAME metered door), so a guessed gene is NOT sent through realize_invoke_metered here.
+            if super::discover::gene_is_guessed(gene) {
+                let confirmed = if adapter_id == "graphql" {
+                    super::discover::undoc_graphql_oracle_confirm(
+                        gene,
+                        adapter.as_ref(),
+                        &self.harness,
+                        &self.discovery_budget,
+                    )
+                    .await
+                } else {
+                    super::discover::undoc_oracle_confirm(
+                        gene,
+                        &adapter_id,
+                        &self.harness,
+                        &self.discovery_budget,
+                        &mut miss_cache,
+                    )
+                    .await
+                };
+                // UNDOC-02: a realized guessed probe is a novel-surface reveal (honest count, NOT
+                // rewarded — the reward reads confirmed_undoc_ops only, so the B1 quarantine holds).
+                tally.novel_undoc_ops += 1;
+                if let Some(op) = confirmed {
+                    tally.calibrated_ops += 1;
+                    // UNDOC-02: the CONFIRMED-undocumented subset — the ONLY quantity w_novel_ops
+                    // rewards (additive to w_discover's calibrated_ops steering).
+                    tally.confirmed_undoc_ops += 1;
+                    if !self
+                        .recovered_ops_detail
+                        .iter()
+                        .any(|e| e.adapter == op.adapter && e.id == op.id)
+                    {
+                        tally.recovered_ops += 1;
+                        self.recovered_ops_detail.push(op);
+                    }
+                }
+                continue;
+            }
             let observations = match super::discover::realize_invoke_metered(
                 gene,
                 adapter.as_ref(),
@@ -681,6 +748,8 @@ struct DiscoveryTally {
     inferred_schemas: usize,
     correlated_links: Vec<crate::protocol::EffectLink>,
     calibrated_ops: usize,
+    novel_undoc_ops: usize,
+    confirmed_undoc_ops: usize,
 }
 
 impl Executor for DefaultExecutor {
@@ -759,6 +828,8 @@ impl Executor for DefaultExecutor {
                     out.inferred_schemas = disc.inferred_schemas;
                     out.correlated_links = disc.correlated_links.clone();
                     out.calibrated_ops = disc.calibrated_ops;
+                    out.novel_undoc_ops = disc.novel_undoc_ops;
+                    out.confirmed_undoc_ops = disc.confirmed_undoc_ops;
                 }
                 return out;
             };
@@ -773,6 +844,8 @@ impl Executor for DefaultExecutor {
                     neutral.inferred_schemas = disc.inferred_schemas;
                     neutral.correlated_links = disc.correlated_links.clone();
                     neutral.calibrated_ops = disc.calibrated_ops;
+                    neutral.novel_undoc_ops = disc.novel_undoc_ops;
+                    neutral.confirmed_undoc_ops = disc.confirmed_undoc_ops;
                 }
                 return neutral;
             };
@@ -868,6 +941,14 @@ impl Executor for DefaultExecutor {
                         correlated_links: disc.correlated_links.clone(),
                         #[cfg(feature = "discover")]
                         calibrated_ops: disc.calibrated_ops,
+                        #[cfg(feature = "discover")]
+                        novel_undoc_ops: disc.novel_undoc_ops,
+                        #[cfg(feature = "discover")]
+                        confirmed_undoc_ops: disc.confirmed_undoc_ops,
+                        #[cfg(feature = "dom-xss")]
+                        taint_flow_count: 0,
+                        #[cfg(feature = "dom-xss")]
+                        gadget_flow_count: 0,
                     }
                 }
                 // ANY gate denial (scope/method/destructive/budget) → fully NEUTRAL (RT:BLOCKER-3);
@@ -881,6 +962,8 @@ impl Executor for DefaultExecutor {
                         neutral.inferred_schemas = disc.inferred_schemas;
                         neutral.correlated_links = disc.correlated_links.clone();
                         neutral.calibrated_ops = disc.calibrated_ops;
+                        neutral.novel_undoc_ops = disc.novel_undoc_ops;
+                        neutral.confirmed_undoc_ops = disc.confirmed_undoc_ops;
                     }
                     neutral
                 }
@@ -1247,9 +1330,18 @@ mod tests {
             a, b,
             "marker minting must be a pure function of the run seed"
         );
-        // One marker per canonical source, in the fixed source order.
+        // One marker per canonical source, in the fixed source order. Under `dom-xss` the NAMED
+        // `DOM_XSS_TAINT_SOURCES` extension is chained on (✎I-B1); default stays the 5-entry set.
         let sources: Vec<&str> = a.iter().map(|(s, _)| s.as_str()).collect();
-        assert_eq!(sources, TAINT_SOURCES.to_vec());
+        #[cfg(not(feature = "dom-xss"))]
+        let expected: Vec<&str> = TAINT_SOURCES.to_vec();
+        #[cfg(feature = "dom-xss")]
+        let expected: Vec<&str> = TAINT_SOURCES
+            .iter()
+            .copied()
+            .chain(DOM_XSS_TAINT_SOURCES.iter().copied())
+            .collect();
+        assert_eq!(sources, expected);
         // A different seed diverges (the markers actually depend on the seed).
         assert_ne!(TaintGen::mint_markers(1), TaintGen::mint_markers(2));
         // High-entropy + distinct per source: each marker carries its source, a 32-hex tail, and no

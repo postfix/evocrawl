@@ -32,7 +32,7 @@ use crate::login::{self, FormLogin};
 use crate::normalize::{Normalized, normalize};
 use crate::oauth::{self, OAuth2Grant, OAuth2Settings};
 use crate::ratelimit::HostRateLimiter;
-use crate::report::{EvoProvenance, ExecutionXssRecord, RevealEdge, TaintFlowRecord};
+use crate::report::{DomCapabilityRow, EvoProvenance, ExecutionXssRecord, RevealEdge, TaintFlowRecord};
 use crate::revision::{self, TargetRevision};
 use crate::robots::RobotsCache;
 use crate::scope::{Scope, authority};
@@ -70,6 +70,14 @@ pub struct EvoRunConfig {
     /// no-browser [`DefaultExecutor`]; `Some` ⇒ drive faithful DOM genes via the out-of-process
     /// `evocrawl-sidecar`. The sidecar binary graph is disjoint from this (default) binary (BUILD-06).
     pub sidecar_bin: Option<String>,
+    /// v19.0 UNDOC-01 (opt-in, `#[cfg(feature="discover")]`): enable GA-driven UNDOCUMENTED-op
+    /// discovery — `seed_undoc_op_genes` mints QUARANTINED guessed candidates in `run_esm`. OFF ⇒
+    /// byte-identical to v15/v18 (no undocumented probes). Requires `--evo`.
+    #[cfg(feature = "discover")]
+    pub undoc_discovery: bool,
+    /// v19.0 UNDOC-01: per-scan undocumented-candidate cap `C` (0 ⇒ [`crate::evo::DEFAULT_UNDOC_CANDIDATE_CAP`]).
+    #[cfg(feature = "discover")]
+    pub undoc_probe_budget: usize,
 }
 
 /// Resolved options for a single crawl run, derived from [`Config`] (+ the CLI seed).
@@ -454,6 +462,12 @@ struct EvoCtx {
     /// is bounded ACROSS the concurrent `JoinSet` (red-team M5). Never draws from the detect budget.
     #[cfg(feature = "discover")]
     discovery_budget: crate::evo::DiscoveryBudget,
+    /// v19.0 UNDOC-01 (opt-in): mint QUARANTINED guessed candidates in `run_esm` when set.
+    #[cfg(feature = "discover")]
+    undoc_discovery: bool,
+    /// v19.0 UNDOC-01: per-scan guessed-candidate cap `C` handed to `seed_undoc_op_genes`.
+    #[cfg(feature = "discover")]
+    undoc_probe_budget: usize,
 }
 
 /// One ESM task's buffered result — folded into the frontier + surface at the coordinator's
@@ -476,6 +490,9 @@ struct EsmOutput {
     /// Confirmed source→sink taint flows from the opt-in Tier-5 sidecar surfaced as `xss: taint`
     /// findings (TAINT-02); empty on the DEFAULT no-browser path.
     taint_flows: Vec<TaintFlowRecord>,
+    /// v20.0 DOM-XSS capability-coverage rows (OUT-22) from the P113
+    /// `SidecarExecutor::capabilities()` channel; empty on the DEFAULT no-browser path.
+    dom_capabilities: Vec<DomCapabilityRow>,
     /// v15.0 DISCOVER-10 (P85): ops recovered from live realization this page, folded into the
     /// detect-engine surface (`rest_operations`) + frontier (concrete GET endpoints) at the barrier.
     #[cfg(feature = "discover")]
@@ -507,6 +524,7 @@ async fn run_esm(
         reveal_edges: Vec::new(),
         execution_xss: Vec::new(),
         taint_flows: Vec::new(),
+        dom_capabilities: Vec::new(),
         #[cfg(feature = "discover")]
         discovered_ops: Vec::new(),
         #[cfg(feature = "persist")]
@@ -585,6 +603,18 @@ async fn run_esm(
                         })
                         .collect();
                 }
+                // v20.0 two-axis §9.3 CAPABILITY axis (OUT-22): map the P113 capability channel
+                // (`SidecarExecutor::capabilities()`) 1:1 into serde-friendly report rows — the
+                // complement of the `xss: taint` fidelity flows above. Empty ⇒ nothing rendered.
+                out.dom_capabilities = exec
+                    .capabilities()
+                    .iter()
+                    .map(|c| DomCapabilityRow {
+                        family: c.family.clone(),
+                        status: c.status.clone(),
+                        reason: c.reason.clone(),
+                    })
+                    .collect();
                 if exec.failed() {
                     tracing::warn!(page = %page_url, "sidecar reported a mid-run failure; partial evo result");
                 }
@@ -637,6 +667,14 @@ async fn run_esm(
             candidates.extend(adapter.discover(&surface, &evo.discovery_policy));
         }
         pool.extend(crate::evo::seed_op_genes(&candidates));
+        // v19.0 UNDOC-01 (opt-in, ✎RT-B1): mint QUARANTINED guessed undocumented-op candidates ONLY
+        // when the operator opted in via `--undoc-discovery`. OFF ⇒ byte-identical to v15/v18 (no
+        // guessed genes). Guessed candidates ride the SAME metered path but are isolated from the
+        // confirm/reward chain by the executor's quarantine guard; all confirm-crediting is deferred
+        // to P108/P109. Capped at `undoc_probe_budget` (✎RT-m1); the reserve is the single shared Arc.
+        if evo.undoc_discovery {
+            pool.extend(crate::evo::seed_undoc_op_genes(&candidates, evo.undoc_probe_budget));
+        }
     }
 
     if pool.is_empty() {
@@ -793,6 +831,14 @@ fn apply_esm_batch(
         for tf in esm.taint_flows {
             if !report.evo.taint_flows.contains(&tf) {
                 report.evo.taint_flows.push(tf);
+            }
+        }
+        // v20.0 two-axis §9.3 CAPABILITY axis (OUT-22): merge this page's DOM capability-coverage rows
+        // (the P113 `SidecarExecutor::capabilities()` channel) into the report deduped first-seen —
+        // mirrors the taint_flows merge. Empty on the default no-browser path ⇒ nothing merged.
+        for c in esm.dom_capabilities {
+            if !report.evo.dom_capabilities.contains(&c) {
+                report.evo.dom_capabilities.push(c);
             }
         }
         // v15.0 DISCOVER-10 (P85, part d): fold this page's discovered ops into the detect-engine
@@ -1131,6 +1177,10 @@ async fn crawl_core(
                 discovery_policy,
                 #[cfg(feature = "discover")]
                 discovery_budget,
+                #[cfg(feature = "discover")]
+                undoc_discovery: evo_cfg.undoc_discovery,
+                #[cfg(feature = "discover")]
+                undoc_probe_budget: evo_cfg.undoc_probe_budget,
             })
         }
         None => None,

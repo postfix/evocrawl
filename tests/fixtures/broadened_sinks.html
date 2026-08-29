@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>broadened sinks</title></head>
+<body>
+<div id="host"></div>
+<script>
+// v20.0 P114 (DOMSINK-01): pipe the `location` taint marker (carried in the URL fragment by
+// taint_nav_url) into each broadened NATIVE sink so the sidecar's INIT_SCRIPT hooks record one
+// source->sink flow per sink. No Trusted-Types here (all string writes execute).
+(function () {
+  var M = decodeURIComponent(location.hash.slice(1));
+  if (!M) { M = 'no-marker'; }
+  // URL sinks.
+  try { window.open(M, '_blank'); } catch (e) {}
+  try { fetch(M).catch(function () {}); } catch (e) {}
+  try { new XMLHttpRequest().open('GET', M); } catch (e) {}
+  // Attribute (namespaced) sink.
+  try { document.getElementById('host').setAttributeNS('http://www.w3.org/1999/xhtml', 'data-x', M); } catch (e) {}
+  // HTML / fragment sinks.
+  try { var f = document.createElement('iframe'); f.srcdoc = '<b>' + M + '</b>'; document.body.appendChild(f); } catch (e) {}
+  try { document.createRange().createContextualFragment('<b>' + M + '</b>'); } catch (e) {}
+  // Script-content (code) sinks.
+  try { var s1 = document.createElement('script'); s1.text = '/*' + M + '*/'; } catch (e) {}
+  try { var s2 = document.createElement('script'); s2.textContent = '/*' + M + '*/'; } catch (e) {}
+  // document.writeln reopens the document -> keep it LAST so it doesn't wipe the elements above.
+  try { document.writeln('<!--' + M + '-->'); } catch (e) {}
+})();
+</script>
+</body>
+</html>

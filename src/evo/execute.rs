@@ -71,10 +71,43 @@ pub struct SequenceOutcome {
     #[cfg(feature = "discover")]
     #[serde(default, skip_serializing_if = "usize_is_default")]
     pub calibrated_ops: usize,
+    /// v19.0 UNDOC-02: count of undocumented candidates REALIZED (probed) this sequence — the
+    /// honest novel-surface reveal count. Distinct provenance from `confirmed_undoc_ops`: this
+    /// includes unconfirmed probes and is NOT rewarded (the B1 quarantine holds in the reward path);
+    /// kept for honest output. Absent under `default`; skip-if-zero.
+    #[cfg(feature = "discover")]
+    #[serde(default, skip_serializing_if = "usize_is_default")]
+    pub novel_undoc_ops: usize,
+    /// v19.0 UNDOC-02: count of undocumented ops/params/fields CONFIRMED by the P108/P109 FP-guarded
+    /// oracle this sequence (the subset of `novel_undoc_ops` with a witness). The ONLY quantity the
+    /// `w_novel_ops` fitness term rewards — an unconfirmed guessed probe contributes zero. Absent
+    /// under `default`; skip-if-zero.
+    #[cfg(feature = "discover")]
+    #[serde(default, skip_serializing_if = "usize_is_default")]
+    pub confirmed_undoc_ops: usize,
+    /// v20.0 DOMFIT-02: per-eval delta of NEW `Firm`-tier client-side taint flows this evaluation
+    /// surfaced (flow + real JS execution on the SAME run — `sidecar_executor::absorb` snapshots the
+    /// Firm-filtered count BEFORE the flow loop and writes the post-loop delta). A `Tentative`
+    /// flow-alone contributes ZERO (✎I-M1). The ONLY quantity the `w_dom` fitness term rewards.
+    /// Reuses the shipped wire `taint_flows` — NO wire change. Absent under `default`; skip-if-zero.
+    #[cfg(feature = "dom-xss")]
+    #[serde(default, skip_serializing_if = "usize_is_default")]
+    pub taint_flow_count: usize,
+    /// v20.0 P116 (DOMFIT-01 completion, ✎RT-B1): per-eval delta of NEW PER-CANDIDATE-CONFIRMED
+    /// client-side gadget executions this evaluation surfaced (a `Firm` gadget-CHAIN finding —
+    /// clobbering P115 or prototype-pollution P116 — whose `gadget_chain` step `executed`).
+    /// `sidecar_executor::absorb` snapshots the gadget-Firm count (`gadget_firm_count`, the exact
+    /// complement of the `taint_flow_count` base count) BEFORE the flow loop and writes the post-loop
+    /// delta. The ONLY quantity the `w_dom` gadget sub-term rewards — SEPARATE from `taint_flow_count`
+    /// (✎RT-B1); a consumed-but-unexecuted (Tentative) chain contributes ZERO (never reachability-only).
+    /// Absent under `default`; skip-if-zero.
+    #[cfg(feature = "dom-xss")]
+    #[serde(default, skip_serializing_if = "usize_is_default")]
+    pub gadget_flow_count: usize,
 }
 
 /// Serde helper: true when a `usize` is its `Default` (0) — for `skip_serializing_if` (RT-03).
-#[cfg(feature = "discover")]
+#[cfg(any(feature = "discover", feature = "dom-xss"))]
 #[inline]
 fn usize_is_default(v: &usize) -> bool {
     *v == 0
@@ -239,6 +272,14 @@ impl Executor for EchoExecutor {
                 correlated_links: Vec::new(),
                 #[cfg(feature = "discover")]
                 calibrated_ops: 0,
+                #[cfg(feature = "discover")]
+                novel_undoc_ops: 0,
+                #[cfg(feature = "discover")]
+                confirmed_undoc_ops: 0,
+                #[cfg(feature = "dom-xss")]
+                taint_flow_count: 0,
+                #[cfg(feature = "dom-xss")]
+                gadget_flow_count: 0,
             }
         })
     }

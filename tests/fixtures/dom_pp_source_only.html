@@ -1,0 +1,32 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>prototype-pollution source only (kind-b firing control)</title></head>
+<body>
+<!-- Unrelated load-time XSS: sets the per-run xss_execution=true (the control premise). If the
+     kind-(b) gadget oracle reused this per-run stamp instead of the per-candidate __xss delta, it
+     would wrongly mark the gadget chain executed — this fixture turns that defect RED. -->
+<img src=x onerror="window.__xss('unrelated-load')">
+<script>
+// v20.0 P116 (DOMSINK-04) kind-(b) FIRING CONTROL: the pollution PRIMITIVE fires (kind a is Firm) but
+// NO gadget consumes the polluted value, so the gadget CHAIN (kind b) must stay executed=false / not
+// Firm and record a `prototype-pollution-gadget`/`NotObserved` capability.
+function setDeep(obj, path, value) {
+  var keys = path.split('.');
+  var cur = obj;
+  for (var i = 0; i < keys.length - 1; i++) {
+    var k = keys[i];
+    if (cur[k] === undefined || cur[k] === null) cur[k] = {};
+    cur = cur[k];
+  }
+  cur[keys[keys.length - 1]] = value; // pollutes Object.prototype[KEY] — kind (a) sentinel fires
+}
+window.addEventListener('evocrawl:pp', function (e) {
+  try {
+    var d = e.detail || {};
+    if (d.path && ('value' in d)) setDeep({}, d.path, d.value);
+  } catch (x) {}
+});
+// NO gadget reads the polluted value -> kind (b) NotObserved.
+</script>
+</body>
+</html>

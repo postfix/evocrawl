@@ -212,6 +212,29 @@ invariants (single-static-musl default, send monopoly, black-box, deterministic 
   (innerHTML/eval/setAttribute/script.src/location/…) and records a flow on a FULL marker match.
   `absorb` tiers findings Firm (flow+execution) / Tentative (flow-alone); JSON/NDJSON/SARIF emit the
   distinct label (`fidelity: dom-taint-marker`).
+- **Deep DOM-XSS (v20, `dom-xss` + `sidecar`, opt-in)** — deepens the Tier-5 sidecar into a
+  first-class client-side DOM-XSS capability across four axes, all behind the off-by-default `dom-xss`
+  (core carriers) + `sidecar` (real-Chrome worker) features so the default musl binary + its dep-graph
+  stay byte-unchanged (`nm` cfg-coverage over `firm_flow_count`/`gadget_firm_count`/`DOM_XSS_TAINT_SOURCES`;
+  dep-graph sha unchanged; zero new crate). (1) A `dom-xss`-gated `w_dom` GA fitness term rewarding
+  **Firm** DOM-XSS reveal — a per-run marker-flow delta PLUS a **per-candidate** gadget-execution delta
+  (a gadget's Firm is its OWN oracle probe, decoupled from the per-run stamp; ✎RT-B1). (2) SPA/shadow
+  reach: hash/history/pushState routes feed the frontier via in-page navigation through the ONE egress
+  gate; open shadow/web-component sinks hooked, closed roots honestly `NotObserved`; event-driven
+  bounded settle; a fresh incognito browser context per sequence (✎I-M5). (3) Gadget families, each
+  with a real oracle + firing negative control: Trusted-Types-aware downgrade, DOM clobbering, and
+  prototype pollution (a DISTINCT `dom: prototype-pollution-source` kind + a gadget-chain kind). (4)
+  Higher-fidelity taint: char/substring **partial** flows (`WireTaintFlow.partial` ⇒ always Tentative,
+  below-threshold NotObserved); sanitizer-bypass witnesses (`sanitizer_bypassed` ⇒ Firm ONLY on
+  execution); a **non-leaking anchor** (`WireTaintMarker.anchor` = matched-span offset+length + a
+  one-way digest token, NEVER the marker bytes — SEC-21 redaction test). The **two-axis §9.3 output**
+  (OUT-22) renders the per-family CAPABILITY axis (`SidecarExecutor::capabilities()` → the P113
+  `WireCapability{family,status,reason}` channel → `report::DomCapabilityRow`, e.g. `shadow-dom:
+  NotObserved`, `settle: Degraded`) alongside the per-observation FIDELITY axis (`xss: taint`
+  Firm/Tentative) across JSON/NDJSON/SARIF. The DOM `§9.3` rows are **feature-gated skip-if-empty
+  carriers** — present ONLY when the sidecar observed them, so default output is byte-identical (a
+  documented divergence from the always-present detect-family roster); `NotObserved ≠ NotPresent` (no
+  enum variant, always rendered with a reason).
 - **Resumable frontier — the `persist` feature** — entirely `#[cfg(feature="persist")]`-gated, so the
   default binary neither links redb nor changes its dependency graph. The seam is the `FrontierStore`
   trait (`NoopStore`/`RedbStore`, `persist.rs`); a checkpoint is one JSON blob in one redb
@@ -1086,6 +1109,80 @@ lifts ONLY descriptor-covered services; native-h2 lifts ONLY origins that answer
 `application/grpc` AND reflect; mutation is `PolicyBlocked` without `--allow-destructive`. The
 `--release --target x86_64-unknown-linux-musl` build (default AND each new feature) is a static-PIE,
 ldd-clean binary; the reproducible-hash leg is CI-only (carried caveat).
+
+## v19.0 — GA-driven undocumented-operation discovery
+
+Makes the shipped GA actively **SEARCH for surface that is NOT in the spec/introspection** —
+undocumented REST operations, hidden parameters, widened HTTP methods, and undocumented GraphQL
+query fields/arguments — on the recovered **OpenAPI/REST + GraphQL** planes (v6's deterministic
+evidence-fusion recovery structurally cannot do this; v15's dispatch loop only exercised KNOWN ops).
+It REUSES the shipped evolutionary engine (no second search engine): a new quarantined
+candidate/gene-source + a `w_novel_ops` fitness dimension + a false-positive-guarded oracle steering
+the EXISTING populations. Opt-in behind `--undoc-discovery` (OFF even within a `discover` build); the
+GA-driven guessing runs during the crawl's evolutionary pass (`crawl::run_esm`, requires `--evo`), NOT
+the static-surface `scan` (which bind-ignores the mirrored flag);
+rides the EXISTING off-by-default `discover` feature — **no new cargo feature, zero new
+`[dependencies]`**; the default single-static-musl binary stays byte-unchanged (nm cfg-coverage
+`tests/discover_cfg_coverage.rs` + `cargo tree -e no-dev` sha256 `a7753795…`).
+
+- **Opt-in quarantined gene-source (`evo/discover.rs::seed_undoc_op_genes`; P107, UNDOC-01).** Mints
+  REST path-mutation / hidden-param + GraphQL query-field / guessed-argument candidates as
+  `Action::Invoke` genes, each carrying the reserved `GUESSED_BINDING_KEY` marker + NON-canary
+  bindings so the legacy single-shot `canary_echo`→`calibrated_ops`→`w_discover` path structurally
+  CANNOT false-confirm it (✎RT-B1). A guessed candidate is behaviourally INERT until an oracle
+  confirms it — zero reward, zero coverage credit, zero surface promotion. Bounded by a per-scan
+  candidate cap `C` (`--undoc-probe-budget`) + the shared reserved `DiscoveryBudget` (no per-root
+  sub-reserve). The corpus ships as a NAMED `#[cfg(discover)]` fn in `DISCOVER_MARKERS` (a bare
+  const is unsymbolized ⇒ invisible to the nm gate).
+- **REST Confirmed-witness oracle (`evo/discover.rs::undoc_oracle_confirm`; P108, UNDOC-03).** A NEW
+  runtime CALIBRATED status/body-shape differential (NOT the shipped single-shot `canary_echo`, NOT
+  `status!=404`): fingerprint K≥3 known-absent controls, then the candidate must exceed the miss-set
+  variance stable across K=3 (op), OR reflect a full token ≥2-of-3 paired with a non-param control
+  that must NOT (param), OR a 405-vs-404 STATUS differential (method-widening). On confirm the P107
+  quarantine LIFTS (credit `calibrated_ops` + fold as `Guessed` surface). **D108-METHOD:** the method
+  witness is the 405-vs-404 STATUS differential, NOT an `Allow`-header enumeration — the shipped
+  observation retains no headers (`retain_headers` excludes `Allow`).
+- **GraphQL field/arg oracle (`evo/discover.rs::undoc_graphql_oracle_confirm`, `protocol/graphql.rs`;
+  P109, UNDOC-04a/04b).** 04a: a guessed query field is `Confirmed` via a suggestion-INDEPENDENT
+  type-error differential (guessed field yields NO `Cannot query field`-class error while a bogus
+  control field DOES); an engine masking BOTH the suggestion AND the error stays honestly `Degraded`.
+  04b: the MISSING argument-rendering is built into `graphql_synthesize` (it embeds a discriminator
+  as an argument VALUE) enabling an arg-reflection witness that Confirms or lands `Degraded` when
+  thin — a DISTINCT capability, never conflated with field-existence. Mutation/subscription discovery
+  is `PolicyBlocked` by construction.
+- **Novel-surface fitness + fold-back (`evo/fitness.rs`, `evo/default_executor.rs`, `evo/discover.rs`;
+  P110, UNDOC-02/05).** A `#[cfg(discover)] w_novel_ops` `Weights` dimension rewards
+  `confirmed_undoc_ops` (the FP-guarded confirmed subset ONLY — a guessed-but-unconfirmed probe earns
+  ZERO reward), appended at the END of the `score()` `let-f` rebind chain (dead-code-eliminated under
+  default). Confirmed undocumented ops fold back `Guessed`-tagged (`DiscoveryProvenance::Guessed` +
+  the reserved `guessed` evidence-string) into the frontier + v2 detect surface via the intact v15
+  `fold_ops_into_surface`, deduped so a guessed op never collides with a spec op `(method,path)`.
+  A Confirmed undoc op additively credits BOTH `w_discover` (calibrated_ops) AND `w_novel_ops`
+  (D110-DOUBLE-CREDIT) — the isolatable `w_novel_ops` steering is `confirmed_undoc_ops * w_novel_ops`.
+- **Honest output + comprehensive E2E + release (`evo/discover.rs::discovery_coverage_table`,
+  `detect/mod.rs`/`detect/sarif.rs`, `tests/{discover_output,discover_undocumented}.rs`; P111,
+  OUT-21/BUILD-36).** The discovered undocumented surface + its `Confirmed`/`Unconfirmed`(→`NotObserved`)/
+  `Degraded`/`PolicyBlocked` status + `Guessed` provenance round-trip across JSON / NDJSON / SARIF
+  2.1.0 (discovered ops are SURFACE facts, never SARIF results). The `discovery_coverage` table carries
+  an EXPLICIT per-family ceiling statement (REST op/param via calibration — **calibration-GUARDED, NOT
+  FP-immune** vs an adversarial selectively-reflecting WAF, ✎RT-m4; method via 405-vs-404 STATUS not
+  Allow-header, D108-METHOD; GraphQL field via 04a; GraphQL arg via 04b, possibly `Degraded`;
+  mutation/subscription `PolicyBlocked`). **Zero new lattice variant** (the `Guessed` provenance is a
+  VALUE, not a `CapabilityStatus`/`DiscoveryEvidence` variant). `tests/discover_undocumented.rs` is the
+  comprehensive net-free E2E witness: a loopback fixture serving spec {A,B} + an undocumented op C + an
+  undocumented GraphQL field, driven through the PRODUCTION adapters over the real `*_metered` doors —
+  discovery-ON reaches C + the field `Confirmed`, discovery-OFF does not (attributable ablation); the
+  full firing negative-control set (soft-404-everything, blanket-echo, known-absent field,
+  suggestions-disabled → all `Unconfirmed`/`Degraded`); a reserved-budget-untouched-detect assertion;
+  a fixed-seed byte-identical re-run.
+
+**Honest fidelity + limits (v19).** Black-box + read-safe by default (GET / read-classified GraphQL
+query POST only); net-free tests only. Undocumented guessing is opt-in (OFF by default even under
+`discover`); a discovered mutating op stays `PolicyBlocked` without `--allow-destructive`. Send-monopoly
+held (the path-aware `sec_regression.rs` scan covers `src/evo/**`+`src/protocol/**`; the
+`_discover_bypass_direct_send` control FIRES under `--features test-bypass`); scope/SSRF dual-checked at
+the door + frontier. The `--release --target x86_64-unknown-linux-musl` build (default AND `--features
+discover`) is a static-PIE, ldd-clean binary; the reproducible-hash leg is CI-only (carried caveat).
 
 ## Data / control flow (one crawl)
 

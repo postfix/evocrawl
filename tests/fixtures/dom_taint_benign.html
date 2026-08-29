@@ -1,0 +1,19 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>evocrawl P117 char/substring provenance FIRING control: benign near sink</title></head>
+<body>
+  <h1>DOM taint char-provenance firing control</h1>
+  <!-- v20.0 P117 (DOMTAINT-01) FIRING negative control: a benign string near a sink stays
+       NotObserved, and a BELOW-THRESHOLD marker fragment (12 hex chars < the 16-char sub-window
+       threshold) is also NotObserved. Turns RED if either produced a taint flow (FP flood). -->
+  <div id="out"></div>
+  <div id="out2"></div>
+  <script>
+    var raw = location.hash.slice(1);
+    // A benign string, NOT derived from the marker -> no match at all.
+    document.getElementById('out').innerHTML = 'benign content only, nothing tainted here';
+    // Below-threshold: a 12-char tail fragment (< 16) -> NotObserved (no partial flow).
+    document.getElementById('out2').innerHTML = raw.slice(-12);
+  </script>
+</body>
+</html>

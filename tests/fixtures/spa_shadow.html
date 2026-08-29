@@ -1,0 +1,57 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>evocrawl P113 SPA/shadow/isolation fixture</title></head>
+<body>
+  <h1>P113 SPA reach + shadow DOM + per-sequence isolation fixture</h1>
+
+  <!-- P113 fixture exercising, on a single load:
+       (1) DOMSPA-02 open shadow root — a marker(location.hash) -> innerHTML write INSIDE an OPEN
+           shadow root, covered by the shared Element.prototype.innerHTML hook (observed).
+       (2) DOMSPA-02 closed shadow root — a marker -> innerHTML write INSIDE a mode:'closed' root:
+           the shared-prototype hook STILL fires (mode-agnostic, ✎I-m4), so the flow is observed; the
+           sidecar ALSO records a `shadow-dom` NotObserved capability (introspection is opaque).
+       (3) DOMSPA-01 SPA routes — history.pushState/replaceState hooks fire (in-page; no network).
+       (4) SEC-21 per-sequence isolation — a localStorage carryover probe: if a PRIOR eval's
+           localStorage persisted into this context, a distinct 'carryover' sentinel executes. With a
+           fresh incognito context per sequence it never does on eval >= 2. -->
+  <div id="root"></div>
+
+  <script>
+    (function () {
+      // (4) Isolation probe: fire a distinct sentinel iff a prior eval's localStorage carried over.
+      try { if (localStorage.getItem('evocrawl_carryover')) { window.__xss('carryover'); } } catch (e) {}
+      try { localStorage.setItem('evocrawl_carryover', '1'); } catch (e) {}
+
+      // The core seeds location via the URL fragment; recover the marker (a full-token match at a sink
+      // records a location -> innerHTML flow). Do this BEFORE any hash change so the marker is intact.
+      var marker = '';
+      try { marker = decodeURIComponent(location.hash.slice(1)); } catch (e) {}
+
+      // (1) OPEN shadow root: a marker -> innerHTML write inside it is observed via the shared hook.
+      try {
+        var host = document.createElement('div');
+        document.body.appendChild(host);
+        var open = host.attachShadow({ mode: 'open' });
+        var d = document.createElement('div');
+        open.appendChild(d);
+        d.innerHTML = marker;
+      } catch (e) {}
+
+      // (2) CLOSED shadow root: the shared innerHTML hook STILL fires (flow observed, mode-agnostic);
+      //     the sidecar records a NotObserved capability for the opaque introspection slice.
+      try {
+        var host2 = document.createElement('div');
+        document.body.appendChild(host2);
+        var closed = host2.attachShadow({ mode: 'closed' });
+        var c = document.createElement('div');
+        closed.appendChild(c);
+        c.innerHTML = marker;
+      } catch (e) {}
+
+      // (3) SPA routes: in-page history navigations (guarded — file:// origins may reject pushState).
+      try { history.pushState({}, '', location.pathname + '?spa=dashboard'); } catch (e) {}
+      try { history.replaceState({}, '', location.pathname + '?spa=orders'); } catch (e) {}
+    })();
+  </script>
+</body>
+</html>

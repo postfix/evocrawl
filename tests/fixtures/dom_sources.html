@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>dom sources</title></head>
+<body>
+<div id="s"></div>
+<script>
+// v20.0 P114 (DOMSINK-01): the NEW `#[cfg(feature="dom-xss")]` taint SOURCES seeded by the sidecar —
+// document.cookie, window.opener, location.searchParams — each read into a hooked sink (setAttribute)
+// so a distinct source->sink flow per new source is recorded (full-marker match).
+(function () {
+  var host = document.getElementById('s');
+  try { host.setAttribute('data-cookie', document.cookie); } catch (e) {}
+  try { host.setAttribute('data-opener', String(window.opener)); } catch (e) {}
+  try { host.setAttribute('data-sp', new URLSearchParams(location.search).get('evocrawl_taint') || ''); } catch (e) {}
+})();
+</script>
+</body>
+</html>

@@ -38,6 +38,28 @@ pub struct Weights {
     /// reward). Absent under `default` ⇒ the default `Weights` is byte-identical (5 fields).
     #[cfg(feature = "discover")]
     pub w_discover: f64,
+    /// v19.0 UNDOC-02: reward per CONFIRMED undocumented operation/param/field — a NEW isolatable
+    /// dimension steering the GA toward undocumented surface, consuming the P108/P109 oracle
+    /// witnesses. Rewards ONLY `SequenceOutcome::confirmed_undoc_ops` (the FP-guarded oracle subset);
+    /// an unconfirmed guessed probe (quarantined) contributes zero. Default 12.0 is BELOW
+    /// `w_surface`(20) — the noisy-discovery fallback (surface exploration still leads) — and ABOVE
+    /// `w_submit`(10) since a confirmed undocumented op is a high-value signal. Absent under `default`
+    /// ⇒ the default `Weights` is byte-identical (5 fields).
+    #[cfg(feature = "discover")]
+    pub w_novel_ops: f64,
+    /// v20.0 DOMFIT-02: reward per NEW `Firm`-tier client-side taint flow (flow + real JS execution on
+    /// the SAME run) this eval surfaced — the flagship detection↔fitness loop closure. Honest steering
+    /// intent: `w_dom` **reinforces execution-confirmed client-side-injectable lineages** so the GA
+    /// revisits and elaborates them. Because v4 Firm-tiering is per-RUN (one executing XSS marks all
+    /// co-occurring flows `Firm` — `sidecar_executor.rs:279-298`), run-level attribution is a DOCUMENTED
+    /// CEILING. Rewards ONLY `SequenceOutcome::taint_flow_count` (the Firm-only delta; `Tentative`
+    /// flow-alone contributes zero). v20.0 P116 (DOMFIT-01 completion, ✎RT-B1) additionally wires `w_dom`
+    /// to the client-side GADGET families (DOM-clobbering P115 + prototype-pollution P116) via a SEPARATE
+    /// `SequenceOutcome::gadget_flow_count` sub-term that rewards ONLY per-candidate-confirmed gadget
+    /// executions — decoupled from this base `taint_flow_count` delta and from the per-run `xss_execution`.
+    /// Absent under `default` ⇒ the default `Weights` is byte-identical (5 fields).
+    #[cfg(feature = "dom-xss")]
+    pub w_dom: f64,
 }
 
 impl Default for Weights {
@@ -57,6 +79,16 @@ impl Default for Weights {
             // ABOVE w_submit(10) since a calibrated new operation is a high-value signal.
             #[cfg(feature = "discover")]
             w_discover: 12.0,
+            // UNDOC-02: w_novel_ops rewards CONFIRMED undocumented surface (the P108/P109 oracle
+            // witnesses). 12.0 mirrors w_discover — below w_surface(20) so surface leads if noisy,
+            // above w_submit(10) as a confirmed undocumented op is high-value.
+            #[cfg(feature = "discover")]
+            w_novel_ops: 12.0,
+            // DOMFIT-02: w_dom rewards NEW Firm-tier client-side taint flows. Default 15.0 mirrors
+            // w_state — a flow confirmed by real JS execution on the same run is a high-value
+            // client-side signal. Absent under `default` ⇒ the default `Weights` is byte-identical.
+            #[cfg(feature = "dom-xss")]
+            w_dom: 15.0,
         }
     }
 }
@@ -111,6 +143,26 @@ impl Fitness for WeightedFitness {
         // (no `mut`, no extra op — `let f = expr; f` is a trivial binding under `default`).
         #[cfg(feature = "discover")]
         let f = f + (o.calibrated_ops as f64) * w.w_discover;
+        // UNDOC-02: the novel-undocumented-surface dimension, appended at the END of the let-f
+        // rebind chain (✎I-M2/H2 — never `let mut f`). Rewards ONLY confirmed_undoc_ops (the
+        // FP-guarded P108/P109 oracle subset); an unconfirmed guessed probe is quarantined
+        // (confirmed_undoc_ops=0 ⇒ zero reward). Dead under `default` ⇒ shipped fitness unchanged.
+        #[cfg(feature = "discover")]
+        let f = f + (o.confirmed_undoc_ops as f64) * w.w_novel_ops;
+        // v20.0 DOMFIT-02: the client-side DOM-XSS steering dimension, appended at the END of the
+        // let-f rebind chain (v19-P110 pattern — never `let mut f`). Rewards ONLY taint_flow_count (the
+        // Firm-only per-eval delta; a Tentative flow-alone contributes zero — ✎I-M1). Dead under
+        // `default` ⇒ the shipped fitness is byte-identical.
+        #[cfg(feature = "dom-xss")]
+        let f = f + (o.taint_flow_count as f64) * w.w_dom;
+        // v20.0 P116 (DOMFIT-01 completion, ✎RT-B1): the SEPARATE gadget sub-term, appended as its OWN
+        // let-f rebind AFTER the base term. Rewards ONLY `gadget_flow_count` — the per-eval delta of
+        // NEW per-candidate-confirmed gadget executions (clobbering P115 + prototype-pollution P116) —
+        // on a path decoupled from `taint_flow_count`. A Tentative (reachability-only) gadget chain
+        // never increments `gadget_flow_count`, so it earns zero here. Dead under `default` ⇒ the
+        // shipped fitness is byte-identical.
+        #[cfg(feature = "dom-xss")]
+        let f = f + (o.gadget_flow_count as f64) * w.w_dom;
         f
     }
 }
@@ -145,6 +197,14 @@ mod tests {
             correlated_links: Vec::new(),
             #[cfg(feature = "discover")]
             calibrated_ops: 0,
+            #[cfg(feature = "discover")]
+            novel_undoc_ops: 0,
+            #[cfg(feature = "discover")]
+            confirmed_undoc_ops: 0,
+            #[cfg(feature = "dom-xss")]
+            taint_flow_count: 0,
+            #[cfg(feature = "dom-xss")]
+            gadget_flow_count: 0,
         }
     }
 
@@ -158,6 +218,10 @@ mod tests {
             p_invalid: -2.0,
             #[cfg(feature = "discover")]
             w_discover: 0.0,
+            #[cfg(feature = "discover")]
+            w_novel_ops: 0.0,
+            #[cfg(feature = "dom-xss")]
+            w_dom: 0.0,
         });
         let out = outcome(
             3,
@@ -196,6 +260,10 @@ mod tests {
             p_invalid: 0.0,
             #[cfg(feature = "discover")]
             w_discover: 0.0,
+            #[cfg(feature = "discover")]
+            w_novel_ops: 0.0,
+            #[cfg(feature = "dom-xss")]
+            w_dom: 0.0,
         });
         // Only the PRIMARY signal set → R_submit fires → exactly w_submit.
         let out = outcome(
@@ -231,6 +299,10 @@ mod tests {
             p_invalid: 0.0,
             #[cfg(feature = "discover")]
             w_discover: 0.0,
+            #[cfg(feature = "discover")]
+            w_novel_ops: 0.0,
+            #[cfg(feature = "dom-xss")]
+            w_dom: 0.0,
         });
         let both = SequenceOutcome {
             filled: 2,

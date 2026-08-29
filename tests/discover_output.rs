@@ -16,7 +16,7 @@
 use evocrawl::crawl::StopReason;
 use evocrawl::detect::ScanReport;
 use evocrawl::detect::sarif::to_sarif;
-use evocrawl::evo::{InferredParam, InferredSchema, InferredType, discovery_coverage_table};
+use evocrawl::evo::{GUESSED_EVIDENCE_TAG, InferredParam, InferredSchema, InferredType, discovery_coverage_table};
 use evocrawl::protocol::{
     DiscoveryEvidence, DiscoveryProvenance, EffectLink, RecoveredOperation,
 };
@@ -686,4 +686,214 @@ fn discovery_surface_serialization_is_deterministic() {
         "full-family report JSON is non-deterministic"
     );
     assert_eq!(ndjson(&r1), ndjson(&r2), "full-family report NDJSON is non-deterministic");
+}
+
+// ── v19.0 Phase 111 (OUT-21): honest UNDOCUMENTED-discovery output round-trip + per-family ceiling ──
+//
+// The GA-driven undocumented surface (opt-in `--undoc-discovery`) renders across JSON/NDJSON/SARIF
+// 2.1.0 with the `Guessed` provenance value + its evidence-status axis, discovered ops stay SURFACE
+// facts (never a SARIF result), and the discovery-coverage table carries the EXPLICIT, HONEST
+// per-family ceiling statement (D108-METHOD 405-vs-404 STATUS not Allow-header; calibration-GUARDED
+// not FP-immune; 04a field; 04b possibly Degraded; mutation/subscription PolicyBlocked). ZERO new
+// lattice variant — `Guessed` is a provenance VALUE, reusing the frozen 7-status §9.3 lattice.
+
+/// A confirmed-and-folded GUESSED undocumented op (the P108/P109 oracle output shape): Guessed
+/// provenance + the reserved `guessed` evidence-string + the given evidence-status.
+fn guessed_op(id: &str, method: &str, evidence_status: DiscoveryEvidence, reachable: bool) -> RecoveredOperation {
+    RecoveredOperation {
+        adapter: "openapi".to_string(),
+        id: id.to_string(),
+        method: method.to_string(),
+        endpoint: format!("https://target.test/{}", id.trim_start_matches(|c: char| !c.is_alphanumeric())),
+        evidence: vec![GUESSED_EVIDENCE_TAG.to_string(), "undoc-rest-op".to_string()],
+        reachable,
+        provenance: DiscoveryProvenance::Guessed,
+        evidence_status,
+        inferred_schema: None,
+    }
+}
+
+/// A ScanReport whose discovered surface is entirely GUESSED (undocumented) ops spanning the
+/// evidence-status axis the OUT-21 requirement names, plus the full coverage table (carrying the
+/// undoc ceiling rows). Confirmed carries a witness (reachable); the retained Unconfirmed ghost +
+/// the destructive PolicyBlocked op are honest non-confirmations.
+fn undoc_discovery_report() -> ScanReport {
+    let ops = vec![
+        // A Confirmed undocumented REST op (calibrated differential witness => reachable).
+        guessed_op("GET /api/secret", "GET", DiscoveryEvidence::Confirmed, true),
+        // A Confirmed undocumented GraphQL field (04a type-error differential).
+        RecoveredOperation {
+            adapter: "graphql".to_string(),
+            id: "query adminUsers".to_string(),
+            method: "query".to_string(),
+            endpoint: "https://target.test/graphql".to_string(),
+            evidence: vec![
+                GUESSED_EVIDENCE_TAG.to_string(),
+                "undoc-graphql-field".to_string(),
+            ],
+            reachable: true,
+            provenance: DiscoveryProvenance::Guessed,
+            evidence_status: DiscoveryEvidence::Confirmed,
+            inferred_schema: None,
+        },
+        // A retained Unconfirmed guessed ghost (NotObserved at the family ceiling; never dropped).
+        guessed_op("GET /api/ghost", "GET", DiscoveryEvidence::Unconfirmed, false),
+        // A destructive undocumented method guess => PolicyBlocked (never probed w/o --allow-destructive).
+        guessed_op("POST /api/secret", "POST", DiscoveryEvidence::PolicyBlocked, false),
+    ];
+    ScanReport {
+        surface: empty_surface(),
+        findings: Vec::new(),
+        finding_fidelity: Vec::new(),
+        coverage: Vec::new(),
+        adapter_capabilities: Vec::new(),
+        discovered_operations: ops,
+        discovery_links: Vec::new(),
+        discovery_coverage: discovery_coverage_table(),
+        #[cfg(feature = "proto-grpcweb-mutate")]
+        grpcweb_mutate_status: Vec::new(),
+    }
+}
+
+#[test]
+fn undocumented_guessed_surface_round_trips_across_json_ndjson_sarif() {
+    let report = undoc_discovery_report();
+    let ops = &report.discovered_operations;
+    let cov = &report.discovery_coverage;
+
+    // ── JSON: full ScanReport round-trip preserves Guessed provenance + every evidence-status. ──
+    let json = serde_json::to_string(&report).unwrap();
+    let back: ScanReport = serde_json::from_str(&json).expect("JSON round-trips to a ScanReport");
+    assert_eq!(&back.discovered_operations, ops, "JSON changed the guessed discovered_operations");
+    assert_eq!(&back.discovery_coverage, cov, "JSON changed the discovery_coverage (undoc rows)");
+    assert!(json.contains("Guessed"), "JSON missing the Guessed provenance value");
+    for status in ["Confirmed", "Unconfirmed", "PolicyBlocked"] {
+        assert!(json.contains(status), "JSON missing the undoc evidence-status {status}");
+    }
+
+    // ── NDJSON: per-record round-trip (the inserted `kind` field is tolerated on deserialize). ──
+    let nd = ndjson(&report);
+    let mut nd_ops = Vec::new();
+    let mut nd_cov = Vec::new();
+    for line in nd.lines() {
+        let v: serde_json::Value = serde_json::from_str(line).unwrap();
+        match v.get("kind").and_then(|k| k.as_str()) {
+            Some("discovered_operation") => {
+                nd_ops.push(serde_json::from_value::<RecoveredOperation>(v).unwrap())
+            }
+            Some("discovery_coverage") => nd_cov.push(
+                serde_json::from_value::<evocrawl::capability::AdapterCapability>(v).unwrap(),
+            ),
+            _ => {}
+        }
+    }
+    assert_eq!(&nd_ops, ops, "NDJSON changed the guessed discovered_operations");
+    assert_eq!(&nd_cov, cov, "NDJSON changed the discovery_coverage (undoc rows)");
+
+    // ── SARIF 2.1.0: discovered ops are SURFACE FACTS (a run-level PropertyBag), NEVER results. ──
+    let sarif = to_sarif(&report);
+    assert_eq!(sarif["version"], "2.1.0", "SARIF version must be 2.1.0");
+    let props = &sarif["runs"][0]["properties"];
+    let sarif_ops: Vec<RecoveredOperation> =
+        serde_json::from_value(props["evocrawl/discovered_operations"].clone()).unwrap();
+    let sarif_cov: Vec<evocrawl::capability::AdapterCapability> =
+        serde_json::from_value(props["evocrawl/discovery_coverage"].clone()).unwrap();
+    assert_eq!(&sarif_ops, ops, "SARIF changed the guessed discovered_operations");
+    assert_eq!(&sarif_cov, cov, "SARIF changed the discovery_coverage (undoc rows)");
+    // Discovered undocumented ops are NEVER SARIF results (surface facts only, OUT-21/UNDOC-05).
+    let results = sarif["runs"][0]["results"].as_array().expect("SARIF results array");
+    assert!(results.is_empty(), "a discovered undocumented op must NEVER become a SARIF result");
+    let sarif_str = serde_json::to_string(&sarif).unwrap();
+    for endpoint in ["/api/secret", "/api/ghost", "adminUsers"] {
+        assert!(
+            !results.iter().any(|r| serde_json::to_string(r).unwrap().contains(endpoint)),
+            "the undoc surface fact {endpoint} leaked into a SARIF result"
+        );
+        assert!(sarif_str.contains(endpoint), "the undoc surface fact {endpoint} is absent from the SARIF PropertyBag");
+    }
+}
+
+#[test]
+fn undoc_per_family_ceiling_statement_is_present_and_honest() {
+    let table = discovery_coverage_table();
+    let undoc: Vec<_> = table.iter().filter(|c| c.adapter == "undoc").collect();
+    assert!(!undoc.is_empty(), "the undoc per-family ceiling statement is missing from the table");
+
+    let note_of = |cap: &str| -> String {
+        undoc
+            .iter()
+            .find(|c| c.capability == cap)
+            .unwrap_or_else(|| panic!("missing undoc ceiling row: {cap}"))
+            .note
+            .clone()
+    };
+    let status_of = |cap: &str| {
+        undoc
+            .iter()
+            .find(|c| c.capability == cap)
+            .unwrap_or_else(|| panic!("missing undoc ceiling row: {cap}"))
+            .status
+    };
+
+    // D108-METHOD: method witness is the 405-vs-404 STATUS differential, HONESTLY not Allow-header.
+    let method = note_of("rest-method");
+    assert!(method.contains("405") && method.contains("404"), "method ceiling must cite the 405-vs-404 status differential (D108-METHOD)");
+    assert!(
+        method.to_lowercase().contains("not an allow-header") || method.contains("retain_headers excludes Allow"),
+        "method ceiling must HONESTLY state it is NOT an Allow-header enumeration (D108-METHOD)"
+    );
+
+    // ✎RT-m4: the REST ceiling is calibration-GUARDED, NOT FP-immune (selectively-reflecting WAF).
+    let rest_op = note_of("rest-op");
+    assert!(rest_op.contains("GUARDED") && rest_op.to_lowercase().contains("not fp-immune"), "REST op ceiling must state calibration-GUARDED, not FP-immune (RT-m4)");
+    assert!(rest_op.to_uppercase().contains("WAF"), "REST op ceiling must name the adversarial selectively-reflecting WAF caveat (RT-m4)");
+
+    // GraphQL field via 04a; arg via 04b possibly Degraded; mutation/subscription PolicyBlocked.
+    assert!(note_of("graphql-field").contains("04a"), "graphql-field ceiling must cite 04a");
+    assert_eq!(status_of("graphql-arg"), evocrawl::capability::CapabilityStatus::Degraded, "graphql-arg ceiling is Degraded (04b thin honesty)");
+    assert_eq!(
+        status_of("graphql-mutation-subscription"),
+        evocrawl::capability::CapabilityStatus::PolicyBlocked,
+        "mutation/subscription ceiling is PolicyBlocked by construction"
+    );
+    // Unconfirmed candidates map to NotObserved (never NotPresent).
+    assert_eq!(status_of("unconfirmed"), evocrawl::capability::CapabilityStatus::NotObserved, "unconfirmed => NotObserved (never NotPresent)");
+    // Guessed provenance folds back distinctly (UNDOC-05).
+    assert!(note_of("provenance").contains("Guessed"), "provenance ceiling must name the Guessed tag");
+
+    // The ceiling statement renders in ALL THREE formats (round-trips as discovery_coverage rows).
+    let report = undoc_discovery_report();
+    let json = serde_json::to_string(&report).unwrap();
+    let nd = ndjson(&report);
+    let sarif = serde_json::to_string(&to_sarif(&report)).unwrap();
+    for (fmt, blob) in [("json", &json), ("ndjson", &nd), ("sarif", &sarif)] {
+        assert!(blob.contains("405") && blob.contains("Allow"), "{fmt} missing the D108-METHOD ceiling statement");
+        assert!(blob.contains("GUARDED"), "{fmt} missing the calibration-guarded WAF caveat");
+        assert!(blob.contains("04a"), "{fmt} missing the GraphQL 04a field ceiling");
+    }
+}
+
+#[test]
+fn undoc_output_introduces_zero_new_lattice_variant() {
+    // Every status the undoc rows emit is one of the frozen §9.3 7-lattice labels (no new variant);
+    // every provenance/evidence-status the guessed surface emits is a frozen wire label.
+    let table = discovery_coverage_table();
+    for row in table.iter().filter(|c| c.adapter == "undoc") {
+        let wire = row.status.as_str();
+        assert!(
+            STATUS_LABELS.contains(&wire),
+            "undoc row {}/{} emitted a NON-lattice status {wire}",
+            row.adapter,
+            row.capability
+        );
+    }
+    let report = undoc_discovery_report();
+    let json = serde_json::to_string(&report).unwrap();
+    // The provenance value is exactly `Guessed` (a value, not a new status/evidence enum variant).
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    for op in v["discovered_operations"].as_array().unwrap() {
+        assert_eq!(op["provenance"], "Guessed", "undoc op provenance must be the Guessed VALUE");
+        let ev = op["evidence_status"].as_str().unwrap();
+        assert!(EVIDENCE.contains(&ev), "undoc op evidence_status {ev} is not a frozen lattice label");
+    }
 }

@@ -218,6 +218,17 @@ const NON_DEFAULT_CFGS: &[&str] = &[
     "#[cfg(feature=\"proto-h2-reflect\")]",
     "#[cfg(feature=\"proto-grpcweb-import\")]",
     "#[cfg(feature=\"proto-grpcweb-mutate\")]",
+    // v19.0 P107 (UNDOC-01): `discover` is OFF by default (since v13); its regions are absent from
+    // the DEFAULT single-static-musl binary, so the byte-unchanged-default source-diff guard must
+    // strip them too — else a legitimately default-inert `#[cfg(feature="discover")]` addition to an
+    // always-compiled file falsely trips the HEAD comparison.
+    "#[cfg(feature=\"discover\")]",
+    // v20.0 P118 (OUT-22): `dom-xss`/`sidecar` are OFF by default; the two-axis §9.3 SARIF property
+    // (`evocrawl/dom_capabilities`) is `#[cfg(any(feature="dom-xss",feature="sidecar"))]`-gated ⇒ it is
+    // absent from the DEFAULT single-static-musl binary, so the byte-unchanged-default source-diff
+    // guard must strip that region too — else this legitimately default-inert P118 addition to an
+    // always-compiled file (`src/detect/sarif.rs`) falsely trips the HEAD comparison.
+    "#[cfg(any(feature=\"dom-xss\",feature=\"sidecar\"))]",
 ];
 
 /// The v18-only gate (part-(1) marker-survival strip) — same three forms.

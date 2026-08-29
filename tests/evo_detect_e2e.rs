@@ -226,6 +226,10 @@ fn evo_cfg(seed: u64) -> EvoRunConfig {
             max_requests: 0,
         },
         sidecar_bin: None,
+        #[cfg(feature = "discover")]
+        undoc_discovery: false,
+        #[cfg(feature = "discover")]
+        undoc_probe_budget: 0,
     }
 }
 

@@ -33,6 +33,7 @@ fn discover_only(w_discover: f64) -> Weights {
         w_state: 0.0,
         p_invalid: 0.0,
         w_discover,
+        w_novel_ops: 0.0,
     }
 }
 
@@ -85,6 +86,7 @@ fn w_discover_zero_isolates_from_v3_proxies() {
         w_state: 15.0,
         p_invalid: -2.0,
         w_discover: 0.0,
+        w_novel_ops: 0.0,
     });
     let mixed = SequenceOutcome {
         filled: 2,
@@ -118,6 +120,7 @@ fn discover_calibration_gate() {
         w_state: 15.0,
         p_invalid: -2.0,
         w_discover: 25.0,
+        w_novel_ops: 0.0,
     });
     // Ground-truth corpus: (recovered_ops, calibrated_ops, is_real).
     let corpus: &[(usize, usize, bool)] = &[
@@ -240,6 +243,7 @@ async fn run_ablation(discovery: bool) -> RunLog {
         w_state: 15.0,
         p_invalid: -2.0,
         w_discover: if discovery { 25.0 } else { 0.0 },
+        w_novel_ops: 0.0,
     };
     let cfg = EngineConfig {
         seed: ABLATION_SEED,
@@ -332,6 +336,7 @@ async fn run_ablation_at_seed(discovery: bool, seed: u64) -> RunLog {
         w_state: 15.0,
         p_invalid: -2.0,
         w_discover: if discovery { 25.0 } else { 0.0 },
+        w_novel_ops: 0.0,
     };
     let cfg = EngineConfig {
         seed,
@@ -416,4 +421,101 @@ async fn ablation_discovery_vs_blind_multi_seed_robustness() {
         "ablation-directional-regression: median delta {median} < 1 over the panel — per-seed: {:?}",
         deltas
     );
+}
+
+// ── v19.0 UNDOC-02: the w_novel_ops novel-undocumented-surface dimension (P110) ──────
+//
+// w_novel_ops is a NEW isolatable dimension appended at the END of score()'s let-f chain. It
+// rewards ONLY confirmed_undoc_ops (the FP-guarded P108/P109 oracle subset) — NOT novel_undoc_ops
+// (the honest reveal count that includes unconfirmed probes). This keeps the ✎RT-B1 quarantine
+// held in the REWARD path: an unconfirmed guessed probe contributes zero steering signal.
+
+/// A `Weights` with only `w_novel_ops` set (all v3 proxies + w_discover zero) ⇒ the score is
+/// PURELY the novel-undocumented term. Isolates w_novel_ops (RT-14 style).
+fn novel_only(w_novel_ops: f64) -> Weights {
+    Weights {
+        w_submit: 0.0,
+        w_fill: 0.0,
+        w_surface: 0.0,
+        w_state: 0.0,
+        p_invalid: 0.0,
+        w_discover: 0.0,
+        w_novel_ops,
+    }
+}
+
+/// UNDOC-02: a sequence confirming N undocumented ops scores exactly `N * w_novel_ops` more than
+/// one that confirms none (identical proxies, differing only in confirmed_undoc_ops). The
+/// dimension is isolatable + attributable.
+#[test]
+fn w_novel_ops_rewards_confirmed_undocumented_surface() {
+    let f = WeightedFitness::new(novel_only(12.0));
+    let none = SequenceOutcome::default();
+    let confirmer = SequenceOutcome {
+        confirmed_undoc_ops: 2,
+        novel_undoc_ops: 2,
+        ..Default::default()
+    };
+    assert_eq!(f.score(&none), 0.0);
+    assert_eq!(f.score(&confirmer), 24.0); // 2 * 12
+    assert_eq!(f.score(&confirmer) - f.score(&none), 2.0 * 12.0);
+}
+
+/// UNDOC-02 (the B1 quarantine in the reward path): an UNCONFIRMED guessed probe reveals novel
+/// surface (novel_undoc_ops > 0) but earns ZERO w_novel_ops reward — only confirmed_undoc_ops is
+/// rewarded. A guessed-but-unconfirmed candidate can never credit the steering signal.
+#[test]
+fn unconfirmed_novel_reveal_earns_zero_reward() {
+    let f = WeightedFitness::new(novel_only(12.0));
+    let baseline = f.score(&SequenceOutcome::default());
+    let revealed_unconfirmed = SequenceOutcome {
+        novel_undoc_ops: 5,
+        confirmed_undoc_ops: 0,
+        ..Default::default()
+    };
+    assert_eq!(
+        f.score(&revealed_unconfirmed),
+        baseline,
+        "unconfirmed novel reveal must contribute ZERO w_novel_ops reward (B1 quarantine)"
+    );
+    let confirmed = SequenceOutcome {
+        novel_undoc_ops: 5,
+        confirmed_undoc_ops: 5,
+        ..Default::default()
+    };
+    assert_eq!(f.score(&confirmed), 60.0); // 5 * 12
+}
+
+/// UNDOC-02 (RT-14 isolatability): with `w_novel_ops = 0` the undoc fields contribute nothing
+/// (the blind-control property); turning it ON adds exactly `confirmed_undoc_ops * w_novel_ops`,
+/// ADDITIVE to and independent of the v3 proxies AND w_discover.
+#[test]
+fn w_novel_ops_zero_isolates_and_is_additive() {
+    let base = Weights {
+        w_submit: 10.0,
+        w_fill: 5.0,
+        w_surface: 20.0,
+        w_state: 15.0,
+        p_invalid: -2.0,
+        w_discover: 30.0,
+        w_novel_ops: 0.0,
+    };
+    let f0 = WeightedFitness::new(base);
+    let mixed = SequenceOutcome {
+        filled: 2,
+        new_surface: 1,
+        state_novel: true,
+        calibrated_ops: 4,
+        recovered_ops: 4,
+        confirmed_undoc_ops: 3,
+        novel_undoc_ops: 3,
+        ..Default::default()
+    };
+    // v3 (45) + w_discover 4*30 (120) + w_novel_ops 0 = 165.
+    assert_eq!(f0.score(&mixed), 45.0 + 120.0);
+    let mut on = base;
+    on.w_novel_ops = 12.0;
+    let f1 = WeightedFitness::new(on);
+    // turning w_novel_ops ON adds exactly confirmed_undoc_ops * w_novel_ops = 3 * 12 = 36.
+    assert_eq!(f1.score(&mixed) - f0.score(&mixed), 3.0 * 12.0);
 }

@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>trusted-types flow</title></head>
+<body>
+<div id="sink"></div>
+<script>
+// v20.0 P114 (DOMSINK-02): a single marker->innerHTML string flow. The SAME fixture is served with
+// three different response headers by the test server:
+//   - no CSP / Content-Security-Policy-Report-Only: require-trusted-types-for 'script'
+//       -> the innerHTML string write SUCCEEDS, the flow IS observed live;
+//   - Content-Security-Policy: require-trusted-types-for 'script' (enforcing)
+//       -> the string write THROWS (throw-on-string-sink), the flow stays NotObserved.
+(function () {
+  var M = decodeURIComponent(location.hash.slice(1));
+  if (!M) { M = 'no-marker'; }
+  try { document.getElementById('sink').innerHTML = '<b>' + M + '</b>'; } catch (e) {}
+})();
+</script>
+</body>
+</html>

@@ -25,6 +25,7 @@
 //! negative control (below) proves the recursive `src/evo/**` send-monopoly scan catches a
 //! direct `reqwest` path here. See `tests/sec_regression.rs::evo_send_monopoly_*`.
 
+use crate::detect::candidate::{Candidate, Locus};
 use crate::detect::harness::Harness;
 use crate::evo::gene::{Action, ElementRef, Gene, Sequence};
 use crate::protocol::{
@@ -447,7 +448,14 @@ pub async fn realize_invoke(
         return None;
     }
     let (_adapter_id, op_id) = parse_op_ref(&gene.element_ref)?;
-    let bindings = parse_bindings(gene);
+    // v19.0 UNDOC-01: strip the reserved guessed-marker binding so it is NEVER sent (the marker is
+    // a quarantine tag for the executor, not a probe value — ✎RT-B1). No-op for non-guessed genes.
+    let bindings: Vec<(String, String)> = parse_bindings(gene)
+        .into_iter()
+        .filter(|(k, _)| {
+            k != GUESSED_BINDING_KEY && k != GUESSED_METHOD_KEY && k != GUESSED_ENDPOINT_KEY
+        })
+        .collect();
     // P74 schema-blind stub operation: P75 replaces this with the real RecoveredOperation
     // recovered by `normalize`/`discover`. The stub carries the op_id + the adapter's
     // capability_id so `synthesize` can identify the operation.
@@ -491,7 +499,13 @@ pub async fn realize_invoke_metered(
         return None;
     }
     let (_adapter_id, op_id) = parse_op_ref(&gene.element_ref)?;
-    let bindings = parse_bindings(gene);
+    // v19.0 UNDOC-01: strip the reserved guessed-marker binding so it is NEVER sent (✎RT-B1).
+    let bindings: Vec<(String, String)> = parse_bindings(gene)
+        .into_iter()
+        .filter(|(k, _)| {
+            k != GUESSED_BINDING_KEY && k != GUESSED_METHOD_KEY && k != GUESSED_ENDPOINT_KEY
+        })
+        .collect();
     // Schema-blind stub op (mirrors `realize_invoke`): the op_id + adapter identity are enough
     // for a TRAIT `synthesize`; P85 supplies the real recovered op.
     let op = RecoveredOperation {
@@ -1219,6 +1233,701 @@ pub fn seed_op_genes(ops: &[RecoveredOperation]) -> Vec<Gene> {
     genes
 }
 
+// ── v19.0 UNDOC-01: opt-in undocumented-op gene-source + quarantine spine (P107) ──────
+//
+// Guessed candidates MINT here but are behaviourally INERT: the executor's `realize_invokes`
+// quarantine guard ([`gene_is_guessed`]) skips ALL tally-contribution for them, and their NON-canary
+// bindings make `canary_echo` structurally unable to fire (✎RT-B1). ALL confirm-crediting is deferred
+// to the P108/P109 calibrated oracles. Method-widening is NOT minted here (P108, ✎RT-m2).
+
+/// ✎RT-M3 carrier: the reserved evidence-string marking a GA-minted (guessed) op on the free-form
+/// [`crate::surface::RestOperation::provenance`] bag + the companion of
+/// [`crate::protocol::DiscoveryProvenance::Guessed`]. Output + dedup key on THIS string (the
+/// confirmed-and-folded fold-back lands in P110). Lowercase, matching the evidence-bag convention.
+#[cfg(feature = "discover")]
+pub const GUESSED_EVIDENCE_TAG: &str = "guessed";
+
+/// The reserved `Action::Invoke`-gene binding KEY marking a P107 guessed (quarantined) candidate.
+/// Detected by [`gene_is_guessed`]; STRIPPED before `synthesize` (never sent). Its VALUE is a
+/// non-canary constant so a guessed probe cannot false-confirm via `canary_echo`.
+#[cfg(feature = "discover")]
+pub const GUESSED_BINDING_KEY: &str = "__esm_undoc_guessed";
+
+/// Default per-scan undocumented-candidate cap `C` (✎RT-m1). `--undoc-probe-budget` overrides.
+/// Worst-case `C × ~8` metered sends/candidate (P108 oracle controls) must stay ≤ the reserved
+/// [`DiscoveryBudget`] ceiling (= evo egress `max_requests`); in P107 each guessed candidate is ~1
+/// metered send. NOT a per-root sub-reserve (✎I-M3): the reserve stays the single shared Arc.
+#[cfg(feature = "discover")]
+pub const DEFAULT_UNDOC_CANDIDATE_CAP: usize = 64;
+
+/// NAMED gated REST path-segment corpus (✎RT-M4 — a `fn` that emits an `nm` symbol the cfg-coverage
+/// gate can check, NOT a bare `const &[&str]` which is inlined/unsymbolized ⇒ invisible ⇒ vacuous).
+/// Fixed order ⇒ deterministic minting. A small seeded sample, never an exhaustive cartesian product.
+#[cfg(feature = "discover")]
+pub fn undoc_rest_wordlist() -> &'static [&'static str] {
+    &[
+        "admin", "debug", "internal", "config", "status", "health", "metrics", "backup",
+        "private", "console", "actuator", "info", "trace", "env", "users", "accounts",
+    ]
+}
+
+/// NAMED gated GraphQL field-name corpus (✎RT-M4 — see [`undoc_rest_wordlist`]). Fixed order ⇒
+/// deterministic minting.
+#[cfg(feature = "discover")]
+pub fn undoc_graphql_wordlist() -> &'static [&'static str] {
+    &[
+        "users", "user", "admin", "adminUsers", "secrets", "secret",
+        "internalConfig", "auditLog", "allUsers", "me", "viewer", "settings",
+    ]
+}
+
+/// Whether an `Action::Invoke` gene is a P107 guessed (quarantined) candidate — detected by the
+/// reserved [`GUESSED_BINDING_KEY`] among its bindings. The load-bearing quarantine key: the
+/// executor ([`crate::evo::DefaultExecutor`]'s `realize_invokes`) skips ALL confirm/reward-path
+/// tally-contribution for a guessed gene (no `calibrated_ops`, no `recovered_ops_detail`, no
+/// op-reveal — ✎RT-B1). Pure.
+#[cfg(feature = "discover")]
+pub fn gene_is_guessed(gene: &Gene) -> bool {
+    parse_bindings(gene)
+        .iter()
+        .any(|(k, _)| k == GUESSED_BINDING_KEY)
+}
+
+/// UNDOC-01: mint OPT-IN, QUARANTINED undocumented-op candidate genes (✎RT-B1). Produces REST
+/// path-mutation / hidden-param + GraphQL query-field / guessed-argument candidates as
+/// `Action::Invoke` genes. **Method-widening is NOT minted here** (P108, co-located with its 405/
+/// `Allow` witness — ✎RT-m2). Each guessed candidate carries the [`GUESSED_BINDING_KEY`] marker +
+/// NON-canary bindings (`"1"`/`"undoc"` carry no `esm<digit>` token) so the legacy `canary_echo`
+/// single-shot path structurally cannot false-confirm it. Capped at `cap` candidates (probe-volume
+/// bound, ✎RT-m1); `cap == 0` ⇒ [`DEFAULT_UNDOC_CANDIDATE_CAP`]. Deterministic: fixed-order corpus,
+/// order-preserving dedup by `element_ref` (mirrors [`seed_op_genes`]). PURE (no I/O) — every send
+/// happens later in the executor's metered path, where the quarantine guard fires.
+#[cfg(feature = "discover")]
+pub fn seed_undoc_op_genes(known_ops: &[RecoveredOperation], cap: usize) -> Vec<Gene> {
+    let cap = if cap == 0 { DEFAULT_UNDOC_CANDIDATE_CAP } else { cap };
+    let mut genes: Vec<Gene> = Vec::new();
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    // Marker-only bindings (path / query-field candidates): "1" carries NO `esm<digit>` token ⇒
+    // non-canary ⇒ `canary_echo` cannot fire (✎RT-B1). The GraphQL leg builds its own per-endpoint
+    // marker below (it must carry the endpoint + a guessed argument binding — P109).
+    let marker_only = format!("{{\"{GUESSED_BINDING_KEY}\":\"1\"}}");
+
+    // ── REST legs (openapi): path-mutation + hidden-param off each observed openapi endpoint ──
+    for op in known_ops {
+        if op.adapter != "openapi" || op.endpoint.is_empty() {
+            continue;
+        }
+        let base = op.endpoint.trim_end_matches('/');
+        // path-mutation: an undocumented path SEGMENT appended to the observed base.
+        for w in undoc_rest_wordlist() {
+            if genes.len() >= cap {
+                return genes;
+            }
+            let element_ref = format!("op:openapi:GET {base}/{w}");
+            if seen.insert(element_ref.clone()) {
+                genes.push(Gene::new(
+                    ElementRef::new(element_ref),
+                    Action::Invoke,
+                    Some(marker_only.clone()),
+                ));
+            }
+        }
+        // hidden-param: an undocumented query PARAM on the observed endpoint.
+        for w in undoc_rest_wordlist() {
+            if genes.len() >= cap {
+                return genes;
+            }
+            let element_ref = format!("op:openapi:GET {base}?{w}=undoc");
+            if seen.insert(element_ref.clone()) {
+                genes.push(Gene::new(
+                    ElementRef::new(element_ref),
+                    Action::Invoke,
+                    Some(marker_only.clone()),
+                ));
+            }
+        }
+    }
+
+    // ── Method-widening leg (✎RT-m2, P108): one GET probe per KNOWN openapi endpoint, tagged with
+    // GUESSED_METHOD_KEY so the P108 oracle applies the 405-vs-404-miss differential (the path exists
+    // but rejects GET ⇒ an undocumented non-GET method serves it). Read-safe (only GET leaves). ──
+    let marker_method =
+        format!("{{\"{GUESSED_BINDING_KEY}\":\"1\",\"{GUESSED_METHOD_KEY}\":\"1\"}}");
+    for op in known_ops {
+        if op.adapter != "openapi" || op.endpoint.is_empty() {
+            continue;
+        }
+        if genes.len() >= cap {
+            return genes;
+        }
+        let element_ref = format!("op:openapi:GET {}", op.endpoint.trim_end_matches('/'));
+        if seen.insert(element_ref.clone()) {
+            genes.push(Gene::new(
+                ElementRef::new(element_ref),
+                Action::Invoke,
+                Some(marker_method.clone()),
+            ));
+        }
+    }
+
+    // ── GraphQL leg (P109): query-field candidates PER KNOWN graphql endpoint. The GraphQL op-id
+    // (`query <field>`) has no URL, so the endpoint rides a reserved STRIPPED binding
+    // (GUESSED_ENDPOINT_KEY) sourced from a known graphql op; a guessed `GRAPHQL_ARG_PREFIX`+`filter`
+    // the UNDOC-04b argument dimension. No graphql surface ⇒ no graphql candidates (D109-ENDPOINT).
+    // Values are non-canary ("1"/endpoint/"undoc" carry no `esm<digit>` token).
+    for op in known_ops {
+        if op.adapter != "graphql" || op.endpoint.is_empty() {
+            continue;
+        }
+        let ep = serde_json::to_string(&op.endpoint).unwrap_or_else(|_| "\"\"".to_string());
+        let marker_gql = format!(
+            "{{\"{GUESSED_BINDING_KEY}\":\"1\",\"{GUESSED_ENDPOINT_KEY}\":{ep},\"{GRAPHQL_ARG_PREFIX}filter\":\"undoc\"}}"
+        );
+        for w in undoc_graphql_wordlist() {
+            if genes.len() >= cap {
+                return genes;
+            }
+            let element_ref = format!("op:graphql:query {w}");
+            if seen.insert(element_ref.clone()) {
+                genes.push(Gene::new(
+                    ElementRef::new(element_ref),
+                    Action::Invoke,
+                    Some(marker_gql.clone()),
+                ));
+            }
+        }
+    }
+    genes
+}
+
+// ── v19.0 UNDOC-03: REST Confirmed-witness oracle (calibrated differential, P108) ──────
+//
+// The load-bearing anti-ghost-op discipline (✎I-M1: NEW runtime code, not the single-shot
+// canary_echo, not confirm_reachable's status!=404). For a guessed openapi candidate the executor
+// routes here; the oracle fingerprints K>=3 known-absent control paths FIRST, then probes the
+// candidate K=3 times — all read-safe GETs on the RESERVED DiscoveryBudget via the SAME metered door
+// execute_for_discovery rides (Harness::replay_as_metered) — and confirms ONLY on a false-positive-
+// guarded differential. On Confirmed the P107 quarantine LIFTS (the executor credits calibrated_ops +
+// folds a Guessed-tagged op). status!=404 alone / reflection alone NEVER confirms an OP.
+
+/// The reserved `Action::Invoke`-gene binding KEY marking a P108 method-widening candidate (a GET
+/// probe whose witness is the 405-vs-404-miss differential — the path exists but rejects GET ⇒ an
+/// undocumented non-GET method). STRIPPED before any send; detected by [`undoc_oracle_confirm`].
+pub const GUESSED_METHOD_KEY: &str = "__esm_undoc_method";
+
+/// The number of known-absent control paths fingerprinted to build the benign miss-baseline before a
+/// candidate can be Confirmed (>=3; the ffuf/feroxbuster auto-calibration bar — v19-oracle §4).
+pub const UNDOC_CALIBRATION_K: usize = 3;
+
+/// A cheap STRUCTURAL response fingerprint for the calibrated differential (owned `String` only — NO
+/// `serde_json::Value` on the struct, RT:B1). Structural (status + word/line count + top-level
+/// JSON-key set) — NOT raw byte length, which a dynamic soft-404 echoing the requested path varies
+/// per-candidate (ffuf issue #387).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResponseFingerprint {
+    pub status: u16,
+    pub words: usize,
+    pub lines: usize,
+    pub json_keys: Vec<String>,
+}
+
+/// Build a [`ResponseFingerprint`] from an observed `(status, body)`. Pure + deterministic.
+pub fn response_fingerprint(status: u16, body: &str) -> ResponseFingerprint {
+    let json_keys = match serde_json::from_str::<serde_json::Value>(body) {
+        Ok(serde_json::Value::Object(m)) => {
+            let mut ks: Vec<String> = m.keys().cloned().collect();
+            ks.sort();
+            ks
+        }
+        _ => Vec::new(),
+    };
+    ResponseFingerprint {
+        status,
+        words: body.split_whitespace().count(),
+        lines: body.lines().count(),
+        json_keys,
+    }
+}
+
+/// The benign miss-baseline learned from the K calibration controls: the status SET + the word/line
+/// variance ENVELOPE + the distinct top-level JSON-key sets seen. A candidate must EXCEED this to be
+/// Confirmed (v19-oracle §4 — calibrate variance, not a single sample).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MissProfile {
+    pub statuses: Vec<u16>,
+    pub min_words: usize,
+    pub max_words: usize,
+    pub min_lines: usize,
+    pub max_lines: usize,
+    pub key_sets: Vec<Vec<String>>,
+}
+
+/// Fold the K calibration control fingerprints into a [`MissProfile`]. Pure.
+pub fn miss_profile(controls: &[ResponseFingerprint]) -> MissProfile {
+    let mut p = MissProfile {
+        min_words: usize::MAX,
+        max_words: 0,
+        min_lines: usize::MAX,
+        max_lines: 0,
+        ..Default::default()
+    };
+    for fp in controls {
+        if !p.statuses.contains(&fp.status) {
+            p.statuses.push(fp.status);
+        }
+        p.min_words = p.min_words.min(fp.words);
+        p.max_words = p.max_words.max(fp.words);
+        p.min_lines = p.min_lines.min(fp.lines);
+        p.max_lines = p.max_lines.max(fp.lines);
+        if !p.key_sets.contains(&fp.json_keys) {
+            p.key_sets.push(fp.json_keys.clone());
+        }
+    }
+    if controls.is_empty() {
+        p.min_words = 0;
+        p.min_lines = 0;
+    }
+    p
+}
+
+/// Whether a candidate fingerprint MATERIALLY differs from the calibrated miss-baseline: a status
+/// outside the miss set, OR a word/line count outside the miss variance envelope, OR a distinct
+/// top-level JSON-key set. Pure.
+fn fp_differs(fp: &ResponseFingerprint, miss: &MissProfile) -> bool {
+    !miss.statuses.contains(&fp.status)
+        || fp.words < miss.min_words
+        || fp.words > miss.max_words
+        || fp.lines < miss.min_lines
+        || fp.lines > miss.max_lines
+        || !miss.key_sets.contains(&fp.json_keys)
+}
+
+/// OP calibrated-differential witness (R1/R2, v19-oracle §2): Confirmed iff >=`CONFIRM_THRESHOLD`(2)
+/// of the candidate trials DIFFER from the miss-baseline AND those differing trials share the SAME
+/// status (stable across K=3). A reflection / status!=404 alone NEVER confirms an OP. Pure.
+pub fn op_differential_confirmed(trials: &[ResponseFingerprint], miss: &MissProfile) -> bool {
+    let differing: Vec<u16> = trials
+        .iter()
+        .filter(|fp| fp_differs(fp, miss))
+        .map(|fp| fp.status)
+        .collect();
+    differing
+        .iter()
+        .any(|s| differing.iter().filter(|x| *x == s).count() >= CONFIRM_THRESHOLD)
+}
+
+/// PARAM reflection witness (R3, v19-oracle §2): Confirmed iff the candidate key reflects the FULL
+/// high-entropy token >=2-of-3 (`reachability_verdict`) AND the paired random-non-param-key control
+/// does NOT (blanket-echo ⇒ both reflect ⇒ NOT a real param). Pure.
+pub fn param_reflection_confirmed(
+    token: &str,
+    param_echoes: &[Option<String>],
+    control_echoes: &[Option<String>],
+) -> bool {
+    reachability_verdict(token, param_echoes) == ReachabilityVerdict::Confirmed
+        && reachability_verdict(token, control_echoes) != ReachabilityVerdict::Confirmed
+}
+
+/// METHOD-widening witness (✎RT-m2 / D108-METHOD): Confirmed iff >=`CONFIRM_THRESHOLD`(2) candidate
+/// GET trials return 405 (method-not-allowed) AND 405 is NOT in the calibrated miss set — the path
+/// exists but rejects GET ⇒ an undocumented non-GET method serves it. The Allow-header enumeration is
+/// out-of-ceiling (the shipped observation surface carries no headers). Pure.
+pub fn method_widening_confirmed(trials: &[ResponseFingerprint], miss: &MissProfile) -> bool {
+    trials.iter().filter(|fp| fp.status == 405).count() >= CONFIRM_THRESHOLD
+        && !miss.statuses.contains(&405)
+}
+
+/// Deterministic per-candidate seed (FNV-1a over the op-ref) so the calibration/reflection minters are
+/// a pure function of the candidate — net-free reproducible.
+fn undoc_seed(op_ref: &str) -> u64 {
+    let mut acc: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in op_ref.bytes() {
+        acc ^= b as u64;
+        acc = acc.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    acc
+}
+
+/// Mint a high-entropy KNOWN-ABSENT calibration path segment for `op_ref`'s control `idx` (a
+/// `TaintGen` marker ⇒ unguessable ⇒ a benign 404 miss on a real target). Deterministic + net-free.
+pub fn undoc_control_segment(op_ref: &str, idx: usize) -> String {
+    let mixed = undoc_seed(op_ref).wrapping_add(
+        (idx as u64)
+            .wrapping_add(1)
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15),
+    );
+    let mut tg = TaintGen::new(mixed);
+    tg.next_marker("undoc")
+}
+
+/// Mint the FULL high-entropy reflection token for `op_ref`'s parameter witness (a `TaintGen` marker,
+/// matched full-token by [`reachability_verdict`]). Deterministic + net-free.
+pub fn undoc_reflection_token(op_ref: &str) -> String {
+    let mut tg = TaintGen::new(undoc_seed(op_ref) ^ 0xD1B5_4A32_D192_ED03);
+    tg.next_marker("undocref")
+}
+
+/// Split `"METHOD url"` into `(method, url)`; defaults to `("GET", whole)` when no method prefix
+/// (mirrors `openapi::split_method_path` — the discovery op-id shape).
+fn undoc_split_method_url(op_id: &str) -> (&str, &str) {
+    match op_id.find(' ') {
+        Some(i) if op_id[..i].chars().all(|c| c.is_ascii_uppercase()) && i <= 8 => {
+            (&op_id[..i], &op_id[i + 1..])
+        }
+        _ => ("GET", op_id),
+    }
+}
+
+/// Issue ONE read-safe GET probe through the SAME sanctioned metered door `execute_for_discovery`
+/// rides ([`Harness::replay_as_metered`], gate 4 = the RESERVED [`DiscoveryBudget`] partition, NEVER
+/// the shared detect budget). Returns `(status, body)` or `None` on any gate-denial / failed send (a
+/// miss — never a fabricated observation). NO adapter, NO `_disc`, NO new door/send-class.
+async fn undoc_probe(harness: &Harness, budget: &DiscoveryBudget, url: &str) -> Option<(u16, String)> {
+    let candidate = Candidate {
+        method: "GET".to_string(),
+        url: url.to_string(),
+        locus: Locus::PathSegment(0),
+        endpoint_template: url.to_string(),
+    };
+    match harness
+        .replay_as_metered(harness.owner(), &candidate, budget.as_enum_budget())
+        .await
+    {
+        Ok(r) => Some((r.status, r.body)),
+        Err(_) => None,
+    }
+}
+
+/// Extract the first query key from a `url` containing `?k=v[&..]` (`None` if no query / empty key).
+fn first_query_key(url: &str) -> Option<&str> {
+    let q = url.split_once('?')?.1;
+    let pair = q.split('&').next()?;
+    let k = pair.split('=').next()?;
+    if k.is_empty() { None } else { Some(k) }
+}
+
+/// UNDOC-03: the REST Confirmed-witness oracle. For a guessed OPENAPI candidate gene, run the
+/// calibrated differential (op / param / method) over K read-safe GET probes on the reserved
+/// `budget`. Returns `Some(RecoveredOperation)` (tagged [`DiscoveryProvenance::Guessed`] +
+/// [`GUESSED_EVIDENCE_TAG`], `reachable=true`, `evidence_status=Confirmed`) iff the FP-guarded witness
+/// fires — the executor then LIFTS the P107 quarantine (credit `calibrated_ops` + fold as surface).
+/// Returns `None` (⇒ the P107 zero-credit path) otherwise, and for any non-openapi gene (GraphQL is
+/// P109). `miss_cache` shares one calibration per base directory across candidates (budget economy).
+pub async fn undoc_oracle_confirm(
+    gene: &Gene,
+    adapter_id: &str,
+    harness: &Harness,
+    budget: &DiscoveryBudget,
+    miss_cache: &mut std::collections::HashMap<String, MissProfile>,
+) -> Option<RecoveredOperation> {
+    if adapter_id != "openapi" {
+        return None; // GraphQL guessed genes stay quarantined — P109.
+    }
+    let (_adapter_id, op_id) = parse_op_ref(&gene.element_ref)?;
+    let (method, url) = undoc_split_method_url(op_id);
+    if !method.eq_ignore_ascii_case("GET") {
+        return None; // read-safe: the oracle only ever probes GET.
+    }
+    let is_method = parse_bindings(gene)
+        .iter()
+        .any(|(k, _)| k == GUESSED_METHOD_KEY);
+    let is_param = !is_method && url.contains('?');
+
+    // ── PARAM witness: reflection + non-param control (no miss-baseline needed) ──
+    if is_param {
+        let path = url.split_once('?').map(|(p, _)| p).unwrap_or(url);
+        let key = first_query_key(url)?;
+        let token = undoc_reflection_token(op_id);
+        let mut param_echoes: Vec<Option<String>> = Vec::new();
+        let mut control_echoes: Vec<Option<String>> = Vec::new();
+        for t in 0..K_TRIALS {
+            let purl = format!("{path}?{key}={token}");
+            param_echoes.push(undoc_probe(harness, budget, &purl).await.map(|(_, b)| b));
+            let ck = undoc_control_segment(op_id, 100 + t);
+            let curl = format!("{path}?{ck}={token}");
+            control_echoes.push(undoc_probe(harness, budget, &curl).await.map(|(_, b)| b));
+        }
+        if param_reflection_confirmed(&token, &param_echoes, &control_echoes) {
+            return Some(undoc_confirmed_op(op_id, "GET", path, "undoc-param"));
+        }
+        return None;
+    }
+
+    // ── OP / METHOD witness: calibrated differential vs K>=3 known-absent controls ──
+    let dir = url.rsplit_once('/').map(|(d, _)| d).unwrap_or(url).to_string();
+    let miss = if let Some(m) = miss_cache.get(&dir) {
+        m.clone()
+    } else {
+        let mut controls: Vec<ResponseFingerprint> = Vec::new();
+        for i in 0..UNDOC_CALIBRATION_K {
+            let curl = format!("{dir}/{}", undoc_control_segment(&dir, i));
+            match undoc_probe(harness, budget, &curl).await {
+                Some((s, b)) => controls.push(response_fingerprint(s, &b)),
+                None => controls.push(ResponseFingerprint {
+                    status: 0,
+                    words: 0,
+                    lines: 0,
+                    json_keys: Vec::new(),
+                }),
+            }
+        }
+        let m = miss_profile(&controls);
+        miss_cache.insert(dir.clone(), m.clone());
+        m
+    };
+    let mut trials: Vec<ResponseFingerprint> = Vec::new();
+    for _ in 0..K_TRIALS {
+        if let Some((s, b)) = undoc_probe(harness, budget, url).await {
+            trials.push(response_fingerprint(s, &b));
+        }
+    }
+    if is_method {
+        if method_widening_confirmed(&trials, &miss) {
+            return Some(undoc_confirmed_op(op_id, "GET", url, "undoc-method"));
+        }
+        return None;
+    }
+    if op_differential_confirmed(&trials, &miss) {
+        return Some(undoc_confirmed_op(op_id, "GET", url, "undoc-op"));
+    }
+    None
+}
+
+/// Build the Confirmed `Guessed`-tagged [`RecoveredOperation`] the executor folds into
+/// `recovered_ops_detail` on a lifted quarantine (UNDOC-05 carrier: the `GUESSED_EVIDENCE_TAG`
+/// evidence-string + `DiscoveryProvenance::Guessed` companion — NOT a spec/observed op).
+fn undoc_confirmed_op(op_id: &str, method: &str, endpoint: &str, kind_tag: &str) -> RecoveredOperation {
+    RecoveredOperation {
+        adapter: "openapi".to_string(),
+        id: op_id.to_string(),
+        method: method.to_string(),
+        endpoint: endpoint.to_string(),
+        evidence: vec![GUESSED_EVIDENCE_TAG.to_string(), kind_tag.to_string()],
+        reachable: true,
+        provenance: DiscoveryProvenance::Guessed,
+        inferred_schema: None,
+        evidence_status: DiscoveryEvidence::Confirmed,
+    }
+}
+
+// ── v19.0 UNDOC-04a/04b: GraphQL field-existence oracle + argument binding (P109) ──────
+//
+// UNDOC-04a (the real ceiling lift): a guessed GraphQL query FIELD reaches Confirmed via a type-error
+// DIFFERENTIAL — the guessed field yields NO field-not-found error (D107-U1 suggestion-INDEPENDENT set)
+// WHILE a high-entropy bogus control field DOES. An engine masking BOTH suggestions AND the
+// distinguishable error stays honestly Degraded (the differential collapses), NEVER a false Confirmed and
+// NEVER absent. UNDOC-04b (contingent): the arg-rendering built into graphql_synthesize (✎I-B1) embeds a
+// discriminator token as an argument VALUE; arg-reflection Confirms (adds an evidence tag) or lands
+// Degraded when thin — a DISTINCT capability, never conflated with field-existence. Mutation/subscription
+// discovery is PolicyBlocked BY CONSTRUCTION (only `query` genes are minted; the oracle returns None for
+// any non-`query` op-id). All sends ride the GraphQL adapter's read-classified metered door on the
+// reserved DiscoveryBudget.
+
+/// The reserved `graphql_synthesize` binding-KEY prefix marking a UNDOC-04b field ARGUMENT (rendered as
+/// `<name>: "<value>"`). A binding WITHOUT this prefix stays a selection-set subfield (v15 byte-identical).
+/// Colon-free (the hand-rolled `parse_key_value` splits a binding entry on the first `:`, so an arg key
+/// must carry NO colon); `<GRAPHQL_ARG_PREFIX><arg-name>` (e.g. `__esmarg__filter`).
+#[cfg(feature = "discover")]
+pub const GRAPHQL_ARG_PREFIX: &str = "__esmarg__";
+
+/// The reserved `Action::Invoke`-gene binding KEY carrying a guessed GraphQL candidate's ENDPOINT (the
+/// GraphQL op-id `query <field>` has no URL, unlike the openapi op-id). STRIPPED before any synthesize /
+/// send (D109-ENDPOINT); read by [`undoc_graphql_oracle_confirm`] to POST the oracle's queries.
+#[cfg(feature = "discover")]
+pub const GUESSED_ENDPOINT_KEY: &str = "__esm_undoc_endpoint";
+
+/// The P107-locked D107-U1 GraphQL field-not-found matcher — suggestion-INDEPENDENT, source-verified
+/// across graphql-js / Apollo / async-graphql / graphql-ruby. Matches the validation ERROR TEXT, NEVER a
+/// `Did you mean` suggestion (which every engine can disable).
+#[cfg(feature = "discover")]
+static FIELD_NOT_FOUND_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"(?i)(cannot query field|unknown field|doesn'?t exist on type)").unwrap()
+});
+
+/// UNDOC-04a: whether `body` carries a `Cannot query field`-class GraphQL validation error (the
+/// D107-U1 set). Applied to the raw response body (which contains `errors[].message` for a validation
+/// failure). Pure. This is the FIELD-EXISTENCE oracle's differential predicate — NOT
+/// `parse_field_suggestions` (a Firm candidate SOURCE, a Tentative witness only).
+#[cfg(feature = "discover")]
+pub fn field_not_found_error(body: &str) -> bool {
+    FIELD_NOT_FOUND_RE.is_match(body)
+}
+
+/// The GraphQL field-existence verdict (UNDOC-04a) — a LOCAL verdict enum (like [`ReachabilityVerdict`]),
+/// NOT a `CapabilityStatus`/`DiscoveryEvidence` lattice variant (zero new lattice variant).
+#[cfg(feature = "discover")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GraphQlFieldVerdict {
+    /// The guessed field yields NO field-not-found error WHILE the bogus control DOES ⇒ present.
+    Confirmed,
+    /// The guessed field yields a field-not-found error (absent), or no observation was made.
+    Unconfirmed,
+    /// The engine masks BOTH suggestions AND the distinguishable error (the bogus control ALSO yields no
+    /// field-not-found error) ⇒ the present-vs-absent differential collapses ⇒ honest Degraded (NOT
+    /// absent, NOT a false Confirmed — the D107-U1 honesty ceiling).
+    Degraded,
+}
+
+/// UNDOC-04a pure verdict: the suggestion-INDEPENDENT type-error differential over the guessed field's
+/// response `guessed` and the high-entropy bogus control field's response `control`. Pure + net-free
+/// unit-testable (a function of the two bodies). See [`GraphQlFieldVerdict`].
+#[cfg(feature = "discover")]
+pub fn graphql_field_verdict(guessed: Option<&str>, control: Option<&str>) -> GraphQlFieldVerdict {
+    let Some(gb) = guessed else {
+        return GraphQlFieldVerdict::Unconfirmed; // no observation ⇒ no positive evidence
+    };
+    if field_not_found_error(gb) {
+        return GraphQlFieldVerdict::Unconfirmed; // the guessed field is ABSENT
+    }
+    match control {
+        Some(cb) if field_not_found_error(cb) => GraphQlFieldVerdict::Confirmed, // differential fires
+        _ => GraphQlFieldVerdict::Degraded, // engine masks the distinguishable error ⇒ cannot tell
+    }
+}
+
+/// Issue ONE read-classified GraphQL query POST through the adapter's sanctioned metered door
+/// ([`ProtocolAdapter::execute_for_discovery`] ⇒ [`Harness::inject_json_read_metered`], gate 4 = the
+/// RESERVED [`DiscoveryBudget`] partition, NEVER the shared detect budget). Returns the response body or
+/// `None` on a gate-denied / failed / empty send (a miss — never a fabricated observation). NO new door /
+/// send-class. `doc` is a full GraphQL query document.
+#[cfg(feature = "discover")]
+async fn undoc_graphql_probe(
+    adapter: &dyn ProtocolAdapter,
+    harness: &Harness,
+    budget: &DiscoveryBudget,
+    endpoint: &str,
+    doc: &str,
+) -> Option<String> {
+    let body = serde_json::to_string(&serde_json::json!({ "query": doc })).ok()?;
+    let msg = ExecutableMessage {
+        adapter: "graphql".to_string(),
+        endpoint: endpoint.to_string(),
+        method: "query".to_string(),
+        body: Some(body),
+    };
+    adapter
+        .execute_for_discovery(&msg, harness, budget.as_enum_budget())
+        .await
+        .into_iter()
+        .next()
+        .map(|o| o.body)
+}
+
+/// Build the Confirmed `Guessed`-tagged GraphQL [`RecoveredOperation`] the executor folds on a lifted
+/// quarantine. `arg_confirmed` adds the `undoc-graphql-arg` (UNDOC-04b) evidence tag ALONGSIDE the
+/// `undoc-graphql-field` (UNDOC-04a) tag — the two capabilities carry DISTINCT evidence, never conflated.
+#[cfg(feature = "discover")]
+fn undoc_graphql_confirmed_op(field: &str, endpoint: &str, arg_confirmed: bool) -> RecoveredOperation {
+    let mut evidence = vec![
+        GUESSED_EVIDENCE_TAG.to_string(),
+        "undoc-graphql-field".to_string(),
+    ];
+    if arg_confirmed {
+        evidence.push("undoc-graphql-arg".to_string());
+    }
+    RecoveredOperation {
+        adapter: "graphql".to_string(),
+        id: format!("query {field}"),
+        method: "query".to_string(),
+        endpoint: endpoint.to_string(),
+        evidence,
+        reachable: true,
+        provenance: DiscoveryProvenance::Guessed,
+        inferred_schema: None,
+        evidence_status: DiscoveryEvidence::Confirmed,
+    }
+}
+
+/// UNDOC-04a/04b: the GraphQL Confirmed-witness oracle. For a guessed `op:graphql:query <field>` gene,
+/// run the type-error DIFFERENTIAL (04a) over read-classified query POSTs on the reserved `budget`;
+/// on `Confirmed`, run the arg-reflection witness (04b) as ENRICHMENT. Returns `Some(RecoveredOperation)`
+/// (tagged [`DiscoveryProvenance::Guessed`] + [`GUESSED_EVIDENCE_TAG`], `evidence_status=Confirmed`) iff
+/// the field-existence differential fires — the executor then LIFTS the P107 quarantine. Returns `None`
+/// (⇒ the P107 zero-credit path) on Unconfirmed / Degraded / any non-`query` op-id (mutation/subscription
+/// PolicyBlocked by construction). Mirrors [`undoc_oracle_confirm`]'s REST discipline.
+#[cfg(feature = "discover")]
+pub async fn undoc_graphql_oracle_confirm(
+    gene: &Gene,
+    adapter: &dyn ProtocolAdapter,
+    harness: &Harness,
+    budget: &DiscoveryBudget,
+) -> Option<RecoveredOperation> {
+    let (_adapter_id, op_id) = parse_op_ref(&gene.element_ref)?;
+    // Only query-field discovery: mutation/subscription is PolicyBlocked BY CONSTRUCTION.
+    let field = op_id.strip_prefix("query ")?;
+    if field.is_empty() {
+        return None;
+    }
+    let bindings = parse_bindings(gene);
+    let endpoint = bindings
+        .iter()
+        .find(|(k, _)| k == GUESSED_ENDPOINT_KEY)
+        .map(|(_, v)| v.clone())?;
+
+    // ── UNDOC-04a: suggestion-INDEPENDENT type-error differential ──
+    let guessed_doc = format!("query {{ {field} }}");
+    let bogus = undoc_control_segment(op_id, 0); // high-entropy ⇒ definitely-absent control field
+    let control_doc = format!("query {{ {bogus} }}");
+    let guessed = undoc_graphql_probe(adapter, harness, budget, &endpoint, &guessed_doc).await;
+    let control = undoc_graphql_probe(adapter, harness, budget, &endpoint, &control_doc).await;
+    if graphql_field_verdict(guessed.as_deref(), control.as_deref()) != GraphQlFieldVerdict::Confirmed {
+        return None; // Unconfirmed / Degraded ⇒ zero-credit (the P107 quarantine holds)
+    }
+
+    // ── UNDOC-04b (contingent): arg-reflection ENRICHMENT via the new graphql_synthesize machinery ──
+    let arg_confirmed = undoc_graphql_arg_reflects(gene, field, &endpoint, op_id, adapter, harness, budget)
+        .await;
+    Some(undoc_graphql_confirmed_op(field, &endpoint, arg_confirmed))
+}
+
+/// UNDOC-04b arg-reflection witness (contingent). Reads the first guessed [`GRAPHQL_ARG_PREFIX`] arg
+/// binding on `gene`; if present, embeds a run-scoped high-entropy discriminator token as its argument
+/// VALUE via [`graphql_synthesize`] (the new arg-rendering machinery — exercised through
+/// [`ProtocolAdapter::synthesize`]) and Confirms iff the token reflects ≥2-of-3 (`reachability_verdict`).
+/// Returns `false` (04b Degraded — the honest thin-argument outcome) when no arg binding exists or the
+/// token does not reflect. NEVER conflated with the 04a field-existence Confirmed.
+#[cfg(feature = "discover")]
+async fn undoc_graphql_arg_reflects(
+    gene: &Gene,
+    field: &str,
+    endpoint: &str,
+    op_id: &str,
+    adapter: &dyn ProtocolAdapter,
+    harness: &Harness,
+    budget: &DiscoveryBudget,
+) -> bool {
+    let Some((arg_key, _)) = parse_bindings(gene)
+        .into_iter()
+        .find(|(k, _)| k.starts_with(GRAPHQL_ARG_PREFIX))
+    else {
+        return false; // no argument discovered ⇒ 04b Degraded (thin)
+    };
+    let token = undoc_reflection_token(op_id);
+    let op = RecoveredOperation {
+        adapter: "graphql".to_string(),
+        id: format!("query {field}"),
+        method: "query".to_string(),
+        endpoint: endpoint.to_string(),
+        ..Default::default()
+    };
+    let Some(msg) = adapter.synthesize(&op, &[(arg_key, token.clone())]) else {
+        return false;
+    };
+    let Some(doc) = msg
+        .body
+        .as_deref()
+        .and_then(|b| serde_json::from_str::<serde_json::Value>(b).ok())
+        .and_then(|v| v.get("query")?.as_str().map(|s| s.to_string()))
+    else {
+        return false;
+    };
+    let mut echoes: Vec<Option<String>> = Vec::new();
+    for _ in 0..K_TRIALS {
+        echoes.push(undoc_graphql_probe(adapter, harness, budget, endpoint, &doc).await);
+    }
+    reachability_verdict(&token, &echoes) == ReachabilityVerdict::Confirmed
+}
+
 /// DISCOVER-10 (d): fold discovered/reachable ops into the detect-engine surface + return the
 /// concrete-GET frontier seed URLs.
 ///
@@ -1228,6 +1937,14 @@ pub fn seed_op_genes(ops: &[RecoveredOperation]) -> Vec<Gene> {
 /// are the reachable non-mutating GET endpoints with no unfilled `{template}` segment
 /// ([`crate::protocol::openapi::OpenApiAdapter::concrete_get_endpoints`]) — the coordinator enqueues
 /// them as scored frontier seeds. Pure (no I/O).
+///
+/// v19.0 UNDOC-05 (P110): a P108/P109 Confirmed guessed op is folded here too — its
+/// `evidence` carries [`GUESSED_EVIDENCE_TAG`], so `provenance` on the folded `RestOperation`
+/// marks it `Guessed` (distinguishable from spec surface in output). The `(method, path)`
+/// first-wins dedup is the non-collision guarantee: a guessed op sharing a spec op's
+/// `(method, path)` is skipped ⇒ a guessed op NEVER overwrites, duplicates, or `Guessed`-pollutes
+/// a spec op (spec surface is populated first during recovery). Unconfirmed candidates never reach
+/// here (the oracle returns `None` ⇒ nothing is pushed to `recovered_ops_detail`).
 pub fn fold_ops_into_surface(
     ops: &[RecoveredOperation],
     rest_ops: &mut Vec<crate::surface::RestOperation>,
@@ -1450,6 +2167,60 @@ pub fn discovery_coverage_table() -> Vec<crate::capability::AdapterCapability> {
         "active-probe",
         Degraded,
         "synthesis Degraded => no message to send => reachability derives ONLY from incidentally observed frames, never an active probe (GRPCWEB-04)",
+    ));
+    // v19.0 P111 (OUT-21, ✎RT-m4 / D108-METHOD): the EXPLICIT per-family ceiling statement for
+    // GA-driven UNDOCUMENTED-operation discovery (opt-in `--undoc-discovery`, OFF by default even
+    // under a discover build). Every row is an HONEST fact about the shipped oracle ceiling — a
+    // confirmed undocumented op/param/field folds back `Guessed`-tagged; an unconfirmed candidate is
+    // quarantined (retained Unconfirmed => NotObserved, never NotPresent, never a false Confirmed).
+    // ZERO new lattice variant: these rows reuse the §9.3 CapabilityStatus 7-lattice verbatim.
+    caps.push(Cap::new(
+        "undoc",
+        "rest-op",
+        DiscoveryOnly,
+        "undocumented REST operation reaches Confirmed via a NEW runtime CALIBRATED status/body-shape differential (fingerprint K>=3 known-absent controls; candidate must exceed the miss-set variance, stable across K=3); status!=404 alone is NEVER a witness. Calibration-GUARDED, NOT FP-immune: an adversarial selectively-reflecting WAF can force a low-probability false Confirmed, inherent to any black-box oracle (UNDOC-03, RT-m4)",
+    ));
+    caps.push(Cap::new(
+        "undoc",
+        "rest-param",
+        DiscoveryOnly,
+        "undocumented REST parameter reaches Confirmed only on a >=2-of-3 full-token reflection witness PAIRED with a random-non-param-key control that must NOT reflect (a blanket-echo target => both reflect => NOT a param). Calibration-GUARDED, not FP-immune (UNDOC-03, RT-m4)",
+    ));
+    caps.push(Cap::new(
+        "undoc",
+        "rest-method",
+        DiscoveryOnly,
+        "undocumented HTTP method reaches Confirmed via a 405-vs-404 STATUS differential (the path exists but rejects GET => an undocumented non-GET method). This is the STATUS-differential ceiling, NOT an Allow-header enumeration: the shipped observation retains no headers (retain_headers excludes Allow), so the Allow-header alternative is out-of-ceiling and honestly deferred (D108-METHOD)",
+    ));
+    caps.push(Cap::new(
+        "undoc",
+        "graphql-field",
+        DiscoveryOnly,
+        "undocumented GraphQL query field reaches Confirmed via the 04a suggestion-INDEPENDENT type-error differential (guessed field yields NO Cannot-query-field-class error while a high-entropy bogus control field DOES); parse_field_suggestions is a candidate-SOURCE only, never the Confirmer. An engine masking BOTH suggestions AND the distinguishable error stays honestly Degraded, never a false Confirmed (UNDOC-04a)",
+    ));
+    caps.push(Cap::new(
+        "undoc",
+        "graphql-arg",
+        Degraded,
+        "undocumented GraphQL argument uses the 04b arg-reflection witness (a discriminator embedded as an argument VALUE via graphql_synthesize) — Confirmed on >=2-of-3 reflection, honestly Degraded when argument discovery is thin. A DISTINCT capability/witness from field-existence, NEVER conflated with 04a (UNDOC-04b)",
+    ));
+    caps.push(Cap::new(
+        "undoc",
+        "graphql-mutation-subscription",
+        PolicyBlocked,
+        "undocumented GraphQL mutation/subscription discovery is PolicyBlocked BY CONSTRUCTION (mutating; the oracle declines any non-query op-id) — never probed without --allow-destructive (UNDOC-04/SEC-20)",
+    ));
+    caps.push(Cap::new(
+        "undoc",
+        "provenance",
+        DiscoveryOnly,
+        "a Confirmed undocumented op/param/field folds back tagged DiscoveryProvenance::Guessed + the reserved 'guessed' evidence-string, deduped so a guessed op never collides with a spec op under (method,path) first-wins dedup; the reveal count stays honestly distinct from the confirmed subset (UNDOC-05, RT-M3)",
+    ));
+    caps.push(Cap::new(
+        "undoc",
+        "unconfirmed",
+        NotObserved,
+        "an undocumented candidate that fails the calibrated / type-error witness is retained Unconfirmed => NotObserved (never NotPresent, never a false clean); it earns ZERO reward, never enters the frontier as confirmed surface, and never becomes a finding (RT-B1 quarantine, OUT-21)",
     ));
     caps
 }

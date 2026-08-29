@@ -1,0 +1,19 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>evocrawl P117 sanitizer-bypass: incomplete filter -> executing sink</title></head>
+<body>
+  <h1>DOM taint sanitizer-bypass fixture</h1>
+  <!-- v20.0 P117 (DOMTAINT-02): the page reads the SOURCE (location.hash marker), builds a payload
+       pairing the marker with an execution vector, runs it through an INCOMPLETE sanitizer (strips
+       <script> only), and writes to innerHTML. The <img onerror> survives the filter (bypass): the
+       full marker reaches the executing sink (sanitizer-bypass witness) AND __xss fires -> Firm. -->
+  <div id="out"></div>
+  <script>
+    var raw = location.hash.slice(1);
+    var payload = '<img src=x onerror="window.__xss(\'bypass:' + raw.slice(-8) + '\')">' + raw;
+    // Incomplete sanitizer: removes <script> tags but NOT <img onerror> (the classic bypass).
+    function badSanitize(x) { return x.replace(/<script[^>]*>/gi, '').replace(/<\/script>/gi, ''); }
+    document.getElementById('out').innerHTML = badSanitize(payload);
+  </script>
+</body>
+</html>

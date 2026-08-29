@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>dom-clobbering benign control</title></head>
+<body>
+<div id="out"></div>
+<!--
+  FIRING negative control (DOMSINK-03, ✎RT-B1): an UNRELATED execution XSS fires at page load, so the
+  per-RUN `xss_execution` stamp is TRUE. If the oracle attributed execution from that global stamp
+  instead of from the per-candidate probe delta, it would wrongly mark the clobber candidate as
+  executed -> this control turns RED. The clobberable name `window.appTemplate` IS referenced, but
+  there is NO consuming gadget: the value is only console.log'd, never written to a sink and never
+  executed. So the clobber candidate must stay executed=false / NotObserved.
+-->
+<img src="x" onerror="window.__xss('unrelated-load-xss')">
+<script>
+  function benign() {
+    var g = window.appTemplate;      // clobberable name referenced (undefined by default)
+    if (g) { try { console.log('appTemplate present', g.id); } catch (e) {} } // NO sink, NO execute
+  }
+  window.addEventListener('evocrawl:clobber', benign);
+  benign();
+</script>
+</body>
+</html>

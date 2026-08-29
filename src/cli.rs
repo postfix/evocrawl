@@ -243,6 +243,20 @@ pub enum Command {
         #[arg(long = "evo-max-requests", default_value = "0")]
         evo_max_requests: usize,
 
+        // --- v19.0 undocumented-op discovery (UNDOC-01), requires the `discover` build ---
+        /// v19.0 UNDOC-01 (opt-in): enable GA-driven UNDOCUMENTED-op discovery (guessed candidates).
+        /// OFF by default even under a `discover` build; guessed candidates are QUARANTINED (P107) —
+        /// no confirm/reward until the P108/P109 calibrated oracle. Requires `--evo`.
+        #[cfg(feature = "discover")]
+        #[arg(long = "undoc-discovery")]
+        undoc_discovery: bool,
+
+        /// v19.0 UNDOC-01: per-scan undocumented-candidate cap C (0 ⇒ default 64). Worst-case C×~8
+        /// metered sends must stay ≤ the reserved discovery budget (`--evo-max-requests`).
+        #[cfg(feature = "discover")]
+        #[arg(long = "undoc-probe-budget", default_value = "0")]
+        undoc_probe_budget: usize,
+
         // --- opt-in Tier-5 browser sidecar, Phase 19 (EVO-10) ---
         /// Drive evo genes through the opt-in Tier-5 browser sidecar (a separate `evocrawl-sidecar`
         /// process running a real Chrome via CDP): faithful DOM-interaction genes, MutationObserver
@@ -395,6 +409,18 @@ pub enum Command {
         /// cannot starve detection (0 = unlimited) (EVO-09 / RT:MAJOR-12).
         #[arg(long = "evo-max-requests", default_value = "0")]
         evo_max_requests: usize,
+
+        // --- v19.0 undocumented-op discovery (UNDOC-01), requires the `discover` build ---
+        /// v19.0 UNDOC-01 (opt-in): enable GA-driven UNDOCUMENTED-op discovery (guessed candidates).
+        /// OFF by default even under a `discover` build; guessed candidates are QUARANTINED (P107).
+        #[cfg(feature = "discover")]
+        #[arg(long = "undoc-discovery")]
+        undoc_discovery: bool,
+
+        /// v19.0 UNDOC-01: per-scan undocumented-candidate cap C (0 ⇒ default 64).
+        #[cfg(feature = "discover")]
+        #[arg(long = "undoc-probe-budget", default_value = "0")]
+        undoc_probe_budget: usize,
 
         /// Output format: `json`, `ndjson`, or `sarif` (SARIF 2.1.0).
         #[arg(long, default_value = "json")]

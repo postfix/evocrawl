@@ -802,3 +802,123 @@ static-substring LOW-01 scan (both tracked); musl reproducible-hash leg CI-only.
 **Deferred beyond v18.0:** native-h2 for the execute/mutation path (v18 native-h2 is reflection-recon-only);
 reaching a dedicated grpc-web-only proxy (structurally unreachable, stays Degraded); full gRPC client/bidi
 streaming exercise; protobuf cleanup automation for destructive mutation. See PROJECT.md backlog.
+
+## ✅ v19.0 — Evolutionary undocumented-operation discovery (SHIPPED+CLOSED 2026-07-24)
+
+**Goal:** reuse the shipped evolutionary GA engine to actively SEARCH for undocumented REST
+operations/parameters/methods + GraphQL query-fields/arguments on the recovered OpenAPI/REST + GraphQL
+surface — a new candidate/gene-source + a fitness term + a Confirmed-only-on-differential-witness oracle
+steering the EXISTING populations; NOT a second search engine (co-driver FORK-0 lock: reuse-not-rebuild).
+
+**Shipped (Phases 107–111):**
+- P107 Foundation — opt-in `--undoc-discovery` (OFF by default, `discover`-gated); `seed_undoc_op_genes`
+  mints REST + GraphQL guessed candidates; ✎RT-B1 QUARANTINE (non-canary bindings + `DiscoveryProvenance::Guessed`
+  + executor guard) keeps guessed candidates behaviourally inert; named gated corpus in `DISCOVER_MARKERS`;
+  candidate-cap C on the single shared reserved budget; U1 GraphQL error-string decision (D107-U1).
+- P108 REST oracle — NEW calibrated status/body differential (`undoc_oracle_confirm`): op K≥3 miss-set
+  variance, param ≥2-of-3 reflection + non-param control, method 405-vs-404 status differential
+  (D108-METHOD); confirm LIFTS the quarantine; `status!=404`/`confirm_reachable` spec path untouched.
+- P109 GraphQL oracle — 04a field-existence → **Confirmed for the first time** via a suggestion-independent
+  type-error differential (D107-U1 set); 04b argument-rendering built in `graphql_synthesize` (was value-
+  discarding), honestly `Degraded`-when-thin, never conflated with 04a; v15 discover unregressed.
+- P110 Cooperative loop — `#[cfg(discover)] w_novel_ops` fitness term appended via the `let-f` rebind
+  (default fitness PROVEN byte-stable); only-confirmed-rewarded; confirmed-only fold-back into the crawl
+  frontier + v2 detect surface, `Guessed`-tagged, `(method,path)` non-collision; in-phase ablation Δ=24.0.
+- P111 Honest output + release — OUT-21 two-axis coverage round-trips JSON/NDJSON/SARIF 2.1.0 (surface
+  facts, not results) with an honest per-family ceiling; BUILD-36 comprehensive net-free E2E witness
+  (production adapters over real metered doors, attributable ablation, full firing controls); musl
+  static-PIE release (default + discover) ldd-clean; README + docs/ARCHITECTURE refreshed.
+
+**Evidence:** 10/10 requirements mapped + driver-verified; DEFAULT dep-graph sha `a7753795…` **unchanged**;
+zero new `[dependencies]`; zero new lattice variant; ONE gated send chokepoint (send-monopoly GREEN + fires
+under `test-bypass`); default 401/0, discover 684/0 tests; debt=0. musl release binary inspected
+(`ELF static-pie linked, stripped, ldd: statically linked`). **MILESTONE-AUDIT-v19 = PASS** (HIGH grounding:
+per-phase driver gate re-verification + 5× VERIFICATION.md passed + code re-read).
+
+**Independent security review** (`.planning/SECURITY-REVIEW-v19.md`) = **PASSED** — no finding ≥ medium; all
+7 locked invariants upheld (HIGH grounding: source read + cargo/git executed). Two INFO-level defense-in-depth
+notes accepted (04b arg-name unquoted but value-escaped + tool-constant, same class as accepted v18 LOW-01;
+unlimited-reserved-budget operator caveat mirroring pre-existing detect semantics) — neither a shipped vuln.
+
+**Ratified deviations (co-driver, both toward honesty):** D108-METHOD (method witness = 405-vs-404 status
+differential, not Allow-header — observation retains no headers); D110-DOUBLE-CREDIT (confirmed undoc op
+rewarded by both `w_discover` + `w_novel_ops`, emergent + opt-in-only, `w_novel_ops` contribution isolable).
+
+**Autonomous driver-loop:** fresh per-phase runner subagents → typed summaries → independent driver gate
+re-verification (dep-graph sha re-computed, load-bearing tests re-run, release binary inspected) → STATE
+update; two design deviations surfaced UP to the co-driver + ratified; security review PASSED. OMP
+`agents_installed:false` ⇒ subagents via OMP `task`, VERIFICATION.md verdicts on disk are the record.
+
+**Carried caveats (non-blocking):** machine-typed `gate_result` records partial (OMP `agents_installed:false`);
+SECURITY-REVIEW-v19 record blocks fail the strict schema like v18's (prose authoritative; findings mirrored
+as valid `finding` records in MILESTONE-AUDIT-v19); pre-existing record-schema drift in historical
+MILESTONE-AUDIT-v14/SECURITY-REVIEW-v18; musl reproducible-hash leg CI-only; pre-existing clippy
+`manual_contains` in `src/detect/sarif.rs:171` (0 NEW). Uncommitted v19 tree on branch `AE` (not yet committed).
+
+**Optional follow-ups (backlog):** 405/Allow-header method witness (would extend `retain_headers`); tune
+`w_novel_ops` to replace-not-add for undoc ops if the double-credit steering proves too aggressive; 04b arg-name
+validation if ever server-sourced.
+
+## ✅ v20.0 — Deep DOM-XSS: evolutionary taint, SPA reach & client-side gadget chains (SHIPPED+CLOSED 2026-07-25)
+
+**Goal:** deepen the ALREADY-SHIPPED v4 Tier-5 chromiumoxide sidecar into first-class deep client-side
+DOM-XSS detection — **NO engine swap** — across four axes: a `w_dom` GA fitness term (closing the
+v4-deferred detection↔fitness loop), SPA/framework-aware reach, a broadened sink/source oracle +
+client-side gadget families, and higher-fidelity taint (co-driver FORK-0 lock: deepen-not-swap).
+
+**Shipped (Phases 112–118):**
+- P112 Foundation — off-by-default `dom-xss` feature; `#[cfg(dom-xss)] SequenceOutcome.taint_flow_count`
+  = Firm-only per-eval delta via `firm_flow_count()`; `Weights.w_dom` (15.0) + a `let-f`-rebind score
+  term; DEFAULT fitness/`Weights`/dep-graph PROVEN byte-stable; net-free synthetic ablation.
+- P113 SPA/shadow reach — pushState/replaceState + hashchange/popstate → `spa_routes` merged into the
+  frontier through the single scope gate; open shadow-DOM sink coverage (closed-root → `NotObserved`);
+  event-driven bounded settle replacing the 120 ms sleep; per-sequence incognito context isolation;
+  the `SidecarResponse.spa_routes` + `capabilities` wire channel (serde-default, skip-if-empty).
+- P114 Broadened oracle — 9 broadened NATIVE sinks (JS); NAMED `#[cfg(dom-xss)] static DOM_XSS_TAINT_SOURCES`
+  (cookie/opener/searchParams) nm-enrolled, default `TAINT_SOURCES`/`.rodata` byte-unchanged;
+  Trusted-Types-aware honest downgrade (enforcing → `NotObserved`) with a report-only FIRING control.
+- P115 DOM-clobbering gadget — per-candidate execution-gated oracle → `proto::WireGadgetStep` +
+  `WireTaintFlow.gadget_chain` (excluded from the dedup key); `firm_flow_count()` narrowed to
+  `gadget_chain.is_empty()` (✎RT-B1); FIRING control proves decoupling from the per-run stamp;
+  clobbered-form POST DENIED w/o `--allow-destructive`.
+- P116 Prototype-pollution gadget + flagship completion — two-kind oracle (source-primitive vs full
+  chain); `gadget_firm_count()` = `Firm && !gadget_chain.is_empty()` feeds a SEPARATE `w_dom` sub-term
+  (`gadget_flow_count`) counting ONLY per-candidate confirmations; ablation `delta==(k+g)·w_dom`;
+  cross-eval no-leak. (Genuine in-phase bug found+fixed: `Object.create(null)` sentinel recursion.)
+- P117 Higher-fidelity taint — char/substring provenance with a NON-LEAKING `WireTaintMarker.anchor`
+  (offset+length + one-way FNV-1a digest, NEVER marker bytes; redaction test proves it); `partial` →
+  Tentative; `sanitizer_bypassed` Firm ONLY on an executing bypass; both firing controls green.
+- P118 Honest output + close — two-axis §9.3 (`DomCapabilityRow`, no `NotPresent` variant) across
+  JSON/NDJSON/SARIF 2.1.0, feature-gated so default output byte-identical; consolidated SEC-21 denial
+  suite (file:/off-scope/web-component/clobbered-form + gate order); net-free E2E witness; musl
+  static-PIE release (default + dom-xss + dom-xss,sidecar) ldd-clean; README/ARCHITECTURE/MAP refreshed.
+
+**Evidence:** 15/15 requirements mapped + driver-verified; DEFAULT dep-graph sha `a7753795…` **unchanged**;
+`Cargo.lock` default diff EMPTY; ZERO new crate any graph (only the `dom-xss=[]` feature); still
+chromiumoxide (no engine swap); the sidecar remains the ONLY self-containment breaker. default 414/0,
+dom-xss 424/0 tests; every real-Chrome test `#[cfg(sidecar)]`+`#[ignore]` (clobber/pp/taint/tt/spa +
+the P112 firm witness all EXECUTED green on Chrome 150); debt=0; clippy 0 new. musl release inspected
+(`ELF static-pie linked, stripped; ldd: statically linked`). **MILESTONE-AUDIT-v20 = PASS** (HIGH
+grounding: per-phase driver gate re-verification + code re-read + close battery re-run).
+
+**Independent security review** (`.planning/SECURITY-REVIEW-v20.md`) = **PASSED** (posture; zero shipped
+vuln at any severity; v20 more locked-down than v19 — the new `file:`-deny closes a local-file vector).
+The sole finding **F-01** (a P112 `#[ignore]` real-Chrome E2E loading over `file://`, correctly aborted
+by the egress gate) was RESOLVED at close by the architect — the TEST now serves over the loopback HTTP
+harness, gate untouched — re-verified GREEN on Chrome 150 (`taint_flow_count=1`). 2 INFO notes accepted.
+
+**Ratified deviations (roadmap-consistent, in-phase):** DEC-114-1 (`static` not `const` for nm-enrollability);
+DEC-116-1 (separate `gadget_flow_count` sub-term for clean ✎RT-B1 separation + ablation attributability);
+DEC-118-1/2 (black-box `String` capability status to avoid a dep-graph breach; SARIF property cfg-gated for
+the v18 source-diff guard).
+
+**Autonomous driver-loop:** fresh per-phase runner subagents → typed summaries → independent driver gate
+re-verification (dep-graph sha re-computed every phase, load-bearing tests re-run, musl binary inspected,
+denial suite + redaction test re-run) → STATE update; full close (independent security review + docs pass +
+MILESTONE-AUDIT) with the F-01 finding routed UP and fixed by the driver. OMP `agents_installed:false` ⇒
+subagents via OMP `task`, VERIFICATION.md verdicts on disk are the record.
+
+**Carried caveats (non-blocking):** pre-existing clippy `manual_contains` in `src/detect/sarif.rs:171`
+(0 NEW); real-Chrome tests need clean `/tmp/chromiumoxide-runner` + `--test-threads=1` (shared-profile
+SingletonLock is a test-harness artifact, not a defect); uncommitted v20 tree on branch `AE` (not yet
+committed); machine-typed record blocks partial like v18/v19 (prose authoritative).

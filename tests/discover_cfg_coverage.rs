@@ -50,6 +50,31 @@ const DISCOVER_MARKERS: &[&str] = &[
     "inject_proto_metered",
     // P88 AsyncAPI ws-publish metered door (discover-gated harness method — absent from default).
     "ws_send_metered",
+    // P107 v19.0 UNDOC-01 undoc gene-source (pub fns emit nm symbols — proves they are absent from
+    // the default rlib / present under discover; the GUESSED_* consts are inlined, not markers).
+    "seed_undoc_op_genes",
+    "gene_is_guessed",
+    "undoc_rest_wordlist",
+    "undoc_graphql_wordlist",
+    // P108 v19.0 UNDOC-03 REST calibrated-differential oracle (pub fns + impl-bearing types emit nm
+    // symbols — absent from the default rlib / present under discover; GUESSED_METHOD_KEY +
+    // UNDOC_CALIBRATION_K are inlined consts, deliberately omitted per policy).
+    "undoc_oracle_confirm",
+    "op_differential_confirmed",
+    "param_reflection_confirmed",
+    "method_widening_confirmed",
+    "ResponseFingerprint",
+    "MissProfile",
+    "response_fingerprint",
+    "miss_profile",
+    "undoc_control_segment",
+    "undoc_reflection_token",
+    // P109 v19.0 UNDOC-04a/04b GraphQL field-existence oracle + arg binding (pub fns emit nm symbols —
+    // absent from the default rlib / present under discover; GRAPHQL_ARG_PREFIX + GUESSED_ENDPOINT_KEY
+    // are inlined consts, deliberately omitted per policy).
+    "undoc_graphql_oracle_confirm",
+    "graphql_field_verdict",
+    "field_not_found_error",
 ];
 
 /// Build the `evocrawl` lib rlib for the given features into `target_subdir` and return its path.

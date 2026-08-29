@@ -57,10 +57,20 @@ pub use discover::{
     parse_schema, placeholder_for, probe_with_token, producer_before_consumer_holds,
     reachability_verdict, realize_invoke, realize_invoke_metered, resolve_conflict,
     schema_derived_bindings, seed_op_genes, fold_ops_into_surface,
+    // v19.0 UNDOC-01 (P107) undocumented-op gene-source + quarantine spine.
+    DEFAULT_UNDOC_CANDIDATE_CAP, GUESSED_BINDING_KEY, GUESSED_EVIDENCE_TAG, gene_is_guessed,
+    seed_undoc_op_genes, undoc_graphql_wordlist, undoc_rest_wordlist,
+    // v19.0 UNDOC-03 (P108) REST calibrated-differential Confirmed-witness oracle.
+    GUESSED_METHOD_KEY, MissProfile, ResponseFingerprint, UNDOC_CALIBRATION_K,
+    method_widening_confirmed, miss_profile, op_differential_confirmed, param_reflection_confirmed,
+    response_fingerprint, undoc_control_segment, undoc_oracle_confirm, undoc_reflection_token,
+    // v19.0 UNDOC-04a/04b (P109) GraphQL field-existence oracle + argument binding.
+    GRAPHQL_ARG_PREFIX, GUESSED_ENDPOINT_KEY, GraphQlFieldVerdict, field_not_found_error,
+    graphql_field_verdict, undoc_graphql_oracle_confirm,
 };
 pub use fitness::{Fitness, WeightedFitness, Weights};
 pub use gene::{Action, ElementRef, Gene, Population, Scored, Sequence};
-pub use sidecar_executor::{ExecutionXss, SidecarExecutor, TaintFinding};
+pub use sidecar_executor::{ExecutionXss, ProtoPollutionFinding, SidecarExecutor, TaintFinding};
 
 // ── Engine configuration ────────────────────────────────────────────────────────
 

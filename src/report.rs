@@ -83,6 +83,44 @@ impl TaintFlowRecord {
     pub const KIND: &'static str = "xss: taint";
 }
 
+/// One DOM-XSS **capability-coverage** row (OUT-22, ✎RT-M2/✎I-M4) — the per-family CAPABILITY axis of
+/// the two-axis §9.3 render, the complement of the per-observation FIDELITY axis carried by
+/// [`TaintFlowRecord`] (`Firm`/`Tentative`). Report-layer mirror of `proto::WireCapability`: the core
+/// report crate must not depend on the browser sidecar types, so `crawl.rs` maps the P113 capability
+/// channel (`SidecarExecutor::capabilities()`) 1:1 into this serde-friendly record.
+///
+/// ## §9.3 divergence (documented, ✎RT-m3 — recorded IN CODE, not only the roadmap)
+///
+/// This deliberately DIVERGES from the always-present detect-family convention (the `inject`-gated
+/// `ScanReport.family_coverage`, which lists EVERY applicable family on every scan, never-fired ones
+/// as an honest `NotObserved` roster). A DOM capability row is a **skip-if-empty carrier**: it is
+/// present ONLY when the opt-in Tier-5 sidecar actually observed a limit the browser-free core cannot
+/// infer (closed-shadow-introspection opacity / settle-timeout / Trusted-Types enforcement / an
+/// un-traversed framework router). The DEFAULT no-browser path produces none, so the carrier is empty
+/// and `skip`-omitted ⇒ default JSON/NDJSON/SARIF is byte-identical (the divergence is what KEEPS the
+/// default byte-stable while still rendering an honest DOM coverage axis under `--sidecar`).
+///
+/// `status` is a **black-box wire `String`** (`"NotObserved"`/`"Degraded"`/…), never an enum: there is
+/// **no `NotPresent` variant by design** (§9.3 anti-status honesty — `NotObserved ≠ NotPresent`, always
+/// rendered WITH a `reason`). It is never conflated with "the capability does not exist".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DomCapabilityRow {
+    /// The DOM capability family this row describes (`shadow-dom` / `settle` / `framework-router` /
+    /// `trusted-types` / `prototype-pollution-*` / …).
+    pub family: String,
+    /// The honest §9.3 status label carried over the wire (`NotObserved` / `Degraded` / …). NEVER
+    /// `NotPresent` — absence-of-evidence is a first-class status, not a silent omission.
+    pub status: String,
+    /// Why this status — the sidecar-only reason the browser-free core cannot observe.
+    pub reason: String,
+}
+
+impl DomCapabilityRow {
+    /// The distinct NDJSON `kind` tag for a DOM capability-coverage row (the CAPABILITY axis), kept
+    /// separate from the `xss: taint` fidelity records and the `inject` `family_coverage` rows.
+    pub const KIND: &'static str = "dom: capability";
+}
+
 /// Additive, serde-back-compatible evo-provenance (EVO-08a). Carries what the ESM discovered that
 /// plain BFS did not — kept in a distinct sub-struct so the pre-P17 surface fields are byte-for-byte
 /// unchanged and `detect::run_scan`/`CandidateExtractor` consume the surface as before. Empty when
@@ -107,6 +145,12 @@ pub struct EvoProvenance {
     /// findings (TAINT-02). Empty on the DEFAULT no-browser path, so `skip`-omitted (byte-identical).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub taint_flows: Vec<TaintFlowRecord>,
+    /// v20.0 DOM-XSS **capability-coverage** rows (OUT-22) — the per-family CAPABILITY axis of the
+    /// two-axis §9.3 render, from the P113 capability channel (`SidecarExecutor::capabilities()`). A
+    /// skip-if-empty carrier (see [`DomCapabilityRow`] for the documented §9.3 divergence): empty on
+    /// the DEFAULT no-browser path ⇒ `skip`-omitted ⇒ default output byte-identical.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dom_capabilities: Vec<DomCapabilityRow>,
 }
 
 impl EvoProvenance {
@@ -117,6 +161,7 @@ impl EvoProvenance {
             && self.reveal_edges.is_empty()
             && self.execution_xss.is_empty()
             && self.taint_flows.is_empty()
+            && self.dom_capabilities.is_empty()
     }
 }
 
@@ -517,6 +562,15 @@ impl AttackSurface {
             tag(&mut v, TaintFlowRecord::KIND);
             writeln!(w, "{}", serde_json::to_string(&v)?)?;
         }
+        // v20.0 two-axis §9.3 CAPABILITY axis (OUT-22): each DOM capability-coverage row surfaces as a
+        // distinct `dom: capability` record (family × honest status + reason), the complement of the
+        // `xss: taint` fidelity records above. Empty on the default no-browser path ⇒ zero lines, so
+        // default NDJSON stays byte-identical (the documented §9.3 divergence, see `DomCapabilityRow`).
+        for c in &self.evo.dom_capabilities {
+            let mut v = serde_json::to_value(c)?;
+            tag(&mut v, DomCapabilityRow::KIND);
+            writeln!(w, "{}", serde_json::to_string(&v)?)?;
+        }
         // v6 recovered protocol surface (P38, OUT-09): one record per recovered REST/GraphQL
         // operation + WS endpoint. All `proto`-gated + empty by default ⇒ default NDJSON unchanged.
         #[cfg(feature = "proto")]
@@ -763,6 +817,7 @@ mod tests {
                 sink: "innerHTML".into(),
                 confidence: Confidence::Tentative,
             }],
+            dom_capabilities: Vec::new(),
         };
         let json = s.to_json_pretty().unwrap();
         assert!(json.contains("\"evo\""));
@@ -817,6 +872,77 @@ mod tests {
         let json = s.to_json_pretty().unwrap();
         assert!(json.contains("\"taint_flows\""));
         assert!(json.contains("\"innerHTML\""));
+    }
+
+    #[test]
+    fn ndjson_and_json_render_dom_capability_axis_honestly() {
+        // OUT-22 two-axis §9.3: the DOM CAPABILITY axis (family × honest status + reason) renders as a
+        // distinct `dom: capability` NDJSON record and under the flattened JSON `evo` block, alongside
+        // the `xss: taint` FIDELITY axis — the two axes co-present. `NotObserved` is rendered WITH a
+        // reason and is NEVER `not_present` (anti-status honesty; no enum variant).
+        let mut s = sample();
+        s.evo = EvoProvenance {
+            taint_flows: vec![TaintFlowRecord {
+                url: "http://ex.com/render".into(),
+                source: "location".into(),
+                sink: "innerHTML".into(),
+                confidence: Confidence::Tentative,
+            }],
+            dom_capabilities: vec![
+                DomCapabilityRow {
+                    family: "shadow-dom".into(),
+                    status: "NotObserved".into(),
+                    reason: "closed shadow-root introspection is opaque".into(),
+                },
+                DomCapabilityRow {
+                    family: "settle".into(),
+                    status: "Degraded".into(),
+                    reason: "hard settle cap reached before quiescence".into(),
+                },
+            ],
+            ..Default::default()
+        };
+        let mut buf = Vec::new();
+        s.write_ndjson(&mut buf).unwrap();
+        let text = String::from_utf8(buf).unwrap();
+        // CAPABILITY axis: one `dom: capability` record per row, tagged + honest.
+        let cap_lines: Vec<&str> = text
+            .lines()
+            .filter(|l| l.contains("dom: capability"))
+            .collect();
+        assert_eq!(cap_lines.len(), 2, "one record per DOM capability row: {cap_lines:?}");
+        let shadow: serde_json::Value = serde_json::from_str(
+            cap_lines.iter().find(|l| l.contains("shadow-dom")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(shadow["kind"], DomCapabilityRow::KIND);
+        assert_eq!(shadow["family"], "shadow-dom");
+        assert_eq!(shadow["status"], "NotObserved");
+        assert!(shadow["reason"].as_str().unwrap().contains("opaque"));
+        // FIDELITY axis is ALSO present (two-axis co-presence).
+        assert!(text.lines().any(|l| l.contains("xss: taint")), "fidelity axis co-present");
+        // Honesty floor: the CAPABILITY axis never reads `not_present` (no enum variant by design).
+        assert!(!text.to_lowercase().contains("not_present"), "NotObserved != NotPresent");
+
+        // JSON: both axes ride the flattened evo block.
+        let json = s.to_json_pretty().unwrap();
+        assert!(json.contains("\"dom_capabilities\""), "capability axis in JSON");
+        assert!(json.contains("\"taint_flows\""), "fidelity axis in JSON");
+        assert!(!json.to_lowercase().contains("not_present"));
+    }
+
+    #[test]
+    fn empty_dom_capabilities_are_skip_omitted_default_byte_identical() {
+        // OUT-22 / BUILD-37: the DEFAULT no-browser path produces no capability rows ⇒ the skip-if-empty
+        // carrier is omitted from JSON AND NDJSON ⇒ default output byte-identical (the §9.3 divergence
+        // is exactly what keeps default byte-stable).
+        let s = sample(); // no evo ⇒ empty dom_capabilities
+        let json = s.to_json_pretty().unwrap();
+        assert!(!json.contains("dom_capabilities"), "empty capability carrier must be omitted");
+        let mut buf = Vec::new();
+        s.write_ndjson(&mut buf).unwrap();
+        let text = String::from_utf8(buf).unwrap();
+        assert!(!text.contains("dom: capability"), "no capability NDJSON records when empty");
     }
 
     #[test]

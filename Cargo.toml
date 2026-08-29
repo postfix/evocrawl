@@ -175,6 +175,12 @@ test-bypass = []
 # always compiles. The test is ALSO `#[ignore]`; run it explicitly:
 #   cargo build -p evocrawl-sidecar && cargo test -p evocrawl --features sidecar -- --ignored
 sidecar     = []
+# v20.0 Deep DOM-XSS carriers (DOMFIT-02, P112) — OFF by default so the default single-static-musl
+# graph + binary are byte-unchanged (nm cfg-coverage gate + default `-e no-dev` sha == a7753795… prove
+# it locally). Dep-free umbrella: gates the `w_dom` fitness term + its Firm-only per-eval taint-flow
+# delta counter (and, in later phases, the SPA/shadow reach + broadened DOM sinks/sources). The `w_dom`
+# real-Chrome E2E needs `--features dom-xss,sidecar`. Adds NO crate to ANY graph.
+dom-xss     = []
 # v6.0 protocol adapters (§9.2) — all OFF by default so the default single-static-musl graph +
 # binary are byte-unchanged (RT:B2). `proto` is an INTERNAL umbrella (never selected directly): it
 # is enabled iff any adapter feature is, and ALL shared v6 code that must not change default codegen

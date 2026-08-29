@@ -1,0 +1,24 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>evocrawl P112 Firm DOM-taint fixture: location.hash -> innerHTML WITH execution</title></head>
+<body>
+  <h1>Firm DOM taint fixture</h1>
+
+  <!-- P112 (DOMFIT-02): the canonical location.hash -> innerHTML flow made FIRM by real JS execution on
+       the SAME run. The sidecar seeds location.hash with a core-minted marker (via the navigation URL
+       fragment); page JS assigns it to innerHTML (records a location -> innerHTML flow on a FULL-marker
+       match) on the SAME assignment as an `<img onerror>` that ACTUALLY EXECUTES (calls window.__xss,
+       setting xss_execution). The per-run Firm mechanism (sidecar_executor.rs:279-298) then stamps the
+       co-occurring location -> innerHTML flow Firm. No server involvement — the fragment never leaves
+       the browser. -->
+  <div id="out"></div>
+
+  <script>
+    // Source (location.hash) carried straight into the sink (innerHTML), alongside an executing payload
+    // on the SAME assignment: the marker reaches innerHTML (flow) AND the img onerror fires (execution).
+    var carried = decodeURIComponent(location.hash.slice(1));
+    document.getElementById('out').innerHTML =
+      carried + '<img src=x onerror="window.__xss(\'firm-\' + document.title)">';
+  </script>
+</body>
+</html>

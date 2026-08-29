@@ -1,0 +1,22 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>prototype-pollution benign (kind-a firing control)</title></head>
+<body>
+<!-- Unrelated load-time XSS: sets the per-run xss_execution=true (the control premise). The kind-(a)
+     SOURCE oracle must stay NotObserved despite this — it keys on the accessor sentinel firing, NOT
+     the per-run stamp. This turns RED if the source oracle ever reports pollution from xss_execution. -->
+<img src=x onerror="window.__xss('unrelated-load')">
+<script>
+// v20.0 P116 (DOMSINK-04) kind-(a) FIRING CONTROL: this app has NO prototype-pollution sink — it
+// receives the evocrawl:pp payload but handles it SAFELY (no deep-merge, no __proto__ write). The
+// oracle's Object.prototype accessor sentinel therefore NEVER fires -> NO prototype-pollution-source
+// finding, a `prototype-pollution-source`/`NotObserved` capability, despite xss_execution=true.
+window.addEventListener('evocrawl:pp', function (e) {
+  try {
+    var d = e.detail || {};
+    void d; // read but do nothing unsafe — a safe application
+  } catch (x) {}
+});
+</script>
+</body>
+</html>

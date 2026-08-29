@@ -1,0 +1,44 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>prototype-pollution gadget</title></head>
+<body>
+<div id="out"></div>
+<script>
+// v20.0 P116 (DOMSINK-04) POSITIVE fixture — BOTH finding kinds fire:
+//   (a) SOURCE primitive: a vulnerable recursive deep-merge that does NOT guard `__proto__`, so
+//       merging `__proto__.KEY` writes Object.prototype[KEY] (the pollution primitive — the oracle's
+//       accessor sentinel catches it live).
+//   (b) gadget CHAIN: a template renderer reads a config property that FALLS THROUGH to the polluted
+//       Object.prototype[KEY] and writes it to innerHTML (the payload's <img onerror> fires __xss).
+function setDeep(obj, path, value) {
+  var keys = path.split('.');
+  var cur = obj;
+  for (var i = 0; i < keys.length - 1; i++) {
+    var k = keys[i];
+    if (cur[k] === undefined || cur[k] === null) cur[k] = {};
+    cur = cur[k]; // for '__proto__' this walks to Object.prototype (the classic PP sink)
+  }
+  cur[keys[keys.length - 1]] = value; // Object.prototype[KEY] = value
+}
+// SOURCE handler (kind a): merges the attacker-influenced path/value from the in-page re-trigger.
+window.addEventListener('evocrawl:pp', function (e) {
+  try {
+    var d = e.detail || {};
+    if (d.path && ('value' in d)) setDeep({}, d.path, d.value);
+  } catch (x) {}
+});
+// GADGET handler (kind b): reads a config key that resolves via the prototype chain to the polluted
+// Object.prototype[KEY], then writes it to a DOM-XSS sink. Registered AFTER the source handler so the
+// pollution has already happened when the gadget reads.
+window.addEventListener('evocrawl:pp', function (e) {
+  try {
+    var d = e.detail || {};
+    if (!d.key) return;
+    var cfg = {};            // empty config: no own key, so cfg[key] falls through to Object.prototype
+    var val = cfg[d.key];
+    if (val !== undefined) document.getElementById('out').innerHTML = val; // sink
+  } catch (x) {}
+});
+</script>
+</body>
+</html>

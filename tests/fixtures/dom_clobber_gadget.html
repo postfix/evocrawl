@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>dom-clobbering gadget</title></head>
+<body>
+<div id="out"></div>
+<script>
+  // DOM-clobbering gadget (DOMSINK-03): reads the clobberable named property `window.appTemplate`
+  // (undefined until an injected id/name collision clobbers it) and writes a value derived from it
+  // into an HTML sink. When the P115 oracle clobbers `appTemplate` with an element carrying an
+  // execution payload, this gadget consumes it -> the payload reaches innerHTML and executes.
+  function gadget() {
+    var g = window.appTemplate;
+    if (g && g.getAttribute) {
+      var tpl = g.getAttribute('data-evocrawl-clobber');
+      if (tpl) {
+        document.getElementById('out').innerHTML = tpl; // sink: marker->innerHTML + <img onerror>
+      }
+    }
+  }
+  window.addEventListener('evocrawl:clobber', gadget);
+  gadget();
+</script>
+</body>
+</html>

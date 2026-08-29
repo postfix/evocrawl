@@ -130,6 +130,10 @@ async fn main() -> Result<()> {
             sidecar,
             sidecar_bin,
             deployment_id,
+            #[cfg(feature = "discover")]
+            undoc_discovery,
+            #[cfg(feature = "discover")]
+            undoc_probe_budget,
             #[cfg(feature = "persist")]
             persist,
             #[cfg(feature = "persist")]
@@ -179,6 +183,10 @@ async fn main() -> Result<()> {
                     engine,
                     egress,
                     sidecar_bin,
+                    #[cfg(feature = "discover")]
+                    undoc_discovery: *undoc_discovery,
+                    #[cfg(feature = "discover")]
+                    undoc_probe_budget: *undoc_probe_budget,
                 });
             }
 
@@ -349,6 +357,13 @@ async fn main() -> Result<()> {
             race_rounds,
             #[cfg(feature = "race")]
             race_margin,
+            // v19.0 UNDOC-01: the Scan subcommand mirrors the flag (parsed, OFF by default) but the
+            // undocumented-op discovery ESM runs during CRAWL (`run_esm`), not the static-surface Scan
+            // pass — so these are inert here (bind-ignored), mirroring the shipped inert Scan `--evo-*`.
+            #[cfg(feature = "discover")]
+            undoc_discovery: _,
+            #[cfg(feature = "discover")]
+            undoc_probe_budget: _,
         } => {
             tracing::info!(?surface, "scanning attack surface");
 

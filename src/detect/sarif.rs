@@ -245,6 +245,20 @@ pub fn to_sarif(report: &ScanReport) -> Value {
             json!(report.family_coverage),
         );
     }
+    // v20.0 two-axis §9.3 CAPABILITY axis (OUT-22): the DOM-XSS per-family capability-coverage table
+    // (from the P113 `SidecarExecutor::capabilities()` channel) rides as its OWN run-level PropertyBag
+    // — the complement of the `xss: taint` fidelity results above. `#[cfg(any(dom-xss,sidecar))]`-gated
+    // so this SARIF property is compiled OUT of the default single-static-musl binary (default SARIF
+    // byte-identical, proven by the `no_always_compiled_source_diff` guard which strips this cfg), AND
+    // a skip-if-empty carrier within a feature build (empty ⇒ no key ⇒ the documented §9.3 divergence;
+    // see `report::DomCapabilityRow`).
+    #[cfg(any(feature = "dom-xss", feature = "sidecar"))]
+    if !report.surface.evo.dom_capabilities.is_empty() {
+        props.insert(
+            "evocrawl/dom_capabilities".to_string(),
+            json!(report.surface.evo.dom_capabilities),
+        );
+    }
     // v13.0 discovery inventory (OUT-16): discovered operations (two honesty axes: provenance +
     // evidence_status), correlated EffectLinks, and the per-family §9.3 discovery-coverage table —
     // each as a run-level PropertyBag, added only when non-empty ⇒ byte-identical SARIF when

@@ -170,6 +170,12 @@ pub enum DiscoveryProvenance {
     Inferred,
     /// Confirmed by a controlled discriminator probe (DISCOVER-03 `discover` active-probe).
     Probed,
+    /// v19.0 UNDOC-01 (✎RT-M3): a GA-minted UNDOCUMENTED candidate — a GUESS, not observed/probed/
+    /// spec-derived. The SOURCING tag distinguishing guessed surface from spec/observed surface so a
+    /// confirmed-and-folded guessed op cannot silently collide with a spec op under
+    /// `fold_ops_into_surface`'s `(method,path)` dedup (UNDOC-05). The companion free-form evidence
+    /// string is `crate::evo::GUESSED_EVIDENCE_TAG`. NOT a new evidence/lattice variant.
+    Guessed,
     // NO `TraceInferred` variant — anti-inference hard rule (RT-07).
 }
 

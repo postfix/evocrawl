@@ -285,6 +285,7 @@ async fn fit02_w_discover_ablation_delta_attributable_to_realized_discovery() {
         w_state: 15.0,
         p_invalid: -2.0,
         w_discover,
+        w_novel_ops: 0.0,
     };
     let scorer = WeightedFitness::new(weights);
 

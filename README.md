@@ -173,6 +173,7 @@ Selected `crawl` options (run `evocrawl crawl --help` for the full list):
 | Tier-5 sidecar | `--sidecar`, `--sidecar-bin` (opt-in real-Chrome browser worker; requires `--evo`) — see [Tier-5 browser sidecar](#tier-5-browser-sidecar---sidecar) |
 | Resumable frontier | `--persist <file>`, `--resume <file>` (redb checkpoint/resume; requires the `persist` build) — see [Resumable crawls](#resumable-crawls---persist--resume) |
 | Target revision (v5) | `--deployment-id <id>` (pin the target `TargetRevision`; also `EVOCRAWL_DEPLOYMENT_ID`; drift-aware on `--resume`) — see [State-aware authorization](#state-aware-relational-authorization-v5) |
+| Undocumented discovery (v19) | `--undoc-discovery`, `--undoc-probe-budget <C>` (GA-driven undocumented-op guessing during the evolutionary pass; requires `--evo` + the `discover` build; OFF by default) — see [GA-driven undocumented-operation discovery](#ga-driven-undocumented-operation-discovery-v19-discover----undoc-discovery) |
 
 Config is layered **defaults → TOML (`--config`) → `EVOCRAWL_*` env → CLI flags** (later wins).
 Secrets should be supplied via env (`EVOCRAWL_AUTH_BASIC`, `EVOCRAWL_AUTH_BEARER`,
@@ -871,6 +872,58 @@ composition.
   **positive discover-graph membership gate** pinning the extension to exactly those vetted crates
   (a silent 4th crate fails the gate).
 
+## GA-driven undocumented-operation discovery (v19, `discover` + `--undoc-discovery`)
+
+v13/v15 evolve the GA against the **recovered** (spec/introspection) surface. **v19 makes the shipped
+GA actively SEARCH for surface that is NOT in the spec** — undocumented REST operations, hidden
+parameters, widened HTTP methods, and undocumented GraphQL query fields/arguments — on the recovered
+**OpenAPI/REST + GraphQL** planes. It REUSES the shipped evolutionary engine (a new
+quarantined candidate/gene-source + a `w_novel_ops` fitness dimension + a false-positive-guarded
+oracle steering the EXISTING populations); it is **not** a second search engine. Everything is
+`#[cfg(feature="discover")]`-gated and adds **zero new `[dependencies]`** (the DEFAULT `cargo tree -e
+no-dev` sha `a7753795…` is unchanged; nm cfg-coverage proves no discover-only symbol leaks into the
+default rlib).
+
+**Opt-in, off by default (consent / rules-of-engagement).** Undocumented guessing is aggressive by
+nature, so it never fires implicitly: it activates ONLY behind the runtime flag **`--undoc-discovery`**
+(OFF even within a `discover` build — a `discover` crawl without the flag is behaviourally identical to
+v15/v18). **`--undoc-probe-budget`** sizes the per-scan candidate cap `C`. All probing is **black-box &
+read-safe** (GET / read-classified GraphQL query POST only); a discovered **mutating** op stays
+`PolicyBlocked` without `--allow-destructive`, and GraphQL **mutation/subscription** discovery is
+`PolicyBlocked` **by construction**. Every probe rides the **reserved scan-scoped `DiscoveryBudget`**
+through the ONE existing gated send chokepoint (scope→method→destructive→budget→rate; scope/SSRF
+dual-checked at the door and the frontier) — no new egress, no new send-class, no new door — so the
+shared detect budget is never touched. Use only against targets you are authorized to test.
+
+**Honest-only labels — a discovered op is a GUESS until a differential witness confirms it.** A guessed
+candidate is minted **quarantined**: it earns zero reward, credits no coverage, and never becomes
+surface or a finding until a calibrated oracle confirms it. A confirmed op folds back tagged
+`DiscoveryProvenance::Guessed` (a provenance VALUE — **zero new lattice variant**) + the reserved
+`guessed` evidence-string, deduped so a guessed op never collides with a spec op under the
+`(method,path)` dedup. An unconfirmed candidate is retained honestly `Unconfirmed` → `NotObserved`
+(**never** `NotPresent`, never a false clean).
+
+**Explicit per-family ceiling (OUT-21) — rendered in `evocrawl/discovery_coverage` across JSON /
+NDJSON / SARIF 2.1.0:**
+
+| Family | Ceiling | Witness / honest caveat |
+|---|---|---|
+| REST operation | `Confirmed` | NEW runtime **calibrated status/body-shape differential** (fingerprint K≥3 known-absent controls; candidate must exceed the miss-set variance, stable across K=3). `status!=404` alone is NEVER a witness. **Calibration-GUARDED, NOT FP-immune:** an adversarial *selectively-reflecting WAF* can force a low-probability false `Confirmed` — inherent to any black-box oracle. |
+| REST parameter | `Confirmed` | ≥2-of-3 full-token reflection PAIRED with a non-param control that must NOT reflect (a blanket-echo target ⇒ both reflect ⇒ not a param). Calibration-guarded, not FP-immune. |
+| REST method-widening | `Confirmed` | a **405-vs-404 STATUS differential** (the path exists but rejects GET ⇒ an undocumented non-GET method). This is the **STATUS-differential ceiling, NOT an `Allow`-header enumeration** — the shipped observation retains no headers (`retain_headers` excludes `Allow`), so the Allow-header alternative is honestly deferred. |
+| GraphQL query field | `Confirmed` | the **04a suggestion-INDEPENDENT type-error differential** (guessed field yields NO `Cannot query field`-class error while a bogus control field DOES); `parse_field_suggestions` is a candidate-SOURCE only, never the confirmer. An engine masking BOTH suggestions AND the error stays honestly `Degraded`. |
+| GraphQL argument | `Confirmed` / `Degraded` | the **04b arg-reflection** witness (a discriminator embedded as an argument VALUE) — Confirmed on ≥2-of-3 reflection, honestly `Degraded` when argument discovery is thin. A DISTINCT capability from field-existence, never conflated. |
+| GraphQL mutation / subscription | `PolicyBlocked` | mutating ⇒ blocked by construction (the oracle declines any non-query op-id). |
+
+**Cooperative steering (UNDOC-02/05).** A `#[cfg(discover)] w_novel_ops` fitness dimension rewards the
+FP-guarded confirmed-undocumented subset (only confirmed discoveries steer; a guessed-but-unconfirmed
+probe earns zero reward), and confirmed undocumented ops/fields fold back into the crawl frontier + the
+v2 detect-engine surface — so the shipped XSS/IDOR/authz detectors then exercise surface no spec/crawl
+reached. Discovered undocumented surface is **SURFACE fact, never a SARIF result**. Build with
+`--features discover`, then run `crawl --evo --undoc-discovery` — the GA-driven guessing runs during the
+crawl's evolutionary pass (**not** the static-surface `scan`); the confirmed surface + the
+`evocrawl/discovery_coverage` table then flow through a subsequent `scan`.
+
 ## HTTP/2 transport enablement & honest h2 detection (v16, `h2probe`)
 
 The **v16 h2 suite** adds real HTTP/2 transport and a **safe, read-only h2 detection family**
@@ -1040,6 +1093,42 @@ gate FIRES when redb is grafted onto the default graph via `--features persist`)
 **musl static-link + `ldd` + reproducible-artifact** leg runs in **CI** (where the x86_64-linux-musl
 toolchain is present); `cargo test` exercises the class gate + its negative control on any host.
 
+### Deep DOM-XSS (v20, `--features dom-xss` / `--sidecar`)
+
+v20 deepens the Tier-5 sidecar into a first-class **deep client-side DOM-XSS** capability across four
+axes (no engine swap — still chromiumoxide, still black-box, still one gated egress). All client-side
+depth is **opt-in** behind the off-by-default `dom-xss` (core carriers) + `sidecar` (real-Chrome
+worker) features; the default single-static-musl binary + its dependency graph are **byte-unchanged**
+(dep-graph sha unchanged, `nm` cfg-coverage, zero new crate — the same gates the sidecar has always
+carried). The `w_dom` real-Chrome demo needs `--features dom-xss,sidecar`.
+
+- **Fitness loop (`w_dom`).** A `dom-xss`-gated GA fitness term rewards evolved sequences that reveal
+  DOM-XSS taint, closing the detection↔fitness loop. It counts only **Firm** signals: a per-run
+  marker-flow delta PLUS a **per-candidate** gadget-execution delta (a gadget's `Firm` is established
+  by its OWN oracle probe, never the coarse per-run stamp).
+- **SPA / shadow reach.** Client routing (hash/history/pushState) surfaces new frontier URLs
+  (in-page navigation, never a guessed `page.goto`); **open** shadow-DOM / web-component subtrees are
+  hooked; **closed** roots are honestly `NotObserved` (never tree-walked). Event-driven bounded
+  settle replaces fixed sleeps; each sequence runs in a **fresh incognito browser context**.
+- **Gadget families (real oracle + firing negative control each).** Trusted-Types-aware honest
+  downgrade, **DOM clobbering**, and **prototype pollution** (a distinct
+  `dom: prototype-pollution-source` finding kind + a gadget-chain kind). Reachability ≠
+  exploitability: a clobberable name / pollutable prop is a surface fact (`NotObserved`), never a
+  `Firm` finding without a per-candidate executing oracle.
+- **Higher-fidelity taint.** Char/substring (partial) provenance ⇒ `WireTaintFlow.partial`
+  (always **Tentative**, below-threshold ⇒ `NotObserved`); sanitizer-bypass witnesses reach **Firm**
+  ONLY when the bypass payload actually executes (a correct HTML-encode stays Tentative). Evidence
+  carries a **non-leaking anchor** (matched-span offset+length + a one-way digest token — **never**
+  the high-entropy marker bytes; a redaction test proves it).
+- **Two-axis §9.3 output (OUT-22).** JSON / NDJSON / SARIF 2.1.0 render two honest axes: the
+  **capability** axis (per-family status + reason, from the sidecar capability channel — e.g.
+  `shadow-dom: NotObserved`, `settle: Degraded`, `trusted-types: NotObserved`) and the **fidelity**
+  axis (per-observation `xss: taint` Firm/Tentative). These DOM `§9.3` rows are **feature-gated
+  skip-if-empty carriers** — present only when the sidecar observed them, so **default output stays
+  byte-identical** (a documented divergence from the always-present detect-family coverage roster).
+  `NotObserved` is a first-class status **rendered with a reason**, never conflated with a (nonexistent)
+  `NotPresent`.
+
 ## Feature flags
 
 ```
@@ -1066,6 +1155,8 @@ proto-grpcweb-reflect = ["proto-grpcweb","dep:prost","dep:prost-reflect"]  # v17
 proto-grpcweb-import  = ["proto-grpcweb-reflect","discover"]  # v18 Leg 2 local FDS/.pb descriptor import (--grpc-descriptor) — OFF; ZERO new crate over reflect+discover
 proto-grpcweb-mutate  = ["proto-grpcweb-reflect","discover"]  # v18 Leg 3 destructive-gated protobuf-body mutation family — OFF; ZERO new crate over reflect+discover
 proto-h2-reflect      = ["proto-grpcweb-reflect","dep:h2","dep:bytes","dep:tokio-rustls"]  # v18 Leg 1 native-HTTP/2 reflection (second physical egress, gated door) — OFF; bytes/tokio-rustls already resolve in the default graph, so the disclosed delta is 9 crates {either,fnv,h2,itertools,prost,prost-derive,prost-reflect,prost-types,tokio-util}, default byte-unchanged
+dom-xss      = []  # v20 deep client-side DOM-XSS carriers (w_dom fitness, broadened sinks/sources, gadget families, higher-fidelity taint, two-axis §9.3) — OFF; dep-free, ZERO new crate, default byte-unchanged
+sidecar      = []  # opt-in real-Chrome test partition (real-Chrome E2Es are #[cfg(feature="sidecar")]+#[ignore]) — OFF; adds NO dependency (the SidecarExecutor always compiles)
 ```
 
 `jstier4_qjs` and `perf-alloc` and `jstier2_ts` all keep the binary fully static (their C deps link

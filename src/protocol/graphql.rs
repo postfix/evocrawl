@@ -738,15 +738,20 @@ fn graphql_normalize(
 }
 
 /// GraphQL `synthesize` body (pure; `#[cfg(feature="discover")]`). Builds a GraphQL request
-/// JSON body: `{"query": "query { <field> { <required-fields> } }"}`. The field name is the
-/// op-id suffix (`"query <field>"`); required fields come from the schema (or the explicit
-/// bindings' keys when no schema).
+/// JSON body: `{"query": "query { <field>[(<args>)] [{ <required-fields> }] }"}`. The field name is
+/// the op-id suffix (`"query <field>"`).
+///
+/// **v19.0 UNDOC-04b (✎I-B1):** a binding whose KEY carries the reserved
+/// [`crate::evo::GRAPHQL_ARG_PREFIX`] renders as a field ARGUMENT with its VALUE
+/// (`field(name: "value")`) — the argument-rendering v15 was MISSING (it discarded binding values).
+/// Every OTHER binding stays a selection-set subfield exactly as v15 did (byte-identical for the
+/// shipped schema-derived path — schema fields never carry the prefix).
 #[cfg(feature = "discover")]
 fn graphql_synthesize(
     operation: &RecoveredOperation,
     bindings: &[(String, String)],
 ) -> Option<ExecutableMessage> {
-    use crate::evo::{parse_schema, schema_derived_bindings};
+    use crate::evo::{GRAPHQL_ARG_PREFIX, parse_schema, schema_derived_bindings};
     // op-id is "query <field>".
     let field = operation.id.strip_prefix("query ").unwrap_or(&operation.id);
     let schema = operation.inferred_schema.as_deref().and_then(parse_schema);
@@ -754,11 +759,25 @@ fn graphql_synthesize(
         Some(s) => schema_derived_bindings(s, bindings),
         None => bindings.to_vec(),
     };
-    let selection: Vec<&str> = final_bindings.iter().map(|(k, _)| k.as_str()).collect();
-    let sel = if selection.is_empty() {
-        field.to_string()
+    // UNDOC-04b: split arg-bindings (reserved prefix ⇒ rendered VALUE) from selection subfields.
+    let mut args: Vec<String> = Vec::new();
+    let mut selection: Vec<&str> = Vec::new();
+    for (k, v) in &final_bindings {
+        if let Some(arg_name) = k.strip_prefix(GRAPHQL_ARG_PREFIX) {
+            args.push(format!("{arg_name}: {}", gql_string_literal(v)));
+        } else {
+            selection.push(k.as_str());
+        }
+    }
+    let arg_clause = if args.is_empty() {
+        String::new()
     } else {
-        format!("{} {{ {} }}", field, selection.join(" "))
+        format!("({})", args.join(", "))
+    };
+    let sel = if selection.is_empty() {
+        format!("{field}{arg_clause}")
+    } else {
+        format!("{field}{arg_clause} {{ {} }}", selection.join(" "))
     };
     let doc = format!("query {{ {sel} }}");
     let body = serde_json::to_string(&serde_json::json!({ "query": doc })).ok()?;
@@ -768,6 +787,13 @@ fn graphql_synthesize(
         method: operation.method.clone(),
         body: Some(body),
     })
+}
+
+/// Render `v` as a GraphQL string literal (JSON escaping is a valid superset for our tokens): the
+/// value is quoted + escaped so an embedded discriminator cannot break out of the argument (04b).
+#[cfg(feature = "discover")]
+fn gql_string_literal(v: &str) -> String {
+    serde_json::to_string(v).unwrap_or_else(|_| "\"\"".to_string())
 }
 
 /// Map a recovered [`GraphQlOperation`] into the uniform [`RecoveredOperation`] fact. `reachable`
