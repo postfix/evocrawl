@@ -453,10 +453,12 @@ mod tests {
 
     #[test]
     fn config_debug_never_prints_secret_values() {
-        let mut cfg = Config::default();
-        cfg.auth_basic = Some(Secret("admin:s3cr3t".into()));
-        cfg.auth_bearer = Some(Secret("bearer-token-xyz".into()));
-        cfg.api_key = Some(Secret("api-key-abc".into()));
+        let cfg = Config {
+            auth_basic: Some(Secret("admin:s3cr3t".into())),
+            auth_bearer: Some(Secret("bearer-token-xyz".into())),
+            api_key: Some(Secret("api-key-abc".into())),
+            ..Default::default()
+        };
         let dbg = format!("{cfg:?}");
         assert!(
             !dbg.contains("s3cr3t"),

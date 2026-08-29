@@ -19,6 +19,7 @@
 //!   - OUT-22: the closed shadow root records a `shadow-dom` `NotObserved` capability row;
 //!   - SEC-21 (✎I-M5): per-sequence incognito isolation — eval 1's `localStorage` write does NOT
 //!     carry into eval 2's fresh context (the distinct `carryover` sentinel never fires).
+//!
 //! Set-membership assertions, never order; NOT in the default gate; net-free (loopback only).
 #![cfg(feature = "sidecar")]
 

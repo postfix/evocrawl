@@ -25,6 +25,7 @@
 //!   - `/benign`      -> dom_pp_benign.html: kind-(a) FIRING control. No PP sink at all; an unrelated
 //!     load XSS sets the per-run stamp. The source sentinel NEVER fires -> NotObserved.
 //!   - `/pp_leak`     -> dom_pp_leak.html: SC3 cross-eval isolation probe (localStorage carryover).
+//!
 //! Set-membership assertions, never order; NOT in the default gate; net-free (loopback only).
 #![cfg(feature = "sidecar")]
 

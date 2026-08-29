@@ -343,7 +343,7 @@ async fn harness_sec02_credential_gate() {
         .request
         .headers
         .iter()
-        .any(|(k, _)| k.to_ascii_lowercase() == "authorization");
+        .any(|(k, _)| k.eq_ignore_ascii_case("authorization"));
     assert!(
         !has_auth_header,
         "Authorization must NOT appear in request for off-auth-scope URL"
@@ -371,7 +371,7 @@ async fn anonymous_identity_no_cookies() {
             let cookie_line = req
                 .headers
                 .iter()
-                .find(|(k, _)| k.to_ascii_lowercase() == "cookie")
+                .find(|(k, _)| k.eq_ignore_ascii_case("cookie"))
                 .map(|(_, v)| v.clone())
                 .unwrap_or_default();
             let body =
@@ -409,7 +409,7 @@ async fn anonymous_identity_no_cookies() {
         .request
         .headers
         .iter()
-        .any(|(k, _)| k.to_ascii_lowercase() == "cookie");
+        .any(|(k, _)| k.eq_ignore_ascii_case("cookie"));
     assert!(
         !has_cookie,
         "ReproducibleRequest must not include Cookie header"

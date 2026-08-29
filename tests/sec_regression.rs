@@ -124,13 +124,11 @@ async fn f09_01_actual_bytes_guard_rejects_oversized_body() {
     // 11 MiB body, Transfer-Encoding: chunked (no Content-Length declared).
     let big_body = vec![b'A'; 11 * 1024 * 1024];
 
-    let mut response = format!(
-        "HTTP/1.1 200 OK\r\n\
+    let mut response = "HTTP/1.1 200 OK\r\n\
          Content-Type: text/html\r\n\
          Transfer-Encoding: chunked\r\n\
          Connection: close\r\n\
-         \r\n"
-    )
+         \r\n".to_string()
     .into_bytes();
     // One large chunk in hex length format.
     let chunk_header = format!("{:x}\r\n", big_body.len());
@@ -1205,7 +1203,7 @@ fn build06_default_manifest_has_no_browser_dependency() {
         if key == "evocrawl-sidecar-proto" {
             continue;
         }
-        if FORBIDDEN.iter().any(|f| key == *f) {
+        if FORBIDDEN.contains(&key) {
             violations.push(key.to_string());
         }
     }

@@ -23,6 +23,7 @@
 //!     NO gadget consumes it, WHILE an unrelated load-time XSS sets the per-run `xss_execution=true`.
 //!     The candidate must stay `executed=false` (NotObserved), NO Firm gadget finding — this turns
 //!     RED if the oracle reuses the per-run stamp instead of the per-candidate delta (✎RT-B1).
+//!
 //! Set-membership assertions, never order; NOT in the default gate; net-free (loopback only).
 #![cfg(feature = "sidecar")]
 

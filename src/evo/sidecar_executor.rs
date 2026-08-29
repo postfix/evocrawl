@@ -837,7 +837,7 @@ mod tests {
         const MIN: usize = 16;
         const TAIL: usize = 32;
         let l = marker.len();
-        let start = if l > TAIL { l - TAIL } else { 0 };
+        let start = l.saturating_sub(TAIL);
         if l - start < MIN {
             return sink_value.contains(&marker[start..]);
         }

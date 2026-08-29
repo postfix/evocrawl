@@ -7,9 +7,10 @@
 //! is a non-atomic check-then-use, so all `w` (each having read `redeemed < limit` before any wrote)
 //! accept ⇒ over-limit (TOCTOU, CWE-367). In the LOCKED control the USE is an atomic CAS ⇒ exactly 1
 //! accepts. The spaced baseline issues width-1 sends (a cohort of 1 releases immediately) ⇒ exactly 1
-//! redeemed = the enforced limit. Release conditions are LOGICAL arrival/check counts (`AtomicUsize`
-//! + `watch`), never `Instant`. A real server ignores the unknown `_evo_rv` param and races
-//! physically; the fixture uses it only to reproduce the concurrency window deterministically.
+//! redeemed = the enforced limit. Release conditions are LOGICAL arrival/check counts
+//! (`AtomicUsize` + `watch`), never `Instant`. A real server ignores the unknown `_evo_rv` param
+//! and races physically; the fixture uses it only to reproduce the concurrency window
+//! deterministically.
 #![cfg(feature = "race")]
 
 use std::collections::HashMap;

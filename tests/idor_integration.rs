@@ -148,9 +148,13 @@ fn object_handler(id: u32) -> Handler {
     })
 }
 
+/// Per-request header capture shared between a recording handler and its assertions: one inner
+/// `Vec<(String, String)>` of headers per request received.
+type HeaderLog = Arc<Mutex<Vec<Vec<(String, String)>>>>;
+
 /// Same as `object_handler` but records every request's headers into `rec` (for the anon/cookie
 /// and read-only tests).
-fn recording_object_handler(id: u32, rec: Arc<Mutex<Vec<Vec<(String, String)>>>>) -> Handler {
+fn recording_object_handler(id: u32, rec: HeaderLog) -> Handler {
     Arc::new(move |req: &FixtureRequest| {
         rec.lock().push(req.headers.clone());
         if bearer_of(req).is_some() {
@@ -333,7 +337,7 @@ async fn idor_proper_authz_no_finding() {
 #[tokio::test]
 async fn idor_anon_leg_no_cookies() {
     let server = FixtureServer::new().await;
-    let rec: Arc<Mutex<Vec<Vec<(String, String)>>>> = Arc::new(Mutex::new(Vec::new()));
+    let rec: HeaderLog = Arc::new(Mutex::new(Vec::new()));
     server.register("/idor/object/1", recording_object_handler(1, rec.clone()));
     let seed = Url::parse(&server.base_url()).unwrap();
 
@@ -370,7 +374,7 @@ async fn idor_anon_leg_no_cookies() {
 #[tokio::test]
 async fn idor_read_only_default() {
     let server = FixtureServer::new().await;
-    let rec: Arc<Mutex<Vec<Vec<(String, String)>>>> = Arc::new(Mutex::new(Vec::new()));
+    let rec: HeaderLog = Arc::new(Mutex::new(Vec::new()));
     server.register("/idor/object/1", recording_object_handler(1, rec.clone()));
     let seed = Url::parse(&server.base_url()).unwrap();
 

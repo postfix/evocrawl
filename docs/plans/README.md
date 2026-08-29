@@ -41,17 +41,49 @@ explicitly park it before starting a gate.
 ## Fast-path work — no gates
 
 Per the Software Factory rule on when to run gates, these are trivial or single-site fixes and
-should just be done, not gated:
+should just be done, not gated.
 
-- Pre-existing clippy `manual_contains` at `src/detect/sarif.rs:171` (carried through v19 and v20 as
-  "0 NEW").
-- Fixed 30s transport timeout — make it configurable (tracked from v18).
-- Static-substring LOW-01 scan (tracked from v18).
-- Real-Chrome test harness: clean `/tmp/chromiumoxide-runner` + `--test-threads=1` (shared-profile
-  SingletonLock) — automate rather than document.
-- v19 optional follow-ups: 405/Allow-header method witness (extends `retain_headers`); tune
-  `w_novel_ops` to replace-not-add if double-credit steering proves too aggressive; 04b arg-name
-  validation if it ever becomes server-sourced.
+**Done (2026-08-29).**
+
+- 16 of the 17 clippy warnings fixed: a `field_reassign_with_default` and a manual `saturating_sub`
+  in lib code, five `doc_lazy_continuation` doc comments, three complex types now behind a
+  `HeaderLog` alias, three manual ASCII case comparisons, a useless `format!`, and one
+  `result_large_err` allowed with a reason because figment imposes the signature.
+- **The 17th — the carried `manual_contains` at `src/detect/sarif.rs:171` — is deliberately left
+  in place.** Fixing it fails `v18_cfg_coverage::no_always_compiled_source_diff_under_v18_cfg`,
+  which asserts that always-compiled files are unchanged vs `HEAD`. `sarif.rs` is on that list, so
+  **no** edit to it survives the guard — an `#[allow]` annotation would fail it too. Removing one
+  style warning is not worth touching a v18 invariant guard; see the finding below.
+- `scripts/real-chrome-tests.sh` automates the real-Chrome `#[ignore]` partition: builds the
+  sidecar, runs one binary at a time with `--test-threads=1`, and clears the shared
+  `/tmp/chromiumoxide-runner` profile between binaries (targeted `pkill` on that profile only —
+  it never touches the operator's own browser).
+
+**Reclassified — these were not fast-path after all.**
+
+- *LOW-01 was already resolved* at v18 close (`chore(v18-close)`; see `SECURITY-REVIEW-v18.md`).
+  The surviving caveat is that its fix is a **static-substring scan** — an accepted evidence tier,
+  same as the v17 Info-01, not an open defect. Raising that tier means replacing text scanning with
+  semantic analysis: a gate-worthy change, not a sweep item.
+- *The fixed 30s transport timeout is consistent by design.* `MILESTONE-AUDIT-v18:91` records that
+  no `ScanConfig` timeout is threaded to **any** door, the reqwest ones included. Making it
+  configurable is a cross-cutting change to every send path, not a one-line fix.
+
+**Open decision — repository-wide rustfmt drift.**
+
+`cargo fmt --check` (a documented gate in `docs/BUILD.md`) currently fails with **1394 diffs across
+~170 files**, most in modules v19/v20 never touched, so the drift is long-standing. Running
+`cargo fmt` is mechanical but rewrites most of the repository and would need the full suite re-run
+to prove the source-scanning security tests (which read `src/**` as text) still hold. Left for an
+explicit decision rather than done unasked.
+
+**Deliberately not taken — the three v19 optional follow-ups.**
+
+Each is conditional on evidence or a future state that does not exist yet, so acting now would be
+speculative: the 405/Allow-header method witness would extend `retain_headers` and widen what
+evidence is retained (a SEC-02-adjacent change); tuning `w_novel_ops` to replace-not-add is gated
+on the double-credit steering "proving too aggressive", which has not been measured; 04b arg-name
+validation is gated on the argument name ever becoming server-sourced, which it is not.
 
 ## Open findings that belong to a target, not a target of their own
 
@@ -73,6 +105,49 @@ and Gate 3**, not separate features:
   `kind: "secret: exposed"`.
 - MINOR-1..4 anchor drift · phantom SARIF-snippet vector · three providers lumped under one
   "CRC32-base62" · `status.is_success()` retention dropping error-body secrets.
+
+## Findings from the 2026-08-29 sweep
+
+Two problems surfaced while running the gates. Neither was known; both are recorded here rather
+than fixed in a sweep, because each touches load-bearing test infrastructure.
+
+### F-1 — the v18 always-compiled source guard has an expiring baseline, and half of it is now vacuous
+
+`tests/v18_cfg_coverage.rs::no_always_compiled_source_diff_under_v18_cfg` compares each
+always-compiled file against **`git show HEAD:<file>`**. Its own comment states the assumption:
+*"This phase is UNCOMMITTED, so HEAD is the pre-P101 baseline."* That assumption expired the moment
+v18 was committed.
+
+- Check (1) — no v18 marker survives outside a `#[cfg(feature="proto-*")]` region — still works and
+  is still valuable.
+- Check (2) — the diff against `HEAD` — now compares committed files **against themselves**. For
+  committed code it validates nothing.
+- Net effect today: the guard forbids *uncommitted* edits to always-compiled files and proves
+  nothing about committed ones. It is why the `manual_contains` warning above cannot be fixed.
+
+Fixing it means pinning the baseline to the actual pre-P101 commit instead of `HEAD`. Getting that
+wrong either breaks the build or silently weakens a security-adjacent invariant, so it is a
+gate-worthy change, not a sweep item.
+
+### F-2 — the default `cargo test` gate is not self-contained; it depends on a live, warm SMTC daemon
+
+`tests/idor_integration.rs::send_monopoly_still_holds` shells out to the SMTC `send-monopoly` spec
+and asserts it reports no findings. With a cold index the daemon exceeds the client read timeout and
+the test fails after ~600 s with `error.code: "timeout"` — not with a send-monopoly violation. The
+repository's SMTC analysis index currently reports `not_built`, so this reproduces from a clean
+checkout.
+
+**Confirmed as timeout, not violation:** re-running the full suite with `SMTC_CLIENT_TIMEOUT_MS=0`
+(wait indefinitely, letting the cold index build) gives **414 passed / 0 failed** — the spec itself
+is healthy. The defect is the failure mode, not the invariant.
+
+`CLAUDE.md` and `docs/BUILD.md` both describe the gating suite as *deterministic and network-free*.
+It is neither independent of external tooling nor bounded in time when SMTC is cold, and a daemon
+timeout is indistinguishable from a real failure at the exit code. `docs/BUILD.md` already notes the
+source-scan tests (`review03_send_monopoly_no_direct_reqwest_in_detect`,
+`evo_send_monopoly_no_direct_reqwest_in_evo`) are the load-bearing enforcement when SMTC is
+degraded — so the spec assertion could fail *soft* instead of hard. That belongs with
+`ci-invariant-gates`.
 
 ## Carried invariants
 

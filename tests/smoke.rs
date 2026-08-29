@@ -47,6 +47,9 @@ fn config_defaults_are_sane() {
 }
 
 #[test]
+// The closure's `Result<(), figment::Error>` is imposed by `figment::Jail::expect_with`; the large
+// `Err` variant is figment's type, not ours, and cannot be boxed without changing that signature.
+#[allow(clippy::result_large_err)]
 fn config_layering_precedence() {
     // Jail isolates env + cwd so the test is deterministic under parallel execution.
     figment::Jail::expect_with(|jail| {

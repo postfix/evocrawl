@@ -6,9 +6,9 @@
 //! Proves the P46 foundation end-to-end WITHOUT any family oracle or crypto: a `MockOobDetector`
 //! fixture holding a shared `Arc<PendingRegistry>` drives the full **register-always → plant (through
 //! the harness) → `Ok(vec![])` → drain → correlate/reconcile** lifecycle ([RT:M7]) against a
-//! net-free `MockCollaborator`, exercising every canonical coverage mapping ([RT:M5]), stale-token
-//! + dedup ([RT:H1]), the run_scan-byte-identical post-scan-attach contract, and the oast-gated
-//! budget partition (no cross-family starvation).
+//! net-free `MockCollaborator`, exercising every canonical coverage mapping ([RT:M5]),
+//! stale-token + dedup ([RT:H1]), the run_scan-byte-identical post-scan-attach contract, and the
+//! oast-gated budget partition (no cross-family starvation).
 
 #![cfg(feature = "oast")]
 
