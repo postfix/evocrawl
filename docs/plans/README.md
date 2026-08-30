@@ -214,6 +214,13 @@ makes the guards silently disagree with no test failing. Fix: a test asserting t
 identical — the check currently done by hand. The duplication itself is mandated by those files'
 stated self-contained-per-binary convention.
 
+**Open follow-up (low, found by the adversarial re-run 2026-08-31):** the path substitution
+discards everything from `" (/"` to end of line, so a trailing annotation such as `(proc-macro)` on a
+local package is swallowed and a change between annotated and un-annotated is masked. Latent — needs
+a local proc-macro workspace member, which does not exist here. Fix: bound the substitution to the
+path parenthetical and pin it with a metamorphic test. Do it with the drift-detection test above,
+since both touch all four copies.
+
 **Open follow-up (low):** a Windows-style checkout path is not normalised (the rule keys on `" (/"`).
 Not a regression and the project is Linux-only.
 
