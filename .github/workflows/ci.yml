@@ -2,10 +2,11 @@
 #
 # This file is deliberately thin. All logic lives in scripts/ci-*.sh so a maintainer runs exactly
 # what CI runs, and so nearly every claim has a local witness. The only content here that cannot be
-# witnessed locally is the trigger and runner wiring below.
+# witnessed locally is the trigger and runner wiring; its first real run is what settles it.
 #
-# Slice 1 (tracer) wires one group end to end; the correctness and release-shape groups join in
-# slice 6.
+# The three groups run in parallel, so the wait is the slowest group rather than the sum. Each
+# script reports every guarantee as PASS, FAIL, or SKIPPED with a reason, and exits non-zero only
+# if something genuinely failed.
 name: CI
 
 on:
@@ -19,13 +20,41 @@ on:
 permissions:
   contents: read
 
+# Third-party actions are pinned by COMMIT SHA, never a floating tag, so CI cannot change underneath
+# the project. Note the two are pinned differently on purpose: actions/checkout v5 is a lightweight
+# tag pointing straight at a commit, while Swatinem/rust-cache v2.9.2 is an ANNOTATED tag whose ref
+# is a tag object — the peeled commit is pinned here, because a tag-object SHA is not a commit and
+# would not resolve.
 jobs:
+  correctness:
+    name: correctness
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      # rustup honours rust-toolchain.toml (channel 1.96.0) on the first cargo invocation, so the
+      # build uses the same toolchain a maintainer does rather than one CI chose.
+      - run: bash scripts/ci-correctness.sh
+
   invariants:
     name: safety invariants
     runs-on: ubuntu-latest
     steps:
-      # Pinned by commit SHA, not a floating tag, so CI cannot change underneath the project.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      # rustup honours rust-toolchain.toml (channel 1.96.0) on the first cargo invocation, so the
-      # build uses the same toolchain a maintainer does rather than one CI chose.
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      # No musl C toolchain is needed here: the dependency gates resolve the graph by naming a
+      # target triple, which selects a triple to resolve from Cargo.lock rather than building for it.
       - run: bash scripts/ci-invariants.sh
+
+  release-shape:
+    name: release shape
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      # This is the only group that LINKS for musl, so it needs the target and a musl C toolchain
+      # (ring compiles C for the target). cargo-zigbuild is the documented alternative on hosts that
+      # cannot install the package; a runner can, so the package is used directly.
+      - run: rustup target add x86_64-unknown-linux-musl
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: bash scripts/ci-release-shape.sh

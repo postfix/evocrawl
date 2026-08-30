@@ -179,7 +179,35 @@ behavior and are run manually / in CI, never in the deterministic gate:
 > Python helper scripts around these targets use **`uv` / `uvx`** with a virtualenv (`uv run` /
 > `uvx`), never a bare system `pip`/`python`.
 
-## Invariant checks (run at release)
+## Invariant checks (run automatically on every change)
+
+These no longer depend on someone remembering them. `.github/workflows/ci.yml` runs three groups in
+parallel on every push and pull request against `AE`, each one a script you can run yourself:
+
+```sh
+scripts/ci-correctness.sh      # both clippy configurations + the deterministic suite
+scripts/ci-invariants.sh       # isolation gate, banned-dep class gate + its negative control,
+                               # send monopoly, banned-dep gate test, v18 cfg coverage
+scripts/ci-release-shape.sh    # musl release build, ldd static-linkage assertion, sidecar build
+```
+
+Every guarantee reports exactly one of three outcomes — `PASS`, `FAIL`, or `SKIPPED` with a reason —
+and a group exits non-zero only if something genuinely failed. A `SKIPPED` guarantee is always
+printed, so a promise nobody is checking stays visible instead of quietly absent.
+
+**Two guarantees are currently SKIPPED, by design and out loud:**
+
+- `rustfmt` — `cargo fmt --check` fails with roughly 1394 diffs across ~170 files. Reformatting
+  rewrites 3 of the 6 files `tests/v18_cfg_coverage.rs` diffs against `HEAD`, so it is blocked behind
+  that guard's repair. See `docs/plans/README.md` (F-1).
+- `clippy::manual_contains` — one known instance at `src/detect/sarif.rs:171`. That file is on the
+  guard's always-compiled list, so *any* edit to it fails the guard, including adding an `#[allow]`.
+  The lint is allowed at the invocation and the exception is printed on every run.
+
+The real-Chrome sidecar acceptance tests stay out of CI by design; run them with
+`scripts/real-chrome-tests.sh`.
+
+## Invariant checks (the underlying commands)
 
 ```sh
 # single reqwest, no forbidden TLS stacks (the sidecar reuses the same reqwest — deduped, count stays 1)
