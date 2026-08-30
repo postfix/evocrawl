@@ -29,6 +29,14 @@ That last point matters for sequencing: the fix is safe to land now, and it is o
 *before* the repository-wide format, which would rewrite three of the six files and destroy the
 match.
 
+**Correction (2026-08-30, after slice 1).** An earlier draft of this document and of Gate 1 claimed
+the repair would stop the guard refusing working-tree edits and so unblock two pieces of maintenance.
+Measured during slice 2: it does not, and should not. An ordinary edit to a protected file still
+fails the guard, which is the guard working. This feature restores meaning to the verdict for
+*committed* code; it unblocks nothing. Both the lint fix and the repository-wide format still require
+the anchor to be explicitly re-pinned after their change is committed — the obligation already
+recorded in the constant's doc comment. The design below is unchanged by this correction.
+
 ## Endpoints
 
 None. No route, service, or network surface.

@@ -1,5 +1,14 @@
 # Product: v18 guard baseline
 
+> **ERRATUM — recorded 2026-08-30, after slice 1's demonstration.** This document originally claimed
+> that pinning the anchor would stop the guard refusing working-tree edits, and counted "blocked work
+> 2 → 0" as a supporting success measure. **That was wrong.** Measured during slice 2: with the anchor
+> pinned, an ordinary edit to a protected file still fails the guard — correctly, because that is the
+> guard doing its job. The rejection was never the defect; the defect was vacuity for *committed*
+> code. Neither the lint fix nor the repository-wide format is unblocked by this feature; each needs
+> the anchor explicitly re-pinned after its change is committed. The sections below are corrected;
+> the primary metric (0 of 6 → 6 of 6 files detectable) was unaffected and is now proven.
+
 ## Problem
 
 The project has a guard whose stated job is to prove that six of its most sensitive source files
@@ -20,11 +29,12 @@ The cost is not merely a check that does nothing. It is worse in both directions
 - **It proves nothing where it claims to.** Anyone reading a green run reasonably concludes those six
   files are verified. They are not. That is a false assurance sitting on top of the files that most
   warrant a real one.
-- **It still blocks real work.** Because it compares against the last commit, it rejects any edit to
-  those files while you are working on them — even one that only adds a note to silence a warning.
-  Two concrete pieces of work are stuck behind it today: a one-line quality fix that cannot be made,
-  and a repository-wide formatting cleanup that cannot be run. Both were attempted and both were
-  reverted.
+- **Its refusals carry no information.** The guard rejects working-tree edits to those files, which
+  is correct behaviour and stays correct after this repair. But while it compares each file to
+  itself, a rejection and an acceptance mean the same thing — nothing. Two pieces of work sit behind
+  it today (a one-line quality fix and a repository-wide formatting cleanup), and after this feature
+  they still will; the difference is that afterwards, letting them through requires an explicit,
+  visible re-pin of the anchor rather than happening automatically the moment they are committed.
 
 So the project is paying the full price of a strict guard while receiving none of the protection.
 The guard is not wrong to exist — it is aimed at the right files. Its reference point expired.
@@ -37,9 +47,12 @@ The guard is not wrong to exist — it is aimed at the right files. Its referenc
 - Target: **6 of 6**, demonstrated by altering a file in a way that should be caught and watching the
   guard fail, then reverting and watching it pass.
 
-Two supporting counts, both of which must move for the metric to mean anything: the number of pieces
-of work blocked by the guard must go from **2 to 0**, and the number of the guard's *other*
-assertions that break must stay at **0** — this is a repair, not a rewrite.
+One supporting count, which must hold for the metric to mean anything: the number of the guard's
+*other* assertions that break must stay at **0** — this is a repair, not a rewrite.
+
+**Explicitly not a measure:** the amount of work "unblocked". This feature unblocks nothing, and an
+earlier draft was wrong to say otherwise. The guard should refuse an un-gated change to these files;
+that is the point of it.
 
 ## Non-goals
 
@@ -60,9 +73,10 @@ The guard protecting EvoCrawl's most sensitive source files can detect a change 
 them against a fixed point in the project's history rather than against whatever was committed last,
 so it no longer quietly compares those files with themselves and reports success.
 
-A green result from it now means what a reader would assume it means. And because it is anchored to
-a fixed point instead of a moving one, it no longer refuses edits to those files while you are
-working on them — which unblocks two pieces of maintenance that had been stuck behind it.
+A green result from it now means what a reader would assume it means. It still refuses an un-gated
+change to those files — that is what it is for. What changes is that a refusal now carries
+information, and that letting a legitimate change through becomes a deliberate, visible act of
+re-anchoring rather than something that happens silently the moment the change is committed.
 
 Nothing about what the guard protects has changed. It protects the same files, asserting the same
 thing. It has simply been given back the ability to say no.

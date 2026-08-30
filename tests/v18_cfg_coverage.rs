@@ -341,6 +341,48 @@ fn git_show_baseline(rel: &str) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
+/// FIREABLE CONTROL — the claim this guard exists to make.
+///
+/// A guard that cannot fail proves nothing, and that is exactly what this one had become: while the
+/// comparison read `HEAD`, it held each file against itself and always agreed. This control takes the
+/// baseline text of a protected file, splices in an ordinary NON-cfg-gated line, and asserts the
+/// normalised forms now differ — i.e. the comparison can still tell an un-gated change from no change.
+///
+/// It is the same discipline as `docs_guard_fires_on_a_banned_number` and
+/// `build07_negative_control_gate_fires_on_redb_via_persist`: prove the check fires, do not assume it.
+#[test]
+fn guard_fires_on_a_non_cfg_change() {
+    let rel = "src/detect/sarif.rs";
+    let baseline = git_show_baseline(rel);
+    let clean = normalize(&baseline);
+    assert!(
+        clean.len() > 10,
+        "baseline for {rel} normalised to almost nothing — the control would be vacuous"
+    );
+
+    // An ordinary line: no `#[cfg]`, not a comment, so nothing strips it.
+    let tampered = format!("{baseline}\npub fn smuggled_in_without_a_cfg_gate() {{}}\n");
+    let dirty = normalize(&tampered);
+    assert_ne!(
+        clean, dirty,
+        "the source-diff comparison did NOT notice an un-gated addition to {rel} — the guard is \
+         vacuous and cannot detect an unauthorised change"
+    );
+
+    // And the reverse: a cfg-gated addition IS stripped, so the guard stays silent about a
+    // legitimately default-inert change. Without this half the control could "pass" simply by
+    // flagging everything.
+    let gated = format!(
+        "{baseline}\n#[cfg(feature = \"discover\")]\npub fn legitimately_gated() {{}}\n"
+    );
+    assert_eq!(
+        clean,
+        normalize(&gated),
+        "a properly cfg-gated addition to {rel} was NOT stripped — the guard would fire on \
+         legitimate default-inert work"
+    );
+}
+
 /// The pinned baseline must be readable for every protected file. Failing here names the problem
 /// directly instead of surfacing it deep inside a comparison.
 #[test]
