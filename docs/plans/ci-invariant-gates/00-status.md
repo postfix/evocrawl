@@ -1,0 +1,59 @@
+# Status: CI invariant gates
+
+- Gate 1 — Product: APPROVED 2026-08-30
+- Gate 2 — Architecture: APPROVED 2026-08-30
+- Gate 3 — Program Design: APPROVED 2026-08-30
+- Gate 4 — Slice plan: APPROVED 2026-08-30
+
+## Factory settings
+- presentation: auto
+
+## Slices
+- [x] Slice 1 — Tracer bullet: the shared reporting vocabulary and one real safety check run end to end and print a verdict
+- [ ] Slice 2 — The invariants group runs every existing safety gate and proves it can still fire
+- [ ] Slice 3 — The correctness group runs both linters and the deterministic suite, printing the two skipped guarantees out loud
+- [ ] Slice 4 — A broken safety tool reports itself unavailable instead of impersonating a send-monopoly violation
+- [ ] Slice 5 — The release-shape group proves the shipped binary is still a static musl artifact and the sidecar still builds
+- [ ] Slice 6 — All three groups are wired into the build service and the project documentation points at them
+
+## Notes for a fresh session
+
+Feature picked from `docs/plans/README.md` (the Software Factory target register) on 2026-08-30.
+Repository orientation lives in `docs/codebase-overview.md`.
+
+Why this feature: evocrawl has **no CI at all** (`.github/` does not exist). Every release invariant
+gate — `scripts/isolation-gate.sh`, `scripts/banned-dep-gate.sh`, the musl static-link + `ldd` leg,
+the reproducible-hash leg, both clippy gates, and the deterministic test suite — runs only when a
+human remembers to run it. `docs/BUILD.md` documents them under "Invariant checks (run at release)".
+
+Finding F-2 (in the target register) gives this feature a concrete, already-reproduced failure mode:
+the default `cargo test` gate shells out to a live SMTC daemon and, on a cold index, fails after
+~600 s with `error.code: "timeout"` — indistinguishable at the exit code from a real send-monopoly
+violation. Verified 2026-08-29: with `SMTC_CLIENT_TIMEOUT_MS=0` the suite is 414 passed / 0 failed.
+
+Finding F-1 is NOT in scope here (it is its own target): the v18 source guard's baseline is `HEAD`,
+so its diff check is vacuous for committed code and it blocks any working-tree edit to
+`src/lib.rs`, `src/protocol/mod.rs`, `src/detect/mod.rs`, `src/cli.rs`, `src/main.rs`,
+`src/detect/sarif.rs`. Repo-wide `cargo fmt` is blocked behind F-1 for the same reason.
+
+## Slice evidence
+
+### Slice 1 — tracer bullet (2026-08-30)
+
+- **Checks run.** `bash scripts/ci-invariants.sh` -> PASS for binary isolation, five SKIPPED lines
+  each naming its reason, exit 0. `CI_FORCE_FAIL=1 bash scripts/ci-invariants.sh` -> FAIL naming the
+  guarantee, exit 1, and every other guarantee still reported rather than aborted at the failure.
+  Workflow syntax parsed with pyyaml: one job, `permissions: contents: read`, action pinned to a
+  40-character commit SHA.
+- **Scope.** New: `scripts/ci-lib.sh`, `scripts/ci-invariants.sh`, `.github/workflows/ci.yml`.
+  Nothing under `src/` changed, so the default dependency graph and shipped binary are untouched.
+- **Result.** PASS. Both halves of the approved direct witness produced exactly the specified output.
+- **Evidence tier.** Decision (executed locally, exit codes observed).
+- **Limitations.** Whether the hosted service accepts and schedules the workflow is still unproven;
+  only its first real run settles that. Five of this group's six guarantees are SKIPPED placeholders
+  until slice 2. The `CI_FORCE_FAIL` probe hook is still present and must be removed in slice 2.
+- **Runtime proof.** Clean run exit 0; forced-failure run exit 1 naming `probe: forced failure`.
+
+<!-- software-factory-router:v1
+{"automaticRepairCount":0,"carryImportSha256":"3f83e5440d08fdaf4e6569e2caf0aaab82d961be261268f925a057fe31f09b44","decision":{"decision":"approve","messageSha256":"74e21680eac7385ca408cb01878465fd693b37e58eb0c0c32663a2d8f15d8136","presentationId":"f9751dab8197446c2f189103da7e8ae99b5ebc078c95ddbc37564aa6e11a22f1","recordedAt":"2026-08-30T11:54:39.000Z","statusRevision":10},"failures":[{"checkId":"slice-1-direct-witness","checkKind":"direct-witness","id":"f9e7f01f52c43edf64229fd01ca5aeac379ed5cd82f1c7a4401dcdd1082ca8b9","lastResultSha256":"744556083ef041de4f8216a678fb5cf18f20ccdc39282313c05c65ea054b1c22","owner":{"kind":"slice","slice":1},"recurrence":0,"source":{"path":"docs/plans/ci-invariant-gates/04-slices.md","sha256":"5ee2cbe379d904fe238d86503d8382aef7a4266bdfac79780a7285c35cb8c86e"},"status":"closed","subject":[{"path":".github/workflows/ci.yml","sha256":"6cadc610c43e529c0534d8fc87ebe954ad9d8770e1080c2e34d5679bef9f65ca"},{"path":"scripts/ci-invariants.sh","sha256":"2053b6bb7707e69ca843d3648a538602466622d2fef1932e282f2302d29e8c35"},{"path":"scripts/ci-lib.sh","sha256":"96fe88cabcd8e4f7ebbcb3bae3c165468b9c0bce1c838633d20dfc3fc0d03081"}]}],"gates":[{"approvedAt":"2026-08-30T11:40:49.000Z","document":{"path":"docs/plans/ci-invariant-gates/01-product.md","sha256":"0e192716df9c98af810b097fdb1ce1892eaa988ee29df755a4afaacd35ed2ba9"},"status":"approved"},{"approvedAt":"2026-08-30T11:44:17.000Z","document":{"path":"docs/plans/ci-invariant-gates/02-architecture.md","sha256":"d03430eb47131804cf34e0e361ddcda2d3e1a1b31e56c7305d1f5934ae70df9a"},"status":"approved"},{"approvedAt":"2026-08-30T11:49:01.000Z","document":{"path":"docs/plans/ci-invariant-gates/03-program-design.md","sha256":"4d0e54efd55a97dc83bba664d542ad3cc3384ff0a42237eb3d23967b1ea7d48e"},"status":"approved"},{"approvedAt":"2026-08-30T11:54:39.000Z","document":{"path":"docs/plans/ci-invariant-gates/04-slices.md","sha256":"5ee2cbe379d904fe238d86503d8382aef7a4266bdfac79780a7285c35cb8c86e"},"status":"approved"}],"lastStable":{"projectionSha256":"d155907d0c039c0f35465d71afa5778c25ace7f9ec93c8592c6254334b66cc4e","revision":15},"obligations":[],"phase":{"activeSlice":null,"kind":"slice"},"presentation":{"boundary":"post-slice:1","brief":{"path":"docs/plans/ci-invariant-gates/04-slices.md","sha256":"5ee2cbe379d904fe238d86503d8382aef7a4266bdfac79780a7285c35cb8c86e"},"documents":[{"path":"docs/plans/README.md","sha256":"c35de81b166809421855c3a324200a8ea8fefe22542c62a97e32ba5763b3a158"},{"path":"docs/plans/ci-invariant-gates/04-slices.md","sha256":"5ee2cbe379d904fe238d86503d8382aef7a4266bdfac79780a7285c35cb8c86e"}],"id":"f8d6d2351c86479f93eb39d1584b5ac3e61a3dc35c8502ce0848fc5f38d13e45","manifestSha256":"a822e175f1fa6f56fee22d4a0cb51e07177ad1c6bf05af46b012bf18057c6de3","payloadSha256":"2ffe044b970803c735f048293684d245eae757b53c5604898a04df98673f3e12","projectionSha256":"d155907d0c039c0f35465d71afa5778c25ace7f9ec93c8592c6254334b66cc4e","question":"Continue to slice 2, or re-steer?","questionSha256":"22a7c0d3e17c7f33eba2f564fa75dc06a6bf0e6fffd8613ba5fbb7383d3543f3","recordedAt":"2026-08-30T11:58:37.000Z","statusRevision":15},"revision":15,"routerVersion":1,"schemaVersion":1,"slices":[{"approvedRowSha256":"125aee0754a77055baa97f566324169c62e283419465b5d60dfe06bc5da78562","completionEvidence":{"kind":"router","subjectSha256":"8cadd531deb131d430d89855bd29b114e8b996f8055f4e9a5ec603556398c10e","witnessReceiptSha256":"744556083ef041de4f8216a678fb5cf18f20ccdc39282313c05c65ea054b1c22"},"number":1,"status":"complete","title":"Tracer bullet: the shared reporting vocabulary and one real safety check run end to end and print a verdict"},{"approvedRowSha256":"5df1194d7fc358868816cf2b988b882e55325ec336546c1dca40c26be7f1f0db","number":2,"status":"pending","title":"The invariants group runs every existing safety gate and proves it can still fire"},{"approvedRowSha256":"fd5ec93915aa91d647c40dd0d9674c8283a928556b7b4896c9d1067363737451","number":3,"status":"pending","title":"The correctness group runs both linters and the deterministic suite, printing the two skipped guarantees out loud"},{"approvedRowSha256":"7384af8f75a4c71e0defb418ace6c3924b7811f565c00be5d68f5bc91d76423a","number":4,"status":"pending","title":"A broken safety tool reports itself unavailable instead of impersonating a send-monopoly violation"},{"approvedRowSha256":"7f497eccfc5c88899e1c2f67d07e0b76a00e88d7bd8eab7c3e722d5b41574bae","number":5,"status":"pending","title":"The release-shape group proves the shipped binary is still a static musl artifact and the sidecar still builds"},{"approvedRowSha256":"9adda653f8f7851cf71553f529d0d506acd9af97d7351696374516afbb270362","number":6,"status":"pending","title":"All three groups are wired into the build service and the project documentation points at them"}]}
+-->

@@ -1,0 +1,31 @@
+# EvoCrawl CI — the release guarantees, run on every change.
+#
+# This file is deliberately thin. All logic lives in scripts/ci-*.sh so a maintainer runs exactly
+# what CI runs, and so nearly every claim has a local witness. The only content here that cannot be
+# witnessed locally is the trigger and runner wiring below.
+#
+# Slice 1 (tracer) wires one group end to end; the correctness and release-shape groups join in
+# slice 6.
+name: CI
+
+on:
+  push:
+    branches: [AE]
+  pull_request:
+    branches: [AE]
+
+# No secrets are consumed and nothing is published, so the token stays read-only. A pull request
+# from a fork therefore gains no privilege it did not already have.
+permissions:
+  contents: read
+
+jobs:
+  invariants:
+    name: safety invariants
+    runs-on: ubuntu-latest
+    steps:
+      # Pinned by commit SHA, not a floating tag, so CI cannot change underneath the project.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      # rustup honours rust-toolchain.toml (channel 1.96.0) on the first cargo invocation, so the
+      # build uses the same toolchain a maintainer does rather than one CI chose.
+      - run: bash scripts/ci-invariants.sh
