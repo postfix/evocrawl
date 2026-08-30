@@ -30,7 +30,13 @@ jobs:
     name: correctness
     runs-on: ubuntu-latest
     steps:
+      # fetch-depth 0: tests/v18_cfg_coverage.rs compares six always-compiled files against a PINNED
+      # historical commit (b74a11ae, pre-P101). A shallow clone cannot read it, and the guard now
+      # fails loudly rather than skipping — so it needs the history. This job runs the whole suite,
+      # which includes that binary, so it needs the history just as much as the invariants job does.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       # rustup honours rust-toolchain.toml (channel 1.96.0) on the first cargo invocation, so the
       # build uses the same toolchain a maintainer does rather than one CI chose.
@@ -40,7 +46,11 @@ jobs:
     name: safety invariants
     runs-on: ubuntu-latest
     steps:
+      # fetch-depth 0: this job runs tests/v18_cfg_coverage.rs by name, and that guard reads a pinned
+      # historical commit. See the note in the correctness job.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       # No musl C toolchain is needed here: the dependency gates resolve the graph by naming a
       # target triple, which selects a triple to resolve from Cargo.lock rather than building for it.
