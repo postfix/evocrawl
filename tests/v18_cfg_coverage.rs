@@ -304,20 +304,54 @@ fn normalize(src: &str) -> Vec<String> {
         .collect()
 }
 
-/// `git show HEAD:<rel>` — the file content at HEAD. This phase is UNCOMMITTED, so HEAD is the
-/// pre-P101 baseline (no v18 lines); stripping v18 regions from both sides yields identical
-/// non-v18 source iff no non-`#[cfg]` line changed.
-fn git_show_head(rel: &str) -> Option<String> {
+/// The pre-P101 baseline: the commit immediately BEFORE `3f99649 feat(101): v18 foundation &
+/// honesty spine` — the last state of the tree containing no v18 lines.
+///
+/// This is pinned DELIBERATELY. The comparison below used to read `HEAD`, which was correct only
+/// while v18 was uncommitted; the original note here said as much. Once v18 landed, `HEAD` became
+/// the work itself and the comparison degraded into holding each file against ITSELF — a check that
+/// always agreed and could not fail, while still rejecting any working-tree edit to these files. A
+/// fixed anchor cannot drift.
+///
+/// MAINTENANCE OBLIGATION: after a repository-wide `cargo fmt`, three of the six always-compiled
+/// files legitimately stop matching this anchor and it must be re-pinned to a post-format commit.
+const PRE_V18_BASELINE: &str = "b74a11aed08226f7036cb728430de70a3cb3329e";
+
+/// `git show <PRE_V18_BASELINE>:<rel>` — the file content at the pinned baseline.
+///
+/// PANICS when the baseline cannot be read, which is a deliberate behaviour change. The previous
+/// version returned `Option` and the caller silently skipped the comparison, so an unreadable
+/// baseline produced a GREEN result having compared nothing. On a shallow clone — the CI default —
+/// that would have been every single run.
+fn git_show_baseline(rel: &str) -> String {
     let manifest = env!("CARGO_MANIFEST_DIR");
     let out = Command::new("git")
-        .args(["show", &format!("HEAD:{rel}")])
+        .args(["show", &format!("{PRE_V18_BASELINE}:{rel}")])
         .current_dir(manifest)
         .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
+        .unwrap_or_else(|e| panic!("run git show {PRE_V18_BASELINE}:{rel}: {e}"));
+    assert!(
+        out.status.success(),
+        "cannot read the pinned pre-v18 baseline {PRE_V18_BASELINE}:{rel}.\n\
+         This guard compares always-compiled files against a FIXED historical commit; it cannot \
+         run without it, and skipping would report a green result having compared nothing.\n\
+         If this is a shallow clone, deepen it: `git fetch --unshallow` (CI: checkout with \
+         fetch-depth 0)."
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// The pinned baseline must be readable for every protected file. Failing here names the problem
+/// directly instead of surfacing it deep inside a comparison.
+#[test]
+fn guard_baseline_is_readable() {
+    for &rel in ALWAYS_COMPILED_EDITED {
+        let content = git_show_baseline(rel);
+        assert!(
+            content.len() > 100,
+            "pinned baseline for {rel} came back suspiciously short — the anchor may be wrong"
+        );
     }
-    Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 #[test]
@@ -345,16 +379,18 @@ fn no_always_compiled_source_diff_under_v18_cfg() {
             "strip of {rel} produced suspiciously little output — guard may be broken"
         );
 
-        // (2) MEANINGFUL vs HEAD: stripping v18 regions from both current and HEAD yields the same
-        //     NON-v18 source — so no non-`#[cfg]` line changed. (Blank-line-insensitive.)
-        if let Some(head) = git_show_head(rel) {
-            assert_eq!(
-                normalize(&current),
-                normalize(&head),
-                "always-compiled file {rel}: a NON-v18 line changed vs HEAD (after stripping every \
-                 v18 `#[cfg(feature=\"proto-*\")]` region) — the default binary is not byte-unchanged"
-            );
-        }
+        // (2) MEANINGFUL vs the PINNED pre-v18 baseline: stripping the non-default regions from both
+        //     the current file and the baseline yields the same NON-v18 source — so no non-`#[cfg]`
+        //     line changed. (Blank-line-insensitive.) Unconditional: an unreadable baseline now
+        //     panics inside `git_show_baseline` rather than silently skipping the comparison.
+        let baseline = git_show_baseline(rel);
+        assert_eq!(
+            normalize(&current),
+            normalize(&baseline),
+            "always-compiled file {rel}: a NON-v18 line changed vs the pinned pre-v18 baseline \
+             {PRE_V18_BASELINE} (after stripping every non-default `#[cfg(...)]` region) — the \
+             default binary is not byte-unchanged"
+        );
     }
 }
 
