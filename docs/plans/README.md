@@ -193,7 +193,32 @@ have been read as clean.
 control, independent of F-2, and because it is the strongest argument that automating a check is not
 the same as the check being correct.
 
-### F-4 — four cfg-coverage guards hash rendered tool output, so they pass locally and fail on a clean machine
+### F-4 — four cfg-coverage guards hash the checkout path, so they pass locally and fail on a clean machine
+
+**RESOLVED 2026-08-30** by the `cargo-tree-graph-guards` feature — plan:
+[`cargo-tree-graph-guards/`](cargo-tree-graph-guards/00-status.md).
+
+**Root cause, proven by reproduction (the original write-up below guessed wrong).** `cargo tree`
+prints local workspace packages as `name vX.Y.Z (/absolute/path)` — two lines, `evocrawl` and
+`evocrawl-sidecar-proto`. The guards hashed that, so they were pinned to *where the repository
+lived*. Substituting the runner's checkout path into local output reproduces CI's hash exactly:
+`/home/runner/work/evocrawl/evocrawl` -> `1e35810f…15a40964`, which is what CI reported. It was never
+a cargo version difference or a rendering quirk.
+
+All four now compare a normalised package set (path -> `(local)`, `(*)` elision stripped, sorted and
+de-duplicated, `(proc-macro)` kept). Local suite 525 passed / 0 failed.
+
+**Open follow-up (medium):** nothing detects drift between the four duplicated copies of the
+normaliser. They are byte-identical today (`2de59cc5…`, verified), but editing one and not the others
+makes the guards silently disagree with no test failing. Fix: a test asserting the four copies are
+identical — the check currently done by hand. The duplication itself is mandated by those files'
+stated self-contained-per-binary convention.
+
+**Open follow-up (low):** a Windows-style checkout path is not normalised (the rule keys on `" (/"`).
+Not a regression and the project is Linux-only.
+
+<details><summary>Original write-up, kept for the record — its stated cause was wrong</summary>
+
 
 Surfaced by the FIRST CI run, 2026-08-30 — exactly the class of thing CI exists to catch, and
 invisible before it. `cargo_tree_default_graph_byte_unchanged` failed in **four** files (`v18`,
@@ -211,6 +236,8 @@ invisible before it. `cargo_tree_default_graph_byte_unchanged` failed in **four*
 
 Fixing it means changing what four guards hash — ideally the resolved package set rather than
 rendered text. That is its own feature, and nothing has been touched.
+
+</details>
 
 ## Open follow-ups from ci-invariant-gates reviews
 

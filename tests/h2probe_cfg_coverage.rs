@@ -39,8 +39,12 @@ const H2PROBE_MARKERS: &[&str] = &[
 /// The pinned HEAD `cargo tree -e no-dev` default-graph sha256 (BUILD-31 / constraint 1). The
 /// `h2probe` feature is off-by-default; enabling it pulls the already-declared `inject` umbrella +
 /// `reqwest/http2` (adds `h2` ONLY to the h2probe graph), so the DEFAULT graph is unchanged.
-const HEAD_CARGO_TREE_SHA256: &str =
-    "a7753795b130fcedf4d01ed4c55d0acccba70f739664c5faa04910406e0c6f34";
+/// The DEFAULT dependency PACKAGE SET, hashed. Renamed from the old `..._CARGO_TREE_SHA256`
+/// deliberately: that constant hashed raw `cargo tree` stdout, which embeds the absolute checkout
+/// path, so it only ever matched on the machine that recorded it. Renaming forces a deliberate
+/// re-take rather than letting a stale value compile through.
+const DEFAULT_GRAPH_PACKAGE_SET_SHA256: &str =
+    "5b4342dddd858f1413a0c6ffe529ef4a4ce815dace0636f4d6a8d67418f776f9";
 
 /// Always-compiled files edited across the h2probe milestone: every hunk in them MUST be
 /// `#[cfg(feature="h2probe")]`-gated. The source-diff guard strips the h2probe regions and proves
@@ -144,17 +148,9 @@ fn negative_control_h2probe_rlib_contains_h2probe_symbols() {
 /// h2probe graph, never the default).
 #[test]
 fn cargo_tree_default_graph_byte_unchanged() {
-    let cargo = option_env!("CARGO").unwrap_or("cargo");
-    let manifest = env!("CARGO_MANIFEST_DIR");
-    let out = Command::new(cargo)
-        .args(["tree", "-e", "no-dev"])
-        .current_dir(manifest)
-        .output()
-        .expect("run cargo tree");
-    assert!(out.status.success(), "cargo tree failed");
-    let sha = sha256_hex(&out.stdout);
+    let sha = sha256_hex(default_graph_package_set().as_bytes());
     assert_eq!(
-        sha, HEAD_CARGO_TREE_SHA256,
+        sha, DEFAULT_GRAPH_PACKAGE_SET_SHA256,
         "default `cargo tree -e no-dev` graph drifted vs HEAD — h2probe must not touch the default \
          dependency graph"
     );
@@ -384,4 +380,67 @@ fn sha256_hex(data: &[u8]) -> String {
         s.push_str(&format!("{word:08x}"));
     }
     s
+}
+
+/// Normalise `cargo tree --prefix none` output into a stable PACKAGE SET.
+///
+/// This replaced a raw hash of `cargo tree` stdout, which was pinned to the ABSOLUTE PATH OF THE
+/// CHECKOUT: cargo prints local workspace packages as `name vX.Y.Z (/abs/path)`, so the guard passed
+/// only on the machine where its constant was recorded. Proven by reproduction — substituting a CI
+/// runner's checkout path into a developer machine's output reproduces the exact hash CI reported.
+///
+/// The absolute path becomes `(local)` (replaced, not deleted, so a local package stays distinct
+/// from a published one of the same name); the ` (*)` subtree-elision marker is dropped; ordering
+/// and repetition are removed by sorting and de-duplicating. `(proc-macro)` is KEPT — it is a
+/// property of the package, not of the machine.
+///
+/// NOTE: duplicated verbatim across the cfg-coverage guards, which are deliberately self-contained
+/// per test binary. Keep the copies identical.
+fn package_set(raw: &str) -> String {
+    let mut lines: Vec<String> = raw
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            let l = l.strip_suffix(" (*)").unwrap_or(l);
+            match l.find(" (/") {
+                Some(i) if l.ends_with(')') => format!("{} (local)", &l[..i]),
+                _ => l.to_string(),
+            }
+        })
+        .collect();
+    lines.sort();
+    lines.dedup();
+    lines.join("\n")
+}
+
+/// The default graph's package set: `cargo tree -e no-dev --prefix none`, normalised.
+fn default_graph_package_set() -> String {
+    let cargo = option_env!("CARGO").unwrap_or("cargo");
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let out = Command::new(cargo)
+        .args(["tree", "-e", "no-dev", "--prefix", "none"])
+        .current_dir(manifest)
+        .output()
+        .expect("run cargo tree");
+    assert!(out.status.success(), "cargo tree failed");
+    package_set(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The package set must not depend on where the repository is checked out — the defect that made
+/// every one of these guards fail on CI while passing locally.
+#[test]
+fn package_set_ignores_the_checkout_path() {
+    let here = "evocrawl v0.1.0 (/home/dev/src/evocrawl)\nserde v1.0.228\n";
+    let there = "evocrawl v0.1.0 (/home/runner/work/evocrawl/evocrawl)\nserde v1.0.228\n";
+    assert_ne!(here, there, "the fixture must actually differ, or the test is vacuous");
+    assert_eq!(package_set(here), package_set(there));
+}
+
+/// ...but it MUST still notice a package entering.
+#[test]
+fn package_set_detects_an_added_package() {
+    let before = "serde v1.0.228\nanyhow v1.0.103\n";
+    let after = "serde v1.0.228\nanyhow v1.0.103\nredb v4.1.0\n";
+    assert_ne!(package_set(before), package_set(after));
 }
