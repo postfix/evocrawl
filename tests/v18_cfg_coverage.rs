@@ -46,12 +46,12 @@ fn all_v18_markers() -> Vec<&'static str> {
     v
 }
 
-/// The pinned HEAD `cargo tree -e no-dev` default-graph sha256 (BUILD-33 / constraint 1). All three
-/// v18 features are off-by-default; adding the optional `h2` dep + the four v18 features pulls new
-/// crates ONLY into their own graphs (the proto-h2-reflect 9-crate reflect+h2 union; import/mutate
-/// add zero over reflect+discover), so the DEFAULT graph is byte-unchanged.
-const HEAD_CARGO_TREE_SHA256: &str =
-    "a7753795b130fcedf4d01ed4c55d0acccba70f739664c5faa04910406e0c6f34";
+/// The DEFAULT dependency PACKAGE SET, hashed. Renamed from `HEAD_CARGO_TREE_SHA256` deliberately:
+/// the old constant hashed raw `cargo tree` stdout, which embeds the absolute checkout path, so it
+/// only ever matched on the machine that recorded it. Renaming forces a deliberate re-take rather
+/// than letting a stale value compile through.
+const DEFAULT_GRAPH_PACKAGE_SET_SHA256: &str =
+    "5b4342dddd858f1413a0c6ffe529ef4a4ce815dace0636f4d6a8d67418f776f9";
 
 /// Always-compiled files edited in P101/P102: every hunk in them MUST be a v18-`#[cfg]`-gated region.
 /// The source-diff guard strips the v18 regions and proves nothing else changed.
@@ -188,24 +188,130 @@ fn negative_control_mutate_rlib_contains_its_symbols() {
 
 // ── cargo-tree default-graph invariant ──────────────────────────────────────────
 
-/// The default `cargo tree -e no-dev` graph is byte-unchanged vs HEAD (the optional `h2` dep +
-/// the four v18 features are off-by-default; new crates enter ONLY their own graphs).
-#[test]
-fn cargo_tree_default_graph_byte_unchanged() {
+/// Normalise `cargo tree --prefix none` output into a stable PACKAGE SET.
+///
+/// This replaced a raw hash of `cargo tree` stdout, which was pinned to the ABSOLUTE PATH OF THE
+/// CHECKOUT: cargo prints local workspace packages as `name vX.Y.Z (/abs/path)`, so the guard
+/// passed only on the machine where its constant was recorded. Proven by reproduction —
+/// substituting a CI runner's checkout path into this machine's output reproduces the exact hash CI
+/// reported. Three things are removed:
+///
+///  1. the absolute manifest path on local packages, replaced by `(local)` rather than deleted, so a
+///     local package stays distinguishable from a published one of the same name and version;
+///  2. the ` (*)` marker cargo appends where it elides an already-printed subtree, so one package
+///     cannot appear as two distinct entries;
+///  3. ordering and repetition, by sorting and de-duplicating.
+///
+/// `(proc-macro)` is deliberately KEPT — it is a property of the package, not of the machine.
+fn package_set(raw: &str) -> String {
+    let mut lines: Vec<String> = raw
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            let l = l.strip_suffix(" (*)").unwrap_or(l);
+            match l.find(" (/") {
+                Some(i) if l.ends_with(')') => format!("{} (local)", &l[..i]),
+                _ => l.to_string(),
+            }
+        })
+        .collect();
+    lines.sort();
+    lines.dedup();
+    lines.join("\n")
+}
+
+/// The default graph's package set: `cargo tree -e no-dev --prefix none`, normalised.
+fn default_graph_package_set() -> String {
     let cargo = option_env!("CARGO").unwrap_or("cargo");
     let manifest = env!("CARGO_MANIFEST_DIR");
     let out = Command::new(cargo)
-        .args(["tree", "-e", "no-dev"])
+        .args(["tree", "-e", "no-dev", "--prefix", "none"])
         .current_dir(manifest)
         .output()
         .expect("run cargo tree");
     assert!(out.status.success(), "cargo tree failed");
-    let sha = sha256_hex(&out.stdout);
+    package_set(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The default dependency graph is unchanged: the optional `h2` dep and the four v18 features are
+/// off-by-default, so new crates enter ONLY their own graphs.
+#[test]
+fn cargo_tree_default_graph_byte_unchanged() {
+    let sha = sha256_hex(default_graph_package_set().as_bytes());
     assert_eq!(
-        sha, HEAD_CARGO_TREE_SHA256,
-        "default `cargo tree -e no-dev` graph drifted vs HEAD — the v18 features / optional h2 dep \
-         must not touch the default dependency graph"
+        sha, DEFAULT_GRAPH_PACKAGE_SET_SHA256,
+        "the DEFAULT dependency package set changed — the v18 features / optional h2 dep must not \
+         touch the default dependency graph"
     );
+}
+
+/// REGRESSION TEST for the defect this replaced: the same graph under two different checkout paths
+/// must compare equal. Against the old raw-stdout hash these differed, which is exactly why every
+/// one of these guards failed on CI while passing locally.
+#[test]
+fn package_set_ignores_the_checkout_path() {
+    let here = "evocrawl v0.1.0 (/home/dev/src/evocrawl)\nserde v1.0.228\n";
+    let there = "evocrawl v0.1.0 (/home/runner/work/evocrawl/evocrawl)\nserde v1.0.228\n";
+    assert_ne!(here, there, "the fixture must actually differ, or the test is vacuous");
+    assert_eq!(
+        package_set(here),
+        package_set(there),
+        "the package set must not depend on where the repository is checked out"
+    );
+}
+
+/// The set must not depend on how cargo chose to draw or order the tree.
+#[test]
+fn package_set_ignores_tree_rendering() {
+    let a = "serde v1.0.228\nanyhow v1.0.103\nserde v1.0.228 (*)\n";
+    let b = "anyhow v1.0.103\nserde v1.0.228\n";
+    assert_eq!(package_set(a), package_set(b));
+}
+
+/// ...but it MUST still notice a package entering. A normaliser widened until everything compares
+/// equal would satisfy the other tests while leaving the guard useless.
+#[test]
+fn package_set_detects_an_added_package() {
+    let before = "serde v1.0.228\nanyhow v1.0.103\n";
+    let after = "serde v1.0.228\nanyhow v1.0.103\nredb v4.1.0\n";
+    assert_ne!(package_set(before), package_set(after));
+    assert!(package_set(after).contains("redb v4.1.0"));
+}
+
+/// `(proc-macro)` is part of the package's identity, not the machine's, so it survives.
+#[test]
+fn package_set_keeps_proc_macro_marker() {
+    let raw = "serde_derive v1.0.228 (proc-macro)\nserde_derive v1.0.228 (proc-macro) (*)\n";
+    assert_eq!(package_set(raw), "serde_derive v1.0.228 (proc-macro)");
+}
+
+/// The process-level control: enabling a feature that pulls in a real crate must move the set.
+#[test]
+fn package_set_fires_on_a_real_added_dependency() {
+    let cargo = option_env!("CARGO").unwrap_or("cargo");
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let out = Command::new(cargo)
+        .args([
+            "tree",
+            "-e",
+            "no-dev",
+            "--prefix",
+            "none",
+            "--features",
+            "persist",
+        ])
+        .current_dir(manifest)
+        .output()
+        .expect("run cargo tree --features persist");
+    assert!(out.status.success(), "cargo tree failed");
+    let with_persist = package_set(&String::from_utf8_lossy(&out.stdout));
+    assert_ne!(
+        default_graph_package_set(),
+        with_persist,
+        "the guard did not notice redb entering via --features persist — it is vacuous"
+    );
+    assert!(with_persist.contains("redb v"), "expected redb in the persist graph");
 }
 
 // ── no-always-compiled-source-diff guard ────────────────────────────────────────
