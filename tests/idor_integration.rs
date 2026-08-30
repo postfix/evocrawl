@@ -452,10 +452,13 @@ fn send_monopoly_still_holds() {
         );
     }
 
-    // (b) SMTC send-monopoly spec must report 0 findings. Skip gracefully if smtc is absent.
+    // (b) SMTC send-monopoly spec must report 0 findings. Three outcomes, not two: a spec that
+    // cannot answer (absent binary, cold index, daemon timeout) reports itself unavailable and does
+    // NOT masquerade as a violation. A reported finding still fails, and is detected first so
+    // unavailability can never mask one.
     let spec =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".smtc/analyzers/send-monopoly.yaml");
-    match std::process::Command::new("smtc")
+    let outcome = match std::process::Command::new("smtc")
         .args(["spec", "run", "--spec-file"])
         .arg(&spec)
         .args(["--format", "pretty"])
@@ -468,13 +471,20 @@ fn send_monopoly_still_holds() {
                 String::from_utf8_lossy(&out.stdout),
                 String::from_utf8_lossy(&out.stderr)
             );
-            assert!(
-                combined.contains("0 finding(s)"),
-                "send-monopoly SMTC spec reported findings:\n{combined}"
-            );
+            common::classify_spec_output(out.status.success(), &combined)
         }
-        Err(_) => {
-            eprintln!("smtc not found; relying on text-scan + review03 for send-monopoly");
+        Err(_) => common::SpecOutcome::Unavailable("smtc not installed".to_string()),
+    };
+    match outcome {
+        common::SpecOutcome::Clean => {}
+        common::SpecOutcome::Findings(detail) => {
+            panic!("send-monopoly SMTC spec reported findings: {detail}")
+        }
+        common::SpecOutcome::Unavailable(reason) => {
+            eprintln!(
+                "send-monopoly spec SKIPPED: {reason}; \
+                 relying on text-scan + review03 for send-monopoly"
+            );
         }
     }
 }

@@ -266,3 +266,178 @@ pub fn query_param(query: &str, name: &str) -> Option<String> {
     }
     None
 }
+
+// ── SMTC analyzer-spec outcome classification (F-2) ─────────────────────────────
+//
+// Two send-monopoly tests shell out to `smtc spec run`. The original code collapsed three real
+// outcomes into two: a missing binary degraded gracefully, but a tool that ANSWERED WITH AN ERROR
+// took the same branch as a reported violation and panicked with wording indistinguishable from a
+// genuine send-monopoly breach. Observed 2026-08-29: a cold index made the daemon exceed its client
+// read timeout after ~600s and the test failed as if the invariant were broken.
+//
+// A check that fails for the wrong reason trains people to ignore it, so the three outcomes are
+// separated here. The ordering is load-bearing: a REPORTED FINDING IS DETECTED FIRST, so an
+// unavailable tool can never mask a real violation.
+
+/// How an SMTC analyzer-spec invocation actually turned out.
+#[derive(Debug, PartialEq, Eq)]
+#[allow(dead_code)] // not every test binary that includes `common` uses this
+pub enum SpecOutcome {
+    /// The spec ran and reported zero findings.
+    Clean,
+    /// The spec ran and reported at least one finding — a real invariant violation.
+    Findings(String),
+    /// The spec produced no verdict (absent binary, daemon timeout, cold index, crash).
+    Unavailable(String),
+}
+
+/// Read the digits immediately preceding the first `finding(s)` token, which is how the spec's
+/// pretty output states its verdict (e.g. `0 finding(s)`). `None` means the tool never rendered a
+/// verdict at all.
+///
+/// This is deliberately an integer read rather than a substring test. The code this replaced used
+/// `combined.contains("0 finding(s)")`, which is ALSO true of `"10 finding(s)"` — so a spec run
+/// reporting ten real violations was read as clean.
+#[allow(dead_code)]
+fn finding_count_digits(combined: &str) -> Option<String> {
+    let idx = combined.find(" finding(s)")?;
+    let digits: String = combined[..idx]
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_digit())
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    if digits.is_empty() { None } else { Some(digits) }
+}
+
+/// Classify an SMTC spec invocation. `exited_ok` is the process exit status; `combined` is stdout
+/// and stderr concatenated.
+#[allow(dead_code)]
+pub fn classify_spec_output(exited_ok: bool, combined: &str) -> SpecOutcome {
+    // (1) A rendered verdict always wins. Checking this FIRST is the security-relevant ordering:
+    //     a body that reports findings is a violation even if it also carries error text.
+    if let Some(digits) = finding_count_digits(combined) {
+        return match digits.parse::<u64>() {
+            Ok(0) => SpecOutcome::Clean,
+            Ok(count) => {
+                SpecOutcome::Findings(format!("{count} finding(s) reported by the send-monopoly spec"))
+            }
+            // A count too large to parse is still a REPORTED count. Fail toward violation:
+            // unavailability must never mask a finding.
+            Err(_) => SpecOutcome::Findings(format!(
+                "{digits} finding(s) reported by the send-monopoly spec (count not representable)"
+            )),
+        };
+    }
+
+    // (2) No verdict was rendered. An explicit tool-level error means the spec did not answer.
+    let errored = combined.contains("\"ok\": false")
+        || combined.contains("\"ok\":false")
+        || combined.contains("\"error\"");
+    if errored {
+        return SpecOutcome::Unavailable(
+            "smtc reported a tool-level error instead of a spec verdict".to_string(),
+        );
+    }
+
+    // (3) A non-zero exit with no verdict is likewise no answer.
+    if !exited_ok {
+        return SpecOutcome::Unavailable("smtc exited non-zero without a verdict".to_string());
+    }
+
+    // (4) Exited cleanly but rendered nothing recognisable. Fail safe: this is NOT a clean bill.
+    SpecOutcome::Unavailable("smtc produced no recognisable spec verdict".to_string())
+}
+
+#[cfg(test)]
+mod spec_outcome_tests {
+    use super::{SpecOutcome, classify_spec_output};
+
+    #[test]
+    fn spec_zero_findings_is_clean() {
+        assert_eq!(
+            classify_spec_output(true, "send-monopoly: 0 finding(s)\n"),
+            SpecOutcome::Clean
+        );
+    }
+
+    #[test]
+    fn spec_reported_findings_is_findings() {
+        match classify_spec_output(true, "send-monopoly: 3 finding(s)\n") {
+            SpecOutcome::Findings(detail) => assert!(detail.contains('3'), "detail: {detail}"),
+            other => panic!("a reported violation must classify as Findings, got {other:?}"),
+        }
+    }
+
+    /// The F-2 regression test. This exact body was recorded on 2026-08-29: a cold whole-workspace
+    /// index made the daemon exceed the client read timeout. Before this change it reached the
+    /// `0 finding(s)` assertion and panicked with wording indistinguishable from a real
+    /// send-monopoly violation. It must now classify as Unavailable.
+    #[test]
+    fn spec_timeout_body_is_unavailable() {
+        let body = r#"{
+  "ok": false,
+  "command": "smtc",
+  "error": {
+    "code": "timeout",
+    "message": "the daemon did not reply within the client read timeout (a cold whole-workspace index can exceed it)."
+  }
+}"#;
+        match classify_spec_output(false, body) {
+            SpecOutcome::Unavailable(_) => {}
+            other => panic!("a daemon timeout must not read as a violation, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn spec_nonzero_exit_without_findings_is_unavailable() {
+        match classify_spec_output(false, "smtc: segmentation fault\n") {
+            SpecOutcome::Unavailable(_) => {}
+            other => panic!("a crashed tool is unavailable, not a violation, got {other:?}"),
+        }
+    }
+
+    /// Adversarial regression for the substring bug in the code this replaced:
+    /// `"10 finding(s)".contains("0 finding(s)")` is TRUE, so the old check read ten real
+    /// violations as clean. Any count ending in zero would have slipped through.
+    #[test]
+    fn spec_ten_findings_is_not_clean() {
+        match classify_spec_output(true, "send-monopoly: 10 finding(s)\n") {
+            SpecOutcome::Findings(detail) => assert!(detail.contains("10"), "detail: {detail}"),
+            other => panic!("10 findings must not read as clean, got {other:?}"),
+        }
+        // The same trap for any multiple of ten.
+        for body in ["20 finding(s)", "100 finding(s)", "1230 finding(s)"] {
+            assert!(
+                matches!(classify_spec_output(true, body), SpecOutcome::Findings(_)),
+                "{body} must classify as Findings"
+            );
+        }
+    }
+
+    /// Adversarial: a reported count too large to fit a u64 is still a REPORTED count. It must fail
+    /// toward violation, never fall through to Unavailable, or a hostile tool could mask findings
+    /// simply by reporting an absurd number of them.
+    #[test]
+    fn spec_unparseable_count_is_findings_not_unavailable() {
+        let body = "send-monopoly: 99999999999999999999 finding(s)\n";
+        match classify_spec_output(true, body) {
+            SpecOutcome::Findings(_) => {}
+            other => panic!("an unrepresentable count must not mask a finding, got {other:?}"),
+        }
+    }
+
+    /// Unavailability must NEVER mask a real finding. A body that reports findings and also carries
+    /// error text is a violation. If this ever regresses, a hostile or broken tool could hide a
+    /// send-monopoly breach behind an error string.
+    #[test]
+    fn spec_findings_beat_error_text() {
+        let body = "\"ok\": false\nsome error occurred\nsend-monopoly: 2 finding(s)\n";
+        match classify_spec_output(false, body) {
+            SpecOutcome::Findings(_) => {}
+            other => panic!("findings must outrank unavailability, got {other:?}"),
+        }
+    }
+}
