@@ -85,6 +85,12 @@ whose entire purpose is proving those files unchanged. **Order of work: fix F-1 
 baseline to the real pre-P101 commit), then format, then re-run the suite.** Formatting first would
 overwrite the baseline that F-1's fix needs to pin.
 
+**F-1 is now done (2026-08-30), so the format is next in line — but it is not simply unblocked.**
+Reformatting still fails the guard, correctly, because it changes non-cfg lines in three of the six
+protected files. The path is: run `cargo fmt`, commit it, then **re-pin `PRE_V18_BASELINE` to a
+post-format commit** and re-run the suite. That re-pin is now an explicit step someone has to take
+and justify, which is the point.
+
 **Deliberately not taken — the three v19 optional follow-ups.**
 
 Each is conditional on evidence or a future state that does not exist yet, so acting now would be
@@ -120,6 +126,20 @@ Two problems surfaced while running the gates. Neither was known; both are recor
 than fixed in a sweep, because each touches load-bearing test infrastructure.
 
 ### F-1 — the v18 always-compiled source guard has an expiring baseline, and half of it is now vacuous
+
+**RESOLVED 2026-08-30** by the `v18-guard-baseline` feature — plan:
+[`v18-guard-baseline/`](v18-guard-baseline/00-status.md). The comparison is anchored to
+`b74a11ae` (pre-P101) instead of `HEAD`, an unreadable anchor now fails loudly instead of skipping,
+and `guard_fires_on_a_non_cfg_change` pins the ability to detect a change in both directions. The
+metric moved from 0 of 6 protected files detectable to 6 of 6, demonstrated on two of them directly.
+
+**Correction to what F-1 was thought to block.** An earlier reading of this finding — carried into
+that feature's Gate 1 — said fixing it would unblock the `manual_contains` fix and the repo-wide
+format. It does not, and a replan corrected the record. Refusing an un-gated edit to those six files
+is the guard *working*. Both items still require the anchor to be explicitly re-pinned after their
+change is committed; that obligation is recorded in the constant's doc comment. What changed is that
+the re-pin is now a visible, deliberate act instead of something that happened silently on commit.
+
 
 `tests/v18_cfg_coverage.rs::no_always_compiled_source_diff_under_v18_cfg` compares each
 always-compiled file against **`git show HEAD:<file>`**. Its own comment states the assumption:
@@ -172,6 +192,25 @@ have been read as clean.
 `spec_ten_findings_is_not_clean`. Recorded here because it was a live hole in a load-bearing security
 control, independent of F-2, and because it is the strongest argument that automating a check is not
 the same as the check being correct.
+
+### F-4 — four cfg-coverage guards hash rendered tool output, so they pass locally and fail on a clean machine
+
+Surfaced by the FIRST CI run, 2026-08-30 — exactly the class of thing CI exists to catch, and
+invisible before it. `cargo_tree_default_graph_byte_unchanged` failed in **four** files (`v18`,
+`grpcweb_reflect`, `h2probe`, `race` cfg-coverage), failing both the correctness and invariants jobs.
+
+- Deterministic, not flaky: both jobs computed the identical `1e35810f…` where the pin, and this
+  machine, give `a7753795…`.
+- **`Cargo.lock` was not modified on CI** (no Locking/Adding/Removing lines), so the resolved
+  dependency set is identical. It is the *rendered text* of `cargo tree` that differs, not the graph.
+- Not the global `~/.cargo/config.toml` — it only sets `[gc]` and `[profile.dev]`.
+- Locally, `cargo tree -e no-dev`, `--target x86_64-unknown-linux-gnu` and `--target all` produce
+  three different hashes, so these guards are sensitive to exactly how the tree is rendered.
+- **Cause not yet confirmed.** Leading hypothesis is a cargo version difference changing rendering,
+  but the failing-step logs never print a version, so it is not asserted.
+
+Fixing it means changing what four guards hash — ideally the resolved package set rather than
+rendered text. That is its own feature, and nothing has been touched.
 
 ## Open follow-ups from ci-invariant-gates reviews
 
