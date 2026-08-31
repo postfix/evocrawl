@@ -291,25 +291,30 @@ pub enum SpecOutcome {
     Unavailable(String),
 }
 
-/// Read the digits immediately preceding the first `finding(s)` token, which is how the spec's
-/// pretty output states its verdict (e.g. `0 finding(s)`). `None` means the tool never rendered a
-/// verdict at all.
+/// Every count rendered before a `finding(s)` token, in order of appearance.
 ///
-/// This is deliberately an integer read rather than a substring test. The code this replaced used
-/// `combined.contains("0 finding(s)")`, which is ALSO true of `"10 finding(s)"` — so a spec run
-/// reporting ten real violations was read as clean.
+/// Scanning ALL occurrences is security-relevant, and this is the second time that lesson has been
+/// paid for here. The original code used `combined.contains("0 finding(s)")`, which is ALSO true of
+/// `"10 finding(s)"` — ten real violations read as clean. That was replaced by an integer read of
+/// the FIRST occurrence, which carries its own masking hole: output where a zero count precedes a
+/// non-zero one (a per-module breakdown, or a summary line before details) read as clean again.
+/// Only looking at every count closes both.
 #[allow(dead_code)]
-fn finding_count_digits(combined: &str) -> Option<String> {
-    let idx = combined.find(" finding(s)")?;
-    let digits: String = combined[..idx]
-        .chars()
-        .rev()
-        .take_while(|c| c.is_ascii_digit())
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
-    if digits.is_empty() { None } else { Some(digits) }
+fn finding_counts(combined: &str) -> Vec<String> {
+    combined
+        .match_indices(" finding(s)")
+        .filter_map(|(idx, _)| {
+            let digits: String = combined[..idx]
+                .chars()
+                .rev()
+                .take_while(|c| c.is_ascii_digit())
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            if digits.is_empty() { None } else { Some(digits) }
+        })
+        .collect()
 }
 
 /// Classify an SMTC spec invocation. `exited_ok` is the process exit status; `combined` is stdout
@@ -318,16 +323,16 @@ fn finding_count_digits(combined: &str) -> Option<String> {
 pub fn classify_spec_output(exited_ok: bool, combined: &str) -> SpecOutcome {
     // (1) A rendered verdict always wins. Checking this FIRST is the security-relevant ordering:
     //     a body that reports findings is a violation even if it also carries error text.
-    if let Some(digits) = finding_count_digits(combined) {
-        return match digits.parse::<u64>() {
-            Ok(0) => SpecOutcome::Clean,
-            Ok(count) => {
-                SpecOutcome::Findings(format!("{count} finding(s) reported by the send-monopoly spec"))
-            }
-            // A count too large to parse is still a REPORTED count. Fail toward violation:
-            // unavailability must never mask a finding.
-            Err(_) => SpecOutcome::Findings(format!(
-                "{digits} finding(s) reported by the send-monopoly spec (count not representable)"
+    let counts = finding_counts(combined);
+    if !counts.is_empty() {
+        // ANY non-zero count is a violation, wherever it appears. Only an all-zero report is clean —
+        // an earlier `0 finding(s)` must never mask a later non-zero one. A count too large to parse
+        // is still a REPORTED count, so it fails toward violation.
+        let violation = counts.iter().find(|d| !matches!(d.parse::<u64>(), Ok(0)));
+        return match violation {
+            None => SpecOutcome::Clean,
+            Some(d) => SpecOutcome::Findings(format!(
+                "{d} finding(s) reported by the send-monopoly spec"
             )),
         };
     }
@@ -427,6 +432,28 @@ mod spec_outcome_tests {
             SpecOutcome::Findings(_) => {}
             other => panic!("an unrepresentable count must not mask a finding, got {other:?}"),
         }
+    }
+
+    /// REGRESSION for the first-match masking hole: a zero count appearing BEFORE a non-zero one
+    /// must not read as clean. Reproduced by adversarial re-run 2026-08-31; the previous
+    /// implementation returned Clean for every case below.
+    #[test]
+    fn spec_zero_before_nonzero_is_findings() {
+        for body in [
+            "moduleA: 0 finding(s)\nmoduleB: 4 finding(s)",
+            "total 0 finding(s)\n  detect/idor.rs:1 -> 2 finding(s)",
+            "warning: x\n0 finding(s)\n7 finding(s)",
+        ] {
+            match classify_spec_output(true, body) {
+                SpecOutcome::Findings(_) => {}
+                other => panic!("a non-zero count after a zero one must be Findings, got {other:?} for {body:?}"),
+            }
+        }
+        // ...and an all-zero report is still clean.
+        assert_eq!(
+            classify_spec_output(true, "a: 0 finding(s)\nb: 0 finding(s)"),
+            SpecOutcome::Clean
+        );
     }
 
     /// Unavailability must NEVER mask a real finding. A body that reports findings and also carries
