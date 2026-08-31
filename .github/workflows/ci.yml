@@ -62,9 +62,8 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-      # This is the only group that LINKS for musl, so it needs the target and a musl C toolchain
-      # (ring compiles C for the target). cargo-zigbuild is the documented alternative on hosts that
-      # cannot install the package; a runner can, so the package is used directly.
-      - run: rustup target add x86_64-unknown-linux-musl
-      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      # The musl target and C toolchain are acquired INSIDE the group script, where they are reported
+      # as a named guarantee. They used to be bare run: steps here, outside the PASS/FAIL/SKIPPED
+      # vocabulary, so a transient package-mirror outage killed the job with no guarantee line —
+      # indistinguishable from the shipped binary having stopped being self-contained.
       - run: bash scripts/ci-release-shape.sh

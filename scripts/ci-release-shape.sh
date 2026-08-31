@@ -13,7 +13,9 @@
 # unit, so a cold build takes minutes.
 #
 # Requires a musl C toolchain (ring, and any enabled C-linking feature, compile C for the target).
-# On a host without one, cargo-zigbuild supplies the cross toolchain via zig cc; docs/BUILD.md
+# On a host without one this group reports the toolchain SKIPPED rather than building. NOTE:
+# cargo-zigbuild is NOT treated as satisfying it, because the build below is plain `cargo build`;
+# docs/BUILD.md
 # covers both paths.
 #
 # Exit 0 = every guarantee passed or was explicitly skipped. Non-zero = at least one FAILED.
@@ -49,10 +51,55 @@ assert_static() {
   esac
 }
 
-ci_run "musl release build" \
-  cargo build -p evocrawl --release --target "$TARGET"
+# The musl cross toolchain, reported as its OWN named guarantee.
+#
+# These two commands used to be bare `run:` steps in .github/workflows/ci.yml — outside this script
+# and outside the ci-lib vocabulary. A transient package-mirror outage therefore killed the job with
+# NO guarantee line, indistinguishable from the shipped binary having stopped being self-contained.
+# A broken mirror is not a broken promise, so an uninstallable toolchain is SKIPPED with its reason,
+# never FAILED, and the guarantees that depend on it are skipped with the same reason rather than
+# reported as violations.
+ensure_musl_toolchain() {
+  if ! rustup target list --installed 2>/dev/null | grep -qx "$TARGET"; then
+    if ! rustup target add "$TARGET" >/dev/null 2>&1; then
+      ci_skip "musl toolchain" "cannot add the $TARGET rust target"
+      return 1
+    fi
+  fi
+  # Only tools the BUILD BELOW actually uses count. That build is plain `cargo build --target
+  # <musl>`, which links through a musl C compiler; cargo-zigbuild is deliberately NOT accepted
+  # here, because it satisfies a different build command. Accepting it produced a false PASS
+  # followed by a link failure reported as a release-shape violation — the same conflation this
+  # group exists to remove. If the zig path is ever wanted, the build command must change with it.
+  if command -v musl-gcc >/dev/null 2>&1 \
+     || command -v x86_64-linux-musl-gcc >/dev/null 2>&1; then
+    ci_pass "musl toolchain"
+    return 0
+  fi
+  if command -v apt-get >/dev/null 2>&1; then
+    if sudo apt-get update >/dev/null 2>&1 && sudo apt-get install -y musl-tools >/dev/null 2>&1; then
+      ci_pass "musl toolchain"
+      return 0
+    fi
+    ci_skip "musl toolchain" "musl-tools could not be installed (package mirror unavailable?)"
+    return 1
+  fi
+  ci_skip "musl toolchain" "no musl C toolchain present and no apt-get available to install one"
+  return 1
+}
 
-ci_run "static linkage" assert_static
+printf '\n--- musl toolchain ---\n'
+if ensure_musl_toolchain; then
+  ci_run "musl release build" \
+    cargo build -p evocrawl --release --target "$TARGET"
+
+  ci_run "static linkage" assert_static
+else
+  # Skipped, not failed: without the toolchain these cannot be judged either way, and reporting them
+  # as failures would be the exact conflation this slice removes.
+  ci_skip "musl release build" "musl toolchain unavailable"
+  ci_skip "static linkage" "musl toolchain unavailable"
+fi
 
 # The sidecar is a separate workspace member built for the host gnu target. Building it here proves
 # the two artifacts remain independently buildable; it is NEVER linked into the musl core.
