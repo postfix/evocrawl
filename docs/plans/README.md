@@ -262,13 +262,17 @@ rendered text. That is its own feature, and nothing has been touched.
 - **Gate 3 prose correction** (slice 4). `03-program-design.md` states an ordering that contradicts
   its own decision and its `spec_findings_beat_error_text` test. The decision and test were
   implemented; the prose should be corrected if that document is ever reused.
-- **Prose-without-count residual** (security audit, slice 9 — **reproduced 2026-08-31**, medium).
-  `check_send_monopoly_spec` classifies by scanning for `N finding(s)`. A violation reported in prose
-  with no numeric count therefore lands on the SKIPPED path and the group exits 0. Confirmed with a
-  substituted `smtc` printing `VIOLATION: send() called outside the gated chokepoint …` — observed
-  `SKIPPED`, exit 0. Bounded, not urgent: the real `smtc spec run` always emits a count line, and the
-  unconditional source scans in `sec_regression` enforce send-monopoly independently. Fix by treating
-  a `VIOLATION`/`FAIL` marker without a count as FAIL rather than SKIPPED.
+- ~~**Prose-without-count residual**~~ (security audit, slice 9 — reproduced 2026-08-31).
+  **FIXED 2026-08-31.** `check_send_monopoly_spec` classified only by scanning for `N finding(s)`, so
+  a violation reported in prose with no numeric count landed on the SKIPPED path and the group exited
+  0 — confirmed with a substituted `smtc` printing `VIOLATION: send() called outside the gated
+  chokepoint …`. The no-count branch now scans for a `violation`/`violations` word before deciding,
+  and FAILs on it; a genuine outage says `error`/`timeout` and never uses that word, so the two stay
+  distinguishable. `.smtc/analyzers/send-monopoly.yaml` contains no occurrence of the word, so a
+  timeout echoing the spec cannot false-FAIL. Verified across all six classification paths: prose
+  violation → FAIL exit 1; real timeout → SKIPPED exit 0; `0 finding(s)` → PASS; `3 finding(s)` →
+  FAIL; `0` before `4` → FAIL; empty output → SKIPPED. Full group unchanged at 6 passed / 0 failed /
+  1 skipped, exit 0.
 - **Seven receipts restored rather than re-earned** (2026-08-31, process). The third Gate 4 replan
   reset every Gate-4-or-later obligation to `open`, clearing receipts. Seven were settled by
   confirming their subject bytes were unchanged since the check ran, not by re-running the checks;

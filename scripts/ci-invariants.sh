@@ -46,7 +46,7 @@ ci_run "banned-dep gate test" cargo test -p evocrawl --test banned_dep_gate
 # swallowed"; this is where that becomes true, because the group's vocabulary prints unconditionally.
 #
 # Three outcomes, matching the classifier in tests/common/mod.rs:
-#   a reported finding    -> FAIL
+#   a reported finding    -> FAIL   (a count, or a violation asserted in prose)
 #   an all-zero verdict   -> PASS
 #   no verdict rendered   -> SKIPPED with the reason
 # EVERY rendered count is scanned, not the first: a zero count preceding a non-zero one must not read
@@ -65,6 +65,19 @@ check_send_monopoly_spec() {
   spec_out=$(smtc spec run --spec-file "$spec_file" --format pretty 2>&1 || true)
   spec_counts=$(printf '%s\n' "$spec_out" | grep -oE '[0-9]+ finding\(s\)' | grep -oE '^[0-9]+' || true)
   if [ -z "$spec_counts" ]; then
+    # No machine-readable count. Before calling this unavailable, look for a violation asserted in
+    # PROSE: unavailability must never mask a reported violation, and "no count" is not the same
+    # claim as "no finding". Without this, a tool that says
+    #   VIOLATION: send() called outside the gated chokepoint at src/net/raw.rs:41
+    # and exits 0 was classified SKIPPED and the group exited 0 — reproduced 2026-08-31 during the
+    # slice 9 security audit. A genuine outage says "error"/"timeout" and never uses this word, so
+    # the two cases stay distinguishable.
+    spec_prose=$(printf '%s\n' "$spec_out" | grep -iE '(^|[^[:alnum:]_])violations?([^[:alnum:]_]|$)' || true)
+    if [ -n "$spec_prose" ]; then
+      ci_fail "send-monopoly SMTC spec" \
+        "spec asserted a violation with no machine-readable count: $(printf '%s' "$spec_prose" | head -1 | cut -c1-140)"
+      return 1
+    fi
     ci_skip "send-monopoly SMTC spec" \
       "spec rendered no verdict (cold index, daemon timeout or tool error); source scans still enforce"
     return 0
