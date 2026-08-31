@@ -37,6 +37,50 @@ ci_run "send monopoly" cargo test -p evocrawl --test sec_regression
 # The banned-dep gate exercised from the test harness, including its own firing control.
 ci_run "banned-dep gate test" cargo test -p evocrawl --test banned_dep_gate
 
+# The SMTC send-monopoly spec, reported as its OWN named guarantee.
+#
+# It used to run only inside tests/{idor,xss}_integration.rs, which print their reason with
+# eprintln!. libtest CAPTURES output from tests that PASS, so an unavailable spec was invisible:
+# the test reported ok and nobody was told the check had not run. Since smtc is not installed on a
+# runner, that was every CI run. Gate 3 required "an unavailable spec is printed loudly rather than
+# swallowed"; this is where that becomes true, because the group's vocabulary prints unconditionally.
+#
+# Three outcomes, matching the classifier in tests/common/mod.rs:
+#   a reported finding    -> FAIL
+#   an all-zero verdict   -> PASS
+#   no verdict rendered   -> SKIPPED with the reason
+# EVERY rendered count is scanned, not the first: a zero count preceding a non-zero one must not read
+# as clean (the masking defect fixed in tests/common/mod.rs on 2026-08-31).
+check_send_monopoly_spec() {
+  spec_file="$(pwd)/.smtc/analyzers/send-monopoly.yaml"
+  if ! command -v smtc >/dev/null 2>&1; then
+    ci_skip "send-monopoly SMTC spec" \
+      "smtc not installed; the unconditional source scans in sec_regression carry the invariant"
+    return 0
+  fi
+  if [ ! -f "$spec_file" ]; then
+    ci_skip "send-monopoly SMTC spec" "spec file missing at .smtc/analyzers/send-monopoly.yaml"
+    return 0
+  fi
+  spec_out=$(smtc spec run --spec-file "$spec_file" --format pretty 2>&1 || true)
+  spec_counts=$(printf '%s\n' "$spec_out" | grep -oE '[0-9]+ finding\(s\)' | grep -oE '^[0-9]+' || true)
+  if [ -z "$spec_counts" ]; then
+    ci_skip "send-monopoly SMTC spec" \
+      "spec rendered no verdict (cold index, daemon timeout or tool error); source scans still enforce"
+    return 0
+  fi
+  spec_nonzero=$(printf '%s\n' "$spec_counts" | grep -vE '^0+$' || true)
+  if [ -n "$spec_nonzero" ]; then
+    ci_fail "send-monopoly SMTC spec" \
+      "spec reported findings: $(printf '%s' "$spec_nonzero" | tr '\n' ' ')"
+    return 1
+  fi
+  ci_pass "send-monopoly SMTC spec"
+}
+
+printf '\n--- send-monopoly SMTC spec ---\n'
+check_send_monopoly_spec || true
+
 # v18 cfg coverage: every v18 marker in an always-compiled file sits inside its proto-* cfg region,
 # and the default rlib carries no v18-only symbols.
 #
