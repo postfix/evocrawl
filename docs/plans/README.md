@@ -26,7 +26,7 @@ each runs the full four gates in its own plan directory.
 | Slug | Target | Source | Notes |
 |---|---|---|---|
 | `secret-exposure-detection` | Passive secret / credential exposure detection (the v21.0 milestone) | `.planning/REQUIREMENTS.md` (SECRET-01..09, OUT-23, SEC-22, BUILD-39/40) | Scope + FORK-0 (passive, read-only, zero new egress) already locked. Carries an unresolved BLOCKER — see "Open findings" below. |
-| ~~`ci-invariant-gates`~~ | **SHIPPED 2026-08-30** — all four gates approved, six slices complete. Plan: [`ci-invariant-gates/`](ci-invariant-gates/00-status.md) | — | Three parallel jobs wrap `scripts/ci-{correctness,invariants,release-shape}.sh`. Two guarantees remain openly SKIPPED (rustfmt, blocked on F-1; and the one unfixable lint). Hosted-service acceptance is unproven until the first real run after push. |
+| ~~`ci-invariant-gates`~~ | **COMPLETE 2026-08-31** — all four gates approved, **nine** slices complete, zero open failures, zero open obligations (router revision 107, phase `complete`). Plan: [`ci-invariant-gates/`](ci-invariant-gates/00-status.md) | — | Three parallel jobs wrap `scripts/ci-{correctness,invariants,release-shape}.sh`. Hosted-service acceptance is **settled**: CI run `33380983533` is green on all three jobs. Two guarantees remain openly SKIPPED (rustfmt, blocked on F-1; and the one unfixable lint). |
 | `grpc-native-h2-execute` | Native-h2 on the execute/mutation path | Deferred beyond v18.0 | Today's native-h2 is reflection-recon only. Also in this family: full gRPC client/bidi streaming; protobuf cleanup automation for destructive mutation; `.proto`-text import (IMPORT-04, deferred as a +4-crate cost). |
 | `dom-taint-byte-precise` | Byte-precise engine-level DOM taint | Deferred since v4.0; v20.0 ceiling | v20 shipped char/substring provenance and explicitly labels byte-precise engine taint as its ceiling. |
 | `greybox-lab-fitness` | Grey-box lab-mode fitness (DB-binlog / coverage signal) | Deferred since v3.0 | The longest-standing deferral. Would relax the black-box-fitness-only invariant — a Gate 2 question, not an assumption. |
@@ -262,6 +262,19 @@ rendered text. That is its own feature, and nothing has been touched.
 - **Gate 3 prose correction** (slice 4). `03-program-design.md` states an ordering that contradicts
   its own decision and its `spec_findings_beat_error_text` test. The decision and test were
   implemented; the prose should be corrected if that document is ever reused.
+- **Prose-without-count residual** (security audit, slice 9 — **reproduced 2026-08-31**, medium).
+  `check_send_monopoly_spec` classifies by scanning for `N finding(s)`. A violation reported in prose
+  with no numeric count therefore lands on the SKIPPED path and the group exits 0. Confirmed with a
+  substituted `smtc` printing `VIOLATION: send() called outside the gated chokepoint …` — observed
+  `SKIPPED`, exit 0. Bounded, not urgent: the real `smtc spec run` always emits a count line, and the
+  unconditional source scans in `sec_regression` enforce send-monopoly independently. Fix by treating
+  a `VIOLATION`/`FAIL` marker without a count as FAIL rather than SKIPPED.
+- **Seven receipts restored rather than re-earned** (2026-08-31, process). The third Gate 4 replan
+  reset every Gate-4-or-later obligation to `open`, clearing receipts. Seven were settled by
+  confirming their subject bytes were unchanged since the check ran, not by re-running the checks;
+  see [`ci-invariant-gates/reevaluation-replan3.md`](ci-invariant-gates/reevaluation-replan3.md) for
+  the exact list. Weaker evidence than a fresh run. The one obligation whose subject had drifted
+  (`scripts/ci-release-shape.sh`) was genuinely re-reviewed instead.
 
 ## Carried invariants
 
