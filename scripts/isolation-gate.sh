@@ -62,7 +62,10 @@ if [ -x "$BIN" ]; then
     exit 1
   fi
 else
-  echo "(skip ldd: build first — cargo zigbuild -p ${PKG} --target ${TARGET} --release)"
+  # Standalone runs still report this here. Inside the CI group the reporting is owned by the
+  # "static linkage (prebuilt musl binary)" guarantee in scripts/ci-invariants.sh, which counts the
+  # skip in the tally — a subprocess cannot add a row to its parent's counters.
+  echo "(skip ldd: no binary at $BIN — the group reports this as a counted SKIPPED guarantee)"
 fi
 
 echo "PASS: default binary graph is browser/OpenSSL/*-sys-free."

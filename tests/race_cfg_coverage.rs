@@ -444,3 +444,35 @@ fn package_set_detects_an_added_package() {
     let after = "serde v1.0.228\nanyhow v1.0.103\nredb v4.1.0\n";
     assert_ne!(package_set(before), package_set(after));
 }
+
+/// The process-level control: enabling a feature that pulls in a real crate must move the set.
+///
+/// Without this, the pinned digest above is asserted with no local evidence it could ever change —
+/// a guard that cannot fail. Duplicated verbatim across all four cfg-coverage binaries and held in
+/// agreement by tests/cfg_coverage_drift.rs.
+#[test]
+fn package_set_fires_on_a_real_added_dependency() {
+    let cargo = option_env!("CARGO").unwrap_or("cargo");
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let out = Command::new(cargo)
+        .args([
+            "tree",
+            "-e",
+            "no-dev",
+            "--prefix",
+            "none",
+            "--features",
+            "persist",
+        ])
+        .current_dir(manifest)
+        .output()
+        .expect("run cargo tree --features persist");
+    assert!(out.status.success(), "cargo tree failed");
+    let with_persist = package_set(&String::from_utf8_lossy(&out.stdout));
+    assert_ne!(
+        default_graph_package_set(),
+        with_persist,
+        "the guard did not notice redb entering via --features persist — it is vacuous"
+    );
+    assert!(with_persist.contains("redb v"), "expected redb in the persist graph");
+}

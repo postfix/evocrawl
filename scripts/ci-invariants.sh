@@ -37,6 +37,52 @@ ci_run "send monopoly" cargo test -p evocrawl --test sec_regression
 # The banned-dep gate exercised from the test harness, including its own firing control.
 ci_run "banned-dep gate test" cargo test -p evocrawl --test banned_dep_gate
 
+# Static linkage of the PREBUILT musl binary, reported as its OWN named guarantee.
+#
+# scripts/isolation-gate.sh already carries an ldd leg, but it runs as a SUBPROCESS under the
+# "binary isolation" guarantee above: the PASS/FAIL/SKIPPED counters are shell variables in THIS
+# process, so nothing the child prints can add a row to this tally. Its skip was therefore invisible
+# to the group — one fewer skip reported than actually occurred, in a feature whose whole purpose is
+# that an unrun check says so.
+#
+# This guarantee owns the reporting. It does NOT build anything: ci-release-shape.sh builds the musl
+# binary and asserts linkage on what it built. Here the binary is whatever a previous build left, so
+# absence is a legitimate SKIPPED — never a FAIL, which would punish a clean checkout for not having
+# built yet. A binary that IS present is always asserted, so a real linkage regression still FAILs.
+LINK_TARGET="x86_64-unknown-linux-musl"
+LINK_BIN="target/${LINK_TARGET}/release/evocrawl"
+
+check_prebuilt_static_linkage() {
+  # The path is a POSITIONAL argument, not an environment variable. An env override inside a
+  # security guarantee is an ambient bypass: anything able to set it could aim the check at a known
+  # static binary and mask a dynamically linked one. A parameter gives the negative control exactly
+  # the same power without leaving that lever in the shipped path. Found by the slice 4 security
+  # audit, which is also what T5 asks about.
+  link_bin=${1:-$LINK_BIN}
+
+  if [ ! -x "$link_bin" ]; then
+    ci_skip "static linkage (prebuilt musl binary)" \
+      "no binary at $link_bin; ci-release-shape.sh asserts linkage on one it builds"
+    return 0
+  fi
+
+  # A fully static musl binary reports "not a dynamic executable" (classic static) or "statically
+  # linked" (static-PIE). A dynamic one lists libfoo.so mappings and matches neither, so this stays
+  # fireable rather than being an assertion that can only pass.
+  link_out=$(ldd "$link_bin" 2>&1 || true)
+  if printf '%s\n' "$link_out" | grep -qE 'not a dynamic executable|statically linked'; then
+    ci_pass "static linkage (prebuilt musl binary)"
+    return 0
+  fi
+
+  ci_fail "static linkage (prebuilt musl binary)" \
+    "$link_bin is dynamically linked — it is no longer a single self-contained binary: $(printf '%s' "$link_out" | head -3 | tr '\n' ' ')"
+  return 1
+}
+
+printf '\n--- static linkage (prebuilt musl binary) ---\n'
+check_prebuilt_static_linkage || true
+
 # The SMTC send-monopoly spec, reported as its OWN named guarantee.
 #
 # It used to run only inside tests/{idor,xss}_integration.rs, which print their reason with
