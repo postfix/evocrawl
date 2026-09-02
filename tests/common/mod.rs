@@ -317,6 +317,75 @@ fn finding_counts(combined: &str) -> Vec<String> {
         .collect()
 }
 
+/// Default client-side bound on a spec invocation, in milliseconds, as a string for the child env.
+///
+/// The daemon self-limits at its own 100 000 ms deadline and returns an error frame; raising the
+/// client wait does not lift that (verified 2026-09-01: `SMTC_CLIENT_TIMEOUT_MS=0` still returned
+/// `error [timeout]` at 100 s). So the cost of an unanswerable analyser is ~100 s PER CALL, twice
+/// per suite run. A maintainer who pays that learns to stop running the gate, which is exactly how a
+/// project ends up with checks that only run when someone remembers.
+///
+/// 20 s is chosen to sit far above a warm answer and far below the daemon's own limit. It is a
+/// reasoned number, not a measured one: the index has not been warm at any point in this work.
+#[allow(dead_code)]
+const DEFAULT_SPEC_TIMEOUT_MS: &str = "20000";
+
+/// The bound to apply, honouring an operator override.
+///
+/// An explicit `SMTC_CLIENT_TIMEOUT_MS` always wins, including `0`, which the tool reads as "no
+/// client bound". Someone debugging a genuinely slow analysis must be able to wait for it; this
+/// default exists to stop an UNANSWERABLE call costing a hundred seconds, not to cap deliberate work.
+/// Pure so it can be tested without mutating process environment. `std::env::set_var` is racy
+/// across libtest's threads and unsafe in newer editions; a test that has to serialise the whole
+/// binary to assert a default is a test people delete.
+#[allow(dead_code)]
+fn spec_timeout_from(env: Option<&str>) -> String {
+    match env {
+        Some(v) if !v.trim().is_empty() => v.to_string(),
+        _ => DEFAULT_SPEC_TIMEOUT_MS.to_string(),
+    }
+}
+
+#[allow(dead_code)]
+fn spec_timeout_ms() -> String {
+    spec_timeout_from(std::env::var("SMTC_CLIENT_TIMEOUT_MS").ok().as_deref())
+}
+
+/// Run the send-monopoly spec and classify the result.
+///
+/// This exists because the invocation was DUPLICATED in tests/idor_integration.rs and
+/// tests/xss_integration.rs, each building its own `Command` with no bound at all. Two copies of an
+/// external-process call is the same duplication this feature polices one directory over, and it
+/// meant the bound had to be applied in two places or neither.
+///
+/// The bound cannot weaken the verdict: expiry produces no rendered count, so `classify_spec_output`
+/// takes the Unavailable branch. A reported finding is still detected first, so a bounded wait can
+/// never turn a violation into a clean result — it can only turn a long wait into an earlier
+/// "cannot answer".
+#[allow(dead_code)]
+pub fn run_send_monopoly_spec() -> SpecOutcome {
+    let spec =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".smtc/analyzers/send-monopoly.yaml");
+    match std::process::Command::new("smtc")
+        .args(["spec", "run", "--spec-file"])
+        .arg(&spec)
+        .args(["--format", "pretty"])
+        .env("SMTC_CLIENT_TIMEOUT_MS", spec_timeout_ms())
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+    {
+        Ok(out) => {
+            let combined = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            classify_spec_output(out.status.success(), &combined)
+        }
+        Err(_) => SpecOutcome::Unavailable("smtc not installed".to_string()),
+    }
+}
+
 /// Classify an SMTC spec invocation. `exited_ok` is the process exit status; `combined` is stdout
 /// and stderr concatenated.
 #[allow(dead_code)]
@@ -380,6 +449,35 @@ mod spec_outcome_tests {
     /// index made the daemon exceed the client read timeout. Before this change it reached the
     /// `0 finding(s)` assertion and panicked with wording indistinguishable from a real
     /// send-monopoly violation. It must now classify as Unavailable.
+    #[test]
+    fn spec_timeout_is_bounded_by_default() {
+        assert_eq!(super::spec_timeout_from(None), "20000");
+        assert_eq!(super::spec_timeout_from(Some("   ")), "20000");
+    }
+
+    #[test]
+    fn spec_timeout_env_override_is_honoured() {
+        // An explicit override always wins, including "0", which the tool reads as "no client
+        // bound". Someone debugging a genuinely slow analysis must still be able to wait for it.
+        assert_eq!(super::spec_timeout_from(Some("0")), "0");
+        assert_eq!(super::spec_timeout_from(Some("120000")), "120000");
+    }
+
+    #[test]
+    fn spec_expiry_is_unavailable_not_clean() {
+        // The whole risk of bounding the wait: a cut-short check must never read as a passing one.
+        let expired = r#"{"command":"smtc","error":{"code":"timeout","message":"the daemon did not reply within the client read timeout"}}"#;
+        match classify_spec_output(false, expired) {
+            SpecOutcome::Unavailable(_) => {}
+            other => panic!("an expired call must be Unavailable, never {other:?}"),
+        }
+        // And a bound must not suppress a verdict that DID render before expiry.
+        match classify_spec_output(false, "3 finding(s)\nerror [timeout]: gave up") {
+            SpecOutcome::Findings(_) => {}
+            other => panic!("a rendered finding must outrank expiry, got {other:?}"),
+        }
+    }
+
     #[test]
     fn spec_timeout_body_is_unavailable() {
         let body = r#"{

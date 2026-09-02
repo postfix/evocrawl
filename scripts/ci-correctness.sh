@@ -103,10 +103,20 @@ printf '\n--- clippy::manual_contains inventory ---\n'
 check_manual_contains_inventory || true
 
 # The deterministic suite. It is network-free, but NOT tool-free: two tests shell out to the SMTC
-# analyzer spec. Where smtc is absent (a CI runner) they take a graceful skip; where smtc is present
-# but its index is cold they currently fail on a client timeout after ~600s, which reads exactly
-# like a send-monopoly violation. Slice 4 fixes that classification. Until then, a maintainer with a
-# cold SMTC daemon runs this with SMTC_CLIENT_TIMEOUT_MS=0.
+# analyzer spec through common::run_send_monopoly_spec.
+#
+# REWRITTEN 2026-09-01 — the previous comment here was not merely stale, it was BACKWARDS. It said a
+# cold index "fails on a client timeout after ~600s, which reads exactly like a send-monopoly
+# violation", and told maintainers to run with SMTC_CLIENT_TIMEOUT_MS=0. Both halves are now wrong:
+#
+#   * An unanswerable spec is classified Unavailable and reported as a named SKIPPED guarantee. It
+#     does not fail, and it cannot be mistaken for a violation.
+#   * SMTC_CLIENT_TIMEOUT_MS=0 means "no client bound", which is now the SLOW path. Measured
+#     2026-09-01: default 20.69 s, with 0 it is 100.01 s. A maintainer following the old advice made
+#     the gate five times slower.
+#
+# The default bound is 20 s and needs no action. Set SMTC_CLIENT_TIMEOUT_MS only to wait LONGER for a
+# genuinely slow analysis; an explicit value always wins.
 ci_run "deterministic suite" cargo test -p evocrawl --no-fail-fast
 
 ci_summary

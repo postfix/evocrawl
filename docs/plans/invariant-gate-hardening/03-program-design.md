@@ -8,7 +8,9 @@
 | `tests/grpcweb_reflect_cfg_coverage.rs` | add 3 controls | Brings the lighter copies up to `v18`'s control set so each can prove its own guard non-vacuous. |
 | `tests/h2probe_cfg_coverage.rs` | add 3 controls | Same. |
 | `tests/race_cfg_coverage.rs` | add 3 controls | Same. |
-| `tests/common/mod.rs` | bounded default timeout | The single place the harness reaches `smtc`; bounding it here fixes every caller at once. |
+| `tests/common/mod.rs` | shared spec runner + bounded wait | **Corrected 2026-09-01.** The original rationale claimed this was the single place the harness reaches `smtc`. It contains zero invocations — it only classifies captured output. It now gains the runner that owns the `Command`, the bounded wait and the classification. |
+| `tests/idor_integration.rs` | call the shared runner | Invokes `smtc` directly at line 461 with no timeout; this is one of the two real invocation sites. |
+| `tests/xss_integration.rs` | call the shared runner | The other invocation site, line 405, duplicating the first — the same duplication class this feature polices one directory over. |
 | `scripts/ci-correctness.sh` | add inventory guarantee; fix stale comment | The lint exception is set here, so its inventory belongs beside it. |
 | `scripts/isolation-gate.sh` | named skip | Where the bare `echo` skip lives. |
 | `docs/plans/ci-invariant-gates/03-program-design.md` | prose correction | Documentation-only; the shipped decision and its test disagree with the prose. |
@@ -34,10 +36,16 @@ fn extract_pinned_const(src: &str) -> Option<String>;
 ```
 
 ```rust
-// tests/common/mod.rs  — changed default only, no signature change
-const DEFAULT_SPEC_TIMEOUT_MS: u64 = 20_000;
-fn spec_timeout_ms() -> u64;   // env SMTC_CLIENT_TIMEOUT_MS overrides; 0 means "no client bound"
+// tests/common/mod.rs — a shared runner, because the two call sites each build their own Command
+const DEFAULT_SPEC_TIMEOUT_MS: &str = "20000";
+
+fn spec_timeout_ms() -> String;          // SMTC_CLIENT_TIMEOUT_MS wins if already set
+pub fn run_send_monopoly_spec() -> SpecOutcome;   // owns Command + bounded wait + classification
 ```
+
+Both integration files collapse to `common::run_send_monopoly_spec()`, removing the duplicated
+invocation. The bound is applied by setting `SMTC_CLIENT_TIMEOUT_MS` on the child, and only when the
+caller has not already set it — an explicit operator override must still win.
 
 ```sh
 # scripts/ci-correctness.sh
@@ -55,11 +63,15 @@ cargo test --test cfg_coverage_drift
 
 bash scripts/ci-correctness.sh
   check_manual_contains_inventory
-    touch src/**/*.rs                       # defeat clippy's warning cache (see below)
-    cargo clippy --all-targets --message-format=json   # WITHOUT -A clippy::manual_contains
-    filter diagnostics where code.code == "clippy::manual_contains"
-    assert count == 1 and span matches src/detect/sarif.rs
-    -> ci_pass | ci_fail naming every unexpected location
+    touch src/**/*.rs                       # belt-and-braces; measured inert (see below)
+    mc_locations_for ""                                 # default features
+    mc_locations_for "--features jstier4_qjs,..."       # every set the exception covers
+      cargo clippy --all-targets $1 --message-format=json   # WITHOUT -A clippy::manual_contains
+      filter code.code == "clippy::manual_contains" -> "file:line"
+    sort -u                                 # --all-targets reports one line TWICE (lib + test)
+    empty            -> ci_fail  (positive control: a vacuous run cannot pass)
+    set != {pinned}  -> ci_fail naming every unexpected location
+    otherwise        -> ci_pass
 
 bash scripts/isolation-gate.sh
   ldd leg: binary absent -> emit the shared skip vocabulary (counted) instead of a bare echo
@@ -68,16 +80,28 @@ cargo test (deterministic suite)
   classify_spec_output <- run_spec(spec_timeout_ms())    # bounded; Unavailable on expiry
 ```
 
-### Defeating the linter's warning cache
+### The linter cache — what was assumed, and what was measured
 
-`cargo clippy` re-emits a lint only when the crate is recompiled, so a naive check reports **zero**
-on a warm target directory and looks clean. Two options were considered:
+**Corrected 2026-09-01, after building.** The register recorded that clippy reports **zero** on a warm
+target directory, and this design was written around defeating that. Measured: a warm re-run with no
+source change completed in ~3 s and **still replayed both diagnostics**. The trap does not reproduce
+as described.
 
-1. **Dedicated cold `CARGO_TARGET_DIR`** — correct, but pays a full cold compile every run.
-2. **`touch` the crate sources, then run clippy** — all of `src/` is one crate, so touching forces
-   exactly one crate to recompile and re-emit. Chosen: same guarantee, far cheaper.
+Code review then removed the `touch` entirely and a planted instance was still caught. So the
+mechanism this section originally justified is **not load-bearing**. What makes the check trustworthy:
 
-`touch` changes mtime, not content, so it cannot trip the v18 source-diff guard.
+1. clippy recompiles when source **content** changes — exactly when a new instance appears;
+2. the **empty-result branch FAILs**, so a vacuous run cannot go green. This is a positive control:
+   the check must SEE the known instance to pass.
+
+`touch` is kept as cheap belt-and-braces for a host whose cargo decides freshness on mtime. It
+changes mtime, not content, so it cannot trip the v18 source-diff guard.
+
+### Scope must match the exception
+
+Adversarial testing found the first implementation scanned only default features while the blanket
+`-A` covers **both** clippy invocations. An instance behind `#[cfg(feature = "perf-alloc")]` passed.
+The inventory scans every feature set the exception covers and unions the results.
 
 ## Test plan
 
@@ -118,7 +142,9 @@ on a warm target directory and looks clean. Two options were considered:
 all HTTP egress leaves through one gated chokepoint.
 
 - **Scope.** `scripts/ci-{invariants,correctness}.sh`, `scripts/isolation-gate.sh`,
-  `tests/common/mod.rs`, the four `*_cfg_coverage.rs` copies.
+  `tests/common/mod.rs`, `tests/idor_integration.rs`, `tests/xss_integration.rs`, and the four
+  `*_cfg_coverage.rs` copies. The two integration files are in scope as of the 2026-09-01 correction:
+  they are the real `smtc` invocation sites.
 - **Entry points.** The CI workflow invoking the three group scripts; a maintainer running them
   locally.
 - **Trust boundary.** The one that matters: **tool output → security verdict**. `smtc`, `cargo tree`,

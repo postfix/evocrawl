@@ -456,25 +456,9 @@ fn send_monopoly_still_holds() {
     // cannot answer (absent binary, cold index, daemon timeout) reports itself unavailable and does
     // NOT masquerade as a violation. A reported finding still fails, and is detected first so
     // unavailability can never mask one.
-    let spec =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".smtc/analyzers/send-monopoly.yaml");
-    let outcome = match std::process::Command::new("smtc")
-        .args(["spec", "run", "--spec-file"])
-        .arg(&spec)
-        .args(["--format", "pretty"])
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .output()
-    {
-        Ok(out) => {
-            let combined = format!(
-                "{}{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
-            common::classify_spec_output(out.status.success(), &combined)
-        }
-        Err(_) => common::SpecOutcome::Unavailable("smtc not installed".to_string()),
-    };
+    // The invocation, its client-side bound and its classification all live in one place now;
+    // this file used to build its own Command with no bound. See common::run_send_monopoly_spec.
+    let outcome = common::run_send_monopoly_spec();
     match outcome {
         common::SpecOutcome::Clean => {}
         common::SpecOutcome::Findings(detail) => {

@@ -246,23 +246,57 @@ rendered text. That is its own feature, and nothing has been touched.
 
 </details>
 
+## invariant-gate-hardening — COMPLETE 2026-09-01
+
+Router revision 82, phase `complete`. 4/4 gates, 6/6 slices, zero open obligations, zero open
+failures. Closed four recorded follow-ups plus the local-run timeout, and brought the ungated
+`0a3f8a3` fix under review.
+
+**What the reviews found that the work itself did not:**
+
+| Finding | Found by | Status |
+|---|---|---|
+| Presence guarantee satisfied by a **comment** naming the control | code review, slice 2 | fixed |
+| Lint inventory blind to **feature-gated** code while the allow covered it | adversarial, slice 3 | fixed |
+| **Ambient env bypass** (`CI_LINK_BIN`) inside a security guarantee | security, slice 4 | fixed |
+| Prose branch failed on `0 violations found` — text asserting the opposite | code review, slice 6 | fixed |
+
+**Measurements that replaced guesses:**
+
+- Local spec call: **100 s → 20.69 s**; `SMTC_CLIENT_TIMEOUT_MS=0` measured at 100.01 s, so the old
+  advice to set it was backwards.
+- A **warm** spec answer: **17–25 ms** against a 20 000 ms bound (~800× headroom), settling the risk
+  slice 5 had to accept.
+- Safety group: 6 guarantees → **8**, all passing, `send-monopoly SMTC spec` now PASS rather than
+  SKIPPED.
+- The recorded clippy cache trap **did not reproduce**; the `touch` built to defeat it is not
+  load-bearing. The real protection is a fail-closed empty-result branch.
+
+**Honest caveats:** four of six slice rows had to be corrected by replan after building exposed them,
+and eleven obligations were settled by restoring receipts rather than fresh reviews — see
+`invariant-gate-hardening/reevaluation-final.md`.
+
 ## Open follow-ups from ci-invariant-gates reviews
 
-- **Pinned-inventory check for the lint exception** (code review, slice 3). CI blanket-allows
+- ~~**Pinned-inventory check for the lint exception**~~ **CLOSED 2026-09-01** by `invariant-gate-hardening` slice 3. Adversarial testing found the first cut scanned only default features while the blanket allow covers both clippy runs; it now scans both and unions. Original note: CI blanket-allows
   `clippy::manual_contains` so `-D warnings` is usable, which also hides any *new* instance
   elsewhere. Add a check asserting the exception stays exactly one instance at the known location.
   Note the trap found while measuring it: clippy caches warnings and re-emits them only on
   recompile, so a naive inventory check reports **zero** and looks clean. Any implementation must
   defeat that cache.
-- **Linkage-skip visibility** (code review, slice 6). `scripts/isolation-gate.sh` runs its `ldd` leg
+- ~~**Linkage-skip visibility**~~ **CLOSED 2026-09-01** by `invariant-gate-hardening` slice 4. A subprocess cannot add a row to its parent's tally, so the guarantee moved into `ci-invariants.sh`. Original note: `scripts/isolation-gate.sh` runs its `ldd` leg
   only when a musl binary already exists, which is never true on a fresh CI checkout. Nothing is
   lost — `ci-release-shape.sh` asserts linkage on a binary it builds — but the skip prints inside the
   gate's own output rather than as a `SKIPPED` guarantee line, inconsistent with this feature's own
   visibility rule.
-- **Gate 3 prose correction** (slice 4). `03-program-design.md` states an ordering that contradicts
+- ~~**Gate 3 prose correction**~~ **CLOSED 2026-09-01** by `invariant-gate-hardening` slice 6. The prose stated the error check first — the masking bug the code exists to prevent. Original note: `03-program-design.md` states an ordering that contradicts
   its own decision and its `spec_findings_beat_error_text` test. The decision and test were
   implemented; the prose should be corrected if that document is ever reused.
 - ~~**Prose-without-count residual**~~ (security audit, slice 9 — reproduced 2026-08-31).
+  **Follow-up 2026-09-01:** the fix shipped on the fast path had a MAJOR of its own, found by the
+  `invariant-gate-hardening` slice 6 review: it matched the bare word `violation`, so
+  `0 violations found`, `no violations detected` and `checking for violations` all FAILED the group.
+  Now excludes negated and interrogative uses; all ten cases verified.
   **FIXED 2026-08-31.** `check_send_monopoly_spec` classified only by scanning for `N finding(s)`, so
   a violation reported in prose with no numeric count landed on the SKIPPED path and the group exited
   0 — confirmed with a substituted `smtc` printing `VIOLATION: send() called outside the gated

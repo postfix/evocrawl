@@ -118,7 +118,16 @@ check_send_monopoly_spec() {
     # and exits 0 was classified SKIPPED and the group exited 0 — reproduced 2026-08-31 during the
     # slice 9 security audit. A genuine outage says "error"/"timeout" and never uses this word, so
     # the two cases stay distinguishable.
-    spec_prose=$(printf '%s\n' "$spec_out" | grep -iE '(^|[^[:alnum:]_])violations?([^[:alnum:]_]|$)' || true)
+    #
+    # NEGATED AND INTERROGATIVE USES ARE EXCLUDED. Reviewed 2026-09-01 under this plan: the original
+    # branch matched the bare word, so "0 violations found", "no violations detected" and even
+    # "checking for violations..." all FAILED the group — text asserting the OPPOSITE of a finding,
+    # and ordinary progress output. Failing closed is the right direction, but failing on a clean
+    # result is still a broken gate, and this defect shipped on the fast path with no review.
+    spec_prose=$(printf '%s\n' "$spec_out" \
+      | grep -iE '(^|[^[:alnum:]_])violations?([^[:alnum:]_]|$)' \
+      | grep -ivE '(^|[^[:alnum:]_])(no|zero|0|any|for|without)[[:space:]]+violations?' \
+      || true)
     if [ -n "$spec_prose" ]; then
       ci_fail "send-monopoly SMTC spec" \
         "spec asserted a violation with no machine-readable count: $(printf '%s' "$spec_prose" | head -1 | cut -c1-140)"

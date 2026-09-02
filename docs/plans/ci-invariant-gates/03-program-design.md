@@ -50,9 +50,24 @@ pub enum SpecOutcome {
 pub fn classify_spec_output(exited_ok: bool, combined: &str) -> SpecOutcome;
 ```
 
-Classification rule, in order: a body carrying `"ok": false` or an `"error"` object with a `code` is
-`Unavailable` (this is the shape a timed-out daemon returns); otherwise `0 finding(s)` is `Clean`;
-otherwise a non-zero exit with no finding text is `Unavailable`; otherwise `Findings`.
+Classification rule, in order — **corrected 2026-09-01**:
+
+1. **A rendered verdict wins first.** Every `N finding(s)` count in the body is scanned; any non-zero
+   count is `Findings`, an all-zero report is `Clean`. This is checked BEFORE any error handling.
+2. Otherwise, a body carrying `"ok": false` or an `"error"` object with a `code` is `Unavailable`
+   (the shape a timed-out daemon returns).
+3. Otherwise, a non-zero exit with no finding text is `Unavailable`.
+
+**What this paragraph said before, and why it was wrong.** It put the error check first: *"a body
+carrying `"ok": false` or an `"error"` object with a `code` is `Unavailable` … otherwise
+`0 finding(s)` is `Clean`"*. That ordering is the security-relevant one and it was stated backwards.
+Under it, a spec that reported real findings AND carried error text would be classified
+`Unavailable` — an unavailable tool masking a reported violation, which is the exact failure the
+implementation was written to prevent.
+
+The shipped code and its `spec_findings_beat_error_text` test have always done it the right way
+round; only this prose was wrong. It is corrected rather than deleted so the discrepancy is on the
+record: a reader who trusted this document over the code would have re-implemented the masking bug.
 
 ## Call stack
 
