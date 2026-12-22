@@ -29,16 +29,46 @@ fn base() -> Url {
     Url::parse("http://127.0.0.1/").unwrap()
 }
 
-/// What an ordinary page of this size takes to parse, with the result: the control for every
-/// test below, which cuts the same page short.
+/// CPU time of the calling thread (`/proc/thread-self/schedstat`, the clock that a parse budget
+/// is kept in). Wall-clock time is not used to judge a budget: on a loaded machine a thread waits
+/// for a core and the wall time grows without the thread doing more. The `yield` brings the
+/// counter of a new thread up to date.
+fn thread_cpu() -> Duration {
+    std::thread::yield_now();
+    let text = std::fs::read_to_string("/proc/thread-self/schedstat").expect("schedstat");
+    let ns: u64 = text.split_whitespace().next().unwrap().parse().unwrap();
+    assert!(ns > 0, "the kernel keeps no CPU times");
+    Duration::from_nanos(ns)
+}
+
+/// CPU time of the whole process (user and system, 100 ticks a second), for work that runs on
+/// threads that the test does not own.
+fn process_cpu() -> Duration {
+    let stat = std::fs::read_to_string("/proc/self/stat").expect("stat");
+    // after the command name, which may hold spaces: state is field 3, utime 14, stime 15
+    let rest: Vec<&str> = stat[stat.rfind(')').unwrap() + 2..].split(' ').collect();
+    let ticks: u64 = rest[11].parse::<u64>().unwrap() + rest[12].parse::<u64>().unwrap();
+    Duration::from_millis(ticks * 10)
+}
+
+/// Run `f` and return its result with the CPU time that this thread used for it.
+fn cpu_of<T>(f: impl FnOnce() -> T) -> (Duration, T) {
+    let before = thread_cpu();
+    let out = f();
+    (thread_cpu() - before, out)
+}
+
+/// What an ordinary page of this size takes to parse in CPU time, with the result: the control
+/// for every test below, which cuts the same page short.
 fn full_parse(html: &str) -> (Duration, bool) {
-    let started = Instant::now();
-    let (_, complete) = parse_page_checked(html, &base(), &[]);
-    (started.elapsed(), complete)
+    let (cpu, (_, complete)) = cpu_of(|| parse_page_checked(html, &base(), &[]));
+    (cpu, complete)
 }
 
 /// A parse that starts before the crawl deadline stops at it: the crawl waits for no parse
-/// longer than the deadline plus a small margin (the CPU net alone lets it run for 30 s).
+/// longer than the deadline plus a small margin (the CPU net alone lets it run for 30 s). The
+/// deadline is a wall-clock time, so the test asserts what it guarantees, that the parse stops
+/// and has used a fraction of the CPU time that the whole page takes, not a time of the clock.
 #[test]
 fn a_parse_stops_at_the_crawl_deadline() {
     let _one = ONE_AT_A_TIME.blocking_lock();
@@ -47,21 +77,16 @@ fn a_parse_stops_at_the_crawl_deadline() {
     assert!(complete, "the control page parses to the end");
     assert!(
         whole > Duration::from_millis(600),
-        "the page is too small to tell: {whole:?}"
+        "the page is too small to tell: {whole:?} of CPU"
     );
     let _deadline =
         evocrawl::normalize::set_permit_deadline(Some(Instant::now() + Duration::from_millis(200)));
-    let started = Instant::now();
-    let (_, complete) = parse_page_checked(&html, &base(), &[]);
-    let took = started.elapsed();
+    let (took, (_, complete)) = cpu_of(|| parse_page_checked(&html, &base(), &[]));
     assert!(
         !complete,
-        "the parse went on past the deadline ({took:?}, the whole page took {whole:?})"
+        "the parse went on past the deadline ({took:?} of CPU, the whole page took {whole:?})"
     );
-    assert!(
-        took < Duration::from_millis(200) + whole / 2,
-        "{took:?} against {whole:?}"
-    );
+    assert!(took < whole / 2, "{took:?} against {whole:?}");
 }
 
 /// Serve `page(path)` for every request. Returns the base address.
@@ -145,24 +170,27 @@ async fn a_crawl_ends_at_its_deadline_while_a_large_page_parses() {
         _ => "<html></html>".to_string(),
     })
     .await;
+    // CPU time, not the clock (see `thread_cpu`): the crawl is judged by the CPU time it used
+    // against the CPU time that one parse of the page takes.
     let (whole, _) = full_parse(&page(150_000));
     assert!(
-        whole > Duration::from_secs(2),
-        "the page is too small to tell: {whole:?}"
+        whole > Duration::from_secs(1),
+        "the page is too small to tell: {whole:?} of CPU"
     );
     let mut o = opts(100);
     o.concurrency = 1;
-    o.crawl_timeout = Some(Duration::from_secs(1));
-    let started = Instant::now();
+    o.crawl_timeout = Some(Duration::from_millis(500));
+    let before = process_cpu();
     let report = crawl(&format!("{base}/"), o).await.unwrap();
-    let took = started.elapsed();
+    let used = process_cpu() - before;
     assert_eq!(report.stopped_reason, StopReason::Deadline);
-    // What the parse read is then extracted (about as long again in this build), so the crawl ends
-    // some time after the deadline, not at it; a crawl that parses to the end takes the two parses
-    // and more.
+    // The parse stops at the deadline; what it read is then extracted (about as much CPU again in
+    // this build). A crawl that parses to the end uses two parses and the extraction, about twice
+    // the CPU of one parse (measured: 6 s against 3 s); one that stops at the deadline about half
+    // of it.
     assert!(
-        took < Duration::from_secs(1) + whole,
-        "{took:?} for a deadline of 1 s (a parse takes {whole:?})"
+        used < whole,
+        "{used:?} of CPU for a deadline of 500 ms (a parse takes {whole:?})"
     );
 }
 
@@ -174,21 +202,20 @@ fn the_parses_of_one_page_share_one_budget() {
     let _one = ONE_AT_A_TIME.blocking_lock();
     let html = page(150_000);
     let (whole, complete) = full_parse(&html);
-    assert!(complete && whole > Duration::from_secs(1), "{whole:?}");
-    let _page = evocrawl::extract::ParseScope::enter_with(Duration::from_millis(400));
-    let (first, complete) = {
-        let started = Instant::now();
-        let (_, complete) = parse_page_checked(&html, &base(), &[]);
-        (started.elapsed(), complete)
-    };
-    assert!(!complete, "the first parse used its budget: {first:?}");
-    let started = Instant::now();
-    let (_, complete) = parse_page_checked(&html, &base(), &[]);
-    let second = started.elapsed();
-    assert!(!complete);
     assert!(
-        second < Duration::from_millis(150),
-        "the second parse got the budget again: {second:?} after {first:?}"
+        complete && whole > Duration::from_secs(1),
+        "{whole:?} of CPU"
+    );
+    let _page = evocrawl::extract::ParseScope::enter_with(Duration::from_millis(400));
+    let (first, (_, complete)) = cpu_of(|| parse_page_checked(&html, &base(), &[]));
+    assert!(!complete, "the first parse used its budget: {first:?}");
+    let (second, (_, complete)) = cpu_of(|| parse_page_checked(&html, &base(), &[]));
+    assert!(!complete);
+    // The second parse is cut at its first look at the clock (16 KiB of the page): a few
+    // milliseconds, where a second budget would be as much as the first.
+    assert!(
+        second < first / 4,
+        "the second parse got the budget again: {second:?} of CPU after {first:?}"
     );
 }
 
@@ -220,14 +247,18 @@ fn the_ladder_runs_a_page_on_one_budget() {
         body: page(150_000),
     };
     let ladder = evocrawl::ladder::Ladder::new(evocrawl::ladder::LadderConfig::default());
-    let _budget = evocrawl::extract::set_page_budget(Duration::from_millis(400));
-    let started = Instant::now();
-    let out = ladder.run(&ctx);
-    let took = started.elapsed();
-    assert!(!out.tiers_run.is_empty());
+    // The control: the page on the whole budget. A page that is analysed in a scope of 400 ms uses
+    // a fraction of this CPU time; one that is analysed in no scope, all of it.
+    let (whole, out) = cpu_of(|| ladder.run(&ctx));
     assert!(
-        took < Duration::from_millis(900),
-        "{took:?} for a page budget of 400 ms: {:?}",
+        !out.tiers_run.is_empty() && whole > Duration::from_secs(1),
+        "{whole:?} of CPU"
+    );
+    let _budget = evocrawl::extract::set_page_budget(Duration::from_millis(400));
+    let (took, out) = cpu_of(|| ladder.run(&ctx));
+    assert!(
+        took < whole / 2,
+        "{took:?} of CPU for a page budget of 400 ms, {whole:?} for the page: {:?}",
         out.tiers_run
     );
 }
@@ -237,12 +268,13 @@ fn the_ladder_runs_a_page_on_one_budget() {
 fn the_signature_of_a_page_is_made_on_one_budget() {
     let _one = ONE_AT_A_TIME.blocking_lock();
     let html = page(150_000);
+    // The control: the page on the whole budget (see the test of the ladder).
+    let (whole, _) = cpu_of(|| evocrawl::state::signature_for_page(&html, &base()));
+    assert!(whole > Duration::from_secs(1), "{whole:?} of CPU");
     let _budget = evocrawl::extract::set_page_budget(Duration::from_millis(400));
-    let started = Instant::now();
-    let _ = evocrawl::state::signature_for_page(&html, &base());
-    let took = started.elapsed();
+    let (took, _) = cpu_of(|| evocrawl::state::signature_for_page(&html, &base()));
     assert!(
-        took < Duration::from_millis(900),
-        "{took:?} for a page budget of 400 ms"
+        took < whole / 2,
+        "{took:?} of CPU for a page budget of 400 ms, {whole:?} for the page"
     );
 }

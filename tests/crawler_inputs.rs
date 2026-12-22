@@ -517,8 +517,12 @@ async fn a_login_form_of_200000_names_costs_little_cpu_time() {
     page.push_str("<input name=user><input type=password name=pass></form>");
     server.register("/login", Arc::new(move |_| html(page.clone())));
     let login = form_login(&server.base_url(), "s3cr3t");
-    let (got, cpu) =
-        measured(async move { evocrawl::login::submit(&login, &client()).await.unwrap() }).await;
+    // the sink is another port than the login's: the operator names it, as with `--scope-host`
+    let guard = scoped_guard(&login, sink_port);
+    let (got, cpu) = measured(async move {
+        evocrawl::login::submit_guarded(&login, &client(), &guard).await.unwrap()
+    })
+    .await;
     eprintln!("cpu for a form of 200,000 names: {cpu:?}");
     assert!(got, "the login succeeds");
     assert!(
@@ -595,6 +599,37 @@ fn assert_no_password(what: &str, err: &anyhow::Error, port: u16) {
     );
 }
 
+/// The guard of a login that also trusts `127.0.0.1:port`, the way `--scope-host 127.0.0.1:<port>`
+/// widens the origin of the login.
+fn scoped_guard(login: &evocrawl::login::FormLogin, port: u16) -> evocrawl::login::LoginGuard {
+    evocrawl::login::LoginGuard::new(&login.login_url, &[format!("127.0.0.1:{port}")])
+}
+
+/// A server on a port of its own that answers its first request (the login page, with a GET form
+/// whose action is on the same port) and then closes its listener: the next connection is refused.
+#[cfg(feature = "authvuln")]
+async fn login_page_then_closed() -> u16 {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        if let Ok((mut sock, _)) = listener.accept().await {
+            // closed before the answer, so that no later connection can reach it
+            drop(listener);
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let body = get_form_page(port);
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(reply.as_bytes()).await;
+            let _ = sock.shutdown().await;
+        }
+    });
+    port
+}
+
 fn get_form_page(closed: u16) -> String {
     format!(
         "<form method=get action='http://127.0.0.1:{closed}/go'><input name=user>\
@@ -608,7 +643,9 @@ async fn a_failed_login_by_get_does_not_put_the_password_in_the_error_of_submit(
     let closed = closed_port();
     server.register("/login", Arc::new(move |_| html(get_form_page(closed))));
     let login = form_login(&server.base_url(), PASSWORD);
-    let err = evocrawl::login::submit(&login, &client())
+    // the closed port is another origin than the login's: named like a `--scope-host`
+    let guard = scoped_guard(&login, closed);
+    let err = evocrawl::login::submit_guarded(&login, &client(), &guard)
         .await
         .expect_err("the submission cannot connect");
     assert_no_password("submit", &err, closed);
@@ -628,14 +665,14 @@ async fn a_login_page_that_cannot_be_fetched_names_no_address_in_the_error_of_su
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_failed_login_by_get_does_not_put_the_password_in_the_error_of_the_session_fixation_probe()
  {
-    let server = FixtureServer::new().await;
-    let closed = closed_port();
-    server.register("/login", Arc::new(move |_| html(get_form_page(closed))));
-    let login = form_login(&server.base_url(), PASSWORD);
+    // the probe trusts only the origin of the login address (the scan has no `--scope-host`): the
+    // form's action is on that origin, whose server is gone after its page
+    let own = login_page_then_closed().await;
+    let login = form_login(&format!("http://127.0.0.1:{own}"), PASSWORD);
     let err = evocrawl::login::session_fixation_probe(&login)
         .await
         .expect_err("the submission cannot connect");
-    assert_no_password("probe", &err, closed);
+    assert_no_password("probe", &err, own);
     let closed_page = closed_port();
     let login = form_login(&format!("http://127.0.0.1:{closed_page}"), PASSWORD);
     let err = evocrawl::login::session_fixation_probe(&login)

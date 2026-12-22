@@ -671,6 +671,14 @@ impl CheckpointDriver {
                     }
                 }
             }
+            // A damaged file without `redb` magic is another run's, not a foreign file, when that run
+            // holds its lock: it locks before it cuts the file, and keeps the lock until `redb` has it.
+            // The lock is therefore checked after the content has been read (a check before could
+            // pass just before the other run locks and cuts).
+            OpenFailure::Damaged if held_by_another_run(path) => {
+                Self::warn_in_use(path);
+                None
+            }
             _ => {
                 tracing::warn!(
                     error = %e,
@@ -831,6 +839,12 @@ fn starts_with_redb_magic(f: &mut std::fs::File) -> bool {
     }
 }
 
+/// Does another run hold the lock of `path` (see [`RedbStore::replace_damaged`])? A file that cannot
+/// be opened or locked here is not reported as held.
+fn held_by_another_run(path: &std::path::Path) -> bool {
+    std::fs::File::open(path).is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+}
+
 /// Whether `path` may be replaced after `redb` found it damaged: true only when the file is empty or
 /// already a redb database (its content begins with redb's `redb` magic prefix), or does not exist.
 /// Guards against silently clobbering an operator's unrelated file mistakenly passed to `--persist`
@@ -944,5 +958,61 @@ mod guard_tests {
         let missing = tmp("missing");
         std::fs::remove_file(&missing).ok();
         assert!(safe_to_recreate(&missing));
+    }
+}
+
+#[cfg(test)]
+mod busy_message_tests {
+    use super::CheckpointDriver;
+    use redb::{DatabaseError, StorageError};
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct Buf(Arc<Mutex<Vec<u8>>>);
+    impl Write for Buf {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Buf {
+        type Writer = Buf;
+        fn make_writer(&'a self) -> Buf {
+            self.clone()
+        }
+    }
+
+    /// While another run holds the file between cutting it and writing the `redb` header (length 0,
+    /// or no `redb` magic yet), a run that found the file damaged just before says that the file is
+    /// in use, not that it is "not known to be damaged".
+    #[test]
+    fn a_file_held_by_a_run_that_is_recreating_it_is_reported_as_in_use() {
+        // a global sink first: a callsite reached by a thread without a subscriber is not cached as disabled
+        let _ = tracing::subscriber::set_global_default(
+            tracing_subscriber::fmt().with_writer(std::io::sink).with_max_level(tracing::Level::WARN).finish(),
+        );
+        for content in [&b""[..], &[0u8; 64][..]] {
+            let path = std::env::temp_dir().join(format!("evocrawl_busy_{}_{}.redb", std::process::id(), content.len()));
+            std::fs::write(&path, content).unwrap();
+            let holder = std::fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+            holder.try_lock().unwrap();
+            let log = Buf::default();
+            let sub = tracing_subscriber::fmt().with_writer(log.clone()).with_ansi(false).with_max_level(tracing::Level::WARN).finish();
+            let store = {
+                let _guard = tracing::subscriber::set_default(sub);
+                let damaged = anyhow::Error::from(DatabaseError::Storage(StorageError::Corrupted("x".into())));
+                CheckpointDriver::after_open_error(&damaged, &path, "persist")
+            };
+            let warnings = String::from_utf8_lossy(&log.0.lock().unwrap()).into_owned();
+            assert!(store.is_none());
+            assert!(warnings.contains("in use by another run"), "{} bytes: {warnings}", content.len());
+            assert!(!warnings.contains("not known to be damaged"), "{warnings}");
+            drop(holder);
+            std::fs::remove_file(&path).ok();
+        }
     }
 }

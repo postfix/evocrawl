@@ -731,7 +731,21 @@ fn warnings_of(log: &LogBuf) -> String {
     String::from_utf8_lossy(&log.0.lock().unwrap()).into_owned()
 }
 
+/// A global subscriber that discards everything, installed once before any scoped one. `tracing`
+/// caches whether a callsite is enabled; while a single subscriber exists, a callsite first reached
+/// by a thread without a subscriber is cached as "never", and a test thread that captures its
+/// warnings later sees nothing. With the global subscriber present, every callsite is registered
+/// against all subscribers, scoped ones included, whichever thread reaches it first.
+fn init_tracing() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let sub = tracing_subscriber::fmt().with_writer(std::io::sink).with_max_level(tracing::Level::WARN).finish();
+        let _ = tracing::subscriber::set_global_default(sub);
+    });
+}
+
 fn capture() -> (LogBuf, tracing::subscriber::DefaultGuard) {
+    init_tracing();
     let log = LogBuf::default();
     let sub = tracing_subscriber::fmt().with_writer(log.clone()).with_ansi(false).with_max_level(tracing::Level::WARN).finish();
     (log, tracing::subscriber::set_default(sub))
@@ -776,6 +790,7 @@ fn two_runs_that_start_on_one_damaged_file_do_not_delete_each_others_database() 
         let len = std::fs::metadata(&path).unwrap().len();
         std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(len / 2).unwrap();
         let barrier = Arc::new(Barrier::new(2));
+        init_tracing();
         let log = LogBuf::default();
         let handles: Vec<_> = [111u64, 222]
             .into_iter()
@@ -793,7 +808,7 @@ fn two_runs_that_start_on_one_damaged_file_do_not_delete_each_others_database() 
             .collect();
         let drivers: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
         let warnings = warnings_of(&log);
-        assert_eq!(warnings.matches("in use").count(), 1, "round {round}: exactly one run finds the file in use: {warnings}");
+        assert_eq!(warnings.matches("in use by another run").count(), 1, "round {round}: exactly one run finds the file in use: {warnings}");
         drop(drivers);
         let stored = stored_config(&path);
         assert!(matches!(stored, Some(111) | Some(222)), "round {round}: {stored:?}");
