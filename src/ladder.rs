@@ -155,6 +155,9 @@ pub struct Discovered {
     ws_index: KeyIndex,
     /// What the page may still add, over all its sources (see [`MAX_ADDRESS_BYTES`]).
     budget: AddressBudget,
+    /// The action that the forms without one share (the address of the page, one allocation): the
+    /// first form that carries it is charged for it, the others are not.
+    shared_action: Option<std::sync::Arc<str>>,
 }
 
 impl Discovered {
@@ -188,9 +191,17 @@ impl Discovered {
     }
 
     /// Append a form, if the page still has room for its action. The address of the page is stored
-    /// once for all of its forms (`PageForm::url` is shared), so it is not charged per form.
+    /// once for all of its forms (`PageForm::url` is shared), so it is not charged per form; nor
+    /// is the action that the forms without one share (the same allocation), after the first.
     pub fn push_form(&mut self, f: Form) {
-        if self.budget.admit(f.action.len()) {
+        let again = self
+            .shared_action
+            .as_ref()
+            .is_some_and(|shared| std::sync::Arc::ptr_eq(shared, &f.action));
+        if self.budget.admit(if again { 0 } else { f.action.len() }) {
+            if std::sync::Arc::strong_count(&f.action) > 1 && self.shared_action.is_none() {
+                self.shared_action = Some(f.action.clone());
+            }
             self.forms.push(f);
         }
     }

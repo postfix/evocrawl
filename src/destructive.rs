@@ -94,6 +94,33 @@ pub(crate) fn address_forms(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Money-moving path segments — PolicyBlocked for SpecDerived non-negative invariants
+/// (declaration = opt-in consent; [FLAG:money-blocked-by-default]).
+#[cfg(any(feature = "authvuln", feature = "bizlogic"))]
+const MONEY_MOVING_PATHS: &[&str] = &["/checkout", "/payment", "/transfer", "/refund"];
+
+/// Whether the whole address (the server's own path followed by the operation path) is money-moving.
+/// The host name does not count: `payment.example` is an ordinary host. The address is compared in
+/// the forms a server sees (`crate::destructive::address_forms`: as written and percent-decoded up to
+/// three times), after the URL parser's own changes: tab, CR and LF are dropped and `\` is `/`.
+/// Shared by the bizlogic detectors and mass assignment, so it lives here, outside the feature gates.
+#[cfg(any(feature = "authvuln", feature = "bizlogic"))]
+pub(crate) fn is_money_moving(server: &str, path: &str) -> bool {
+    let server_path = match url::Url::parse(server) {
+        Ok(u) => u.path().to_string(),
+        // No scheme: drop what precedes the first `/` (the host), keep the rest.
+        Err(_) => server.find('/').map(|i| server[i..].to_string()).unwrap_or_default(),
+    };
+    let whole = format!("{}/{}", server_path.trim_end_matches('/'), path.trim_start_matches('/'));
+    let whole: String = whole.chars().filter(|c| !matches!(c, '\t' | '\r' | '\n')).map(|c| if c == '\\' { '/' } else { c }).collect();
+    // Only the path counts, not a query.
+    let whole = whole.split(['?', '#']).next().unwrap_or("");
+    address_forms(whole)
+        .iter()
+        .map(|form| form.to_ascii_lowercase())
+        .any(|form| MONEY_MOVING_PATHS.iter().any(|m| form.contains(m)))
+}
+
 /// The forms of a configured word that are compared: the word and its decodings (a word may name an
 /// encoded character).
 pub(crate) fn word_forms(word: &str) -> Vec<String> {

@@ -1122,3 +1122,83 @@ async fn a_cut_readback_is_not_a_readback() {
     let c = det.family_coverage().remove(0);
     assert!(c.note.contains("1 accepted but not read back") && c.note.contains("0 accepted and read back"), "{c:?}");
 }
+
+// ── security-v6-4: money-moving operations get no write unless `--invariants` names them ──
+
+fn rule_for(method: &str, path: &str, source: evocrawl::surface::InvariantSource) -> evocrawl::surface::DeclaredInvariant {
+    evocrawl::surface::DeclaredInvariant {
+        method: method.into(),
+        path: path.into(),
+        server: String::new(),
+        field: "body.amount".into(),
+        kind: evocrawl::surface::InvariantKind::NonNegative,
+        source,
+        constraint: serde_json::json!({}),
+    }
+}
+
+/// A surface of a `/payment` POST and a `/profile` POST on one server, both taking JSON; each
+/// answers and logs.
+async fn money_and_profile() -> (FixtureServer, Log, Log, AttackSurface) {
+    let server = FixtureServer::new().await;
+    let pay = register_only(&server, "/payment", "POST");
+    let profile = register_only(&server, "/profile", "POST");
+    let mut s = surface_with("POST", &server.base_url(), "/payment");
+    let mut other = s.rest_operations[0].clone();
+    other.path = "/profile".into();
+    s.rest_operations.push(other);
+    (server, pay, profile, s)
+}
+
+#[tokio::test]
+async fn a_payment_operation_gets_no_write_without_an_invariant_that_names_it() {
+    let (server, pay, profile, surface) = money_and_profile().await;
+    let det = MassAssignmentDetector::new();
+    let findings = run_all(&det, &surface, &harness_for(&server, true)).await;
+    assert!(writes(&pay).is_empty(), "a write reached /payment: {:?}", writes(&pay));
+    // the other operation is still probed, in full
+    assert_eq!(writes(&profile).len(), 8, "{:?}", writes(&profile));
+    assert!(findings.is_empty(), "a POST without Location is not read back: {findings:?}");
+    let row = det.family_coverage().remove(0);
+    assert!(row.note.contains("1 operation(s) not tested in full: the address is money-moving"), "{}", row.note);
+}
+
+#[tokio::test]
+async fn a_payment_operation_named_by_a_declared_invariant_gets_the_write() {
+    let (server, pay, _profile, mut surface) = money_and_profile().await;
+    surface.declared_invariants.push(rule_for("POST", "/payment", evocrawl::surface::InvariantSource::Declared));
+    let det = MassAssignmentDetector::new();
+    run_all(&det, &surface, &harness_for(&server, true)).await;
+    assert_eq!(writes(&pay).len(), 8, "{:?}", writes(&pay));
+    assert!(!det.family_coverage()[0].note.contains("money-moving"), "{}", det.family_coverage()[0].note);
+}
+
+/// A rule from the description is not the user's consent; a declared rule for another operation
+/// or another method names nothing here.
+#[tokio::test]
+async fn only_a_declared_rule_for_the_same_operation_unlocks_it() {
+    for rule in [
+        rule_for("POST", "/payment", evocrawl::surface::InvariantSource::SpecDerived),
+        rule_for("PUT", "/payment", evocrawl::surface::InvariantSource::Declared),
+        rule_for("POST", "/profile", evocrawl::surface::InvariantSource::Declared),
+    ] {
+        let (server, pay, _profile, mut surface) = money_and_profile().await;
+        surface.declared_invariants.push(rule.clone());
+        let det = MassAssignmentDetector::new();
+        run_all(&det, &surface, &harness_for(&server, true)).await;
+        assert!(writes(&pay).is_empty(), "{rule:?}: {:?}", writes(&pay));
+    }
+}
+
+/// With every operation money-moving, the row says so (not "no operation to test").
+#[tokio::test]
+async fn only_money_operations_is_policy_blocked_and_says_so() {
+    let server = FixtureServer::new().await;
+    let pay = register_only(&server, "/payment", "POST");
+    let det = MassAssignmentDetector::new();
+    run_all(&det, &surface_with("POST", &server.base_url(), "/payment"), &harness_for(&server, true)).await;
+    assert!(writes(&pay).is_empty());
+    let row = det.family_coverage().remove(0);
+    assert_eq!(row.status, CapabilityStatus::PolicyBlocked, "{}", row.note);
+    assert!(row.note.contains("money-moving"), "{}", row.note);
+}

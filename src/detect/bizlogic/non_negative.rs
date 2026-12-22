@@ -41,30 +41,7 @@ use crate::surface::{DeclaredInvariant, InvariantKind, InvariantSource};
 /// Deterministic probe counter (SEC-13 hygiene — self-identifying, no captured secret/PII leak).
 static PROBE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
-/// Money-moving path segments — PolicyBlocked for SpecDerived non-negative invariants
-/// (declaration = opt-in consent; [FLAG:money-blocked-by-default]).
-const MONEY_MOVING_PATHS: &[&str] = &["/checkout", "/payment", "/transfer", "/refund"];
-
-/// Whether the whole address (the server's own path followed by the operation path) is money-moving.
-/// The host name does not count: `payment.example` is an ordinary host. The address is compared in
-/// the forms a server sees (`crate::destructive::address_forms`: as written and percent-decoded up to
-/// three times), after the URL parser's own changes: tab, CR and LF are dropped and `\` is `/`.
-/// Callable by the other detectors (`pub(super)`) when the block is extended to them.
-pub(super) fn is_money_moving(server: &str, path: &str) -> bool {
-    let server_path = match url::Url::parse(server) {
-        Ok(u) => u.path().to_string(),
-        // No scheme: drop what precedes the first `/` (the host), keep the rest.
-        Err(_) => server.find('/').map(|i| server[i..].to_string()).unwrap_or_default(),
-    };
-    let whole = format!("{}/{}", server_path.trim_end_matches('/'), path.trim_start_matches('/'));
-    let whole: String = whole.chars().filter(|c| !matches!(c, '\t' | '\r' | '\n')).map(|c| if c == '\\' { '/' } else { c }).collect();
-    // Only the path counts, not a query.
-    let whole = whole.split(['?', '#']).next().unwrap_or("");
-    crate::destructive::address_forms(whole)
-        .iter()
-        .map(|form| form.to_ascii_lowercase())
-        .any(|form| MONEY_MOVING_PATHS.iter().any(|m| form.contains(m)))
-}
+pub(super) use crate::destructive::is_money_moving;
 
 /// Whether a method is mutating (POST/PUT/PATCH/DELETE) — the method-gate class. Money-moving
 /// PolicyBlocked applies only to mutating targets; a GET is read-safe and fires unconditionally.

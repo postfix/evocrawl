@@ -498,27 +498,6 @@ async fn main() -> Result<()> {
                 budget_max,
             });
 
-            // Address options that leave no address of the surface: nothing would be tested, and the
-            // report would read as clean. An error before the first request.
-            if !include.is_empty() || !exclude.is_empty() || !destructive.is_empty() {
-                let pages = attack_surface.pages.iter().map(|p| p.url.as_str());
-                let actions = attack_surface.forms.iter().map(|f| &*f.form.action);
-                let templates = attack_surface.endpoints.iter().map(|e| e.template.as_str());
-                let found = attack_surface.discovered_endpoints.iter().map(|e| e.url.as_str());
-                let any = pages.chain(actions).chain(templates).chain(found).any(|a| {
-                    Url::parse(a).is_ok_and(|u| {
-                        config.scope.in_scope(&u)
-                            && (destructive.is_empty()
-                                || !evocrawl::destructive::is_destructive(&u, &config.destructive_blocklist))
-                    })
-                });
-                if !any {
-                    anyhow::bail!(
-                        "--include/--exclude/--destructive leave no address of the surface to test: no address passes them, so nothing would be tested."
-                    );
-                }
-            }
-
             // OAST collaborator (`--oast-listen`, `--oast-server`): started before the first request,
             // so that an unreadable `--oast-listen` value ends the scan at the start.
             #[cfg(feature = "oast")]
@@ -794,6 +773,18 @@ async fn main() -> Result<()> {
                 let parsed = crate::detect::multistep::parse_flows(&src)
                     .map_err(|e| anyhow::anyhow!("--flows {path:?}: {e}"))?;
                 attack_surface.declared_flows.extend(parsed);
+            }
+
+            // Address options that leave no address of the surface: nothing would be tested, and the
+            // report would read as clean. An error before the first test request. It runs after the
+            // enrichment above (a description, a WSDL or a discovered endpoint adds addresses that
+            // `--include` may let through), and over every list a detector draws its candidates from.
+            if (!include.is_empty() || !exclude.is_empty() || !destructive.is_empty())
+                && !surface_has_address(&attack_surface, &config.scope, destructive, &config.destructive_blocklist)
+            {
+                anyhow::bail!(
+                    "--include/--exclude/--destructive leave no address of the surface to test: no address passes them, so nothing would be tested."
+                );
             }
 
             // 4. Build the optional IDOR second identity from the `--idor-*` flags. Only present
@@ -1596,6 +1587,47 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Whether any address a detector can draw a candidate from passes the scope (`--include`,
+/// `--exclude`) and, with `--destructive`, is not a destructive one. The lists: pages, form actions,
+/// endpoint templates and discovered endpoints, and (with `proto`) the operations of a description,
+/// GraphQL endpoints, gRPC-Web endpoints, WebSocket endpoints, SOAP endpoints and AsyncAPI channels,
+/// and (with `multistep`) the steps of a declared flow.
+fn surface_has_address(surface: &AttackSurface, scope: &Scope, destructive: &[String], blocklist: &[String]) -> bool {
+    let mut addresses: Vec<String> = Vec::new();
+    addresses.extend(surface.pages.iter().map(|p| p.url.clone()));
+    addresses.extend(surface.forms.iter().map(|f| f.form.action.to_string()));
+    addresses.extend(surface.endpoints.iter().map(|e| e.template.clone()));
+    addresses.extend(surface.discovered_endpoints.iter().map(|e| e.url.clone()));
+    #[cfg(feature = "proto")]
+    {
+        // the same join as the detectors that send to an operation
+        addresses.extend(
+            surface
+                .rest_operations
+                .iter()
+                .map(|op| format!("{}/{}", op.server.trim_end_matches('/'), op.path.trim_start_matches('/'))),
+        );
+        addresses.extend(surface.graphql_operations.iter().map(|o| o.endpoint.clone()));
+        addresses.extend(surface.grpcweb_endpoints.iter().map(|e| e.endpoint.clone()));
+        addresses.extend(surface.ws_endpoints.iter().map(|e| e.url.clone()));
+        addresses.extend(surface.soap_operations.iter().map(|o| o.endpoint.clone()));
+        addresses.extend(surface.asyncapi_channels.iter().map(|c| c.address.clone()));
+    }
+    #[cfg(feature = "multistep")]
+    if let Ok(seed) = Url::parse(&surface.seed) {
+        for step in surface.declared_flows.iter().flat_map(|f| &f.steps) {
+            if let Ok(u) = seed.join(&step.url) {
+                addresses.push(u.to_string());
+            }
+        }
+    }
+    addresses.iter().any(|a| {
+        Url::parse(a).is_ok_and(|u| {
+            scope.in_scope(&u) && (destructive.is_empty() || !evocrawl::destructive::is_destructive(&u, blocklist))
+        })
+    })
 }
 
 /// Why `LocalCollaborator::start` failed: a value of `--oast-listen` that cannot be read (an error

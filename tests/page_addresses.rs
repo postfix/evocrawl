@@ -382,8 +382,12 @@ fn a_large_page_waits_for_a_permit_and_loses_nothing() {
 fn a_page_that_waits_at_the_deadline_keeps_its_share_with_one_warning() {
     let _serial = serial();
     let held = hold_all_permits();
+    // The page is small (60 KB, one parse of it takes some 50 ms in a debug build): the crawl
+    // deadline is 3 s away, so the parse ends 60 times before it and the page then waits for the
+    // pool until the deadline, which is what the test is about. A parse stops 250 ms after the
+    // deadline, so a deadline closer than the parse of this page would cut the page instead.
     let _deadline = evocrawl::normalize::set_permit_deadline(Some(
-        std::time::Instant::now() + std::time::Duration::from_millis(300),
+        std::time::Instant::now() + std::time::Duration::from_secs(3),
     ));
     let (base, html, links) = large_page();
     let started = std::time::Instant::now();
@@ -547,12 +551,16 @@ fn pool_bytes_come_back_when_their_holder_is_dropped() {
 fn a_wait_for_pool_bytes_ends_at_the_deadline_or_when_bytes_come_back() {
     use evocrawl::normalize::{ADDRESS_POOL_BYTES, PoolBytes, set_permit_deadline};
     let _serial = serial();
+    // The thread hands its bytes back through `join`, so that the test holds them until it
+    // lets them go: the pool is empty only after that, not when the answer is sent.
     let wait = |bytes: usize| {
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(PoolBytes::take_waiting(bytes).is_some());
+        let thread = std::thread::spawn(move || {
+            let got = PoolBytes::take_waiting(bytes);
+            let _ = tx.send(got.is_some());
+            got
         });
-        rx
+        (rx, thread)
     };
     // deadline: nothing is given back, the wait ends with None
     let held = PoolBytes::try_take(ADDRESS_POOL_BYTES).unwrap();
@@ -560,13 +568,15 @@ fn a_wait_for_pool_bytes_ends_at_the_deadline_or_when_bytes_come_back() {
         std::time::Instant::now() + std::time::Duration::from_millis(300),
     ));
     let started = std::time::Instant::now();
-    let got = wait(1)
+    let (rx, thread) = wait(1);
+    let got = rx
         .recv_timeout(std::time::Duration::from_secs(20))
         .expect("the wait ignores the deadline");
     assert!(!got && started.elapsed() >= std::time::Duration::from_millis(250));
+    assert!(thread.join().unwrap().is_none());
     drop(deadline);
     // no deadline: the wait ends when the holder lets go
-    let rx = wait(ADDRESS_POOL_BYTES);
+    let (rx, thread) = wait(ADDRESS_POOL_BYTES);
     std::thread::sleep(std::time::Duration::from_millis(200));
     assert!(
         rx.try_recv().is_err(),
@@ -578,28 +588,23 @@ fn a_wait_for_pool_bytes_ends_at_the_deadline_or_when_bytes_come_back() {
             .expect("giving bytes back does not wake the wait"),
         "the wait did not get the bytes"
     );
+    // the bytes are still held by the thread's result until it is dropped
+    let taken = thread.join().unwrap().expect("bytes");
+    assert_eq!(evocrawl::normalize::pool_bytes_in_use(), ADDRESS_POOL_BYTES);
+    drop(taken);
     assert_eq!(evocrawl::normalize::pool_bytes_in_use(), 0);
 }
 
 // ── robustness6-5: charges that no test covered ──────────────────────────────────────────────────
-
-/// With every permit held by other pages and the crawl deadline past, a page keeps its guaranteed
-/// 4 MiB and no more. (The guard is returned: it clears the deadline when it drops.)
-fn page_without_permits() -> (
-    Vec<evocrawl::normalize::PoolBytes>,
-    evocrawl::normalize::PermitDeadlineGuard,
-) {
-    let held = hold_all_permits();
-    let guard = evocrawl::normalize::set_permit_deadline(Some(std::time::Instant::now()));
-    (held, guard)
-}
 
 /// The first stage, called directly: the extraction of a page limits links, script addresses and
 /// forms by itself, before the ladder sees them.
 #[test]
 fn the_extraction_of_a_page_limits_links_and_script_addresses_by_itself() {
     let _serial = serial();
-    let (held, _deadline) = page_without_permits();
+    // No crawl deadline: the extraction is called directly, so it never waits for the pool, and a
+    // deadline would also stop its parse 250 ms after it (a loaded machine cuts the page).
+    let held = hold_all_permits();
     let base = Url::parse(&format!("http://ex.com/{}/", "p".repeat(2_000))).unwrap();
     let guaranteed = evocrawl::normalize::ADDRESS_BYTES_GUARANTEED;
     // each link is stored twice (the address and its key): about 4,000 bytes, so 4 MiB holds ~1,000
@@ -643,7 +648,12 @@ fn the_extraction_of_a_page_limits_links_and_script_addresses_by_itself() {
 #[test]
 fn websocket_addresses_are_charged_to_the_limit_of_the_page() {
     let _serial = serial();
-    let (held, _deadline) = page_without_permits();
+    // No crawl deadline: a deadline also stops the parse of this 4.5 MB page 250 ms after it, and
+    // the page would wait for the pool until then. The pool has 64 KiB free instead: the first
+    // entry beyond the guaranteed share is served from it at once (the page holds nothing yet),
+    // and then the page holds some, never waits, and is refused at the step that does not fit.
+    let free = 64 * 1024;
+    let held = hold_pool_leaving(free);
     // 1,500 addresses of about 3,000 bytes, one to a script (a string counts a token per character)
     let scripts: String = (0..1_500)
         .map(|i| {
@@ -660,7 +670,7 @@ fn websocket_addresses_are_charged_to_the_limit_of_the_page() {
     );
     let bytes: usize = out.discovered.ws.iter().map(|w| w.url.len()).sum();
     assert!(
-        bytes <= evocrawl::normalize::ADDRESS_BYTES_GUARANTEED,
+        bytes <= evocrawl::normalize::ADDRESS_BYTES_GUARANTEED + free,
         "{bytes} bytes of WebSocket addresses"
     );
     assert!(out.discovered.ws.len() > 500 && out.discovered.ws.len() < 1_500);

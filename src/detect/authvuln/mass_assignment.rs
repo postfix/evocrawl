@@ -58,6 +58,18 @@ fn field_of(candidate: &Candidate) -> Option<String> {
     }
 }
 
+/// Whether the user declared a rule (`--invariants`) for this operation: the same method and path,
+/// and the same server when the rule names one. A rule recovered from a description does not count.
+#[cfg(feature = "proto")]
+fn declared_for(surface: &AttackSurface, op: &crate::surface::RestOperation) -> bool {
+    surface.declared_invariants.iter().any(|inv| {
+        matches!(inv.source, crate::surface::InvariantSource::Declared)
+            && inv.method.eq_ignore_ascii_case(&op.method)
+            && inv.path == op.path
+            && (inv.server.is_empty() || inv.server == op.server)
+    })
+}
+
 /// What happened to the write of one field of one operation. The order is the order of what is
 /// known: later is more.
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -93,6 +105,9 @@ struct Obs {
     limit: std::collections::BTreeSet<String>,
     method: std::collections::BTreeSet<String>,
     address: std::collections::BTreeSet<String>,
+    /// Operations (`METHOD url`) that get no write because the address moves money and no
+    /// `--invariants` rule names the operation (security-v6-4): nothing was sent to them.
+    money: std::collections::BTreeSet<String>,
     scope: std::collections::BTreeSet<String>,
     /// Per operation (`METHOD url`): the top-level fields its request schema lists, and whether the
     /// description marks each `readOnly`. Only the top level matters: the probe writes `{field: canary}`.
@@ -151,6 +166,8 @@ impl Detector for MassAssignmentDetector {
         #[cfg(feature = "proto")]
         let mut listed = HashMap::new();
         #[cfg(feature = "proto")]
+        let mut money = std::collections::BTreeSet::new();
+        #[cfg(feature = "proto")]
         for op in &surface.rest_operations {
             if !op.mutating || !op.has_request_body {
                 continue;
@@ -178,6 +195,13 @@ impl Detector for MassAssignmentDetector {
                     schema.properties.iter().map(|(name, f)| (name.clone(), f.read_only)).collect(),
                 );
             }
+            // A money-moving address (`/payment`, `/transfer`, ...) is written to only when the user
+            // declared a rule for this operation with `--invariants`: declaring it is the consent
+            // (the same rule as the bizlogic detectors). A rule from the description is not.
+            if crate::destructive::is_money_moving(&op.server, &op.path) && !declared_for(surface, op) {
+                money.insert(format!("{} {url}", op.method.to_uppercase()));
+                continue;
+            }
             for field in PROTECTED_FIELDS {
                 cands.push(Candidate {
                     method: op.method.to_uppercase(),
@@ -196,6 +220,8 @@ impl Detector for MassAssignmentDetector {
             obs.has_surface = !cands.is_empty();
             #[cfg(feature = "proto")]
             {
+                obs.has_surface |= !money.is_empty();
+                obs.money = money;
                 obs.unfilled = unfilled;
                 obs.listed = listed;
             }
@@ -390,7 +416,7 @@ impl Detector for MassAssignmentDetector {
         // The refusal table: some written, some refused is Degraded; none written and all refused by
         // the method or address rule is PolicyBlocked; none written for another reason is Unassessed.
         let written = accepted_n + unread_n + rejected_n;
-        let refused = obs.limit.len() + obs.method.len() + obs.address.len();
+        let refused = obs.limit.len() + obs.method.len() + obs.address.len() + obs.money.len();
         let refusal = if refused == 0 {
             None
         } else if written > 0 {
@@ -409,6 +435,9 @@ impl Detector for MassAssignmentDetector {
         }
         if !obs.address.is_empty() {
             refused_text.push(format!("{} operation(s) not tested in full: the address holds a blocked word", obs.address.len()));
+        }
+        if !obs.money.is_empty() {
+            refused_text.push(format!("{} operation(s) not tested in full: the address is money-moving and no --invariants rule names the operation", obs.money.len()));
         }
         if !obs.scope.is_empty() {
             refused_text.push(format!("{} operation(s) not tested in full: the address is outside the scan scope", obs.scope.len()));

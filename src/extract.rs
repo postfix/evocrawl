@@ -1367,6 +1367,7 @@ fn forms_in(doc: &Html, base: &Url, budget: &mut AddressBudget) -> Vec<Form> {
 
     let mut out: Vec<Form> = Vec::new();
     let mut page_address: Option<Arc<str>> = None;
+    let mut page_address_charged = false;
     // Index in `out` of each form. An input belongs to the nearest form around it, as a browser
     // assigns it: forms nest inside `<svg>` and `<template>`, and counting the input for each of
     // them multiplies the result by the depth. Every node the parser made is looked at, also one
@@ -1396,9 +1397,18 @@ fn forms_in(doc: &Html, base: &Url, budget: &mut AddressBudget) -> Vec<Form> {
                 .map(|u| Arc::from(u.as_str()))
                 .unwrap_or_else(|_| Arc::from(action_raw))
         };
-        if !budget.admit(action.len()) {
+        // The address of the page is one allocation for all the forms that share it: it is charged
+        // with the first of them that is kept, a form with an action of its own with that action.
+        let shares = action_raw.is_empty();
+        let cost = if shares && page_address_charged {
+            0
+        } else {
+            action.len()
+        };
+        if !budget.admit(cost) {
             continue;
         }
+        page_address_charged |= shares;
         // `enctype` (lower-cased) — the multipart-form marker (UPLOAD-02). Absent → None.
         let enctype = el
             .attr("enctype")

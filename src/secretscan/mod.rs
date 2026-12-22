@@ -255,7 +255,7 @@ fn forms(value: &str) -> Option<Vec<Vec<u8>>> {
 /// Whether a host label of `url` has the full shape of a class whose marker is upper case (an AWS
 /// ID, a Twilio key), whatever its case: a host name is lower-cased. The marker alone is not
 /// enough, so that `asia.example` is an ordinary host.
-fn host_holds_marker(url: &str) -> bool {
+pub(crate) fn host_holds_marker(url: &str) -> bool {
     let Ok(url) = url::Url::parse(url) else { return false };
     let Some(host) = url.host_str() else { return false };
     host.split('.').any(|label| {

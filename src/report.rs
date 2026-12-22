@@ -426,19 +426,26 @@ impl std::fmt::Debug for AttackSurface {
     }
 }
 
+/// The page addresses of the forms redacted so far: the allocation of the address as it was (by its
+/// address, with the `Arc` that keeps it alive) and the redacted `Arc` that its forms now share.
+#[cfg(feature = "secretscan")]
+type FormPages = std::collections::HashMap<*const u8, (std::sync::Arc<str>, std::sync::Arc<str>)>;
+
 /// A form discovered on a page. Extraction lower-cases `method`, `enctype` and the control type, so
 /// they are also checked in upper case; names, values and placeholders are page text.
 #[cfg(feature = "secretscan")]
 fn redact_form(
     secrets: &crate::secretscan::Secrets,
     page_form: &mut PageForm,
-    pages: &mut Vec<(std::sync::Arc<str>, std::sync::Arc<str>)>,
+    pages: &mut FormPages,
 ) {
     use crate::surface::{Form, Input};
     let PageForm { url, form: Form { method, action, inputs, enctype } } = page_form;
     // The forms of a page share one address: redact it once per page, and keep it shared.
     let original = url.clone();
-    match pages.iter().find(|(old, _)| std::sync::Arc::ptr_eq(old, url)) {
+    // (looked up by the address of the allocation, in constant time: the entry keeps the old `Arc`
+    // alive, so its address is not given to another page while the pass runs)
+    match pages.get(&std::sync::Arc::as_ptr(url).cast::<u8>()) {
         Some((_, redacted)) => *url = redacted.clone(),
         None => {
             let old = url.clone();
@@ -447,7 +454,7 @@ fn redact_form(
             if *text != **url {
                 *url = std::sync::Arc::from(text);
             }
-            pages.push((old, url.clone()));
+            pages.insert(std::sync::Arc::as_ptr(&old).cast::<u8>(), (old, url.clone()));
         }
     }
     // an action that is the address of the page stays the one allocation of the page address
@@ -653,7 +660,7 @@ impl AttackSurface {
             let PageEntry { url, status: _, auth_state: _ } = page; // a number; a fixed label
             redact(url);
         }
-        let mut form_pages = Vec::new();
+        let mut form_pages = FormPages::new();
         for form in forms.iter_mut().chain(&mut evo.discovered_forms) {
             redact_form(&secrets, form, &mut form_pages);
         }

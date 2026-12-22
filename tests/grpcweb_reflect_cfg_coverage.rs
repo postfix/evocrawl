@@ -11,7 +11,8 @@
 //! (c) **no-always-compiled-source-diff guard**: after stripping every
 //!     `#[cfg(feature = "proto-grpcweb-reflect")]` region from each always-compiled file this phase
 //!     edited, (1) NO reflect marker survives, and (2) the stripped text equals the same file at
-//!     `git show HEAD:<file>` stripped — no non-`#[cfg]` line changed.
+//!     `git show <baseline>:<file>` stripped (the last reviewed phase commit named in
+//!     `tests/guard_baseline.txt`; a later phase re-pins it there) — no non-`#[cfg]` line changed.
 //!
 //! Not gated on any feature — it MUST run on the default `cargo test`. Each build uses its OWN
 //! target-dir so the gate is hermetic + independent of prior state.
@@ -346,20 +347,31 @@ fn normalize(src: &str) -> Vec<String> {
         .collect()
 }
 
-/// `git show HEAD:<rel>` — the file content at HEAD. This phase is UNCOMMITTED, so HEAD is the
-/// pre-P96 baseline; if HEAD already carries the reflect lines, both sides are stripped so the
-/// comparison never breaks — the durable residual check is what asserts the invariant.
-fn git_show_head(rel: &str) -> Option<String> {
-    let manifest = env!("CARGO_MANIFEST_DIR");
+/// The commit that the always-compiled files are compared with: the last reviewed phase commit, kept
+/// in `tests/guard_baseline.txt` (one line, the full commit id) so that every cfg guard reads the same
+/// one. A later phase re-pins the guards by editing that file; no test source changes.
+const GUARD_BASELINE_FILE: &str = include_str!("guard_baseline.txt");
+
+/// `git show <baseline>:<rel>` — the file content at the guard baseline.
+///
+/// PANICS when the baseline cannot be read: a guard that compared nothing would report green. On a
+/// shallow clone the commit is missing; deepen it (`git fetch --unshallow`, CI: fetch-depth 0).
+fn git_show_baseline(rel: &str) -> String {
+    let baseline = GUARD_BASELINE_FILE.trim();
     let out = Command::new("git")
-        .args(["show", &format!("HEAD:{rel}")])
-        .current_dir(manifest)
+        .args(["show", &format!("{baseline}:{rel}")])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+        .unwrap_or_else(|e| panic!("run git show {baseline}:{rel}: {e}"));
+    assert!(
+        out.status.success(),
+        "cannot read {baseline}:{rel}, the commit named in tests/guard_baseline.txt.\n\
+         This guard compares always-compiled files with that commit and cannot run without it; \
+         skipping would report a green result having compared nothing. If this is a shallow \
+         clone, deepen it (`git fetch --unshallow`, CI: fetch-depth 0); if the commit is gone, \
+         re-pin the file to the last reviewed phase commit."
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
 #[test]
@@ -387,13 +399,14 @@ fn no_always_compiled_source_diff_under_reflect_cfg() {
             "strip of {rel} produced suspiciously little output — guard may be broken"
         );
 
-        // (2) MEANINGFUL vs HEAD: stripping reflect regions from both current and HEAD yields the same
+        // (2) MEANINGFUL vs the guard baseline: stripping reflect regions from both current and baseline yields the same
         //     NON-reflect source — so no non-`#[cfg]` line changed. (Blank-line-insensitive.)
-        if let Some(head) = git_show_head(rel) {
+        {
+            let head = git_show_baseline(rel);
             assert_eq!(
                 normalize(&current),
                 normalize(&head),
-                "always-compiled file {rel}: a NON-reflect line changed vs HEAD (after stripping \
+                "always-compiled file {rel}: a NON-reflect line changed vs the guard baseline commit in tests/guard_baseline.txt (after stripping \
                  every #[cfg(feature=\"proto-grpcweb-reflect\")] region) — the default binary is not \
                  byte-unchanged"
             );

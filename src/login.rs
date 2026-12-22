@@ -74,12 +74,14 @@ pub async fn submit(login: &FormLogin, client: &reqwest::Client) -> Result<bool>
     submit_guarded(login, client, &LoginGuard::new(&login.login_url, &[])).await
 }
 
-/// Where the login may send the user name and password: the host of the login address (on http or
-/// https) and the hosts named with `--scope-host`. Any other host is refused, with a warning that
-/// names it. One guard serves the crawl login and every re-login.
+/// Where the login may send the user name and password: the origin of the login address (scheme,
+/// host and port; the same host on https when the login is on http is allowed too, see
+/// [`LoginGuard::allows`]) and the hosts named with `--scope-host`. Any other address is refused,
+/// with a warning that names it. One guard serves the crawl login and every re-login.
 #[derive(Clone)]
 pub struct LoginGuard {
-    login_host: Option<String>,
+    /// `(scheme, host, port)` of the login address.
+    login_origin: Option<(String, String, u16)>,
     scope_hosts: Vec<String>,
     refusal: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
@@ -89,13 +91,21 @@ impl LoginGuard {
     /// `host:port` for that port).
     pub fn new(login_url: &str, scope_hosts: &[String]) -> Self {
         Self {
-            login_host: Url::parse(login_url).ok().and_then(|u| u.host_str().map(str::to_ascii_lowercase)),
+            login_origin: Url::parse(login_url).ok().and_then(|u| {
+                let host = u.host_str()?.to_ascii_lowercase();
+                Some((u.scheme().to_string(), host, u.port_or_known_default()?))
+            }),
             scope_hosts: scope_hosts.iter().map(|h| h.trim().to_ascii_lowercase()).filter(|h| !h.is_empty()).collect(),
             refusal: Default::default(),
         }
     }
 
-    /// May the credentials go to `url`?
+    /// May the credentials go to `url`? Yes to a host named with `--scope-host` (`host`: any port and
+    /// scheme; `host:port`: that port), and to the origin of the login address: the same scheme,
+    /// host and port. Never down from https to http, and never to another port of the login host.
+    /// The one widening of the origin is the upgrade of an http login to https on the same host, on
+    /// the https port or on the login's own port. Every caller (the form's action, the redirects of
+    /// the login client, the session-fixation gate) asks this.
     pub fn allows(&self, url: &Url) -> bool {
         if !matches!(url.scheme(), "http" | "https") {
             return false;
@@ -103,9 +113,19 @@ impl LoginGuard {
         let Some(host) = url.host_str().map(str::to_ascii_lowercase) else {
             return false;
         };
-        let authority = url.port_or_known_default().map(|p| format!("{host}:{p}"));
-        self.login_host.as_deref() == Some(host.as_str())
-            || self.scope_hosts.iter().any(|h| *h == host || authority.as_deref() == Some(h.as_str()))
+        let Some(port) = url.port_or_known_default() else {
+            return false;
+        };
+        let authority = format!("{host}:{port}");
+        if self.scope_hosts.iter().any(|h| *h == host || *h == authority) {
+            return true;
+        }
+        let Some((scheme, login_host, login_port)) = &self.login_origin else {
+            return false;
+        };
+        host == *login_host
+            && (url.scheme() == scheme && port == *login_port
+                || scheme == "http" && url.scheme() == "https" && (port == 443 || port == *login_port))
     }
 
     /// The warning of the last refusal of the current login, if one happened.
@@ -115,9 +135,18 @@ impl LoginGuard {
 
     /// Refuse `url`: record and log the warning that names its host.
     fn refuse(&self, url: &Url) {
-        let message = format!(
-            "the login did not send the user name and password to host {}: it is not the host of --form-login-url; add it with --scope-host to allow it",
+        // With `secretscan` a host label that holds a marker (a key id) is not logged; any other host
+        // is named, so that the operator can see which host to add with `--scope-host`.
+        #[cfg(feature = "secretscan")]
+        let host = if crate::secretscan::host_holds_marker(url.as_str()) {
+            crate::secretscan::REDACTED_LOCATION
+        } else {
             url.host_str().unwrap_or("(none)")
+        };
+        #[cfg(not(feature = "secretscan"))]
+        let host = url.host_str().unwrap_or("(none)");
+        let message = format!(
+            "the login did not send the user name and password to host {host}: it is not the origin (scheme, host and port) of --form-login-url; add the host with --scope-host to allow it"
         );
         tracing::warn!("{message}");
         if let Ok(mut r) = self.refusal.lock() {
@@ -539,10 +568,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_guard_allows_the_login_host_on_http_and_https_and_the_scope_hosts_only() {
+    fn the_guard_allows_the_login_origin_its_https_upgrade_and_the_scope_hosts_only() {
         let guard = LoginGuard::new("http://app.test/login", &["api.test".into(), "files.test:8443".into()]);
         let yes = |u: &str| guard.allows(&Url::parse(u).unwrap());
-        assert!(yes("http://app.test/do") && yes("https://app.test/do") && yes("https://APP.test:8443/x"));
+        // decision 2026-12-20: the origin (scheme, host, port), so another port is refused
+        assert!(yes("http://app.test/do") && yes("https://app.test/do") && yes("https://APP.test/x"));
+        assert!(!yes("https://APP.test:8443/x") && !yes("http://app.test:8080/x"));
         assert!(yes("https://api.test:1/x") && yes("https://files.test:8443/x"));
         assert!(!yes("https://files.test/x"), "a host:port scope host is exact");
         assert!(!yes("https://evil.test/do") && !yes("https://app.test.evil.test/do") && !yes("ftp://app.test/"));

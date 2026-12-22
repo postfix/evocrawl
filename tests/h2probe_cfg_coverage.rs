@@ -10,7 +10,8 @@
 //!     "reqwest/http2"]` is off-by-default; `h2` enters ONLY the `h2probe` graph, never the default).
 //! (c) **no-always-compiled-source-diff guard**: after stripping every `#[cfg(feature = "h2probe")]`
 //!     region from each always-compiled file this phase edited, (1) NO h2probe marker survives, and
-//!     (2) the stripped text equals the same file at `git show HEAD:<file>` stripped — no
+//!     (2) the stripped text equals the same file at `git show <baseline>:<file>` stripped, where the baseline
+//!     is the last reviewed phase commit named in `tests/guard_baseline.txt` (a later phase re-pins it there) — no
 //!     non-`#[cfg]` line changed.
 //!
 //! Not gated on any feature — it MUST run on the default `cargo test`. Each build uses its OWN
@@ -320,46 +321,63 @@ fn normalize(src: &str) -> Vec<String> {
         .collect()
 }
 
-/// `git show HEAD:<rel>` — the file content at HEAD. This phase is UNCOMMITTED, so HEAD is the
-/// pre-P91 baseline; if HEAD already carries the h2probe lines, both sides are stripped so the
-/// comparison never breaks — the durable residual check is what asserts the invariant.
-fn git_show_head(rel: &str) -> Option<String> {
-    let manifest = env!("CARGO_MANIFEST_DIR");
+/// The commit that the always-compiled files are compared with: the last reviewed phase commit, kept
+/// in `tests/guard_baseline.txt` (one line, the full commit id) so that every cfg guard reads the same
+/// one. A later phase re-pins the guards by editing that file; no test source changes.
+const GUARD_BASELINE_FILE: &str = include_str!("guard_baseline.txt");
+
+/// `git show <baseline>:<rel>` — the file content at the guard baseline.
+///
+/// PANICS when the baseline cannot be read: a guard that compared nothing would report green. On a
+/// shallow clone the commit is missing; deepen it (`git fetch --unshallow`, CI: fetch-depth 0).
+fn git_show_baseline(rel: &str) -> String {
+    let baseline = GUARD_BASELINE_FILE.trim();
     let out = Command::new("git")
-        .args(["show", &format!("HEAD:{rel}")])
-        .current_dir(manifest)
+        .args(["show", &format!("{baseline}:{rel}")])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+        .unwrap_or_else(|e| panic!("run git show {baseline}:{rel}: {e}"));
+    assert!(
+        out.status.success(),
+        "cannot read {baseline}:{rel}, the commit named in tests/guard_baseline.txt.\n\
+         This guard compares always-compiled files with that commit and cannot run without it; \
+         skipping would report a green result having compared nothing. If this is a shallow \
+         clone, deepen it (`git fetch --unshallow`, CI: fetch-depth 0); if the commit is gone, \
+         re-pin the file to the last reviewed phase commit."
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
 /// Reviewed changes to always-compiled files that are ON in the default build, as (file, exact
-/// line). The cfg strip cannot remove them, so before the comparison with HEAD each listed
+/// line). The cfg strip cannot remove them, so before the comparison with the baseline each listed
 /// line is removed from its file; nothing else is exempt. A listed line must be present EXACTLY
 /// ONCE in the current file, otherwise the guard fails: a duplicated, edited or missing line is a
 /// change nobody reviewed. Adding an entry is a decision for the user.
 ///
-/// `src/main.rs`: static script analysis can parse a large script in a child process of the same
-/// executable (`jsanalyze`: a stack overflow cannot be caught, so a hostile script must not be able
-/// to take the crawl down). `init_process` runs first in `main`: in a child it answers and exits,
-/// otherwise it turns the child process on.
-const REVIEWED_DEFAULT_LINES: &[(&str, &str)] = &[
-    ("src/main.rs", "#[cfg(feature = \"jstier2\")]"),
-    ("src/main.rs", "evocrawl::jsanalyze::init_process();"),
-];
+/// Empty: the guards compare with the last reviewed phase commit (`tests/guard_baseline.txt`), and
+/// the lines listed here while the baseline predated them (`src/main.rs`: the `jstier2`
+/// `jsanalyze::init_process()` call that runs first in `main`) are part of that commit, so they are
+/// no difference any more. The mechanism stays, and `reviewed_lines_exempt_only_themselves` runs it
+/// on a synthetic list.
+const REVIEWED_DEFAULT_LINES: &[(&str, &str)] = &[];
 
-/// The line that the reviewed lines of a file must directly follow, in the listed order. A child
-/// answers only if `init_process` runs before anything else: behind `Cli::parse()` it would stop in
-/// the argument parsing.
-const REVIEWED_ANCHORS: &[(&str, &str)] = &[("src/main.rs", "async fn main() -> Result<()> {")];
+/// The line that the reviewed lines of a file must directly follow, in the listed order.
+const REVIEWED_ANCHORS: &[(&str, &str)] = &[];
 
 /// `lines` (normalised) without the reviewed lines of `rel`. `Err` names a reviewed line that is not
 /// present exactly once, or that does not directly follow the anchor of its file.
 fn without_reviewed(rel: &str, lines: Vec<String>) -> Result<Vec<String>, String> {
-    let reviewed: Vec<&str> = REVIEWED_DEFAULT_LINES
+    without_reviewed_in(REVIEWED_DEFAULT_LINES, REVIEWED_ANCHORS, rel, lines)
+}
+
+/// `without_reviewed` for an explicit list, so the control can run the mechanism on a synthetic one.
+fn without_reviewed_in(
+    listed: &[(&str, &str)],
+    anchors: &[(&str, &str)],
+    rel: &str,
+    lines: Vec<String>,
+) -> Result<Vec<String>, String> {
+    let reviewed: Vec<&str> = listed
         .iter()
         .filter(|(file, _)| *file == rel)
         .map(|(_, line)| *line)
@@ -372,7 +390,7 @@ fn without_reviewed(rel: &str, lines: Vec<String>) -> Result<Vec<String>, String
             ));
         }
     }
-    if let Some((_, anchor)) = REVIEWED_ANCHORS.iter().find(|(file, _)| *file == rel) {
+    if let Some((_, anchor)) = anchors.iter().find(|(file, _)| *file == rel) {
         let at = lines.iter().position(|l| l.trim() == *anchor);
         let in_place = at.is_some_and(|at| {
             reviewed
@@ -392,27 +410,34 @@ fn without_reviewed(rel: &str, lines: Vec<String>) -> Result<Vec<String>, String
         .collect())
 }
 
-/// FIREABLE CONTROL for the reviewed-lines list: it exempts exactly the listed lines. The baseline
-/// with the reviewed lines added is accepted; with an unlisted line added, with a listed line
-/// twice, with a listed line edited, or with a listed line of another file, it is not.
+/// FIREABLE CONTROL for the reviewed-lines list: it exempts exactly the listed lines. The production
+/// list is empty, so against the baseline an added line is a difference whatever it says. The
+/// mechanism is run on a synthetic list: the baseline with the listed lines added is accepted; with
+/// an unlisted line added, with a listed line twice, edited, moved or separated from its anchor, or
+/// with a listed line of another file, it is not.
 #[test]
 fn reviewed_lines_exempt_only_themselves() {
+    const LISTED: &[(&str, &str)] = &[
+        ("src/main.rs", "synthetic_first();"),
+        ("src/main.rs", "synthetic_second();"),
+    ];
+    const ANCHORS: &[(&str, &str)] = &[("src/main.rs", "async fn main() -> Result<()> {")];
     let rel = "src/main.rs";
-    let clean = normalize(&git_show_head(rel).expect("HEAD has the file"));
-    let reviewed: Vec<String> = REVIEWED_DEFAULT_LINES
-        .iter()
-        .filter(|(f, _)| *f == rel)
-        .map(|(_, l)| format!("    {l}"))
-        .collect();
-    assert!(
-        !reviewed.is_empty(),
-        "no reviewed lines for {rel}: the control would be vacuous"
+    let clean = normalize(&git_show_baseline(rel));
+
+    // The production list: the baseline is accepted as it is, and an added line is a difference.
+    assert_eq!(without_reviewed(rel, clean.clone()).unwrap(), clean);
+    let mut added = clean.clone();
+    added.push("    std::process::exit(1);".to_string());
+    assert_ne!(
+        without_reviewed(rel, added).unwrap(),
+        clean,
+        "an unlisted line was exempted"
     );
-    let anchor = REVIEWED_ANCHORS
-        .iter()
-        .find(|(f, _)| *f == rel)
-        .map(|(_, a)| *a)
-        .expect("an anchor for the reviewed lines");
+
+    // The mechanism, on the synthetic list.
+    let reviewed: Vec<String> = LISTED.iter().map(|(_, l)| format!("    {l}")).collect();
+    let anchor = ANCHORS[0].1;
     let anchor_at = clean
         .iter()
         .position(|l| l.trim() == anchor)
@@ -426,21 +451,27 @@ fn reviewed_lines_exempt_only_themselves() {
         v.extend(extra.iter().map(|l| l.to_string()));
         v
     };
+    let check = |lines: Vec<String>| without_reviewed_in(LISTED, ANCHORS, rel, lines);
 
     // The reviewed lines alone: accepted.
-    assert_eq!(without_reviewed(rel, with(&[])).unwrap(), clean);
+    assert_eq!(check(with(&[])).unwrap(), clean);
     // An unlisted line next to them: still a difference.
-    let unlisted = without_reviewed(rel, with(&["    std::process::exit(1);"])).unwrap();
+    let unlisted = check(with(&["    std::process::exit(1);"])).unwrap();
     assert_ne!(unlisted, clean, "an unlisted line was exempted");
     // A listed line twice: refused.
-    assert!(without_reviewed(rel, with(&[reviewed[1].as_str()])).is_err());
+    assert!(check(with(&[reviewed[1].as_str()])).is_err());
     // A listed line edited: the listed text is no longer there, so it is refused.
     let edited: Vec<String> = with(&[])
         .into_iter()
-        .map(|l| l.replace("init_process();", "init_process(); std::process::exit(1);"))
+        .map(|l| {
+            l.replace(
+                "synthetic_second();",
+                "synthetic_second(); std::process::exit(1);",
+            )
+        })
         .collect();
-    assert!(without_reviewed(rel, edited).is_err());
-    // The reviewed lines moved behind the argument parsing (a child would stop there): refused.
+    assert!(check(edited).is_err());
+    // The reviewed lines moved behind the argument parsing: refused.
     let mut moved = clean.clone();
     let at = moved
         .iter()
@@ -450,18 +481,21 @@ fn reviewed_lines_exempt_only_themselves() {
         moved.insert(at + 1 + i, l.clone());
     }
     assert!(
-        without_reviewed(rel, moved).is_err(),
-        "the call was moved behind Cli::parse() and still accepted"
+        check(moved).is_err(),
+        "the lines were moved behind Cli::parse() and still accepted"
     );
     // Another line between the anchor and the reviewed lines, or the lines swapped: refused.
     let mut gap = with(&[]);
     gap.insert(anchor_at + 1, "    let early = 1;".to_string());
-    assert!(without_reviewed(rel, gap).is_err());
+    assert!(check(gap).is_err());
     let mut swapped = with(&[]);
     swapped.swap(anchor_at + 1, anchor_at + 2);
-    assert!(without_reviewed(rel, swapped).is_err());
+    assert!(check(swapped).is_err());
     // A listed line of main.rs is no exemption for another file.
-    assert_ne!(without_reviewed("src/cli.rs", with(&[])).unwrap(), clean);
+    assert_ne!(
+        without_reviewed_in(LISTED, ANCHORS, "src/cli.rs", with(&[])).unwrap(),
+        clean
+    );
 }
 
 #[test]
@@ -488,15 +522,16 @@ fn no_always_compiled_source_diff_under_h2probe_cfg() {
             "strip of {rel} produced suspiciously little output — guard may be broken"
         );
 
-        // (2) MEANINGFUL vs HEAD: stripping h2probe regions from both current and HEAD yields the
+        // (2) MEANINGFUL vs the guard baseline: stripping h2probe regions from both current and baseline yields the
         //     same NON-h2probe source — so no non-`#[cfg]` line changed. (Blank-line-insensitive.)
-        if let Some(head) = git_show_head(rel) {
+        {
+            let head = git_show_baseline(rel);
             let current_lines = without_reviewed(rel, normalize(&current))
                 .unwrap_or_else(|e| panic!("always-compiled file {rel}: {e}"));
             assert_eq!(
                 current_lines,
                 normalize(&head),
-                "always-compiled file {rel}: a NON-h2probe line changed vs HEAD (after stripping \
+                "always-compiled file {rel}: a NON-h2probe line changed vs the guard baseline commit in tests/guard_baseline.txt (after stripping \
                  every #[cfg(feature=\"h2probe\")] region) — the default binary is not byte-unchanged"
             );
         }
