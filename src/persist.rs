@@ -15,7 +15,34 @@
 //! ## Fail-open (PERSIST-04)
 //! A corrupt file, an incompatible [`SCHEMA_VERSION`] (e.g. a pre-`Action::Upload` checkpoint,
 //! RT:MAJOR-5), or a mismatched `config_hash` (a different crawl/target) all **fail open**: the run
-//! starts fresh with a warning and NEVER crashes, and NEVER silently resumes a different run.
+//! starts fresh with a warning and NEVER silently resumes a different run.
+//!
+//! Which file may be replaced is decided by a positive list of `redb` error variants
+//! (`RedbStore::classify_open_error`), for `--resume` and `--persist` alike: only
+//! `Storage(Corrupted)` (a file cut short, or damaged: the file is opened with
+//! `set_check_integrity_on_open`, so damage in the middle returns this error instead of the panic
+//! that a plain open of `redb` can give; `redb` 4.1.0 panicked even on a file cut short, which is why
+//! `Cargo.lock` pins 4.6.0) and only when the first bytes are the `redb` magic. A file is replaced
+//! without deleting it: it is opened, locked, cut to length 0 and handed to `redb` under that lock
+//! (`RedbStore::replace_damaged`), so two runs cannot delete each other's new database, and a
+//! symbolic link stays a link. A file that another run holds open (`DatabaseAlreadyOpen`,
+//! `LockProtocolMismatch`) is never replaced. Every other error leaves the file byte for byte as it
+//! is, and the run warns and goes on without storing: no permission, a full disk, too many open
+//! files, a file that is not a redb database, and `UpgradeRequired` (a healthy database in an older
+//! format; EvoCrawl has never written one, so it belongs to another program).
+//!
+//! ## Pages in flight, deferred pages (resume-v1-3, resume-v1-4)
+//! A page that a worker is fetching has left the queue and its key is in the visited set, so a
+//! checkpoint of the queue alone would hold it as done. The crawl passes the entries in flight to each
+//! checkpoint, and they are stored at the FRONT of the queue (flagged `in_flight`); an entry leaves
+//! the list the moment its result is merged. A page that ends the process each time it is fetched
+//! would then be requested by every run: each restore of an entry that was in flight (or was restored
+//! before and is still queued) raises its `tries`, the raised count is written to the file before the
+//! page is requested again, and an entry above [`MAX_RESTORES`] is not requested again (it is named
+//! in the errors of the report). Entries that the limits of a run refuse only for their depth or
+//! their redirect hops are kept in `frontier.deferred` and written with every checkpoint, so a later
+//! run with larger limits fetches them; they only ever come from the restored queue and the restored
+//! list, so the stored total does not grow from run to run.
 //!
 //! ## Determinism (PERSIST-03, RT:MAJOR-6)
 //! The evo snapshot persists the ChaCha `(seed, stream, word_pos)` so a resumed engine continues
@@ -41,12 +68,23 @@ use crate::state::ControlState;
 /// fails open cleanly (fresh crawl + warning), never mis-resuming an older shape (RT:MAJOR-5). The
 /// bump auto-invalidates every v1 checkpoint two ways: the load-time `schema_version` check
 /// ([`CheckpointDriver::new`]) AND the `config_hash` fold (`SCHEMA_VERSION` is hashed into it).
-pub const SCHEMA_VERSION: u32 = 2;
+/// Version `3` adds [`Checkpoint::identity_hash`]; a version `2` checkpoint starts again once. The
+/// fields `deferred`, `in_flight` and `tries` were added to version `3` with defaults (an older reader
+/// of version `3` ignores them and takes an in-flight entry for a queued one, which it is), so the
+/// version is not raised for them; the identity key of this version also holds `--deployment-id`, so
+/// a checkpoint of the same version with another key starts again through the key mismatch.
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// Default checkpoint interval in crawled pages (design fork): checkpoint every ~50 fetched URLs, on
 /// each evo generation boundary (captured via [`CheckpointDriver::record_evo`]), and on graceful
 /// stop / completion (a forced final checkpoint).
 const CHECKPOINT_EVERY_PAGES: usize = 50;
+
+/// How often a restored page that was in flight (or was restored and still not finished) is
+/// requested again. A page that ends the process each time it is fetched is requested by this many
+/// runs after the one that first lost it, and then named in the errors of the report instead
+/// (resume-v1-4).
+pub const MAX_RESTORES: u32 = 2;
 
 /// Single redb table holding the one checkpoint blob (one file per run path — design fork).
 const TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("evocrawl_checkpoint");
@@ -63,6 +101,19 @@ pub struct Checkpoint {
     /// Hash of the crawl-identity config — validated on load so a checkpoint never resumes a
     /// different target/config (fail-open).
     pub config_hash: u64,
+    /// The same key without the revision of the start page ([`identity_hash`]). A run that cannot
+    /// observe the start page has no revision; it resumes a checkpoint of equal identity and keeps
+    /// `config_hash` as stored. (A checkpoint of an older schema has neither this field nor
+    /// `revision_known`: it is read with the defaults, so that its schema version is compared and
+    /// named, resume-v1-10.)
+    #[serde(default)]
+    pub identity_hash: u64,
+    /// Whether the run that stored `config_hash` could observe the start page. A run that sees the
+    /// page resumes a checkpoint whose revision was unknown (nothing is known to have changed), puts
+    /// the start page back into the queue, and stores with its own key from then on; two known
+    /// revisions that differ start afresh.
+    #[serde(default)]
+    pub revision_known: bool,
     /// The frontier queue + dedup state.
     pub frontier: FrontierSnapshot,
     /// The evo content-dedup set (`idor::normalize` keys) so evo-surfaced URLs aren't re-enqueued.
@@ -86,6 +137,10 @@ pub struct FrontierSnapshot {
     pub scored: bool,
     /// The visited dedup keys — already-crawled surface that resume must NOT re-fetch (PERSIST-02).
     pub visited: Vec<String>,
+    /// Queued entries that the limits of a run refused only for their depth or their redirect hops,
+    /// kept for a run that allows them (resume-v1-3). A reader that does not know the field ignores it.
+    #[serde(default)]
+    pub deferred: Vec<QueueItemWire>,
 }
 
 /// Serializable mirror of [`QueueItem`] with the URL as a `String`. Persisting the URL as text (vs
@@ -103,17 +158,27 @@ pub struct QueueItemWire {
     pub score: f64,
     /// Monotonic insertion index.
     pub seq: u64,
+    /// The page was being fetched when this checkpoint was written (stored at the front of the
+    /// queue). A reader that does not know the field takes it for a queued entry, which it is.
+    #[serde(default)]
+    pub in_flight: bool,
+    /// How often a run restored this entry after it was in flight, or after it was restored and
+    /// still not finished (see [`MAX_RESTORES`]).
+    #[serde(default)]
+    pub tries: u32,
 }
 
 impl QueueItemWire {
     /// Project a live [`QueueItem`] to its wire form.
-    fn from_item(q: &QueueItem) -> Self {
+    fn from_item(q: &QueueItem, in_flight: bool, tries: u32) -> Self {
         Self {
             url: q.url.to_string(),
             depth: q.depth,
             redirect_hops: q.redirect_hops,
             score: q.score,
             seq: q.seq,
+            in_flight,
+            tries,
         }
     }
 
@@ -179,12 +244,95 @@ pub struct RedbStore {
 }
 
 impl RedbStore {
+    /// The builder of every open: with the check of integrity, a file that is damaged inside (not
+    /// only cut short) returns `Storage(Corrupted)`, where a plain open can panic (resume-v1-5).
+    fn builder() -> redb::Builder {
+        let mut b = redb::Builder::new();
+        b.set_check_integrity_on_open(true);
+        b
+    }
+
     /// Open (or create) the redb file at `path`. Errors if the file exists but is not a valid redb
     /// database (corrupt) — the caller fails open.
     pub fn open(path: &Path) -> anyhow::Result<Self> {
-        let db = Database::create(path)?;
+        let db = Self::builder().create(path)?;
         Ok(Self { db })
     }
+
+    /// Replace a damaged database of ours without deleting its file (resume-v1-9): open the file
+    /// (through a symbolic link, never creating one), take its lock, check the `redb` magic again
+    /// under the lock, cut it to length 0 and hand it to `redb` under that lock. A run that finds the
+    /// lock taken gets [`ReplaceError::InUse`]. The lock is an `flock` on the open file; `redb` takes
+    /// its own locks on the same open file, so ours stays until `redb` holds the file, and a run that
+    /// opens the file meanwhile is refused as in use. What is not covered: the time between the first
+    /// failed open and the lock, in which another run may have replaced the file and ended; its
+    /// finished database is then replaced as well.
+    fn replace_damaged(path: &Path) -> Result<Self, ReplaceError> {
+        use std::fs::{OpenOptions, TryLockError};
+        let mut file = OpenOptions::new().read(true).write(true).open(path).map_err(ReplaceError::Other)?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Err(ReplaceError::InUse),
+            Err(TryLockError::Error(e)) => return Err(ReplaceError::Other(e)),
+        }
+        if !starts_with_redb_magic(&mut file) {
+            return Err(ReplaceError::NotOurs);
+        }
+        file.set_len(0).map_err(ReplaceError::Other)?;
+        let backend = redb::backends::FileBackend::new(file).map_err(|e| ReplaceError::Open(e.into()))?;
+        let db = Self::builder()
+            .create_with_backend(backend)
+            .map_err(|e| ReplaceError::Open(e.into()))?;
+        Ok(Self { db })
+    }
+
+    /// What an error from [`RedbStore::open`] says about the file. Decided by the error variant of
+    /// `redb`, never by its text. Only a positive list may lead to the replacement of the file.
+    pub fn classify_open_error(error: &anyhow::Error) -> OpenFailure {
+        use redb::{DatabaseError, StorageError};
+        match error.downcast_ref::<DatabaseError>() {
+            // another run holds the file, with this or another generation of redb
+            Some(DatabaseError::DatabaseAlreadyOpen | DatabaseError::LockProtocolMismatch) => {
+                OpenFailure::InUse
+            }
+            // the file is damaged (also one cut short, or one with damage inside)
+            Some(DatabaseError::Storage(StorageError::Corrupted(_))) => OpenFailure::Damaged,
+            // anything else: no permission, a full disk, too many open files, another I/O error, a
+            // file that is not a redb database at all, and `UpgradeRequired`, a healthy database in
+            // an older format (EvoCrawl has only ever written the current one, so the file belongs to
+            // another program): the file is not known to be ours and damaged
+            _ => OpenFailure::Other,
+        }
+    }
+
+    /// Is `error` (from [`RedbStore::open`]) the refusal of a database that another run holds?
+    pub fn is_in_use(error: &anyhow::Error) -> bool {
+        Self::classify_open_error(error) == OpenFailure::InUse
+    }
+}
+
+/// Why [`RedbStore::replace_damaged`] did not give a store.
+#[derive(Debug)]
+enum ReplaceError {
+    /// Another run holds the file.
+    InUse,
+    /// Under the lock the file no longer starts with the `redb` magic: not ours, left as it is.
+    NotOurs,
+    /// The file could not be opened or cut.
+    Other(std::io::Error),
+    /// `redb` did not open the cut file.
+    Open(anyhow::Error),
+}
+
+/// What a failed [`RedbStore::open`] means for the file (see [`RedbStore::classify_open_error`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenFailure {
+    /// Another run holds the file: leave it, run without storing.
+    InUse,
+    /// A damaged database of ours: may be replaced, when [`safe_to_recreate`] agrees.
+    Damaged,
+    /// Not known to be damaged: leave it, run without storing.
+    Other,
 }
 
 impl FrontierStore for RedbStore {
@@ -213,7 +361,7 @@ impl FrontierStore for RedbStore {
 // ── Config identity hash ─────────────────────────────────────────────────────────
 
 /// A deterministic hash of the crawl-**identity**-defining config: the target, the scope, the crawl
-/// policy (what is crawlable) + evo config, and the seed-pinned `revision_id` (REVISION-03). Two
+/// policy (what is crawlable) + evo config, the `--deployment-id`, and the seed-pinned `revision_id` (REVISION-03). Two
 /// runs with the same identity AND the same target revision share a hash, so a resume against a
 /// *different target/scope/policy* OR a **drifted target revision** fails open (PERSIST-04 /
 /// REVISION-03): the drifted `revision_id` changes the hash ⇒ the existing mismatch path invalidates
@@ -223,12 +371,27 @@ impl FrontierStore for RedbStore {
 /// those must not invalidate the checkpoint. Uses `DefaultHasher` (fixed SipHash keys ⇒ stable
 /// across processes).
 pub fn config_hash(seed: &str, opts: &CrawlOptions, revision_id: &str) -> u64 {
+    identity_hash_with(seed, opts, Some(revision_id))
+}
+
+/// The key of [`config_hash`] without the revision of the start page: what a run that cannot see
+/// the start page (an unknown revision) shares with the run that stored the checkpoint.
+pub fn identity_hash(seed: &str, opts: &CrawlOptions) -> u64 {
+    identity_hash_with(seed, opts, None)
+}
+
+fn identity_hash_with(seed: &str, opts: &CrawlOptions, revision_id: Option<&str>) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     SCHEMA_VERSION.hash(&mut h);
     seed.hash(&mut h);
+    // The deployment ID that the operator passes is known when the start page is not, and it decides
+    // the revision (`revision.rs`): a new ID is another identity (resume-v1-2).
+    opts.deployment_id.hash(&mut h);
     // REVISION-03: a drifted target revision changes the identity hash → fail-open re-investigation.
-    revision_id.hash(&mut h);
+    if let Some(revision_id) = revision_id {
+        revision_id.hash(&mut h);
+    }
     opts.scope_hosts.hash(&mut h);
     opts.includes.hash(&mut h);
     opts.excludes.hash(&mut h);
@@ -266,8 +429,20 @@ pub struct PersistOptions {
 /// into the frontier + dedup sets before the crawl loop (PERSIST-02).
 #[derive(Debug)]
 pub struct ResumeState {
-    /// Remaining ordered work (parsed `QueueItem`s; unparseable persisted URLs are dropped).
+    /// Remaining ordered work (parsed `QueueItem`s; unparseable persisted URLs are dropped). The
+    /// pages that were in flight when the checkpoint was written come first.
     pub queue: Vec<QueueItem>,
+    /// Entries that an earlier run refused only for their depth or redirect hops (resume-v1-3).
+    pub deferred: Vec<QueueItem>,
+    /// Addresses of queued pages that ended earlier runs more than [`MAX_RESTORES`] times: they are
+    /// not requested again (resume-v1-4).
+    pub abandoned: Vec<String>,
+    /// The run that stored the checkpoint could not see the start page and this one can: the start
+    /// page goes back into the queue (resume-v1-1).
+    pub requeue_seed: bool,
+    /// Some entry's count of restores was raised: the crawl must store a checkpoint before it
+    /// requests any page, so the count is on disk if the page ends the process (resume-v1-4).
+    pub needs_save: bool,
     /// Monotonic insertion counter to restore.
     pub next_seq: u64,
     /// Whether scored-priority pop was engaged.
@@ -287,113 +462,261 @@ pub struct ResumeState {
 pub struct CheckpointDriver {
     store: Option<RedbStore>,
     config_hash: u64,
+    identity_hash: u64,
+    /// Whether `config_hash` holds a revision that was observed (stored with each checkpoint).
+    revision_known: bool,
     since_last: usize,
     latest_evo: Option<EvoSnapshot>,
     /// The validated checkpoint to resume from (taken once by the crawl before the loop).
     to_resume: Option<Checkpoint>,
+    /// The start page goes back into the queue (see [`ResumeState::requeue_seed`]).
+    requeue_seed: bool,
+    /// The entries that this run's limits refuse only for depth or redirect hops, stored with each
+    /// checkpoint (set once by the crawl after the restore).
+    deferred: Vec<QueueItem>,
+    /// The restore count of each address that was restored before and has not finished (stored as
+    /// `tries` of its entry).
+    attempts: HashMap<String, u32>,
 }
 
 impl CheckpointDriver {
-    /// Build the driver from resolved options + the crawl's config hash. Opens the store and, when
-    /// resuming, loads + validates the checkpoint. All failures fail open (warn + fresh crawl).
+    /// Build the driver for a crawl whose start page revision is known (see [`Self::for_crawl`]).
     pub fn new(opts: &PersistOptions, config_hash: u64) -> Self {
+        Self::for_crawl(opts, config_hash, config_hash, true)
+    }
+
+    /// Build the driver from resolved options + the crawl's keys. `revision_known` is false when
+    /// the start page could not be observed; `config_hash` then holds an empty revision and
+    /// `identity_hash` is what that run can compare. Opens the store and, when resuming, loads +
+    /// validates the checkpoint. All failures fail open (warn + fresh crawl, or no storing).
+    ///
+    /// * `--resume` and a known revision: an equal key resumes; a checkpoint stored without a known
+    ///   revision and of equal identity resumes too (and the start page is read again, because the
+    ///   run that stored it could not read its links) and is stored with the new key; two known
+    ///   revisions that differ start afresh and replace the checkpoint.
+    /// * `--resume` and an unknown revision: an equal identity resumes and keeps the stored key
+    ///   (changes of the start page cannot be seen, so the run says so, also when the keys are
+    ///   equal); another identity keeps the file and runs without storing, because an unknown
+    ///   revision is not a changed one. The identity holds the deployment ID, so a new ID is another
+    ///   identity.
+    /// * A checkpoint of another schema version starts afresh and is replaced, unless the revision is
+    ///   unknown: that run keeps every file it cannot compare.
+    /// * `--persist` starts a new checkpoint whatever the revision: it replaces an old one.
+    /// * A file that another run holds open, or that cannot be opened for another reason than
+    ///   damage, is never replaced; one that is damaged and ours is replaced (see
+    ///   [`Self::after_open_error`]).
+    pub fn for_crawl(
+        opts: &PersistOptions,
+        config_hash: u64,
+        identity_hash: u64,
+        revision_known: bool,
+    ) -> Self {
         let mut to_resume = None;
+        let mut config_hash = config_hash;
+        let mut requeue_seed = false;
+        // what the checkpoint written by this run says about its key: a known revision stays known
+        let mut stored_known = revision_known;
         let store = if opts.resume {
             match RedbStore::open(&opts.path) {
-                Ok(s) => {
-                    match s.load() {
-                        Some(ck)
-                            if ck.schema_version == SCHEMA_VERSION
-                                && ck.config_hash == config_hash =>
-                        {
-                            tracing::info!(
-                                path = %opts.path.display(),
-                                "resuming crawl from checkpoint"
-                            );
-                            to_resume = Some(ck);
-                        }
-                        Some(ck) if ck.schema_version != SCHEMA_VERSION => {
+                Ok(s) => match s.load() {
+                    None => {
+                        tracing::warn!(
+                            "no valid checkpoint to resume (missing/corrupt blob); starting a fresh crawl"
+                        );
+                        Some(s)
+                    }
+                    Some(ck) if ck.schema_version != SCHEMA_VERSION => {
+                        tracing::warn!(
+                            found = ck.schema_version,
+                            expected = SCHEMA_VERSION,
+                            "checkpoint schema_version incompatible (stale/pre-Upload); starting a fresh crawl"
+                        );
+                        if revision_known {
+                            Some(s)
+                        } else {
                             tracing::warn!(
-                                found = ck.schema_version,
-                                expected = SCHEMA_VERSION,
-                                "checkpoint schema_version incompatible (stale/pre-Upload); starting a fresh crawl"
+                                "the revision of the start page is unknown: the stored checkpoint is kept \
+                                 and this crawl runs without storing (use --persist to replace it)"
                             );
-                        }
-                        Some(_) => {
-                            tracing::warn!(
-                                "checkpoint config_hash mismatch (different target/config); starting a fresh crawl"
-                            );
-                        }
-                        None => {
-                            tracing::warn!(
-                                "no valid checkpoint to resume (missing/corrupt blob); starting a fresh crawl"
-                            );
+                            None
                         }
                     }
-                    Some(s)
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        error = %e,
-                        path = %opts.path.display(),
-                        "resume database unreadable (corrupt); starting a fresh crawl with persistence disabled"
-                    );
-                    None
-                }
-            }
-        } else {
-            // Persist-only: start a fresh checkpoint stream. If an existing file is unopenable
-            // (corrupt), remove + recreate; if that still fails, disable persistence (fail-open).
-            match RedbStore::open(&opts.path) {
-                Ok(s) => Some(s),
-                Err(_) => {
-                    // SEC review Info-1: only delete-and-recreate a file that is empty or already a
-                    // redb database — NEVER silently clobber an operator's unrelated file mistakenly
-                    // passed to --persist. Otherwise fail open (persistence disabled).
-                    if safe_to_recreate(&opts.path) {
-                        let _ = std::fs::remove_file(&opts.path);
-                        match RedbStore::open(&opts.path) {
-                            Ok(s) => Some(s),
-                            Err(e) => {
-                                tracing::warn!(
-                                    error = %e,
-                                    path = %opts.path.display(),
-                                    "persist database could not be created; persistence disabled"
-                                );
-                                None
-                            }
+                    Some(ck) if ck.config_hash == config_hash => {
+                        if revision_known {
+                            tracing::info!(path = %opts.path.display(), "resuming crawl from checkpoint");
+                            // equal keys, but the run that stored it could not read the start page
+                            requeue_seed = !ck.revision_known;
+                        } else {
+                            Self::warn_unseen(&opts.path);
                         }
-                    } else {
-                        tracing::warn!(
+                        stored_known = revision_known || ck.revision_known;
+                        to_resume = Some(ck);
+                        Some(s)
+                    }
+                    Some(ck) if revision_known && !ck.revision_known && ck.identity_hash == identity_hash => {
+                        // The run that stored it could not see the start page; this one can, and
+                        // nothing is known to have changed: resume, read the start page again (its
+                        // links were never read), and store with the observed key.
+                        tracing::info!(
                             path = %opts.path.display(),
-                            "persist path is an existing non-redb file; refusing to overwrite it — persistence disabled (fail-open)"
+                            "resuming a checkpoint that was stored without seeing the start page"
+                        );
+                        requeue_seed = true;
+                        to_resume = Some(ck);
+                        Some(s)
+                    }
+                    Some(ck) if !revision_known && ck.identity_hash == identity_hash => {
+                        Self::warn_unseen(&opts.path);
+                        config_hash = ck.config_hash;
+                        stored_known = ck.revision_known;
+                        to_resume = Some(ck);
+                        Some(s)
+                    }
+                    Some(_) if !revision_known => {
+                        tracing::warn!(
+                            "the revision of the start page is unknown and the stored checkpoint has \
+                             another key; the stored checkpoint is kept and this crawl runs without \
+                             storing (use --persist to replace it)"
                         );
                         None
                     }
-                }
+                    Some(_) => {
+                        tracing::warn!(
+                            "checkpoint config_hash mismatch (different target/config); starting a fresh crawl"
+                        );
+                        Some(s)
+                    }
+                },
+                Err(e) => Self::after_open_error(&e, &opts.path, "resume"),
+            }
+        } else {
+            // Persist-only: start a fresh checkpoint stream; an unopenable file is handled as for
+            // `--resume` (replaced only when it is damaged and ours).
+            match RedbStore::open(&opts.path) {
+                Ok(s) => Some(s),
+                Err(e) => Self::after_open_error(&e, &opts.path, "persist"),
             }
         };
         Self {
             store,
             config_hash,
+            identity_hash,
+            revision_known: stored_known,
             since_last: 0,
             latest_evo: None,
             to_resume,
+            requeue_seed,
+            deferred: Vec::new(),
+            attempts: HashMap::new(),
         }
     }
 
+    /// The warning of a run that resumes without being able to see the start page.
+    fn warn_unseen(path: &Path) {
+        tracing::warn!(
+            path = %path.display(),
+            "the revision of the start page is unknown; resuming the stored checkpoint \
+             and keeping its key. Changes of the start page cannot be seen; use \
+             --persist to start a new checkpoint"
+        );
+    }
+
+    /// What to do after `RedbStore::open` failed with `e`, for both modes (`mode` only names it in
+    /// the warning). Only a database that is damaged and ours (`OpenFailure::Damaged`, and
+    /// [`safe_to_recreate`] agrees) is replaced, without deleting its file
+    /// ([`RedbStore::replace_damaged`]); a database in use, and a file that cannot be opened for
+    /// another reason (no permission, a full disk, a foreign file, a healthy database in an older
+    /// format), stays as it is, and the crawl runs without storing.
+    fn after_open_error(e: &anyhow::Error, path: &Path, mode: &str) -> Option<RedbStore> {
+        match RedbStore::classify_open_error(e) {
+            OpenFailure::InUse => {
+                Self::warn_in_use(path);
+                None
+            }
+            OpenFailure::Damaged if safe_to_recreate(path) && path.exists() => {
+                tracing::warn!(
+                    error = %e,
+                    path = %path.display(),
+                    mode,
+                    "checkpoint database damaged; replacing it with a new checkpoint file and starting a fresh crawl"
+                );
+                match RedbStore::replace_damaged(path) {
+                    Ok(s) => Some(s),
+                    Err(ReplaceError::InUse) => {
+                        Self::warn_in_use(path);
+                        None
+                    }
+                    Err(ReplaceError::NotOurs) => {
+                        tracing::warn!(
+                            path = %path.display(),
+                            "the file is not a redb database of ours; leaving it as it is and crawling without storing"
+                        );
+                        None
+                    }
+                    Err(ReplaceError::Other(err)) => {
+                        tracing::warn!(
+                            error = %err,
+                            path = %path.display(),
+                            "the damaged checkpoint could not be replaced; leaving it and crawling without storing"
+                        );
+                        None
+                    }
+                    Err(ReplaceError::Open(err)) => {
+                        tracing::warn!(
+                            error = %err,
+                            path = %path.display(),
+                            "redb could not open the checkpoint file that was cut; crawling without storing"
+                        );
+                        None
+                    }
+                }
+            }
+            _ => {
+                tracing::warn!(
+                    error = %e,
+                    path = %path.display(),
+                    mode,
+                    "checkpoint file could not be opened and is not known to be damaged; leaving it as it is and crawling without storing"
+                );
+                None
+            }
+        }
+    }
+
+    fn warn_in_use(path: &Path) {
+        tracing::warn!(
+            path = %path.display(),
+            "the checkpoint file is in use by another run; this crawl runs without storing and leaves the file"
+        );
+    }
+
     /// Take the validated resume checkpoint (re-hydrated into live crawl types), if any. Called once
-    /// before the crawl loop.
+    /// before the crawl loop. An entry that was in flight, or was restored before and is still not
+    /// finished, gets its count of restores raised; one above [`MAX_RESTORES`] is left out and named.
     pub fn take_resume(&mut self) -> Option<ResumeState> {
         let ck = self.to_resume.take()?;
-        let queue: Vec<QueueItem> = ck
-            .frontier
-            .queue
-            .into_iter()
-            .filter_map(QueueItemWire::into_item)
-            .collect();
+        let mut queue = Vec::with_capacity(ck.frontier.queue.len());
+        let mut abandoned = Vec::new();
+        let mut needs_save = false;
+        for w in ck.frontier.queue {
+            let tries = if w.in_flight || w.tries > 0 { w.tries.saturating_add(1) } else { 0 };
+            if tries > MAX_RESTORES {
+                abandoned.push(w.url);
+                continue;
+            }
+            if tries > 0 {
+                needs_save = true;
+                self.attempts.insert(w.url.clone(), tries);
+            }
+            queue.extend(w.into_item());
+        }
+        let deferred = ck.frontier.deferred.into_iter().filter_map(QueueItemWire::into_item).collect();
         Some(ResumeState {
             queue,
+            deferred,
+            needs_save: needs_save || !abandoned.is_empty(),
+            abandoned,
+            requeue_seed: self.requeue_seed,
             next_seq: ck.frontier.next_seq,
             scored: ck.frontier.scored,
             visited: ck.frontier.visited,
@@ -403,6 +726,12 @@ impl CheckpointDriver {
         })
     }
 
+    /// The entries that this run's limits refuse only for depth or redirect hops; stored with every
+    /// checkpoint from now on.
+    pub fn set_deferred(&mut self, deferred: Vec<QueueItem>) {
+        self.deferred = deferred;
+    }
+
     /// Record the most recent completed evo engine snapshot (generation boundary capture). The next
     /// checkpoint carries it (PERSIST-01/03).
     pub fn record_evo(&mut self, snap: EvoSnapshot) {
@@ -410,31 +739,36 @@ impl CheckpointDriver {
     }
 
     /// Called after each fetched page: checkpoint every [`CHECKPOINT_EVERY_PAGES`] pages.
+    /// `in_flight` are the pages that workers are fetching now (their results are not merged yet).
     pub fn on_page(
         &mut self,
         frontier: &Frontier,
+        in_flight: &[&QueueItem],
         evo_seen: &HashSet<String>,
         control_states: &HashMap<u64, ControlState>,
     ) {
         self.since_last += 1;
         if self.since_last >= CHECKPOINT_EVERY_PAGES {
-            self.write(frontier, evo_seen, control_states);
+            self.write(frontier, in_flight, evo_seen, control_states);
         }
     }
 
-    /// Force a checkpoint now (graceful stop / completion — design fork).
+    /// Force a checkpoint now (graceful stop / completion — design fork, and right after a restore
+    /// that raised a count of restores).
     pub fn checkpoint_now(
         &mut self,
         frontier: &Frontier,
+        in_flight: &[&QueueItem],
         evo_seen: &HashSet<String>,
         control_states: &HashMap<u64, ControlState>,
     ) {
-        self.write(frontier, evo_seen, control_states);
+        self.write(frontier, in_flight, evo_seen, control_states);
     }
 
     fn write(
         &mut self,
         frontier: &Frontier,
+        in_flight: &[&QueueItem],
         evo_seen: &HashSet<String>,
         control_states: &HashMap<u64, ControlState>,
     ) {
@@ -443,7 +777,17 @@ impl CheckpointDriver {
             return;
         };
         let (queue, next_seq, scored, visited) = frontier.snapshot();
-        let queue: Vec<QueueItemWire> = queue.iter().map(QueueItemWire::from_item).collect();
+        let tries = |q: &QueueItem| self.attempts.get(q.url.as_str()).copied().unwrap_or(0);
+        // The pages in flight left the queue when they were popped, and their keys are in the
+        // visited set: they are written at the front of the queue, where a restore requests them
+        // first (resume-v1-4).
+        let queue: Vec<QueueItemWire> = in_flight
+            .iter()
+            .map(|q| QueueItemWire::from_item(q, true, tries(q)))
+            .chain(queue.iter().map(|q| QueueItemWire::from_item(q, false, tries(q))))
+            .collect();
+        let deferred: Vec<QueueItemWire> =
+            self.deferred.iter().map(|q| QueueItemWire::from_item(q, false, 0)).collect();
         let mut evo_seen: Vec<String> = evo_seen.iter().cloned().collect();
         evo_seen.sort_unstable();
         // Serialize the control-state index sorted by `state_id` for a stable, deterministic blob.
@@ -452,11 +796,14 @@ impl CheckpointDriver {
         let ckpt = Checkpoint {
             schema_version: SCHEMA_VERSION,
             config_hash: self.config_hash,
+            identity_hash: self.identity_hash,
+            revision_known: self.revision_known,
             frontier: FrontierSnapshot {
                 queue,
                 next_seq,
                 scored,
                 visited,
+                deferred,
             },
             evo_seen,
             control_states,
@@ -469,22 +816,65 @@ impl CheckpointDriver {
     }
 }
 
-/// Whether the persist-only branch may delete-and-recreate `path`: true only when the file is empty
-/// or already a redb database (its content begins with redb's `redb` magic prefix). Guards against
-/// silently clobbering an operator's unrelated file mistakenly passed to `--persist`
+/// Is the file empty or does it begin with the `redb` magic prefix (from the start of the file)?
+/// An unreadable one is not.
+fn starts_with_redb_magic(f: &mut std::fs::File) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut buf = [0u8; 4];
+    if f.seek(SeekFrom::Start(0)).is_err() {
+        return false;
+    }
+    match f.read(&mut buf) {
+        Ok(0) => true,                 // empty file — nothing to lose
+        Ok(n) => &buf[..n] == b"redb", // redb magic prefix — our own (corrupt) db
+        Err(_) => false,               // unreadable content — do not touch
+    }
+}
+
+/// Whether `path` may be replaced after `redb` found it damaged: true only when the file is empty or
+/// already a redb database (its content begins with redb's `redb` magic prefix), or does not exist.
+/// Guards against silently clobbering an operator's unrelated file mistakenly passed to `--persist`
 /// (security-review Info-1); a short/foreign file is preserved and persistence fails open instead.
 fn safe_to_recreate(path: &std::path::Path) -> bool {
-    use std::io::Read;
     match std::fs::File::open(path) {
-        Ok(mut f) => {
-            let mut buf = [0u8; 4];
-            match f.read(&mut buf) {
-                Ok(0) => true,                 // empty file — nothing to lose
-                Ok(n) => &buf[..n] == b"redb", // redb magic prefix — our own (corrupt) db
-                Err(_) => false,               // unreadable content — do not delete
-            }
+        Ok(mut f) => starts_with_redb_magic(&mut f),
+        // Only a file that does not exist has nothing to lose. One that cannot be opened (no
+        // permission, a directory, an I/O error) is somebody's file and stays.
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+#[cfg(test)]
+mod classify_tests {
+    use super::{OpenFailure, RedbStore};
+    use redb::{DatabaseError, StorageError};
+
+    fn classify(e: DatabaseError) -> OpenFailure {
+        RedbStore::classify_open_error(&anyhow::Error::from(e))
+    }
+
+    /// Only a positive list leads to the replacement of a file.
+    #[test]
+    fn only_corruption_and_an_old_format_may_be_replaced() {
+        assert_eq!(classify(DatabaseError::Storage(StorageError::Corrupted("x".into()))), OpenFailure::Damaged);
+        // a healthy database of another program in an older format: EvoCrawl never wrote one (resume-v1-6)
+        assert_eq!(classify(DatabaseError::UpgradeRequired(2)), OpenFailure::Other);
+        assert_eq!(classify(DatabaseError::DatabaseAlreadyOpen), OpenFailure::InUse);
+        assert_eq!(classify(DatabaseError::LockProtocolMismatch), OpenFailure::InUse);
+        for kind in [
+            std::io::ErrorKind::PermissionDenied,
+            std::io::ErrorKind::StorageFull,
+            std::io::ErrorKind::InvalidData,
+            std::io::ErrorKind::Other,
+        ] {
+            let io = StorageError::Io(std::io::Error::new(kind, "x"));
+            assert_eq!(classify(DatabaseError::Storage(io)), OpenFailure::Other, "{kind:?}");
         }
-        Err(_) => true, // no such file / cannot open — nothing to delete
+        assert_eq!(classify(DatabaseError::RepairAborted), OpenFailure::Other);
+        assert_eq!(classify(DatabaseError::TransactionInProgress), OpenFailure::Other);
+        assert_eq!(classify(DatabaseError::Storage(StorageError::PreviousIo)), OpenFailure::Other);
+        // an error that is not from redb at all
+        assert_eq!(RedbStore::classify_open_error(&anyhow::anyhow!("something else")), OpenFailure::Other);
     }
 }
 
@@ -500,6 +890,28 @@ mod guard_tests {
             std::process::id()
         ));
         p
+    }
+
+    /// A file that cannot be opened (no permission, a directory) is somebody's file: not safe to
+    /// recreate (resume-v1-11).
+    #[test]
+    fn a_file_that_cannot_be_opened_is_not_safe_to_recreate() {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = tmp("locked");
+        std::fs::File::create(&locked).unwrap().write_all(b"redb and more").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(&locked).is_ok() {
+            eprintln!("skipped: this user can read a mode 000 file (root?)");
+        } else {
+            assert!(!safe_to_recreate(&locked));
+        }
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::remove_file(&locked).ok();
+        // a directory can be opened, but reading it fails
+        let dir = tmp("dir");
+        std::fs::create_dir(&dir).unwrap();
+        assert!(!safe_to_recreate(&dir));
+        std::fs::remove_dir(&dir).ok();
     }
 
     #[test]

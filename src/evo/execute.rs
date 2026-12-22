@@ -285,6 +285,20 @@ impl Executor for EchoExecutor {
     }
 }
 
+// ── Negative control (test-bypass feature only) ───────────────────────────────
+
+/// NEGATIVE CONTROL — exists only to prove the send-monopoly spec/scan fires on an evo bypass.
+///
+/// Mirrors `detect::harness::_bypass_direct_send`. It is **never** compiled in production or
+/// regular test builds; only `--features test-bypass` enables it, which should happen solely when
+/// verifying the `send-monopoly` SMTC spec / `evo_send_monopoly` source scan can catch a direct
+/// `reqwest` path inside `evo::`. Every real evo request goes through `Harness::submit_form_multi`.
+#[cfg(feature = "test-bypass")]
+pub async fn _evo_bypass_direct_send(url: &str) -> anyhow::Result<reqwest::Response> {
+    let client = reqwest::Client::new();
+    Ok(client.get(url).send().await?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -325,18 +339,4 @@ mod tests {
         assert_eq!(out.revealed, vec![ElementRef::new("user#echo")]);
         assert_eq!(ex.calls, 1);
     }
-}
-
-// ── Negative control (test-bypass feature only) ───────────────────────────────
-
-/// NEGATIVE CONTROL — exists only to prove the send-monopoly spec/scan fires on an evo bypass.
-///
-/// Mirrors `detect::harness::_bypass_direct_send`. It is **never** compiled in production or
-/// regular test builds; only `--features test-bypass` enables it, which should happen solely when
-/// verifying the `send-monopoly` SMTC spec / `evo_send_monopoly` source scan can catch a direct
-/// `reqwest` path inside `evo::`. Every real evo request goes through `Harness::submit_form_multi`.
-#[cfg(feature = "test-bypass")]
-pub async fn _evo_bypass_direct_send(url: &str) -> anyhow::Result<reqwest::Response> {
-    let client = reqwest::Client::new();
-    Ok(client.get(url).send().await?)
 }

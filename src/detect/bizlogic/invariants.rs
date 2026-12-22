@@ -132,6 +132,7 @@ fn parse_one(entry: &Value, i: usize) -> Result<DeclaredInvariant, ParseError> {
     Ok(DeclaredInvariant {
         method,
         path: path.to_string(),
+        server: String::new(),
         field: field.to_string(),
         kind,
         source: InvariantSource::Declared,

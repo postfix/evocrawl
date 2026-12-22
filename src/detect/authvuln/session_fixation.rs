@@ -41,6 +41,8 @@ fn looks_like_session(name: &str) -> bool {
 #[derive(Default)]
 struct Obs {
     configured: bool,
+    /// The address rule refused an address of the login; what was refused.
+    refused: Option<&'static str>,
     probed: bool,
     firm: bool,
     degraded: bool,
@@ -49,6 +51,8 @@ struct Obs {
 /// Session-fixation detector. `login` is `None` when no form-login flow is configured for the scan.
 pub struct SessionFixationDetector {
     login: Option<FormLogin>,
+    /// The address rule of the scan (`--include`/`--exclude`/`--destructive`); none ⇒ every address.
+    gate: crate::login::AddressGate,
     budgets: FamilyBudgets,
     obs: Mutex<Obs>,
     seen: Mutex<bool>,
@@ -59,10 +63,18 @@ impl SessionFixationDetector {
     pub fn new(login: Option<FormLogin>) -> Self {
         Self {
             login,
+            gate: std::sync::Arc::new(|_| true),
             budgets: FamilyBudgets::with_defaults(),
             obs: Mutex::new(Obs::default()),
             seen: Mutex::new(false),
         }
+    }
+
+    /// The login probe asks `gate` before every address it requests (the login page, the form's
+    /// action, each redirect), because it sends with its own client, outside the harness's gates.
+    pub fn with_gate(mut self, gate: crate::login::AddressGate) -> Self {
+        self.gate = gate;
+        self
     }
 
     fn spend(&self) -> bool {
@@ -119,8 +131,13 @@ impl Detector for SessionFixationDetector {
                 return Ok(Vec::new());
             }
 
-            let diff = match crate::login::session_fixation_probe(login).await {
-                Ok(d) => d,
+            let diff = match crate::login::session_fixation_probe_gated(login, &self.gate).await {
+                Ok(crate::login::SessionProbe::Done(d)) => d,
+                Ok(crate::login::SessionProbe::Refused(what)) => {
+                    tracing::warn!("{what} is outside --include/--exclude/--destructive; session-fixation is not tested");
+                    self.obs.lock().refused = Some(what);
+                    return Ok(Vec::new());
+                }
                 Err(_) => {
                     self.obs.lock().degraded = true;
                     return Ok(Vec::new());
@@ -180,6 +197,11 @@ impl Detector for SessionFixationDetector {
             (
                 CapabilityStatus::Unavailable,
                 "no configured form-login flow to assess session rotation (supply --form-login-url)".to_string(),
+            )
+        } else if let Some(what) = obs.refused {
+            (
+                CapabilityStatus::Unavailable,
+                format!("not tested: {what} is outside --include/--exclude/--destructive, so the login was not sent"),
             )
         } else if obs.firm {
             (

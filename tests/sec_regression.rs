@@ -8,6 +8,8 @@
 //!
 //! All tests use in-process raw-tokio HTTP/1.1 fixtures — no external network.
 
+mod common;
+
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1255,24 +1257,7 @@ fn build06_sidecar_is_a_workspace_member() {
 
 #[cfg(feature = "discover")]
 fn p90_empty_surface() -> evocrawl::report::AttackSurface {
-    evocrawl::report::AttackSurface {
-        seed: "https://target.test/".to_string(),
-        target_revision: Default::default(),
-        rest_operations: Vec::new(),
-        graphql_operations: Vec::new(),
-        ws_endpoints: Vec::new(),
-        soap_operations: Vec::new(),
-        grpcweb_endpoints: Vec::new(),
-        asyncapi_channels: Vec::new(),
-        stopped_reason: evocrawl::crawl::StopReason::Completed,
-        pages: vec![],
-        forms: vec![],
-        endpoints: vec![],
-        discovered_endpoints: vec![],
-        evo: Default::default(),
-        evo_fidelity: None,
-        declared_invariants: Vec::new(),
-    }
+    crate::common::blank_surface("https://target.test/".to_string())
 }
 
 #[cfg(feature = "discover")]
@@ -1281,16 +1266,10 @@ fn p90_report(
     links: Vec<evocrawl::protocol::EffectLink>,
 ) -> evocrawl::detect::ScanReport {
     evocrawl::detect::ScanReport {
-        surface: p90_empty_surface(),
-        findings: Vec::new(),
-        finding_fidelity: Vec::new(),
-        coverage: Vec::new(),
-        adapter_capabilities: Vec::new(),
         discovered_operations: ops,
         discovery_links: links,
         discovery_coverage: evocrawl::evo::discovery_coverage_table(),
-        #[cfg(feature = "proto-grpcweb-mutate")]
-        grpcweb_mutate_status: Vec::new(),
+        ..crate::common::blank_report(p90_empty_surface())
     }
 }
 

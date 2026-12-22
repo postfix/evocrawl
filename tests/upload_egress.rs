@@ -420,7 +420,7 @@ async fn urlencoded_path_unchanged_for_text_only_form() {
     let action = format!("{}/submit", server.base_url());
     let form = Form {
         method: "POST".to_string(),
-        action,
+        action: action.into(),
         inputs: vec![input("comment", "text")],
         enctype: None, // text-only, no file → urlencoded
     };
@@ -457,7 +457,7 @@ async fn file_form_uploads_via_multipart_and_reports_uploaded() {
     let action = format!("{}/upload", server.base_url());
     let form = Form {
         method: "POST".to_string(),
-        action,
+        action: action.into(),
         inputs: vec![input("note", "text"), input("avatar", "file")],
         enctype: Some("multipart/form-data".to_string()),
     };
@@ -513,7 +513,7 @@ async fn file_form_neutral_without_submit_forms_flag() {
     let action = format!("{}/upload", server.base_url());
     let form = Form {
         method: "POST".to_string(),
-        action,
+        action: action.into(),
         inputs: vec![input("avatar", "file")],
         enctype: Some("multipart/form-data".to_string()),
     };

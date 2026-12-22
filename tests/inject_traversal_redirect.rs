@@ -323,6 +323,10 @@ fn surface_from_urls(seed: &str, pages: &[&str]) -> AttackSurface {
         declared_invariants: Vec::new(),
         #[cfg(feature = "multistep")]
         declared_flows: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_findings: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_coverage: Default::default(),
     }
 }
 

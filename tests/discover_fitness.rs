@@ -12,6 +12,9 @@
 //!   ops; the discovery-fitness GA discovers ≥4 more than the blind control at a fixed seed.
 
 #![cfg(feature = "discover")]
+// A `Weights` literal ends with `..Weights::default()`, so a weight that a feature adds does not stop it
+// from compiling; with fewer features the literal names every field, and the update has no effect.
+#![allow(clippy::needless_update)]
 
 use std::future::Future;
 use std::pin::Pin;
@@ -34,6 +37,7 @@ fn discover_only(w_discover: f64) -> Weights {
         p_invalid: 0.0,
         w_discover,
         w_novel_ops: 0.0,
+        ..Weights::default()
     }
 }
 
@@ -87,6 +91,7 @@ fn w_discover_zero_isolates_from_v3_proxies() {
         p_invalid: -2.0,
         w_discover: 0.0,
         w_novel_ops: 0.0,
+        ..Weights::default()
     });
     let mixed = SequenceOutcome {
         filled: 2,
@@ -121,6 +126,7 @@ fn discover_calibration_gate() {
         p_invalid: -2.0,
         w_discover: 25.0,
         w_novel_ops: 0.0,
+        ..Weights::default()
     });
     // Ground-truth corpus: (recovered_ops, calibrated_ops, is_real).
     let corpus: &[(usize, usize, bool)] = &[
@@ -218,14 +224,14 @@ fn ablation_pool() -> Vec<Gene> {
     let mut pool = Vec::with_capacity(N_PLANTED + N_DISTRACTORS);
     for i in 0..N_PLANTED {
         pool.push(Gene::new(
-            ElementRef::new(&format!("disc{i}")),
+            ElementRef::new(format!("disc{i}")),
             Action::Click,
             None,
         ));
     }
     for j in 0..N_DISTRACTORS {
         pool.push(Gene::new(
-            ElementRef::new(&format!("fill{j}")),
+            ElementRef::new(format!("fill{j}")),
             Action::Click,
             None,
         ));
@@ -244,6 +250,7 @@ async fn run_ablation(discovery: bool) -> RunLog {
         p_invalid: -2.0,
         w_discover: if discovery { 25.0 } else { 0.0 },
         w_novel_ops: 0.0,
+        ..Weights::default()
     };
     let cfg = EngineConfig {
         seed: ABLATION_SEED,
@@ -337,6 +344,7 @@ async fn run_ablation_at_seed(discovery: bool, seed: u64) -> RunLog {
         p_invalid: -2.0,
         w_discover: if discovery { 25.0 } else { 0.0 },
         w_novel_ops: 0.0,
+        ..Weights::default()
     };
     let cfg = EngineConfig {
         seed,
@@ -441,6 +449,7 @@ fn novel_only(w_novel_ops: f64) -> Weights {
         p_invalid: 0.0,
         w_discover: 0.0,
         w_novel_ops,
+        ..Weights::default()
     }
 }
 
@@ -499,6 +508,7 @@ fn w_novel_ops_zero_isolates_and_is_additive() {
         p_invalid: -2.0,
         w_discover: 30.0,
         w_novel_ops: 0.0,
+        ..Weights::default()
     };
     let f0 = WeightedFitness::new(base);
     let mixed = SequenceOutcome {

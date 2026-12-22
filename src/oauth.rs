@@ -87,12 +87,19 @@ impl std::fmt::Debug for OAuth2Settings {
     }
 }
 
+/// The most bytes read from a token endpoint: an answer is a few hundred bytes; this is the size
+/// of the largest page the crawl reads, so nothing that is read today is cut.
+const MAX_TOKEN_ANSWER_BYTES: usize = 10 * 1024 * 1024;
+
 /// Error type for the `AsyncHttpClient` closure — the `oauth2` trait requires `std::error::Error`.
 #[derive(Debug, thiserror::Error)]
 pub enum OAuthHttpError {
     /// The underlying reqwest request failed.
     #[error("oauth http transport error: {0}")]
     Reqwest(#[from] reqwest::Error),
+    /// The answer is larger than the limit, or its transfer failed.
+    #[error("oauth http response body error: {0}")]
+    Body(#[from] crate::crawl::BodyError),
     /// Reconstructing the `http::Response` from the reqwest response failed.
     #[error("oauth http response build error: {0}")]
     Http(#[from] http::Error),
@@ -135,13 +142,14 @@ fn http_client(
 
             let status = resp.status();
             let headers = resp.headers().clone();
-            let bytes = resp.bytes().await?;
+            let mut resp = resp;
+            let bytes = crate::crawl::read_body_capped(&mut resp, MAX_TOKEN_ANSWER_BYTES).await?;
 
             let mut builder = http::Response::builder().status(status);
             for (name, value) in headers.iter() {
                 builder = builder.header(name, value);
             }
-            let response = builder.body(bytes.to_vec())?;
+            let response = builder.body(bytes)?;
             Ok(response)
         })
     }
@@ -161,7 +169,7 @@ fn base_client(
 > {
     let mut client = BasicClient::new(ClientId::new(settings.client_id.clone())).set_token_uri(
         TokenUrl::new(settings.token_url.clone()).map_err(|e| {
-            anyhow::anyhow!("invalid oauth token_url {:?}: {e}", settings.token_url)
+            invalid("token_url", &settings.token_url, e)
         })?,
     );
     if let Some(secret) = &settings.client_secret {
@@ -189,12 +197,12 @@ pub fn authorize_url(
         .ok_or_else(|| anyhow::anyhow!("authorization-code grant requires an auth_url"))?;
     let mut client = base_client(settings)?.set_auth_uri(
         AuthUrl::new(auth_url.clone())
-            .map_err(|e| anyhow::anyhow!("invalid oauth auth_url {:?}: {e}", auth_url))?,
+            .map_err(|e| invalid("auth_url", auth_url, e))?,
     );
     if let Some(redirect) = &settings.redirect_url {
         client = client.set_redirect_uri(
             RedirectUrl::new(redirect.clone())
-                .map_err(|e| anyhow::anyhow!("invalid oauth redirect_url {:?}: {e}", redirect))?,
+                .map_err(|e| invalid("redirect_url", redirect, e))?,
         );
     }
     let mut req = client.authorize_url(CsrfToken::new_random);
@@ -203,6 +211,30 @@ pub fn authorize_url(
     }
     let (url, csrf) = req.set_pkce_challenge(challenge).url();
     Ok((url.to_string(), csrf.secret().clone()))
+}
+
+/// The error for a setting that does not parse. The default build names the value and the parser's
+/// reason; with `secretscan` the operator's URL and the library's text are left out of the error.
+fn invalid(name: &str, value: &str, e: impl std::fmt::Display) -> anyhow::Error {
+    #[cfg(feature = "secretscan")]
+    {
+        let _ = (value, e);
+        anyhow::anyhow!("invalid oauth {name}")
+    }
+    #[cfg(not(feature = "secretscan"))]
+    anyhow::anyhow!("invalid oauth {name} {value:?}: {e}")
+}
+
+/// The error for a failed token exchange; the library's text names the token URL, so with
+/// `secretscan` it is left out.
+fn failed(what: &str, e: impl std::fmt::Display) -> anyhow::Error {
+    #[cfg(feature = "secretscan")]
+    {
+        let _ = e;
+        anyhow::anyhow!("oauth {what} failed")
+    }
+    #[cfg(not(feature = "secretscan"))]
+    anyhow::anyhow!("oauth {what} failed: {e}")
 }
 
 /// Client-credentials grant → access token string (AUTH-05).
@@ -219,7 +251,7 @@ pub async fn exchange_client_credentials(
     let token = req
         .request_async(&http)
         .await
-        .map_err(|e| anyhow::anyhow!("oauth client-credentials exchange failed: {e}"))?;
+        .map_err(|e| failed("client-credentials exchange", e))?;
     Ok(token.access_token().secret().clone())
 }
 
@@ -236,7 +268,7 @@ pub async fn exchange_code(
     if let Some(redirect) = &settings.redirect_url {
         client = client.set_redirect_uri(
             RedirectUrl::new(redirect.clone())
-                .map_err(|e| anyhow::anyhow!("invalid oauth redirect_url {:?}: {e}", redirect))?,
+                .map_err(|e| invalid("redirect_url", redirect, e))?,
         );
     }
     let http = http_client(reqwest_client.clone());
@@ -245,7 +277,7 @@ pub async fn exchange_code(
         .set_pkce_verifier(PkceCodeVerifier::new(verifier.to_string()))
         .request_async(&http)
         .await
-        .map_err(|e| anyhow::anyhow!("oauth authorization-code exchange failed: {e}"))?;
+        .map_err(|e| failed("authorization-code exchange", e))?;
     Ok(token.access_token().secret().clone())
 }
 
@@ -322,6 +354,40 @@ mod tests {
         assert!(url.contains("scope=read"));
         assert!(url.contains("response_type=code"));
         assert!(!csrf.is_empty());
+    }
+
+    /// With `secretscan` the returned errors hold neither the operator's URLs nor the library's text.
+    #[cfg(feature = "secretscan")]
+    #[tokio::test]
+    async fn errors_hold_no_operator_url() {
+        let client = build_token_client("t", std::time::Duration::from_secs(5)).unwrap();
+        let mut bad = settings();
+        bad.token_url = "not a url with-marker-9c1".to_string();
+        let e = format!("{:#}", exchange_client_credentials(&bad, &client).await.unwrap_err());
+        assert!(!e.contains("marker-9c1"), "token_url error: {e}");
+
+        let mut bad = settings();
+        bad.redirect_url = Some("not a url with-marker-9c2".to_string());
+        let e = format!("{:#}", authorize_url(&bad, pkce_pair().0).unwrap_err());
+        assert!(!e.contains("marker-9c2"), "redirect_url error: {e}");
+        let e = format!("{:#}", exchange_code(&bad, "c", "v", &client).await.unwrap_err());
+        assert!(!e.contains("marker-9c2"), "redirect_url error: {e}");
+
+        let mut bad = settings();
+        bad.auth_url = Some("not a url with-marker-9c3".to_string());
+        let e = format!("{:#}", authorize_url(&bad, pkce_pair().0).unwrap_err());
+        assert!(!e.contains("marker-9c3"), "auth_url error: {e}");
+
+        // a refused connection: the library's text names the token URL and its port
+        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = dead.local_addr().unwrap().port().to_string();
+        drop(dead);
+        let mut refused = settings();
+        refused.token_url = format!("http://127.0.0.1:{port}/token-marker-9c4");
+        let e = format!("{:#}", exchange_client_credentials(&refused, &client).await.unwrap_err());
+        assert!(!e.contains(&port) && !e.contains("marker-9c4"), "exchange error: {e}");
+        let e = format!("{:#}", exchange_code(&refused, "c", "v", &client).await.unwrap_err());
+        assert!(!e.contains(&port) && !e.contains("marker-9c4"), "code exchange error: {e}");
     }
 
     #[test]

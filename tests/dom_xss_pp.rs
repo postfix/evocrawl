@@ -113,7 +113,7 @@ fn policy(port: u16) -> WirePolicy {
 /// `ProtoPollutionFinding` of KIND `"dom: prototype-pollution-source"`, `Firm`. Kind (b): a
 /// `prototypePollution -> innerHTML` taint finding with a `prototype-pollution` gadget step
 /// `executed=true`, tiered per-candidate `Firm`.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires real Chrome + built evocrawl-sidecar; run: cargo build -p evocrawl-sidecar && cargo test -p evocrawl --features sidecar,dom-xss --test dom_xss_pp -- --ignored --nocapture"]
 async fn pp_gadget_fires_both_kinds_per_candidate_firm() {
     let bin = sidecar_bin();
@@ -166,7 +166,7 @@ async fn pp_gadget_fires_both_kinds_per_candidate_firm() {
 /// consumes it, WHILE an unrelated load XSS makes `xss_execution=true`. Kind (b) MUST stay
 /// `executed=false` / not Firm (a `prototype-pollution-gadget`/`NotObserved` cap). Turns RED if the
 /// gadget oracle fires from the per-run stamp instead of the per-candidate delta.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires real Chrome + built evocrawl-sidecar; run: cargo build -p evocrawl-sidecar && cargo test -p evocrawl --features sidecar,dom-xss --test dom_xss_pp -- --ignored --nocapture"]
 async fn pp_source_only_control_gadget_stays_notobserved() {
     let bin = sidecar_bin();
@@ -214,7 +214,7 @@ async fn pp_source_only_control_gadget_stays_notobserved() {
 /// XSS makes `xss_execution=true`. The source sentinel MUST never fire -> NO `ProtoPollutionFinding`,
 /// a `prototype-pollution-source`/`NotObserved` cap. Turns RED if the SOURCE oracle reports pollution
 /// from the per-run stamp rather than the accessor sentinel.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires real Chrome + built evocrawl-sidecar; run: cargo build -p evocrawl-sidecar && cargo test -p evocrawl --features sidecar,dom-xss --test dom_xss_pp -- --ignored --nocapture"]
 async fn pp_benign_control_source_stays_notobserved() {
     let bin = sidecar_bin();
@@ -251,7 +251,7 @@ async fn pp_benign_control_source_stays_notobserved() {
 /// evals. Two sequences against `/pp_leak` with ONE executor; a fresh incognito context per sequence
 /// (P113 DEC-113-1) means the localStorage carryover key set in sequence 1 does NOT survive into
 /// sequence 2 — so the distinctive `LEAK:pp_carryover` sentinel NEVER fires.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires real Chrome + built evocrawl-sidecar; run: cargo build -p evocrawl-sidecar && cargo test -p evocrawl --features sidecar,dom-xss --test dom_xss_pp -- --ignored --nocapture"]
 async fn pp_state_does_not_leak_across_evals() {
     let bin = sidecar_bin();

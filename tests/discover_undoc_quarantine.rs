@@ -185,7 +185,7 @@ async fn discriminating_control_non_guessed_canary_does_calibrate() {
 #[test]
 fn seed_undoc_is_guessed_noncanary_capped_and_deterministic() {
     let known = openapi_known_op("http://127.0.0.1:9");
-    let a = seed_undoc_op_genes(&[known.clone()], 8);
+    let a = seed_undoc_op_genes(std::slice::from_ref(&known), 8);
     let b = seed_undoc_op_genes(&[known], 8);
 
     assert!(!a.is_empty());

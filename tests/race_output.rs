@@ -18,6 +18,8 @@
 
 #![cfg(feature = "race")]
 
+mod common;
+
 use evocrawl::capability::CapabilityStatus;
 use evocrawl::crawl::StopReason;
 use evocrawl::detect::findings::{Confidence, Finding, ReproducibleRequest, Severity};
@@ -67,6 +69,10 @@ fn empty_surface() -> AttackSurface {
         declared_invariants: Vec::new(),
         #[cfg(feature = "multistep")]
         declared_flows: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_findings: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_coverage: Default::default(),
     }
 }
 
@@ -82,13 +88,13 @@ fn finding(kind: &str, cwe: u32, confidence: Confidence, evidence: &str) -> Find
         cwe: Some(cwe),
         endpoint: format!("/{kind}"),
         param: "coupon".to_string(),
-        payload: "evorace-b0".to_string(),
+        payload: "evorace-b-1a2b3c4d0".to_string(),
         evidence: evidence.to_string(),
         request: ReproducibleRequest::build(
             "POST",
             "https://target.test/redeem",
             Vec::new(),
-            Some("coupon=evorace-b0".to_string()),
+            Some("coupon=evorace-b-1a2b3c4d0".to_string()),
         ),
     }
 }
@@ -148,7 +154,7 @@ fn family_table() -> Vec<FamilyCoverage> {
 
 fn synthetic_report() -> ScanReport {
     ScanReport {
-        surface: empty_surface(),
+        notes: Vec::new(),
         findings: vec![
             finding(
                 "race-limit-overrun",
@@ -169,11 +175,8 @@ fn synthetic_report() -> ScanReport {
                 "balance-TOCTOU (Declared): a concurrent over-draw past the declared ceiling",
             ),
         ],
-        finding_fidelity: Vec::new(),
-        coverage: Vec::new(),
-        #[cfg(feature = "proto")]
-        adapter_capabilities: Vec::new(),
         family_coverage: family_table(),
+        ..crate::common::blank_report(empty_surface())
     }
 }
 

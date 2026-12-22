@@ -275,7 +275,13 @@ impl AsyncApiAdapter {
             }
         }
         for url in &fetch {
+            let mut cut = false;
             let parsed = match harness.observe(url).await {
+                // a cut body is empty: it is no document, and the warning says it was cut
+                Ok(res) if res.end != crate::detect::harness::BodyEnd::Complete => {
+                    cut = true;
+                    false
+                }
                 Ok(res) if looks_like_asyncapi(&res.body) => {
                     channels.extend(Self::import(&res.body));
                     true
@@ -285,9 +291,18 @@ impl AsyncApiAdapter {
             // Operator-facing honesty (v10 close, Info-2): an EXPLICIT `--asyncapi-doc` that fails
             // to fetch/parse gets a warning — otherwise indistinguishable from "doc had no channels".
             if !parsed && doc_url == Some(url.as_str()) {
-                tracing::warn!(
-                    "--asyncapi-doc {url}: not recovered (off-scope, fetch failed, or not an AsyncAPI doc)"
-                );
+                // the operator's URL is target text: not logged when secretscan is on
+                #[cfg(feature = "secretscan")]
+                let url = "[withheld]";
+                if cut {
+                    tracing::warn!(
+                        "--asyncapi-doc {url}: not recovered (the document was cut: over the size limit, broken off or timed out)"
+                    );
+                } else {
+                    tracing::warn!(
+                        "--asyncapi-doc {url}: not recovered (off-scope, fetch failed, or not an AsyncAPI doc)"
+                    );
+                }
             }
         }
 

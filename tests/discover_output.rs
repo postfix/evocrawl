@@ -13,7 +13,8 @@
 
 #![cfg(feature = "discover")]
 
-use evocrawl::crawl::StopReason;
+mod common;
+
 use evocrawl::detect::ScanReport;
 use evocrawl::detect::sarif::to_sarif;
 use evocrawl::evo::{GUESSED_EVIDENCE_TAG, InferredParam, InferredSchema, InferredType, discovery_coverage_table};
@@ -25,24 +26,7 @@ use evocrawl::report::AttackSurface;
 const SEED: &str = "https://target.test/";
 
 fn empty_surface() -> AttackSurface {
-    AttackSurface {
-        seed: SEED.to_string(),
-        target_revision: Default::default(),
-        rest_operations: Vec::new(),
-        graphql_operations: Vec::new(),
-        ws_endpoints: Vec::new(),
-        soap_operations: Vec::new(),
-        grpcweb_endpoints: Vec::new(),
-        asyncapi_channels: Vec::new(),
-        stopped_reason: StopReason::Completed,
-        pages: vec![],
-        forms: vec![],
-        endpoints: vec![],
-        discovered_endpoints: vec![],
-        evo: Default::default(),
-        evo_fidelity: None,
-        declared_invariants: Vec::new(),
-    }
+    crate::common::blank_surface(SEED.to_string())
 }
 
 /// A recovered op carrying BOTH honesty axes explicitly.
@@ -154,16 +138,10 @@ fn discovery_report() -> ScanReport {
         identifier: "id".to_string(),
     }];
     ScanReport {
-        surface: empty_surface(),
-        findings: Vec::new(),
-        finding_fidelity: Vec::new(),
-        coverage: Vec::new(),
-        adapter_capabilities: Vec::new(),
         discovered_operations: ops,
         discovery_links: links,
         discovery_coverage: discovery_coverage_table(),
-        #[cfg(feature = "proto-grpcweb-mutate")]
-        grpcweb_mutate_status: Vec::new(),
+        ..crate::common::blank_report(empty_surface())
     }
 }
 
@@ -548,16 +526,10 @@ fn full_family_discovery_report() -> ScanReport {
         identifier: "id".to_string(),
     }];
     ScanReport {
-        surface: empty_surface(),
-        findings: Vec::new(),
-        finding_fidelity: Vec::new(),
-        coverage: Vec::new(),
-        adapter_capabilities: Vec::new(),
         discovered_operations: ops,
         discovery_links: links,
         discovery_coverage: discovery_coverage_table(),
-        #[cfg(feature = "proto-grpcweb-mutate")]
-        grpcweb_mutate_status: Vec::new(),
+        ..crate::common::blank_report(empty_surface())
     }
 }
 
@@ -742,16 +714,9 @@ fn undoc_discovery_report() -> ScanReport {
         guessed_op("POST /api/secret", "POST", DiscoveryEvidence::PolicyBlocked, false),
     ];
     ScanReport {
-        surface: empty_surface(),
-        findings: Vec::new(),
-        finding_fidelity: Vec::new(),
-        coverage: Vec::new(),
-        adapter_capabilities: Vec::new(),
         discovered_operations: ops,
-        discovery_links: Vec::new(),
         discovery_coverage: discovery_coverage_table(),
-        #[cfg(feature = "proto-grpcweb-mutate")]
-        grpcweb_mutate_status: Vec::new(),
+        ..crate::common::blank_report(empty_surface())
     }
 }
 

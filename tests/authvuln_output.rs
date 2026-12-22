@@ -74,6 +74,10 @@ fn empty_surface() -> AttackSurface {
         declared_invariants: Vec::new(),
         #[cfg(feature = "multistep")]
         declared_flows: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_findings: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_coverage: Default::default(),
     }
 }
 
@@ -106,13 +110,10 @@ fn family_table() -> Vec<FamilyCoverage> {
 
 fn synthetic_report() -> ScanReport {
     ScanReport {
-        surface: empty_surface(),
         findings: KIND_CWE.iter().map(|(k, c)| finding(k, *c)).collect(),
-        finding_fidelity: Vec::new(),
-        coverage: Vec::new(),
-        #[cfg(feature = "proto")]
-        adapter_capabilities: Vec::new(),
+        notes: Vec::new(),
         family_coverage: family_table(),
+        ..crate::common::blank_report(empty_surface())
     }
 }
 
@@ -183,13 +184,10 @@ fn harness_for(server: &common::FixtureServer) -> Harness {
 
 fn report_of(findings: Vec<Finding>, cov: Vec<FamilyCoverage>) -> ScanReport {
     ScanReport {
-        surface: empty_surface(),
         findings,
-        finding_fidelity: Vec::new(),
-        coverage: Vec::new(),
-        #[cfg(feature = "proto")]
-        adapter_capabilities: Vec::new(),
+        notes: Vec::new(),
         family_coverage: cov,
+        ..crate::common::blank_report(empty_surface())
     }
 }
 

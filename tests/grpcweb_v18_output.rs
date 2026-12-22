@@ -55,6 +55,10 @@ fn empty_surface() -> AttackSurface {
         declared_invariants: Vec::new(),
         #[cfg(feature = "multistep")]
         declared_flows: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_findings: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_coverage: Default::default(),
     }
 }
 
@@ -120,6 +124,7 @@ fn v18_report() -> ScanReport {
     ScanReport {
         surface,
         findings,
+        notes: Vec::new(),
         finding_fidelity: Vec::new(),
         coverage: Vec::new(),
         #[cfg(feature = "proto")]
@@ -254,4 +259,186 @@ fn output_is_deterministic() {
     assert_eq!(sarif_of(&r), sarif_of(&r), "SARIF non-deterministic");
     // And across two independently built reports (no run-to-run drift).
     assert_eq!(sarif_of(&v18_report()), sarif_of(&v18_report()), "SARIF drift across builds");
+}
+
+// ── grpcweb-rows: `status` is the label, `note` holds the numbers ────────────────────────────────
+
+use evocrawl::detect::grpcweb_oracle::Untested;
+
+/// One row for each form of the status: the numbers (label, note) each must carry.
+fn rows_in_every_form() -> Vec<(GrpcWebMutateStatus, &'static str, &'static str)> {
+    let some = || Untested { unit: "mutations", tested: 3, limit: 2, ..Untested::default() };
+    let none = || Untested { unit: "mutations", refused: 4, ..Untested::default() };
+    let nothing = || Untested { unit: "comparisons", cut: 2, ..Untested::default() };
+    vec![
+        (GrpcWebMutateStatus::new(format!("{SEED}/a.A/Some"), OracleStatus::Partial(some())), "degraded", "2 of 5 mutations not tested (2 not sent, the request limit was used up)"),
+        (GrpcWebMutateStatus::with_counts(format!("{SEED}/a.A/None"), OracleStatus::PolicyBlocked, &none()), "policy_blocked", "4 of 4 mutations not tested (4 refused by the method or address rule (--allow-destructive lifts the method rule))"),
+        (GrpcWebMutateStatus::new(format!("{SEED}/a.A/Cut"), OracleStatus::Unassessed(nothing())), "unassessed", "2 of 2 comparisons not tested (2 answer cut)"),
+        (GrpcWebMutateStatus::new(format!("{SEED}/a.A/Found"), OracleStatus::SupportedPartial(some())), "supported", "2 of 5 mutations not tested (2 not sent, the request limit was used up)"),
+        (GrpcWebMutateStatus::new(format!("{SEED}/a.A/Clean"), OracleStatus::Supported), "supported", ""),
+        (GrpcWebMutateStatus::new(format!("{SEED}/a.A/Seen"), OracleStatus::NotObserved), "not_observed", ""),
+    ]
+}
+
+#[test]
+fn each_status_label_with_its_note_round_trips_in_all_three_formats() {
+    let table = rows_in_every_form();
+    let mut r = v18_report();
+    r.grpcweb_mutate_status = table.iter().map(|(row, _, _)| row.clone()).collect();
+    let check = |where_: &str, rows: Vec<&serde_json::Value>| {
+        assert_eq!(rows.len(), table.len(), "{where_}");
+        for (row, (want, label, note)) in rows.iter().zip(&table) {
+            assert_eq!(row["endpoint"], want.endpoint, "{where_}");
+            assert_eq!(row["status"], *label, "{where_}: {row}");
+            if note.is_empty() {
+                assert!(row.get("note").is_none(), "{where_}: a row without numbers has no note: {row}");
+            } else {
+                assert_eq!(row["note"], *note, "{where_}: {row}");
+            }
+        }
+    };
+    let json: serde_json::Value = serde_json::from_str(&json_of(&r)).unwrap();
+    check("json", json["grpcweb_mutate_status"].as_array().unwrap().iter().collect());
+    let lines: Vec<serde_json::Value> = ndjson_of(&r).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    check("ndjson", lines.iter().filter(|l| l["kind"] == "grpcweb_mutate_status").collect());
+    let sarif = to_sarif(&r);
+    check("sarif", sarif["runs"][0]["properties"]["evocrawl/grpcweb_mutate_status"].as_array().unwrap().iter().collect());
+    // back: the JSON loads into the same rows
+    let back: ScanReport = serde_json::from_str(&json_of(&r)).unwrap();
+    assert_eq!(back.grpcweb_mutate_status, r.grpcweb_mutate_status);
+}
+
+/// A report written before the `note` and `check` fields loads, and a mutation row without a note
+/// is written as before (no new keys).
+#[test]
+fn a_report_written_before_loads_and_a_plain_row_is_unchanged() {
+    let old = r#"{"endpoint":"https://t.test/a.A/B","status":"degraded: 2 of 5 mutations not tested (2 answer cut)"}"#;
+    let row: GrpcWebMutateStatus = serde_json::from_str(old).unwrap();
+    assert!(row.note.is_empty() && row.check.is_empty(), "{row:?}");
+    assert_eq!(serde_json::to_string(&row).unwrap(), old, "the row is written back as it was");
+    let plain = serde_json::to_string(&GrpcWebMutateStatus::new("e".into(), OracleStatus::Supported)).unwrap();
+    assert_eq!(plain, r#"{"endpoint":"e","status":"supported"}"#);
+}
+
+/// Without a gRPC-Web endpoint there are no rows, and nothing of them is written in any format.
+#[test]
+fn no_endpoint_no_rows_and_no_key_in_any_format() {
+    for selected in [true, false] {
+        assert!(GrpcWebMutateStatus::bola_rows(Vec::new(), selected, false).is_empty());
+    }
+    let mut r = v18_report();
+    r.grpcweb_mutate_status = GrpcWebMutateStatus::bola_rows(Vec::new(), true, false);
+    for blob in [json_of(&r), ndjson_of(&r), sarif_of(&r)] {
+        assert!(!blob.contains("grpcweb_mutate_status") && !blob.contains("grpcweb-bola"), "{blob}");
+    }
+}
+
+// ── h2reflect-coverage-reason: why a native-h2 reflection was not tried ──────────────────────────
+
+#[cfg(feature = "proto-h2-reflect")]
+mod h2_reflect_reason {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use evocrawl::capability::CapabilityStatus;
+    use evocrawl::detect::harness::{Harness, Identity, ScanConfig};
+    use evocrawl::protocol::grpcweb::GrpcWebAdapter;
+    use evocrawl::ratelimit::HostRateLimiter;
+    use evocrawl::scope::Scope;
+    use evocrawl::surface::GrpcWebEndpoint;
+
+    const SERVICE: &str = "pkg.Svc";
+
+    /// A TCP listener that counts the connections it accepts.
+    async fn counter() -> (u16, Arc<AtomicUsize>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let count = Arc::new(AtomicUsize::new(0));
+        let counted = count.clone();
+        tokio::spawn(async move {
+            while let Ok((sock, _)) = listener.accept().await {
+                counted.fetch_add(1, Ordering::SeqCst);
+                drop(sock);
+            }
+        });
+        (port, count)
+    }
+
+    fn harness(origin: &str, excludes: &[&str], blocklist: &[&str], budget: usize) -> Harness {
+        let seed = url::Url::parse(origin).unwrap();
+        let excludes: Vec<String> = excludes.iter().map(|s| s.to_string()).collect();
+        let config = Arc::new(ScanConfig {
+            scope: Scope::new(&seed, &[], &[], &excludes),
+            allow_destructive: false,
+            destructive_blocklist: blocklist.iter().map(|s| s.to_string()).collect(),
+            rate_limiter: HostRateLimiter::new(0),
+            budget: Arc::new(AtomicUsize::new(budget)),
+            budget_max: budget.max(1),
+        });
+        Harness { config, identity: Arc::new(Identity::anonymous().unwrap()) }
+    }
+
+    async fn run(excludes: &[&str], blocklist: &[&str], budget: usize) -> (GrpcWebAdapter, evocrawl::report::AttackSurface, usize) {
+        let (port, count) = counter().await;
+        let origin = format!("https://127.0.0.1:{port}");
+        let mut surface = super::empty_surface();
+        surface.grpcweb_endpoints.push(GrpcWebEndpoint {
+            service: SERVICE.to_string(),
+            method: "Echo".to_string(),
+            endpoint: format!("{origin}/{SERVICE}/Echo"),
+            content_subtype: "grpc-web-text".to_string(),
+            schema_coverage: "degraded".to_string(),
+            reachable: false,
+            reflect_transport: String::new(),
+        });
+        let h = harness(&format!("{origin}/"), excludes, blocklist, budget);
+        let adapter = GrpcWebAdapter::enrich_surface_reflect_h2(&mut surface, &h).await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        (adapter, surface, count.load(Ordering::SeqCst))
+    }
+
+    fn row(adapter: &GrpcWebAdapter) -> Option<evocrawl::capability::AdapterCapability> {
+        adapter.native_reflect_capability().into_iter().find(|r| r.capability == "reflect-native-h2")
+    }
+
+    /// An excluded service: no connection, and the row says it was not tried, why, and which service.
+    #[tokio::test]
+    async fn an_excluded_service_is_named_as_not_tried_with_its_reason() {
+        let (adapter, surface, connections) = run(&["pkg.Svc"], &[], 100).await;
+        assert_eq!(connections, 0);
+        assert_eq!(surface.grpcweb_endpoints[0].schema_coverage, "degraded");
+        let row = row(&adapter).expect("a row");
+        assert_eq!(row.status, CapabilityStatus::PolicyBlocked, "{row:?}");
+        assert!(row.note.contains("not tried") && row.note.contains("out of scope") && row.note.contains(SERVICE), "{}", row.note);
+    }
+
+    #[tokio::test]
+    async fn a_blocked_word_is_named_as_destructive_gated() {
+        let (adapter, _, connections) = run(&[], &["Svc"], 100).await;
+        assert_eq!(connections, 0);
+        let row = row(&adapter).expect("a row");
+        assert_eq!(row.status, CapabilityStatus::PolicyBlocked, "{row:?}");
+        assert!(row.note.contains("blocked word") && row.note.contains(SERVICE), "{}", row.note);
+    }
+
+    #[tokio::test]
+    async fn an_exhausted_budget_is_named_as_the_request_limit() {
+        let (adapter, _, connections) = run(&[], &[], 0).await;
+        assert_eq!(connections, 0);
+        let row = row(&adapter).expect("a row");
+        assert_eq!(row.status, CapabilityStatus::Unassessed, "{row:?}");
+        assert!(row.note.contains("request limit"), "{}", row.note);
+    }
+
+    /// The path that is not refused: the door connects (the listener does not speak TLS, so the
+    /// recon fails as a transport failure). Nothing is asserted about a refusal.
+    #[tokio::test]
+    async fn a_service_that_is_not_excluded_is_still_tried() {
+        let (adapter, surface, connections) = run(&["unrelated.pattern"], &[], 100).await;
+        assert!(connections >= 1, "a connection arrived");
+        assert_eq!(surface.grpcweb_endpoints[0].schema_coverage, "degraded");
+        if let Some(row) = row(&adapter) {
+            assert!(!row.note.contains("out of scope") && !row.note.contains("blocked word"), "{}", row.note);
+        }
+    }
 }

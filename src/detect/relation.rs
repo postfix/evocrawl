@@ -124,9 +124,14 @@ pub enum CoverageStatus {
     /// The relation was exercised but a required noise/isolation control was absent, so the finding
     /// (if any) is capped at Medium/Tentative.
     AssessedControlAbsent,
+    /// Some comparisons of the relation were judged and some were not (an answer cut off by the size
+    /// or time limit, a broken transfer, or a request a gate refused). The note gives the number of
+    /// reads not judged, by reason; a missing control stays named in it.
+    AssessedInPart,
     /// The relation is applicable but no principal/credential was supplied to exercise it.
     CapabilityUnavailable,
-    /// The relation is off by default and was not run (revoked lifecycle with no revoked credential).
+    /// The relation was not run (revoked lifecycle with no revoked credential), or it ran and no
+    /// comparison could be judged although there were objects (every read cut off or refused).
     NotAssessed,
     /// No oracle ships for this relation in v5 (`Privileged` / `Delegated`).
     NotAssessedV5,
@@ -184,6 +189,7 @@ impl CoverageStatus {
         match self {
             CoverageStatus::Assessed => "assessed",
             CoverageStatus::AssessedControlAbsent => "assessed_control_absent",
+            CoverageStatus::AssessedInPart => "assessed_in_part",
             CoverageStatus::CapabilityUnavailable => "capability_unavailable",
             CoverageStatus::NotAssessed => "not_assessed",
             CoverageStatus::NotAssessedV5 => "v5_not_assessed",
@@ -195,6 +201,7 @@ impl CoverageStatus {
         Some(match s {
             "assessed" => CoverageStatus::Assessed,
             "assessed_control_absent" => CoverageStatus::AssessedControlAbsent,
+            "assessed_in_part" => CoverageStatus::AssessedInPart,
             "capability_unavailable" => CoverageStatus::CapabilityUnavailable,
             "not_assessed" => CoverageStatus::NotAssessed,
             "v5_not_assessed" => CoverageStatus::NotAssessedV5,

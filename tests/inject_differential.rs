@@ -42,10 +42,12 @@ fn qs_effective(query: &str, field: &str) -> (String, bool) {
         let k = k.into_owned();
         if k == field {
             scalar = Some(v.into_owned());
-        } else if let Some(open) = k.find('[') {
-            if k.ends_with(']') && k[..open] == *field && k[open + 1..].starts_with('$') {
-                return (v.into_owned(), true); // operator object interpreted
-            }
+        } else if let Some(open) = k.find('[')
+            && k.ends_with(']')
+            && k[..open] == *field
+            && k[open + 1..].starts_with('$')
+        {
+            return (v.into_owned(), true); // operator object interpreted
         }
     }
     (scalar.unwrap_or_default(), false)

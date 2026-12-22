@@ -14,18 +14,14 @@ use std::sync::atomic::AtomicUsize;
 
 use url::Url;
 
-use evocrawl::capability::CapabilityStatus;
-use evocrawl::crawl::StopReason;
-use evocrawl::detect::Detector;
 use evocrawl::detect::harness::{EnumBudget, Harness, Identity, ScanConfig};
 use evocrawl::detect::multistep::reserved::{
     drain_and_correlate_chains, ChainCorrelation, ChainToken, PendingChain,
-    ReservedMultistepDetector, TaintChainRegistry, RESERVED_FAMILY_CWES,
+    TaintChainRegistry, RESERVED_FAMILY_CWES,
 };
 use evocrawl::detect::multistep::budget::{FamilyBudgets, MULTISTEP_FAMILIES};
 use evocrawl::login::FormLogin;
 use evocrawl::ratelimit::HostRateLimiter;
-use evocrawl::report::AttackSurface;
 use evocrawl::scope::Scope;
 use evocrawl::surface::FlowSource;
 
@@ -46,36 +42,6 @@ fn harness_for(server: &FixtureServer) -> Harness {
     Harness {
         config,
         identity: Arc::new(Identity::anonymous().unwrap()),
-    }
-}
-
-fn empty_surface(seed: &str) -> AttackSurface {
-    AttackSurface {
-        seed: seed.to_string(),
-        stopped_reason: StopReason::Completed,
-        pages: vec![],
-        forms: vec![],
-        endpoints: vec![],
-        discovered_endpoints: vec![],
-        evo: Default::default(),
-        evo_fidelity: None,
-        target_revision: Default::default(),
-        #[cfg(feature = "proto")]
-        rest_operations: vec![],
-        #[cfg(feature = "proto")]
-        graphql_operations: vec![],
-        #[cfg(feature = "proto")]
-        ws_endpoints: vec![],
-        #[cfg(feature = "proto")]
-        soap_operations: vec![],
-        #[cfg(feature = "proto")]
-        grpcweb_endpoints: vec![],
-        #[cfg(feature = "proto")]
-        asyncapi_channels: vec![],
-        #[cfg(feature = "proto")]
-        declared_invariants: Vec::new(),
-        #[cfg(feature = "multistep")]
-        declared_flows: Vec::new(),
     }
 }
 

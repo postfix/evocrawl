@@ -59,6 +59,10 @@ fn write_surface(base: &str, page: &str) -> std::path::PathBuf {
         grpcweb_endpoints: Vec::new(),
         #[cfg(feature = "proto")]
         asyncapi_channels: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_findings: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_coverage: Default::default(),
         stopped_reason: StopReason::MaxPages,
         pages: vec![PageEntry {
             url: page.to_string(),

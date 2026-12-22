@@ -18,6 +18,8 @@
 
 #![cfg(feature = "h2probe")]
 
+mod common;
+
 use evocrawl::capability::CapabilityStatus;
 use evocrawl::crawl::StopReason;
 use evocrawl::detect::findings::{Confidence, Finding, ReproducibleRequest, Severity};
@@ -60,6 +62,10 @@ fn empty_surface() -> AttackSurface {
         declared_invariants: Vec::new(),
         #[cfg(feature = "multistep")]
         declared_flows: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_findings: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_coverage: Default::default(),
     }
 }
 
@@ -183,13 +189,10 @@ fn family_table() -> Vec<FamilyCoverage> {
 
 fn synthetic_report() -> ScanReport {
     ScanReport {
-        surface: empty_surface(),
         findings: h2_findings(),
-        finding_fidelity: Vec::new(),
-        coverage: Vec::new(),
-        #[cfg(feature = "proto")]
-        adapter_capabilities: Vec::new(),
+        notes: Vec::new(),
         family_coverage: family_table(),
+        ..crate::common::blank_report(empty_surface())
     }
 }
 

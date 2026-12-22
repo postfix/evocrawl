@@ -78,6 +78,10 @@ fn empty_surface() -> AttackSurface {
         evo_fidelity: None,
         declared_invariants: Vec::new(),
         declared_flows: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_findings: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_coverage: Default::default(),
     }
 }
 
@@ -114,12 +118,10 @@ fn family_table() -> Vec<FamilyCoverage> {
 
 fn synthetic_report() -> ScanReport {
     ScanReport {
-        surface: empty_surface(),
         findings: KIND_CWE.iter().map(|(k, c)| finding(k, *c)).collect(),
-        finding_fidelity: Vec::new(),
-        coverage: Vec::new(),
-        adapter_capabilities: Vec::new(),
+        notes: Vec::new(),
         family_coverage: family_table(),
+        ..crate::common::blank_report(empty_surface())
     }
 }
 
@@ -277,6 +279,10 @@ fn chain_surface(base: &str, sink_class: &str) -> AttackSurface {
             }],
             variants: vec![],
         }],
+        #[cfg(feature = "secretscan")]
+        secret_findings: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_coverage: Default::default(),
     }
 }
 
@@ -339,12 +345,10 @@ async fn sec14_server_secret_never_reaches_output() {
 
     assert!(!findings.is_empty(), "expected a Firm chain-sqli finding");
     let report = ScanReport {
-        surface,
         findings: findings.clone(),
-        finding_fidelity: Vec::new(),
-        coverage: Vec::new(),
-        adapter_capabilities: Vec::new(),
+        notes: Vec::new(),
         family_coverage: det.family_coverage(),
+        ..crate::common::blank_report(surface)
     };
     let json = serde_json::to_string(&report).unwrap();
     let nd = ndjson(&report);

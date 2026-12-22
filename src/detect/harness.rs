@@ -11,7 +11,7 @@ use std::time::Duration;
 use url::Url;
 
 use crate::auth::{Auth, AuthContext, AuthScope, OriginScopedJar, build_jar};
-use crate::destructive::is_destructive;
+use crate::destructive::{has_blocked_word, is_destructive};
 use crate::fetch::rustls_config;
 use crate::ratelimit::HostRateLimiter;
 use crate::scope::{Scope, authority};
@@ -217,6 +217,32 @@ pub enum HarnessError {
     Request(anyhow::Error),
 }
 
+impl HarnessError {
+    /// A gate said no before any request left: out of scope, method denied, destructive URL, or
+    /// the budget is spent. The single place that names these four; a `Request` error is not one.
+    pub fn is_refusal(&self) -> bool {
+        !matches!(self, HarnessError::Request(_))
+    }
+
+    /// No connection to the target came up, so nothing of the request left. A total time limit that
+    /// ends while connecting is not recognized as this (see `is_timeout`): that request "may have left".
+    pub fn never_connected(&self) -> bool {
+        matches!(self, HarnessError::Request(e)
+            if e.chain().any(|c| c.downcast_ref::<reqwest::Error>().is_some_and(reqwest::Error::is_connect)))
+    }
+
+    /// The request MAY have left and was then ended by the client's time limit (a `reqwest` timeout
+    /// in the error chain that is not a connect timeout). The identity clients have only a total
+    /// limit, no connect limit: a connection that never came up also ends as this timeout, so
+    /// `true` means "may have been sent", never "was received".
+    #[cfg(feature = "oast")]
+    pub fn is_timeout(&self) -> bool {
+        matches!(self, HarnessError::Request(e)
+            if e.chain().any(|c| c.downcast_ref::<reqwest::Error>()
+                .is_some_and(|e| e.is_timeout() && !e.is_connect())))
+    }
+}
+
 impl std::fmt::Display for HarnessError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -229,13 +255,32 @@ impl std::fmt::Display for HarnessError {
     }
 }
 
+/// How the body of an answer ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BodyEnd {
+    /// The whole body was read.
+    Complete,
+    /// The body is larger than the cap (or its announced length is): not read.
+    TooLarge,
+    /// The transfer broke off before the end.
+    Broken,
+    /// The client's time limit ended the transfer after the header.
+    TimedOut,
+}
+
 /// The result of one injection attempt.
 #[derive(Debug)]
 pub struct HarnessResult {
     /// HTTP status code.
     pub status: u16,
-    /// Response body as UTF-8 text.
+    /// Response body as UTF-8 text. Only a body that ended `Complete` is the whole answer: for
+    /// `TooLarge`, `Broken` and `TimedOut` it is empty (the read is not partial), and status and
+    /// headers are still those of the answer. A caller that reads a missing text as "not there"
+    /// ("the page does not contain it", "the two answers are equal") must check `end` first.
     pub body: String,
+    /// How `body` ended. `Complete` also for a door that reads no body (none today: every door
+    /// that returns a `HarnessResult` reads its body through the capped reader).
+    pub end: BodyEnd,
     /// Fully-redacted reproducible request snapshot (for findings output).
     pub request: ReproducibleRequest,
     /// Retained response headers (lowercased name → value): `location`, `set-cookie`,
@@ -397,6 +442,10 @@ fn try_spend(budget: &AtomicUsize, budget_max: usize) -> Result<(), HarnessError
     Ok(())
 }
 
+/// How long each stream of the reset storm may take to reach the server before it is dropped.
+#[cfg(feature = "h2probe")]
+const RAPID_RESET_STREAM_OPEN: std::time::Duration = std::time::Duration::from_millis(2);
+
 /// Non-idempotent HTTP methods gated by the destructive filter.
 const DESTRUCTIVE_METHODS: &[&str] = &["POST", "PUT", "PATCH", "DELETE"];
 
@@ -443,6 +492,38 @@ impl Harness {
             .await
     }
 
+    /// [`Harness::inject_as_snap`] without the snapshot.
+    async fn inject_as_gated(
+        &self,
+        identity: &Identity,
+        candidate: &Candidate,
+        payload: &str,
+        enforce_method_gate: bool,
+        metered: Option<&EnumBudget>,
+    ) -> Result<HarnessResult, HarnessError> {
+        self.inject_as_snap(identity, candidate, payload, enforce_method_gate, metered, &mut None, None)
+            .await
+    }
+
+    /// Like [`Harness::inject`] for a caller that learns its result out of band (a collaborator
+    /// callback): returns, with the result, the request as it was built whenever it may have left,
+    /// also when the send then failed or timed out. `None` means that nothing left: a gate refused the
+    /// request. `Some(request)` means that every gate passed, so the request MAY have left, not that it
+    /// did: a refused connection gives `Some` too, so does a connection that never came up (there is
+    /// only a total time limit), and so does a header value that the client refuses to send.
+    #[cfg(any(feature = "oast", feature = "multistep"))]
+    pub async fn inject_recorded(
+        &self,
+        candidate: &Candidate,
+        payload: &str,
+    ) -> (Result<HarnessResult, HarnessError>, Option<ReproducibleRequest>) {
+        let mut sent = None;
+        let result = self
+            .inject_as_snap(&self.identity, candidate, payload, true, None, &mut sent, None)
+            .await;
+        (result, sent)
+    }
+
     /// The single gate-chain implementation shared by [`Harness::inject_as`] and the read-classified
     /// JSON door. `enforce_method_gate` toggles ONLY gate 2 (the destructive-method check): every
     /// caller keeps gates 1/3/4/5 (scope, destructive-URL, budget, rate) and the sole `send()`.
@@ -453,13 +534,19 @@ impl Harness {
     /// apply — but the destructive-URL gate, budget, rate, and scope all still do, so no state-
     /// changing request can slip through (§9.5 read-only default; mutations stay POLICY_BLOCKED
     /// upstream and never reach here).
-    async fn inject_as_gated(
+    ///
+    /// `configured` names a form field whose value the USER gave (the login name of
+    /// [`Harness::replay_flow`]): the field rule, which judges text of the target, does not touch it.
+    #[allow(clippy::too_many_arguments)] // private; the public doors take at most seven
+    async fn inject_as_snap(
         &self,
         identity: &Identity,
         candidate: &Candidate,
         payload: &str,
         enforce_method_gate: bool,
         metered: Option<&EnumBudget>,
+        snapshot: &mut Option<ReproducibleRequest>,
+        configured: Option<&str>,
     ) -> Result<HarnessResult, HarnessError> {
         // Parse original URL once (used for scope/destructive checks and rate key).
         let base_url = Url::parse(&candidate.url)
@@ -469,22 +556,61 @@ impl Harness {
         if !self.config.scope.in_scope(&base_url) {
             return Err(HarnessError::OutOfScope(candidate.url.clone()));
         }
+        let base_url = self.without_foreign_user_info(base_url);
 
+        // A request body that is one GraphQL query document is a read the protocol overloads onto
+        // POST, so gate 2 does not judge it (as for `inject_json_read`); every other gate holds.
+        #[cfg(feature = "proto")]
+        let enforce_method_gate = enforce_method_gate && !is_graphql_query_request(candidate);
         // Gate 2 — Method gate (SEC-04): deny non-idempotent methods unless explicitly allowed.
         // Skipped ONLY for a caller-classified read (GraphQL query over POST); see the doc above.
-        let method_upper = candidate.method.to_uppercase();
+        // The method judged here is the method that goes on the wire (see `wire_method`).
+        let method_upper = wire_method(candidate);
         if enforce_method_gate
             && !self.config.allow_destructive
             && DESTRUCTIVE_METHODS.contains(&method_upper.as_str())
         {
             return Err(HarnessError::MethodDenied {
-                method: candidate.method.clone(),
+                method: method_upper.clone(),
             });
         }
 
         // Gate 3 — Destructive URL filter (SEC-04): applies even to GET (e.g. /logout?action=delete)
         if is_destructive(&base_url, &self.config.destructive_blocklist) {
             return Err(HarnessError::DestructiveUrl(candidate.url.clone()));
+        }
+        // The name of the tested parameter counts as in a link, never the payload.
+        let is_read = method_upper == "GET";
+        let tested = match &candidate.locus {
+            Locus::QueryParam(name) => Some(url_with_param(&base_url, name, "")),
+            Locus::FormField { field, .. } if is_read => Some(get_form_address(&base_url, &[(field, "")])),
+            _ => None,
+        };
+        if tested.is_some_and(|u| is_destructive(&u, &self.config.destructive_blocklist)) {
+            return Err(HarnessError::DestructiveUrl(candidate.url.clone()));
+        }
+
+        // Gates 1 and 3 again, for the address of a GET form with its fields, as for a link. What the
+        // form sends is decided first, because the address results from it. That work grows with the
+        // form, so a spent budget ends the candidate before it, and a write decides after gate 5.
+        let blocklist = &self.config.destructive_blocklist;
+        let mut fields = Vec::new();
+        if is_read && matches!(candidate.locus, Locus::FormField { .. }) {
+            let spent = match metered {
+                Some(budget) => budget.is_exhausted(),
+                None => self.config.budget_max > 0 && self.config.budget.load(Ordering::Acquire) == 0,
+            };
+            if spent {
+                return Err(HarnessError::BudgetExhausted);
+            }
+            fields = form_fields(&candidate.locus, payload, configured, blocklist);
+            let address = get_form_address(&base_url, &fields);
+            if !self.config.scope.in_scope(&address) {
+                return Err(HarnessError::OutOfScope(candidate.url.clone()));
+            }
+            if is_destructive(&address, blocklist) {
+                return Err(HarnessError::DestructiveUrl(candidate.url.clone()));
+            }
         }
 
         // Gate 4 — Budget (ENGINE-03): spend one unit. `metered` draws from a RESERVED EnumBudget
@@ -501,8 +627,31 @@ impl Harness {
         self.config.rate_limiter.wait(&auth_str).await;
 
         // Gate 6 — Build injected URL + request builder (via the supplied identity's client)
-        let (injected_url, rb, form_body) =
-            self.build_request(identity, &base_url, candidate, payload)?;
+        if !is_read {
+            fields = form_fields(&candidate.locus, payload, configured, blocklist);
+        }
+        let (injected_url, mut rb, form_body) =
+            self.build_request(identity, &base_url, candidate, payload, &fields)?;
+        // A write without a body still says so: some servers answer 411 to a POST without a length.
+        let empty_write = form_body.is_none() && DESTRUCTIVE_METHODS.contains(&method_upper.as_str());
+        if empty_write {
+            rb = rb.header("content-length", "0");
+        }
+
+        // The request as built, kept before the send: it may have left even if no answer comes back.
+        // A huge form body is shortened in the report.
+        let shown_body = form_body.map(|b| shown_form(&fields, 1, "&", |k, v| urlencoded(&[(k, v)])).unwrap_or(b));
+        let request = build_repr_request_with(
+            &method_upper,
+            &injected_url,
+            identity,
+            shown_body,
+            &body_content_type(&candidate.locus),
+            &sent_headers(candidate, payload, empty_write),
+        );
+        if injected_url.as_str().len() <= MAX_ADDRESS_BYTES {
+            *snapshot = Some(request.clone());
+        }
 
         // Gate 7 — Send via the supplied identity's auth context (SEC-02 enforced inside send())
         let response = identity
@@ -516,13 +665,12 @@ impl Harness {
         let final_url = response.url().to_string();
         #[cfg(feature = "h2probe")]
         let version = format!("{:?}", response.version());
-        let body = read_capped_body(response).await;
-
-        let request = build_repr_request(&method_upper, &injected_url, identity, form_body);
+        let (body, end) = read_capped_body(response).await;
 
         Ok(HarnessResult {
             status,
             body,
+            end,
             request,
             headers,
             final_url,
@@ -730,10 +878,25 @@ impl Harness {
         if !self.config.scope.in_scope(&base_url) {
             return Err(HarnessError::OutOfScope(authority_url.to_string()));
         }
+        // The addresses this call asks for: the service and each reflection path the transport may
+        // use (`v1`, then the `v1alpha` fallback). `--exclude` and the blocked words hold for each of
+        // them, as for any address of the target: an excluded service or path gets no connection.
+        let mut asked = Vec::new();
+        for path in std::iter::once(format!("/{service}")).chain(crate::transport::h2grpc::reflection_paths()) {
+            let full = base_url.join(&path).map_err(|_| HarnessError::OutOfScope(format!("{authority_url}{path}")))?;
+            if !self.config.scope.in_scope(&full) {
+                return Err(HarnessError::OutOfScope(full.to_string()));
+            }
+            asked.push(full);
+        }
+        let base_url = self.without_foreign_user_info(base_url);
         // Gate 2 — Method: SKIPPED. Server reflection is a READ (like the grpc-web-text read door).
         // Gate 3 — Destructive-URL filter (SEC-04): applies even to a read.
         if is_destructive(&base_url, &self.config.destructive_blocklist) {
             return Err(HarnessError::DestructiveUrl(authority_url.to_string()));
+        }
+        if let Some(full) = asked.iter().find(|u| is_destructive(u, &self.config.destructive_blocklist)) {
+            return Err(HarnessError::DestructiveUrl(full.to_string()));
         }
         // Gate 4 — Budget (ENGINE-03): spend one unit from the shared detect budget (neutral on deny).
         try_spend(&self.config.budget, self.config.budget_max)?;
@@ -744,7 +907,7 @@ impl Harness {
 
         // Delegate to the walled transport (the SECOND physical egress). Connects ONLY to the
         // gate-approved authority; returns a decoded NON-transport `ServerReflectionResponse`.
-        crate::transport::h2grpc::reflect(&base_url, service)
+        crate::transport::h2grpc::reflect(&base_url, service, &self.config.rate_limiter)
             .await
             .map_err(HarnessError::Request)
     }
@@ -801,6 +964,9 @@ impl Harness {
     const MAX_WS_MESSAGES: usize = 8;
     #[cfg(feature = "proto-ws")]
     const WS_READ_WINDOW: std::time::Duration = std::time::Duration::from_millis(500);
+    /// Time limit of one whole exchange, from the connect to the close: the one of an HTTP request.
+    #[cfg(feature = "proto-ws")]
+    const WS_EXCHANGE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
     /// Gated one-shot WebSocket send (SEND-03, the first non-reqwest-shaped egress). Connect → send
     /// one text frame → read a BOUNDED window of frames → clean close, all through the identity's
@@ -869,6 +1035,10 @@ impl Harness {
     /// SEC-02/SEC-07 origin-scoping: scoped auth is decorated via `decorate_for_upgrade` and cookies
     /// ride the scoped jar, so a cross-origin WS carries NO seed credentials. Returns the received
     /// text frames (normalized). Send-monopoly: this is the SOLE WS egress; no adapter opens a socket.
+    ///
+    /// A message may have [`MAX_INJECTION_BODY_BYTES`], the exchange `WS_EXCHANGE_LIMIT`. Past either
+    /// the exchange is cut: the messages received before it are returned, and without any the result is
+    /// an error, so that the caller does not read it as "the server sent nothing".
     #[cfg(feature = "proto-ws")]
     async fn ws_send_gated(
         &self,
@@ -896,6 +1066,10 @@ impl Harness {
         if !self.config.scope.in_scope(&scope_url) {
             return Err(HarnessError::OutOfScope(ws_url.to_string()));
         }
+        // The user info is compared on the same http(s) form; then the address gets its scheme back.
+        let scheme = base_url.scheme().to_string();
+        let mut base_url = self.without_foreign_user_info(scope_url);
+        let _ = base_url.set_scheme(&scheme);
         // Gate 2 — Destructive (SEND-03): a WS frame transmits data (write-ish) ⇒ gated like a
         // non-idempotent send; no WS frame leaves without `allow_destructive`. Neutral on deny.
         if !self.config.allow_destructive {
@@ -923,38 +1097,64 @@ impl Harness {
         // scoped auth decoration (cross-origin ⇒ no creds). Auth is applied BEFORE `.upgrade()`.
         let rb = identity.client.get(base_url.as_str());
         let rb = identity.auth_ctx.decorate_for_upgrade(rb, &base_url);
-        let response = rb
-            .upgrade()
-            .send()
-            .await
-            .map_err(|e| HarnessError::Request(anyhow::anyhow!("WS upgrade failed: {e}")))?;
-        let mut ws = response
-            .into_websocket()
-            .await
-            .map_err(|e| HarnessError::Request(anyhow::anyhow!("WS handshake failed: {e}")))?;
+        // The crate does not export its config type: the first call names it, the second sets it.
+        let mut limits = Default::default();
+        let rb = rb.upgrade().web_socket_config(limits);
+        limits.max_message_size = Some(MAX_INJECTION_BODY_BYTES);
+        limits.max_frame_size = Some(MAX_INJECTION_BODY_BYTES);
+        let rb = rb.web_socket_config(limits);
 
-        ws.send(Message::Text(message.into()))
-            .await
-            .map_err(|e| HarnessError::Request(anyhow::anyhow!("WS send failed: {e}")))?;
-
-        // Bounded, deterministic read window (M3): at most MAX_WS_MESSAGES frames, each waited at
-        // most WS_READ_WINDOW; break on close/error/timeout. Never loops unbounded.
         let mut received = Vec::new();
-        for _ in 0..Self::MAX_WS_MESSAGES {
-            match tokio::time::timeout(Self::WS_READ_WINDOW, ws.try_next()).await {
-                Ok(Ok(Some(Message::Text(t)))) => received.push(t.to_string()),
-                Ok(Ok(Some(Message::Binary(b)))) => {
-                    received.push(format!("<binary {} bytes>", b.len()))
+        // `Ok(Some(why))`: the exchange was cut, what was received before stays.
+        let exchange = async {
+            let response = rb
+                .send()
+                .await
+                .map_err(|e| HarnessError::Request(anyhow::anyhow!("WS upgrade failed: {e}")))?;
+            let mut ws = response
+                .into_websocket()
+                .await
+                .map_err(|e| HarnessError::Request(anyhow::anyhow!("WS handshake failed: {e}")))?;
+
+            ws.send(Message::Text(message.into()))
+                .await
+                .map_err(|e| HarnessError::Request(anyhow::anyhow!("WS send failed: {e}")))?;
+
+            // Bounded, deterministic read window (M3): at most MAX_WS_MESSAGES frames, each waited at
+            // most WS_READ_WINDOW; break on close/error/timeout. Never loops unbounded.
+            let mut cut = None;
+            for _ in 0..Self::MAX_WS_MESSAGES {
+                match tokio::time::timeout(Self::WS_READ_WINDOW, ws.try_next()).await {
+                    Ok(Ok(Some(Message::Text(t)))) => received.push(t.to_string()),
+                    Ok(Ok(Some(Message::Binary(b)))) => {
+                        received.push(format!("<binary {} bytes>", b.len()))
+                    }
+                    Ok(Ok(Some(_))) => {}  // ping/pong/close control frames — skip
+                    Ok(Ok(None)) => break, // stream closed by peer
+                    // A message over the size limit, or a transfer that broke off.
+                    Ok(Err(e)) => {
+                        cut = Some(e.to_string());
+                        break;
+                    }
+                    Err(_) => break, // read-window elapsed (deterministic bound)
                 }
-                Ok(Ok(Some(_))) => {}  // ping/pong/close control frames — skip
-                Ok(Ok(None)) => break, // stream closed by peer
-                Ok(Err(_)) => break,   // WS protocol error
-                Err(_) => break,       // read-window elapsed (deterministic bound)
             }
+            // Deterministic clean close (Sink close sends a Close frame + flushes).
+            let _ = SinkExt::close(&mut ws).await;
+            Ok(cut)
+        };
+        let cut = match tokio::time::timeout(Self::WS_EXCHANGE_LIMIT, exchange).await {
+            Ok(done) => done?,
+            Err(_) => Some("time limit".to_string()),
+        };
+        // Silence is an answer ("nothing came back"); an exchange that was cut before the first
+        // message is not.
+        match cut {
+            Some(why) if received.is_empty() => {
+                Err(HarnessError::Request(anyhow::anyhow!("WS exchange cut: {why}")))
+            }
+            _ => Ok(received),
         }
-        // Deterministic clean close (Sink close sends a Close frame + flushes).
-        let _ = SinkExt::close(&mut ws).await;
-        Ok(received)
     }
 
     /// Fill **every** field of a form and submit it in one gated request (EVO-04 multi-locus).
@@ -964,9 +1164,11 @@ impl Harness {
     /// that shares the exact same gate chain + send-monopoly as `inject_as` (all sends still
     /// originate in this file). Gate order is IDENTICAL to `inject_as`: scope (1) → method (2) →
     /// destructive-URL (3) → budget (4) → rate (5). A `GET` submit encodes `fields` as the query;
-    /// any other method (typically `POST`) encodes them as an `x-www-form-urlencoded` body. The
-    /// budget decrement stays at gate 4, so a scope/method/destructive denial sends NO request AND
-    /// leaves the budget untouched (the neutral guarantee EVO-09/RT:BLOCKER-3 relies on).
+    /// `POST`, `PUT`, `PATCH` and `DELETE` encode them as an `x-www-form-urlencoded` body; any other
+    /// method is sent as a `GET`. The scope and the blocked words hold for the address with the
+    /// fields, which are first decided as for `inject` ([`sent_value`]). The budget decrement stays at
+    /// gate 4, so a scope/method/destructive denial sends NO request AND leaves the budget untouched
+    /// (the neutral guarantee EVO-09/RT:BLOCKER-3 relies on).
     pub async fn submit_form_multi(
         &self,
         identity: &Identity,
@@ -976,22 +1178,34 @@ impl Harness {
     ) -> Result<HarnessResult, HarnessError> {
         let base_url = Url::parse(url)
             .map_err(|e| HarnessError::Request(anyhow::anyhow!("invalid submit URL: {e}")))?;
+        // What is sent is decided first: the gates judge the address that results from it.
+        let fields = &sent_pairs(fields, &self.config.destructive_blocklist)[..];
+
+        // Only POST, PUT, PATCH and DELETE are writes and are sent as themselves; any other method is a
+        // read: a GET that carries its fields in the address. The gates judge that address too.
+        let method_upper = method.to_uppercase();
+        let write = DESTRUCTIVE_METHODS.contains(&method_upper.as_str());
+        let get_address = (!write).then(|| url_with_fields(&base_url, fields));
 
         // Gate 1 — Scope check (SEC-01 / SEC-03)
-        if !self.config.scope.in_scope(&base_url) {
+        if !self.config.scope.in_scope(&base_url)
+            || get_address.as_ref().is_some_and(|u| !self.config.scope.in_scope(u))
+        {
             return Err(HarnessError::OutOfScope(url.to_string()));
         }
+        let base_url = self.without_foreign_user_info(base_url);
 
         // Gate 2 — Method gate (SEC-04): deny non-idempotent methods unless explicitly allowed
-        let method_upper = method.to_uppercase();
-        if !self.config.allow_destructive && DESTRUCTIVE_METHODS.contains(&method_upper.as_str()) {
+        if !self.config.allow_destructive && write {
             return Err(HarnessError::MethodDenied {
                 method: method.to_string(),
             });
         }
 
-        // Gate 3 — Destructive URL filter (SEC-04)
-        if is_destructive(&base_url, &self.config.destructive_blocklist) {
+        // Gate 3 — Destructive URL filter (SEC-04), before the budget is spent.
+        if is_destructive(&base_url, &self.config.destructive_blocklist)
+            || get_address.is_some_and(|u| is_destructive(&u, &self.config.destructive_blocklist))
+        {
             return Err(HarnessError::DestructiveUrl(url.to_string()));
         }
 
@@ -1004,28 +1218,27 @@ impl Harness {
         self.config.rate_limiter.wait(&auth_str).await;
 
         // Gate 6 — Build the request via the supplied identity's client. GET → query; else → form.
-        let (get_url, rb, form_body) = if method_upper == "GET" {
+        let method_upper = if write { method_upper } else { "GET".to_string() };
+        let (get_url, rb, form_body) = if !write {
             // Encode all fields as the query string (append to any existing query).
-            let mut url = base_url.clone();
-            {
-                let mut ser = url.query_pairs_mut();
-                for (k, v) in fields {
-                    ser.append_pair(k, v);
-                }
-            }
+            let url = url_with_fields(&base_url, fields);
             let rb = identity.client.get(url.as_str());
             (url, rb, None)
         } else {
-            // Human-readable body repr (not percent-encoded — clarity over exactness).
-            let body_repr = fields
-                .iter()
-                .map(|(k, v)| format!("{k}={v}"))
-                .collect::<Vec<_>>()
-                .join("&");
+            let body = urlencoded(fields);
             (
                 base_url.clone(),
-                identity.client.post(base_url.as_str()).form(fields),
-                Some(body_repr),
+                identity
+                    .client
+                    .request(
+                        reqwest::Method::from_bytes(method_upper.as_bytes()).map_err(|e| {
+                            HarnessError::Request(anyhow::anyhow!("invalid method: {e}"))
+                        })?,
+                        base_url.as_str(),
+                    )
+                    .header("content-type", FORM_CONTENT_TYPE)
+                    .body(body.clone()),
+                Some(body),
             )
         };
 
@@ -1041,12 +1254,14 @@ impl Harness {
         let final_url = response.url().to_string();
         #[cfg(feature = "h2probe")]
         let version = format!("{:?}", response.version());
-        let body = read_capped_body(response).await;
-        let request = build_repr_request(&method_upper, &get_url, identity, form_body);
+        let (body, end) = read_capped_body(response).await;
+        let shown_body = form_body.map(|b| shown_form(fields, 0, "&", |k, v| urlencoded(&[(k, v)])).unwrap_or(b));
+        let request = build_repr_request(&method_upper, &get_url, identity, shown_body, FORM_CONTENT_TYPE);
 
         Ok(HarnessResult {
             status,
             body,
+            end,
             request,
             headers,
             final_url,
@@ -1080,11 +1295,13 @@ impl Harness {
     ) -> Result<HarnessResult, HarnessError> {
         let base_url = Url::parse(url)
             .map_err(|e| HarnessError::Request(anyhow::anyhow!("invalid submit URL: {e}")))?;
+        let text_fields = &sent_pairs(text_fields, &self.config.destructive_blocklist)[..];
 
         // Gate 1 — Scope check (SEC-01 / SEC-03)
         if !self.config.scope.in_scope(&base_url) {
             return Err(HarnessError::OutOfScope(url.to_string()));
         }
+        let base_url = self.without_foreign_user_info(base_url);
 
         // Gate 2 — Method gate (SEC-04): multipart is ALWAYS a body-bearing POST, so the
         // destructive gate is enforced against POST — no upload leaves without `allow_destructive`.
@@ -1123,7 +1340,7 @@ impl Harness {
         // reqwest owns the random boundary; we NEVER record it (RT:MAJOR-3).
         let mut form = reqwest::multipart::Form::new();
         for (k, v) in text_fields {
-            form = form.text(k.clone(), v.clone());
+            form = form.text(k.to_string(), v.to_string());
         }
         for f in files {
             let part = reqwest::multipart::Part::bytes(f.content.clone())
@@ -1146,12 +1363,13 @@ impl Harness {
         let final_url = response.url().to_string();
         #[cfg(feature = "h2probe")]
         let version = format!("{:?}", response.version());
-        let body = read_capped_body(response).await;
+        let (body, end) = read_capped_body(response).await;
         let request = build_multipart_repr_request("POST", &base_url, identity, text_fields, files);
 
         Ok(HarnessResult {
             status,
             body,
+            end,
             request,
             headers,
             final_url,
@@ -1189,6 +1407,7 @@ impl Harness {
         if !self.config.scope.in_scope(&base_url) {
             return Err(HarnessError::OutOfScope(candidate.url.clone()));
         }
+        let base_url = self.without_foreign_user_info(base_url);
 
         // Gate 2 — Method gate (SEC-04 / IDOR-03): replay is GET-only; non-GET denied unless allowed
         let method_upper = candidate.method.to_uppercase();
@@ -1224,12 +1443,13 @@ impl Harness {
         let final_url = response.url().to_string();
         #[cfg(feature = "h2probe")]
         let version = format!("{:?}", response.version());
-        let body = read_capped_body(response).await;
-        let request = build_repr_request("GET", &base_url, identity, None);
+        let (body, end) = read_capped_body(response).await;
+        let request = build_repr_request("GET", &base_url, identity, None, FORM_CONTENT_TYPE);
 
         Ok(HarnessResult {
             status,
             body,
+            end,
             request,
             headers,
             final_url,
@@ -1260,6 +1480,7 @@ impl Harness {
         if !self.config.scope.in_scope(&base_url) {
             return Err(HarnessError::OutOfScope(candidate.url.clone()));
         }
+        let base_url = self.without_foreign_user_info(base_url);
 
         // Gate 2 — Method gate (SEC-04 / IDOR-03): GET-only; non-GET denied unless allowed
         let method_upper = candidate.method.to_uppercase();
@@ -1296,12 +1517,13 @@ impl Harness {
         let final_url = response.url().to_string();
         #[cfg(feature = "h2probe")]
         let version = format!("{:?}", response.version());
-        let body = read_capped_body(response).await;
-        let request = build_repr_request("GET", &base_url, identity, None);
+        let (body, end) = read_capped_body(response).await;
+        let request = build_repr_request("GET", &base_url, identity, None, FORM_CONTENT_TYPE);
 
         Ok(HarnessResult {
             status,
             body,
+            end,
             request,
             headers,
             final_url,
@@ -1325,6 +1547,7 @@ impl Harness {
         if !self.config.scope.in_scope(&base_url) {
             return Err(HarnessError::OutOfScope(url.to_string()));
         }
+        let base_url = self.without_foreign_user_info(base_url);
 
         // Gate 3 — Destructive URL filter (SEC-04)
         if is_destructive(&base_url, &self.config.destructive_blocklist) {
@@ -1353,12 +1576,13 @@ impl Harness {
         let final_url = response.url().to_string();
         #[cfg(feature = "h2probe")]
         let version = format!("{:?}", response.version());
-        let body = read_capped_body(response).await;
-        let request = build_repr_request("GET", &base_url, &self.identity, None);
+        let (body, end) = read_capped_body(response).await;
+        let request = build_repr_request("GET", &base_url, &self.identity, None, FORM_CONTENT_TYPE);
 
         Ok(HarnessResult {
             status,
             body,
+            end,
             request,
             headers,
             final_url,
@@ -1429,23 +1653,30 @@ impl Harness {
         // is the injectable `field` (payload = password); all other fields are frozen at their
         // parsed values (username + hidden CSRF tokens).
         let pass_field = login.pass_field.clone();
-        let other_fields: Vec<(String, String)> = parsed
+        let controls = parsed
             .fields
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .filter(|(k, _)| *k != pass_field)
+            .into_iter()
+            .map(|(name, value)| crate::surface::Input { name, kind: String::new(), value: Some(value), placeholder: None })
             .collect();
         let post_candidate = Candidate {
             method: parsed.method.clone(),
             url: parsed.action.clone(),
             locus: Locus::FormField {
                 field: pass_field,
-                other_fields,
+                controls,
             },
             endpoint_template: parsed.action.clone(),
         };
         let post_result = self
-            .inject_as_gated(identity, &post_candidate, &login.password, true, Some(witness_budget))
+            .inject_as_snap(
+                identity,
+                &post_candidate,
+                &login.password,
+                true,
+                Some(witness_budget),
+                &mut None,
+                Some(&login.user_field),
+            )
             .await;
 
         // Adapted login_succeeded heuristic on the HarnessResult (final_url + status). The harness
@@ -1565,12 +1796,11 @@ impl Harness {
     /// [`crate::detect::h2desync::knobs::RapidResetKnobs`] (~5-10) — NEVER a flood.
     ///
     /// Two modes:
-    /// - `cancel = true` (the RESET STORM): each of the `k` concurrent sends is polled once to kick
-    ///   off the h2 stream, then ABANDONED —
-    ///   [`futures::future::select`] against an immediately-ready future makes the ready side win, so
-    ///   the in-flight send future is DROPPED. A future-drop cancels the in-flight h2 request, which
-    ///   reqwest/h2 surfaces on the wire as `RST_STREAM`. No response is measured (the storm IS the
-    ///   perturbation). Returns an empty vec.
+    /// - `cancel = true` (the RESET STORM): each of the `k` concurrent sends runs for at most
+    ///   [`RAPID_RESET_STREAM_OPEN`] (2 ms), long enough for the h2 stream to reach the server, then is
+    ///   ABANDONED: the timeout drops the in-flight send future. A future-drop cancels the in-flight
+    ///   h2 request, which reqwest/h2 surfaces on the wire as `RST_STREAM`. No response is measured
+    ///   (the storm IS the perturbation). Returns an empty vec.
     /// - `cancel = false` (a COMPLETED measurement burst): `k` concurrent sends run to completion,
     ///   each reduced to a [`RapidResetSample`] (`errored` + wall-clock `latency_ms`, runtime evidence
     ///   fed to the PURE contract only — never asserted directly, MI-3).
@@ -1598,14 +1828,13 @@ impl Harness {
         let _rapid_reset_bypass = reqwest::Client::new();
 
         if cancel {
-            // The reset storm: k concurrent sends, each polled once to open the h2 stream then dropped
-            // (future-drop ⇒ RST_STREAM). No raw frame control — the drop IS the cancel primitive.
+            // The reset storm: k concurrent sends, each given a short bounded time to reach the
+            // server (a single poll returns `Pending` before the HEADERS are written, so most
+            // streams never opened), then dropped (future-drop ⇒ RST_STREAM). No response is awaited
+            // beyond that moment. No raw frame control — the drop IS the cancel primitive.
             let storm = (0..k).map(|_| async move {
                 let send = self.inject_as_gated(&self.identity, candidate, "", true, Some(budget));
-                futures::pin_mut!(send);
-                // Poll the send once to kick off the stream, then abandon it (the ready() side wins
-                // and `send` is dropped ⇒ the in-flight h2 request resets).
-                let _ = futures::future::select(send, futures::future::ready(())).await;
+                let _ = tokio::time::timeout(RAPID_RESET_STREAM_OPEN, send).await;
             });
             futures::future::join_all(storm).await;
             return Vec::new();
@@ -1626,6 +1855,18 @@ impl Harness {
         futures::future::join_all(futs).await
     }
 
+    /// `url` without its user info, unless that is what the user gave with the seed (`Scope` knows it).
+    /// reqwest sends user info as Basic credentials, so an address of the target (`http://a:b@host/`)
+    /// could choose the login of a request. Applied after gate 1, which judges the address as found.
+    fn without_foreign_user_info(&self, mut url: Url) -> Url {
+        if !self.config.scope.has_seed_user_info(&url) {
+            // Both fail only for an address without a host, which gate 1 refused.
+            let _ = url.set_username("");
+            let _ = url.set_password(None);
+        }
+        url
+    }
+
     /// Build the request builder and (possibly modified) URL for a given locus + payload.
     fn build_request(
         &self,
@@ -1633,34 +1874,12 @@ impl Harness {
         base_url: &Url,
         candidate: &Candidate,
         payload: &str,
+        fields: &[(&str, &str)],
     ) -> Result<(Url, reqwest::RequestBuilder, Option<String>), HarnessError> {
         match &candidate.locus {
             Locus::QueryParam(name) => {
-                let mut url = base_url.clone();
-                // Collect existing pairs, replace target param (or add if missing)
-                let pairs: Vec<(String, String)> = url
-                    .query_pairs()
-                    .map(|(k, v)| (k.into_owned(), v.into_owned()))
-                    .collect();
-
-                {
-                    let mut ser = url.query_pairs_mut();
-                    ser.clear();
-                    let mut found = false;
-                    for (k, v) in &pairs {
-                        if k == name {
-                            ser.append_pair(k, payload);
-                            found = true;
-                        } else {
-                            ser.append_pair(k, v);
-                        }
-                    }
-                    if !found {
-                        ser.append_pair(name, payload);
-                    }
-                }
-
-                let rb = identity.client.get(url.as_str());
+                let url = url_with_param(base_url, name, payload);
+                let rb = identity.client.request(reqwest_method(candidate)?, url.as_str());
                 Ok((url, rb, None))
             }
 
@@ -1677,27 +1896,28 @@ impl Harness {
                 }
                 url.set_path(&format!("/{}", new_segs.join("/")));
 
-                let rb = identity.client.get(url.as_str());
+                let rb = identity.client.request(reqwest_method(candidate)?, url.as_str());
                 Ok((url, rb, None))
             }
 
-            Locus::FormField {
-                field,
-                other_fields,
-            } => {
-                let url = base_url.clone();
-                let mut pairs: Vec<(String, String)> = vec![(field.clone(), payload.to_string())];
-                for (k, v) in other_fields {
-                    pairs.push((k.clone(), v.clone()));
+            Locus::FormField { .. } => {
+                let mut url = base_url.clone();
+                let method = reqwest_method(candidate)?;
+                if method == reqwest::Method::GET {
+                    // A GET form sends its fields in the query, as a browser does: the query of the
+                    // action is replaced and there is no body.
+                    url.query_pairs_mut().clear().extend_pairs(fields);
+                    let rb = identity.client.get(url.as_str());
+                    return Ok((url, rb, None));
                 }
-                // Human-readable body repr (not percent-encoded — clarity over exactness)
-                let body_repr = pairs
-                    .iter()
-                    .map(|(k, v)| format!("{k}={v}"))
-                    .collect::<Vec<_>>()
-                    .join("&");
-                let rb = identity.client.post(url.as_str()).form(&pairs);
-                Ok((url, rb, Some(body_repr)))
+                // The report shows this same text: the body as it was sent.
+                let body = urlencoded(fields);
+                let rb = identity
+                    .client
+                    .request(method, url.as_str())
+                    .header("content-type", FORM_CONTENT_TYPE)
+                    .body(body.clone());
+                Ok((url, rb, Some(body)))
             }
 
             #[cfg(feature = "proto")]
@@ -1706,9 +1926,10 @@ impl Harness {
                 // an explicit content-type header (no reqwest `json` feature → default graph intact).
                 let url = base_url.clone();
                 let body = inject_json_at_path(base, path, payload)?;
+                // The method of the candidate (`wire_method`): a PUT-only endpoint is never sent a POST.
                 let rb = identity
                     .client
-                    .post(url.as_str())
+                    .request(reqwest_method(candidate)?, url.as_str())
                     .header("content-type", "application/json")
                     .body(body.clone());
                 Ok((url, rb, Some(body)))
@@ -1722,7 +1943,10 @@ impl Harness {
                 // other locus — no new send method, no new send token. An invalid header name/value
                 // surfaces neutrally at send time (build error → no bytes leave; gates already passed).
                 let url = base_url.clone();
-                let rb = identity.client.get(url.as_str()).header(name, payload);
+                let rb = identity
+                    .client
+                    .request(reqwest_method(candidate)?, url.as_str())
+                    .header(name, payload);
                 Ok((url, rb, None))
             }
 
@@ -1767,6 +1991,272 @@ impl Harness {
     }
 }
 
+/// Whether `candidate` sends exactly one GraphQL **query** document by POST: a JSON body of the two
+/// keys `query` and `variables` whose `query` is a single `query` operation (no mutation,
+/// subscription, fragment, second operation, comment or string literal). Such a request is read-safe
+/// (§9.5), so it needs no `--allow-destructive`; anything else, a write method included, is judged by
+/// the method gate as before. The document is checked here, not trusted from the caller, so a
+/// hand-built candidate cannot pass a write off as a query.
+#[cfg(feature = "proto")]
+fn is_graphql_query_request(candidate: &Candidate) -> bool {
+    let Locus::JsonBody { base, .. } = &candidate.locus else { return false };
+    if wire_method(candidate) != "POST" {
+        return false;
+    }
+    let Ok(serde_json::Value::Object(body)) = serde_json::from_str::<serde_json::Value>(base) else { return false };
+    let (2, Some(serde_json::Value::String(query)), Some(serde_json::Value::Object(_))) =
+        (body.len(), body.get("query"), body.get("variables"))
+    else {
+        return false;
+    };
+    is_single_query_document(query)
+}
+
+/// One `query` operation and nothing else: names, variables, `:`, `!`, `,`, brackets and braces only;
+/// the braces open once and close at the very end.
+#[cfg(feature = "proto")]
+fn is_single_query_document(doc: &str) -> bool {
+    let doc = doc.trim();
+    let Some(rest) = doc.strip_prefix("query") else { return false };
+    if !rest.starts_with(|c: char| c == '(' || c == '{' || c.is_whitespace()) {
+        return false;
+    }
+    if !doc.chars().all(|c| c.is_ascii_alphanumeric() || c.is_ascii_whitespace() || "_$:!,()[]{}".contains(c)) {
+        return false;
+    }
+    if doc.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|t| matches!(t, "mutation" | "subscription" | "fragment")) {
+        return false;
+    }
+    let (mut depth, mut parens) = (0i32, 0i32);
+    for (i, c) in doc.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                // the braces close only at the end of the document
+                if depth < 0 || (depth == 0 && i + 1 != doc.len()) {
+                    return false;
+                }
+            }
+            '(' => parens += 1,
+            ')' => parens -= 1,
+            _ => {}
+        }
+        if parens < 0 {
+            return false;
+        }
+    }
+    depth == 0 && parens == 0 && doc.ends_with('}')
+}
+
+/// The method that goes on the wire for `candidate`, upper-cased, and the one the method gate and
+/// the reported request use, so the gate judges what is sent and the report shows what was sent.
+///
+/// POST, PUT, PATCH and DELETE are sent as themselves at every locus: an API that accepts only PUT
+/// must receive a PUT, and a form with `method="put"` sends a PUT. Any other method is a read.
+/// Where the locus decides the method, the locus wins: XML and proto bodies are POST by protocol,
+/// and a JSON body with a read method is sent as POST, as before (the gate then judges POST). At
+/// every other locus a read method is a GET (a GET form sends its fields in the query).
+pub(crate) fn wire_method(candidate: &Candidate) -> String {
+    let method = candidate.method.to_uppercase();
+    let write = DESTRUCTIVE_METHODS.contains(&method.as_str());
+    match &candidate.locus {
+        #[cfg(feature = "oast")]
+        Locus::XmlBody { .. } => "POST".to_string(),
+        #[cfg(any(feature = "proto-soap", feature = "proto-grpcweb"))]
+        Locus::ProtoBody { .. } => "POST".to_string(),
+        #[cfg(feature = "proto")]
+        Locus::JsonBody { .. } if !write => "POST".to_string(),
+        _ if write => method,
+        _ => "GET".to_string(),
+    }
+}
+
+/// [`wire_method`] as the `reqwest` type.
+fn reqwest_method(candidate: &Candidate) -> Result<reqwest::Method, HarnessError> {
+    reqwest::Method::from_bytes(wire_method(candidate).as_bytes())
+        .map_err(|e| HarnessError::Request(anyhow::anyhow!("invalid method: {e}")))
+}
+
+/// The content type of the body that `locus` sends, as shown in the reported request.
+fn body_content_type(locus: &Locus) -> String {
+    match locus {
+        #[cfg(feature = "proto")]
+        Locus::JsonBody { .. } => "application/json".to_string(),
+        #[cfg(feature = "oast")]
+        Locus::XmlBody { .. } => "application/xml".to_string(),
+        #[cfg(any(feature = "proto-soap", feature = "proto-grpcweb"))]
+        Locus::ProtoBody { content_type, .. } => content_type.clone(),
+        _ => FORM_CONTENT_TYPE.to_string(),
+    }
+}
+
+/// Headers whose value the report shows: none of them carries a credential. Any other header that a
+/// probe injects (a forged token, a cookie) is named with the value `REDACTED`.
+const SHOWN_HEADERS: [&str; 6] = ["content-length", "host", "x-forwarded-host", "origin", "soapaction", "x-grpc-web"];
+
+/// The headers, besides the content type, that the request carried and the report names: the zero
+/// length of a write without a body, the injected header, the protocol headers (see
+/// [`SHOWN_HEADERS`]).
+fn sent_headers(candidate: &Candidate, payload: &str, empty_write: bool) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    if empty_write {
+        out.push(("Content-Length".to_string(), "0".to_string()));
+    }
+    match &candidate.locus {
+        #[cfg(feature = "inject")]
+        Locus::Header { name } => out.push((name.clone(), payload.to_string())),
+        #[cfg(any(feature = "proto-soap", feature = "proto-grpcweb"))]
+        Locus::ProtoBody { headers, .. } => out.extend(headers.iter().cloned()),
+        _ => {}
+    }
+    let _ = payload; // only a header locus uses it
+    for (name, value) in &mut out {
+        if !SHOWN_HEADERS.contains(&name.to_ascii_lowercase().as_str()) {
+            *value = "REDACTED".to_string();
+        }
+    }
+    out
+}
+
+/// The fields that a form candidate sends, in order: the tested one with the payload, then the other
+/// controls as [`sent_value`] decides. Empty for every other locus.
+///
+/// When the tested field itself has a blocked name, the request may do what the name says: the others
+/// are then all sent, empty, so that it carries neither the id nor the token of a real object.
+// ponytail: every request judges every field again (0.2 s for 20,000 fields); keep the decision next to
+// the shared list if such forms matter.
+fn form_fields<'a>(
+    locus: &'a Locus,
+    payload: &'a str,
+    configured: Option<&str>,
+    blocklist: &[String],
+) -> Vec<(&'a str, &'a str)> {
+    let Locus::FormField { field, controls } = locus else {
+        return Vec::new();
+    };
+    let all_empty = has_blocked_word(field, blocklist);
+    let others = controls.iter().filter(|c| !c.name.is_empty() && c.name != *field).filter_map(|c| {
+        let value = c.value.as_deref().unwrap_or_default();
+        let sent = if configured == Some(c.name.as_str()) {
+            Some(value)
+        } else if all_empty {
+            Some("")
+        } else {
+            sent_value(&c.name, value, &c.kind, blocklist)
+        };
+        sent.map(|v| (c.name.as_str(), v))
+    });
+    std::iter::once((field.as_str(), payload)).chain(others).collect()
+}
+
+/// The value to send for a form field that is not tested; `None` leaves the field out. `kind` is the
+/// control's type, empty where it is not known.
+///
+/// The recorded value is sent, because a page often needs it to answer at all. Two things are not:
+/// a button, a box or a choice, which a browser sends only when it is clicked or set (the crawl does
+/// not know which is), is empty; and a field with a blocked word must not make the form do what the
+/// word says: a blocked name, and a button or box with a blocked value, is left out, because many
+/// servers test only whether it is present, and any other blocked value is sent empty.
+fn sent_value<'a>(name: &str, value: &'a str, kind: &str, blocklist: &[String]) -> Option<&'a str> {
+    if has_blocked_word(name, blocklist) {
+        return None;
+    }
+    let unset = matches!(kind, "submit" | "image" | "button" | "reset" | "checkbox" | "radio");
+    // Name and value together, so that a word of the user such as `mode=wipe` counts as in a link.
+    match (unset, has_blocked_word(&format!("{name}={value}"), blocklist)) {
+        (true, true) => None,
+        (false, false) => Some(value),
+        _ => Some(""),
+    }
+}
+
+/// [`sent_value`] for the functions that fill a whole form: their pairs have no kind.
+fn sent_pairs<'a>(fields: &'a [(String, String)], blocklist: &[String]) -> Vec<(&'a str, &'a str)> {
+    fields.iter().filter_map(|(k, v)| sent_value(k, v, "", blocklist).map(|v| (k.as_str(), v))).collect()
+}
+
+/// The address of a GET form as the browser builds it from `fields` (the query of the action is
+/// replaced), without the payload: the address that the scope and the blocked words are applied to.
+fn get_form_address(base_url: &Url, fields: &[(&str, &str)]) -> Url {
+    let mut url = base_url.clone();
+    // The tested field comes first.
+    let pairs = fields.iter().enumerate().map(|(i, (k, v))| (*k, if i == 0 { "" } else { *v }));
+    url.query_pairs_mut().clear().extend_pairs(pairs);
+    url
+}
+
+/// `base` with `value` in its query parameter `name`, added when the address does not have it.
+fn url_with_param(base: &Url, name: &str, value: &str) -> Url {
+    let mut pairs: Vec<(String, String)> = base.query_pairs().into_owned().collect();
+    if !pairs.iter().any(|(k, _)| k == name) {
+        pairs.push((name.to_string(), String::new()));
+    }
+    for (_, v) in pairs.iter_mut().filter(|(k, _)| k == name) {
+        *v = value.to_string();
+    }
+    let mut url = base.clone();
+    url.query_pairs_mut().clear().extend_pairs(pairs);
+    url
+}
+
+/// `base` with `fields` appended to its query (a read carries its form fields in the address).
+fn url_with_fields(base: &Url, fields: &[(&str, &str)]) -> Url {
+    let mut url = base.clone();
+    url.query_pairs_mut().extend_pairs(fields);
+    url
+}
+
+/// The HTTP client refuses a longer address (`http::Uri`), so such a request never leaves.
+const MAX_ADDRESS_BYTES: usize = 65_534;
+/// Most bytes of the recorded value of another field that a report shows.
+const SHOWN_VALUE_BYTES: usize = 64 * 1024;
+/// Most bytes of a form body that a report shows, unless the tested field alone is larger.
+const SHOWN_FORM_BYTES: usize = 256 * 1024;
+
+/// The body of a form that is too large to be reported as it was sent; `None` for every other form.
+///
+/// Each finding keeps its request, so one huge value of the target would be held once per finding. A
+/// value over the limit is replaced by its size and never cut, because the redaction does not
+/// recognise half a credential. The list ends at the first field that does not fit and names the
+/// number left out. The first `tested` fields are always shown whole. `part` writes one field, `sep`
+/// stands between two. No encoded body holds `[` or a space, so the notes cannot be taken for a value.
+fn shown_form(fields: &[(&str, &str)], tested: usize, sep: &str, part: impl Fn(&str, &str) -> String) -> Option<String> {
+    // An encoded byte takes at most three, a field two more for its separators.
+    if fields.iter().map(|(k, v)| 3 * (k.len() + v.len()) + 2).sum::<usize>() <= SHOWN_VALUE_BYTES {
+        return None;
+    }
+    let hidden = |i: usize, v: &str| i >= tested && v.len() > SHOWN_VALUE_BYTES;
+    let mut parts: Vec<String> = Vec::with_capacity(fields.len());
+    for (i, (k, v)) in fields.iter().enumerate() {
+        parts.push(if hidden(i, v) { format!("{}[{} bytes not shown]", part(k, ""), v.len()) } else { part(k, v) });
+    }
+    let total = parts.iter().map(|p| p.len() + sep.len()).sum::<usize>() - sep.len();
+    if total <= SHOWN_FORM_BYTES {
+        let replaced = fields.iter().enumerate().any(|(i, (_, v))| hidden(i, v));
+        return replaced.then(|| parts.join(sep));
+    }
+    let note = |left: usize| format!("[{left} more fields not shown]");
+    let mut used = note(fields.len()).len();
+    let fits = parts.iter().enumerate().take_while(|(i, p)| {
+        used += p.len() + sep.len();
+        *i < tested || used <= SHOWN_FORM_BYTES
+    });
+    let shown = fits.count();
+    parts.truncate(shown);
+    if shown < fields.len() {
+        parts.push(note(fields.len() - shown));
+    }
+    Some(parts.join(sep))
+}
+
+/// `fields` as the body of a form.
+fn urlencoded(fields: &[(&str, &str)]) -> String {
+    url::form_urlencoded::Serializer::new(String::new()).extend_pairs(fields).finish()
+}
+
+const FORM_CONTENT_TYPE: &str = "application/x-www-form-urlencoded";
+
 /// Inject `payload` (as a JSON string value) into `base` at the object-key `path` (SEND-01).
 ///
 /// Parses `base` as JSON, walks `path` creating intermediate objects when a key is absent, sets the
@@ -1800,9 +2290,52 @@ fn inject_json_at_path(base: &str, path: &[String], payload: &str) -> Result<Str
             "JSON path parent is not an object at `{leaf}`"
         ))
     })?;
-    obj.insert(leaf.clone(), Value::String(payload.to_string()));
+    // A leaf that holds a JSON number in `base` takes a numeric payload as a JSON number, so a server that
+    // accepts only numbers is tested; everywhere else the payload stays text.
+    let value = match (obj.get(leaf), json_number(payload)) {
+        (Some(Value::Number(_)), Some(n)) => Value::Number(n),
+        _ => Value::String(payload.to_string()),
+    };
+    obj.insert(leaf.clone(), value);
     serde_json::to_string(&root)
         .map_err(|e| HarnessError::Request(anyhow::anyhow!("reserialize JSON body: {e}")))
+}
+
+/// `text` as a JSON number when it is one written the way serde_json writes it (`-1`, `-56.05`, `0`),
+/// so the number sent reads the same as the text it replaces. `None` for `010`, `1e3`, `+1`, `NaN`.
+#[cfg(feature = "proto")]
+fn json_number(text: &str) -> Option<serde_json::Number> {
+    let n: serde_json::Number = text.parse().ok()?;
+    (n.to_string() == text).then_some(n)
+}
+
+/// `candidate` with every number of its JSON body written as text (`{"q":0}` becomes `{"q":"0"}`; a
+/// cross-field body holds several), or `None` when the body holds no number at the probed leaf. Used
+/// for the second attempt at a field whose server refused the number.
+#[cfg(feature = "proto")]
+pub fn with_text_numbers(candidate: &Candidate) -> Option<Candidate> {
+    use serde_json::Value;
+    fn textify(v: &mut Value) {
+        match v {
+            Value::Number(n) => *v = Value::String(n.to_string()),
+            Value::Array(a) => a.iter_mut().for_each(textify),
+            Value::Object(o) => o.values_mut().for_each(textify),
+            _ => {}
+        }
+    }
+    let Locus::JsonBody { base, path } = &candidate.locus else { return None };
+    let mut root: Value = serde_json::from_str(base).ok()?;
+    let mut leaf = &root;
+    for key in path {
+        leaf = leaf.as_object()?.get(key)?;
+    }
+    if !leaf.is_number() {
+        return None;
+    }
+    textify(&mut root);
+    let mut out = candidate.clone();
+    out.locus = Locus::JsonBody { base: serde_json::to_string(&root).ok()?, path: path.clone() };
+    Some(out)
 }
 
 /// The ONLY request headers a SOAP / gRPC-Web adapter may set through [`Harness::inject_proto`]
@@ -1827,25 +2360,41 @@ fn allowlist_proto_headers(headers: &[(String, String)]) -> Vec<(String, String)
 ///
 /// Authorization headers are added as `REDACTED` when the identity has non-trivial
 /// auth that was applied to this URL (state_for returns non-"unauthenticated").
-/// The form body is recorded as-is (no secrets expected in form values for Phase 10).
+/// The body is the one that was sent, except for a huge form, where a note stands for a value or for
+/// the last fields (see [`shown_form`]): such a `curl` line cannot be replayed as it is. The recorded
+/// values of a form (a token, a filled-in password) stay visible in it, and for a GET form in the
+/// address: the user accepts credentials in findings, and the surface part of the report shows the
+/// same values. `secretscan` withholds the credentials that it reports itself.
 fn build_repr_request(
     method: &str,
     url: &Url,
     identity: &Identity,
     body: Option<String>,
+    content_type: &str,
+) -> ReproducibleRequest {
+    build_repr_request_with(method, url, identity, body, content_type, &[])
+}
+
+/// [`build_repr_request`] with the further headers that were sent (see [`sent_headers`]).
+fn build_repr_request_with(
+    method: &str,
+    url: &Url,
+    identity: &Identity,
+    body: Option<String>,
+    content_type: &str,
+    extra: &[(String, String)],
 ) -> ReproducibleRequest {
     let mut headers: Vec<(String, String)> = Vec::new();
 
     // Reflect auth if credentials were applied to this URL (SEC-02 state check)
-    if identity.auth_ctx.state_for(url) != "unauthenticated" {
-        headers.push(("Authorization".to_string(), "REDACTED".to_string()));
+    // the header names the credential really travels in; the values are never shown
+    for name in identity.auth_ctx.credential_header_names(url) {
+        headers.push((name, "REDACTED".to_string()));
     }
     if body.is_some() {
-        headers.push((
-            "Content-Type".to_string(),
-            "application/x-www-form-urlencoded".to_string(),
-        ));
+        headers.push(("Content-Type".to_string(), content_type.to_string()));
     }
+    headers.extend_from_slice(extra);
 
     ReproducibleRequest::from_redacted(method, url.as_str(), headers, body)
 }
@@ -1861,14 +2410,15 @@ fn build_multipart_repr_request(
     method: &str,
     url: &Url,
     identity: &Identity,
-    text_fields: &[(String, String)],
+    text_fields: &[(&str, &str)],
     files: &[MultipartFile],
 ) -> ReproducibleRequest {
     let mut headers: Vec<(String, String)> = Vec::new();
 
     // Reflect auth if credentials were applied to this URL (SEC-02 state check).
-    if identity.auth_ctx.state_for(url) != "unauthenticated" {
-        headers.push(("Authorization".to_string(), "REDACTED".to_string()));
+    // the header names the credential really travels in; the values are never shown
+    for name in identity.auth_ctx.credential_header_names(url) {
+        headers.push((name, "REDACTED".to_string()));
     }
     // Semantic Content-Type — NO boundary token (the boundary is nondeterministic wire detail).
     headers.push((
@@ -1877,10 +2427,11 @@ fn build_multipart_repr_request(
     ));
 
     // Semantic body: text fields as `k=v`; each file summarized by name/len/mime — never its bytes.
-    let mut lines: Vec<String> = text_fields
-        .iter()
-        .map(|(k, v)| format!("{k}={v}"))
-        .collect();
+    let line = |k: &str, v: &str| format!("{k}={v}");
+    let mut lines: Vec<String> = match shown_form(text_fields, 0, "\n", line) {
+        Some(shown) => vec![shown],
+        None => text_fields.iter().map(|(k, v)| line(k, v)).collect(),
+    };
     for f in files {
         lines.push(format!(
             "file:{} ({} bytes, {})",
@@ -1972,16 +2523,14 @@ const MAX_INJECTION_BODY_BYTES: usize = 10 * 1024 * 1024; // 10 MiB
 /// bytes read — yields an empty string, so downstream oracles simply observe no content rather than
 /// letting a hostile server drive unbounded allocation. A read error also yields an empty string
 /// (matching the prior `unwrap_or_default()` behavior).
-async fn read_capped_body(response: reqwest::Response) -> String {
-    if response
-        .content_length()
-        .is_some_and(|l| l > MAX_INJECTION_BODY_BYTES as u64)
-    {
-        return String::new();
-    }
-    match response.bytes().await {
-        Ok(b) if b.len() <= MAX_INJECTION_BODY_BYTES => String::from_utf8_lossy(&b).into_owned(),
-        _ => String::new(),
+async fn read_capped_body(mut response: reqwest::Response) -> (String, BodyEnd) {
+    // The shared reader: pieces up to the cap, never the whole answer. Over the cap, or broken off,
+    // is the empty body, and the ending says which.
+    match crate::crawl::read_body_capped(&mut response, MAX_INJECTION_BODY_BYTES).await {
+        Ok(bytes) => (String::from_utf8_lossy(&bytes).into_owned(), BodyEnd::Complete),
+        Err(crate::crawl::BodyError::TooLarge { .. }) => (String::new(), BodyEnd::TooLarge),
+        Err(crate::crawl::BodyError::Read(e)) if e.is_timeout() => (String::new(), BodyEnd::TimedOut),
+        Err(crate::crawl::BodyError::Read(_)) => (String::new(), BodyEnd::Broken),
     }
 }
 

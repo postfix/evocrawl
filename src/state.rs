@@ -242,6 +242,8 @@ pub fn structure_signature(link_hrefs: &[String], forms: &[Form]) -> String {
 /// ([`extract_links`]/[`extract_forms`]) and build its [`structure_signature`]. Used by the golden
 /// fixture and the crawl/detect seams.
 pub fn signature_for_page(html: &str, base: &Url) -> String {
+    // Links and forms parse the same body: one budget for both.
+    let _parse = crate::extract::ParseScope::enter();
     let hrefs: Vec<String> = extract_links(html, base)
         .into_iter()
         .map(|l| l.fetch_url.to_string())

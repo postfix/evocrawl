@@ -30,7 +30,7 @@ use rand_chacha::ChaCha8Rng;
 use regex::Regex;
 
 use super::candidate::{Candidate, CandidateExtractor, Locus};
-use super::findings::{Confidence, Finding, ReproducibleRequest, Severity};
+use super::findings::{Confidence, Finding, ReproducibleRequest, SendVerdict, Severity, Skipped};
 use super::harness::{Harness, HarnessError};
 use super::inject::budget::FamilyBudgets;
 use super::inject::coverage::FamilyCoverage;
@@ -99,6 +99,8 @@ pub struct SqliDetector {
     budgets: FamilyBudgets,
     /// Coverage observations for `family_coverage()`.
     obs: Mutex<Obs>,
+    /// The fields this run could not test (refused by a gate, or answered with a cut body).
+    skipped: Mutex<Skipped>,
 }
 
 impl SqliDetector {
@@ -114,6 +116,7 @@ impl SqliDetector {
             rng: Mutex::new(ChaCha8Rng::seed_from_u64(seed)),
             budgets: FamilyBudgets::with_defaults(),
             obs: Mutex::new(Obs::default()),
+            skipped: Mutex::new(Skipped::default()),
         }
     }
 
@@ -163,7 +166,7 @@ impl SqliDetector {
         request: ReproducibleRequest,
         evidence: String,
     ) -> anyhow::Result<Vec<Finding>> {
-        let triple = format!("{}|{}", candidate.endpoint_template, param);
+        let triple = candidate.dedup_key(&param);
         {
             let mut seen = self.seen.lock();
             if !seen.insert(triple) {
@@ -195,21 +198,28 @@ impl Default for SqliDetector {
     }
 }
 
-/// Neutral-deny helper: map the harness safety-gate rejections to "stop this candidate" and surface a
-/// genuine request error. Mirrors the shipped detectors' error arms.
+/// Judge one send: a refusal or a cut body ends this field (counted in `skipped`, never read as an
+/// empty answer); a request error is the caller's error. A send that went out marks the family probed.
 macro_rules! gate_or_return {
-    ($e:expr) => {
-        match $e {
-            Ok(r) => r,
-            Err(
-                HarnessError::OutOfScope(_)
-                | HarnessError::MethodDenied { .. }
-                | HarnessError::DestructiveUrl(_)
-                | HarnessError::BudgetExhausted,
-            ) => return Ok(Vec::new()),
-            Err(HarnessError::Request(e)) => return Err(e),
+    ($self:expr, $sent:expr) => {{
+        let sent = $sent;
+        let (refused, cut) = match $self.skipped.lock().judge(&sent) {
+            SendVerdict::Refused(_) => (true, false),
+            SendVerdict::Cut(_) => (false, true),
+            SendVerdict::Judged(_) | SendVerdict::Failed(_) => (false, false),
+        };
+        if !refused {
+            $self.obs.lock().probed = true;
         }
-    };
+        if refused || cut {
+            return Ok(Vec::new());
+        }
+        match sent {
+            Ok(r) => r,
+            Err(HarnessError::Request(e)) => return Err(e),
+            Err(_) => unreachable!("a refusal returned above"),
+        }
+    }};
 }
 
 impl Detector for SqliDetector {
@@ -235,18 +245,13 @@ impl Detector for SqliDetector {
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<Finding>>> + Send + 'a>> {
         Box::pin(async move {
             let param = param_name(candidate);
-            let triple = format!("{}|{}", candidate.endpoint_template, param);
+            let triple = candidate.dedup_key(&param);
             {
                 let seen = self.seen.lock();
                 if seen.contains(&triple) {
                     return Ok(Vec::new());
                 }
             }
-            {
-                let mut obs = self.obs.lock();
-                obs.probed = true;
-            }
-
             let orig = Self::original_value(candidate);
 
             // ── Error arm ─────────────────────────────────────────────────────
@@ -256,14 +261,14 @@ impl Detector for SqliDetector {
             }
             let bid = PROBE_COUNTER.fetch_add(1, Ordering::Relaxed);
             let benign = format!("{orig}evobenign{bid:x}");
-            let baseline_err = gate_or_return!(harness.inject(candidate, &benign).await).body;
+            let baseline_err = gate_or_return!(self, harness.inject(candidate, &benign).await).body;
 
             for breaker in SYNTAX_BREAKERS {
                 if !self.spend() {
                     return Ok(Vec::new());
                 }
                 let payload = format!("{orig}{breaker}");
-                let result = gate_or_return!(harness.inject(candidate, &payload).await);
+                let result = gate_or_return!(self, harness.inject(candidate, &payload).await);
                 for (engine, re) in SQL_ERRORS.iter() {
                     if let Some(m) = re.find(&result.body) {
                         // Differential (absent from benign baseline) AND not a substring of the
@@ -288,11 +293,11 @@ impl Detector for SqliDetector {
             if !self.spend() {
                 return Ok(Vec::new());
             }
-            let baseline_a = gate_or_return!(harness.inject(candidate, &orig).await).body;
+            let baseline_a = gate_or_return!(self, harness.inject(candidate, &orig).await).body;
             if !self.spend() {
                 return Ok(Vec::new());
             }
-            let baseline_b = gate_or_return!(harness.inject(candidate, &orig).await).body;
+            let baseline_b = gate_or_return!(self, harness.inject(candidate, &orig).await).body;
 
             let r = self.operand();
             let s = r + 1;
@@ -313,11 +318,11 @@ impl Detector for SqliDetector {
                 if !self.spend() {
                     return Ok(Vec::new());
                 }
-                let true_resp = gate_or_return!(harness.inject(candidate, &true_payload).await);
+                let true_resp = gate_or_return!(self, harness.inject(candidate, &true_payload).await);
                 if !self.spend() {
                     return Ok(Vec::new());
                 }
-                let false_resp = gate_or_return!(harness.inject(candidate, &false_payload).await).body;
+                let false_resp = gate_or_return!(self, harness.inject(candidate, &false_payload).await).body;
                 if three_way_differential(
                     &baseline_a,
                     &baseline_b,
@@ -343,6 +348,7 @@ impl Detector for SqliDetector {
 
     fn family_coverage(&self) -> Vec<FamilyCoverage> {
         let obs = self.obs.lock();
+        let skipped = self.skipped.lock();
         let (status, note) = if obs.fired {
             (
                 CapabilityStatus::Supported,
@@ -350,15 +356,16 @@ impl Detector for SqliDetector {
             )
         } else if obs.probed {
             (
-                CapabilityStatus::NotObserved,
+                skipped.status(true, CapabilityStatus::NotObserved),
                 "probed syntax-breaker error fingerprints + a boolean differential; no DBMS error nor stable boolean divergence observed (time-based excluded → v8)".to_string(),
             )
         } else {
             (
-                CapabilityStatus::NotObserved,
+                skipped.status(false, CapabilityStatus::NotObserved),
                 "no injectable loci observed for SQLi".to_string(),
             )
         };
+        let note = skipped.annotate(&note);
         vec![FamilyCoverage::new("sqli", status, note)]
     }
 }

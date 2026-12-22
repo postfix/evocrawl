@@ -84,6 +84,44 @@ pub struct GrpcWebOutcome {
 pub struct GrpcWebAdapter {
     #[cfg(all(feature = "proto-grpcweb-reflect", feature = "discover"))]
     reflect_pools: Vec<ReflectedService>,
+    /// The services whose native-h2 reflection was not tried or failed at the door, with the reason.
+    #[cfg(feature = "proto-h2-reflect")]
+    h2_refused: Vec<H2Refusal>,
+}
+
+/// One native-h2 reflection that the gated door did not carry out: the service, the kind of
+/// refusal, and the text of the reason (the address that was refused, or the transport error).
+#[cfg(feature = "proto-h2-reflect")]
+#[derive(Debug, Clone)]
+struct H2Refusal {
+    service: String,
+    kind: H2RefusalKind,
+    reason: String,
+}
+
+#[cfg(feature = "proto-h2-reflect")]
+impl H2Refusal {
+    fn of(service: &str, error: &crate::detect::harness::HarnessError) -> Self {
+        use crate::detect::harness::HarnessError;
+        let (kind, reason) = match error {
+            HarnessError::OutOfScope(address) => (H2RefusalKind::OutOfScope, address.clone()),
+            HarnessError::DestructiveUrl(address) => (H2RefusalKind::BlockedWord, address.clone()),
+            HarnessError::BudgetExhausted => (H2RefusalKind::RequestLimit, "--injection-budget".to_string()),
+            HarnessError::MethodDenied { method } => (H2RefusalKind::BlockedWord, format!("method {method}")),
+            HarnessError::Request(e) => (H2RefusalKind::Transport, format!("{e:#}")),
+        };
+        Self { service: service.to_string(), kind, reason }
+    }
+}
+
+#[cfg(feature = "proto-h2-reflect")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum H2RefusalKind {
+    OutOfScope,
+    BlockedWord,
+    RequestLimit,
+    /// A connect, TLS or h2 failure: the attempt was made.
+    Transport,
 }
 
 impl GrpcWebAdapter {
@@ -304,7 +342,11 @@ impl GrpcWebAdapter {
     /// The trait `normalize` consults these to enrich `RecoveredOperation.inferred_schema`.
     #[cfg(feature = "discover")]
     pub fn with_reflect_pools(reflect_pools: Vec<ReflectedService>) -> Self {
-        Self { reflect_pools }
+        Self {
+            reflect_pools,
+            #[cfg(feature = "proto-h2-reflect")]
+            h2_refused: Vec::new(),
+        }
     }
 
     /// GRPCWEB-05 (v17.0 P97) — the PRODUCTION read-safe reflection recon path. Issue a
@@ -486,43 +528,48 @@ impl GrpcWebAdapter {
             .collect();
         #[cfg(feature = "discover")]
         let mut pools: Vec<ReflectedService> = Vec::new();
+        let mut refused: Vec<H2Refusal> = Vec::new();
         for (service, endpoint) in targets {
-            if let Some(pool) = Self::reflect_service_h2(harness, &endpoint, &service).await {
-                Self::lift_native_h2(surface, &pool);
-                #[cfg(feature = "discover")]
-                pools.push(ReflectedService { service, pool });
+            match Self::reflect_service_h2(harness, &endpoint, &service).await {
+                Ok(Some(pool)) => {
+                    Self::lift_native_h2(surface, &pool);
+                    #[cfg(feature = "discover")]
+                    pools.push(ReflectedService { service, pool });
+                }
+                Ok(None) => {}
+                // The door refused or the transport failed: keep why, for the coverage row.
+                Err(error) => refused.push(H2Refusal::of(&service, &error)),
             }
         }
         #[cfg(feature = "discover")]
-        {
-            Self::with_reflect_pools(pools)
-        }
+        let mut adapter = Self::with_reflect_pools(pools);
         #[cfg(not(feature = "discover"))]
-        {
-            Self::new()
-        }
+        let mut adapter = Self::new();
+        adapter.h2_refused = refused;
+        adapter
     }
 
     /// One native-h2 reflection recon for `service`, deriving the connect authority SOLELY from the
     /// endpoint URL's origin (NO redirect / alt-svc following) and routing through the gated read door.
     /// Returns a `DescriptorPool` when the origin answered native `application/grpc` AND reflected a
     /// covering descriptor set; `None` on gate-deny / transport error / non-reflecting / empty reply /
-    /// decode miss — the honest fail-safe, NEVER a fabricated descriptor.
+    /// decode miss — the honest fail-safe, NEVER a fabricated descriptor. `Err` carries the door's
+    /// refusal or the transport failure, so the caller can say why nothing was recovered.
     #[cfg(feature = "proto-h2-reflect")]
     async fn reflect_service_h2(
         harness: &Harness,
         base_url: &str,
         service: &str,
-    ) -> Option<DescriptorPool> {
+    ) -> Result<Option<DescriptorPool>, crate::detect::harness::HarnessError> {
         let authority = match url::Url::parse(base_url) {
             Ok(u) => u.origin().ascii_serialization(),
             Err(_) => base_url.trim_end_matches('/').to_string(),
         };
-        let resp = harness.inject_h2_reflect(&authority, service).await.ok()?;
+        let resp = harness.inject_h2_reflect(&authority, service).await?;
         if resp.file_descriptor_protos.is_empty() {
-            return None; // reflection-off / UNIMPLEMENTED / error ⇒ honest None (no fabrication)
+            return Ok(None); // reflection-off / UNIMPLEMENTED / error ⇒ honest None (no fabrication)
         }
-        grpcweb_reflect::descriptor_pool_from_files(&resp.file_descriptor_protos)
+        Ok(grpcweb_reflect::descriptor_pool_from_files(&resp.file_descriptor_protos))
     }
 
     /// Apply a native-h2-recovered `pool` to the surface (the net-free-testable lift MECHANISM):
@@ -547,24 +594,59 @@ impl GrpcWebAdapter {
         lifted
     }
 
+    /// The coverage rows for the native-h2 reflections that were not carried out: one row
+    /// `reflect-native-h2` for each kind of reason (out of scope, blocked word, request limit,
+    /// transport failure), naming up to three services and the refused address or error. Empty
+    /// when every attempt reached the transport and answered. The static `report_capability` rows
+    /// stay as they are (this is a runtime observation); the caller adds these to the report.
+    #[cfg(feature = "proto-h2-reflect")]
+    pub fn native_reflect_capability(&self) -> Vec<AdapterCapability> {
+        let mut kinds: Vec<H2RefusalKind> = self.h2_refused.iter().map(|r| r.kind).collect();
+        kinds.sort();
+        kinds.dedup();
+        kinds
+            .into_iter()
+            .map(|kind| {
+                let of_kind: Vec<&H2Refusal> = self.h2_refused.iter().filter(|r| r.kind == kind).collect();
+                let (status, what) = match kind {
+                    H2RefusalKind::OutOfScope => (CapabilityStatus::PolicyBlocked, "not tried, out of scope (the scan scope or an --exclude pattern refuses the address)"),
+                    H2RefusalKind::BlockedWord => (CapabilityStatus::PolicyBlocked, "not tried, destructive-gated (the address holds a blocked word)"),
+                    H2RefusalKind::RequestLimit => (CapabilityStatus::Unassessed, "not tried, the request limit was reached"),
+                    H2RefusalKind::Transport => (CapabilityStatus::Degraded, "tried, transport failure (connect, TLS or HTTP/2)"),
+                };
+                let mut named: Vec<String> = of_kind.iter().map(|r| format!("{} ({})", r.service, r.reason)).collect();
+                let more = named.len().saturating_sub(3);
+                named.truncate(3);
+                let mut note = format!("native-h2 reflection for {} service(s) {what}: {}", of_kind.len(), named.join("; "));
+                if more > 0 {
+                    note.push_str(&format!("; and {more} more"));
+                }
+                AdapterCapability::new(Self::CAPABILITY_ID, "reflect-native-h2", status, note)
+            })
+            .collect()
+    }
+
     /// Merge the native-h2-recovered pools from `other` into `self` (dedup by service), so a single
     /// adapter carries BOTH transports' recovered descriptors for the trait `normalize` / the oracle.
     /// Under a build without `discover` the adapter carries no pools ⇒ this returns `self` unchanged.
     #[cfg(feature = "proto-h2-reflect")]
-    pub fn merged_with(self, other: Self) -> Self {
+    pub fn merged_with(mut self, other: Self) -> Self {
+        self.h2_refused.extend(other.h2_refused);
         #[cfg(feature = "discover")]
         {
+            let refused = self.h2_refused;
             let mut pools = self.reflect_pools;
             for rp in other.reflect_pools {
                 if !pools.iter().any(|p| p.service == rp.service) {
                     pools.push(rp);
                 }
             }
-            Self::with_reflect_pools(pools)
+            let mut merged = Self::with_reflect_pools(pools);
+            merged.h2_refused = refused;
+            merged
         }
         #[cfg(not(feature = "discover"))]
         {
-            let _ = other;
             self
         }
     }

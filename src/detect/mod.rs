@@ -156,6 +156,15 @@ pub trait Detector: Send + Sync {
         harness: &'a Harness,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<Finding>>> + Send + 'a>>;
 
+    /// The fields this detector could not test (a gate refused the request, the answer was cut, the
+    /// request failed), as one line with the count and the reasons; `None` when it tested every
+    /// field. `run_scan` logs it as a warning after the detector's last candidate, so a default
+    /// build (which has no family-coverage table) never reads "nothing found" as "all tested". The
+    /// text holds counts and fixed reasons only, no target text.
+    fn untested(&self) -> Option<String> {
+        None
+    }
+
     /// The per-relation §13.3 coverage this detector assessed (OUT-08, RT:BLOCKER-2). Defaults to
     /// empty; the [`idor::IdorDetector`] overrides it to return the complete 8-row set so a
     /// non-exercised applicable relation is reported, never silently omitted. `run_scan` threads it
@@ -195,6 +204,11 @@ impl DetectorRegistry {
         self.detectors.push(detector);
     }
 
+    /// The names of the registered detectors, in registration order (what `--scan` can select).
+    pub fn names(&self) -> Vec<&str> {
+        self.detectors.iter().map(|d| d.name()).collect()
+    }
+
     /// Return a registry containing only detectors whose names are in `names`.
     /// If `names` is empty, all detectors are kept.
     pub fn filter_by_names(self, names: &[&str]) -> Self {
@@ -231,6 +245,11 @@ pub struct ScanReport {
     pub surface: AttackSurface,
     /// All findings emitted by all registered detectors.
     pub findings: Vec<Finding>,
+    /// What a detector could not test (its [`Detector::untested`] note, one entry per detector
+    /// that had something), so a reader of the report does not take a refused field for a clean
+    /// one. Empty ⇒ omitted, so the output of a run with nothing to note is byte-identical.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
     /// Per-finding fidelity self-labelling (OUT-06), aligned by index with `findings`. Populated
     /// only for an evo-derived run (empty ⇒ omitted, so non-evo scan JSON is byte-identical).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -311,6 +330,9 @@ impl ScanReport {
                 fid.submission, fid.state, fid.surface, fid.xss,
             ));
         }
+        for note in &self.notes {
+            s.push_str(&format!("  note: {note}\n"));
+        }
         for (f, ff) in self.findings.iter().zip(self.finding_fidelity.iter()) {
             let via = ff
                 .reached_via_submission
@@ -339,6 +361,10 @@ impl ScanReport {
         for finding in &self.findings {
             let mut v = serde_json::to_value(finding)?;
             if let serde_json::Value::Object(m) = &mut v {
+                #[cfg(feature = "secretscan")]
+                if finding.kind == "secret: exposed" {
+                    m.insert("finding_kind".to_owned(), serde_json::Value::String(finding.kind.clone()));
+                }
                 m.insert(
                     "kind".to_string(),
                     serde_json::Value::String("finding".to_string()),
@@ -355,6 +381,9 @@ impl ScanReport {
                 );
             }
             writeln!(w, "{}", serde_json::to_string(&v)?)?;
+        }
+        for note in &self.notes {
+            writeln!(w, "{}", serde_json::json!({"kind": "note", "note": note}))?;
         }
         #[cfg(feature = "proto")]
         for cap in &self.adapter_capabilities {
@@ -429,6 +458,269 @@ impl ScanReport {
     }
 }
 
+// ── exposed-secret conversion (secretscan) ────────────────────────────────────
+/// Convert a passive secret finding into the shared `Finding` shape (SECRET-01/08). The credential
+/// value is placed in `evidence` so it reaches the report per the 2026-09-07 decision; `request` is
+/// left with no body and no secret, preserving the shared redaction guarantee.
+#[cfg(feature = "secretscan")]
+fn secret_finding_to_finding(sf: &crate::secretscan::SecretFinding, secrets: &crate::secretscan::Secrets) -> Finding {
+    let mut endpoint = sf.url.clone();
+    secrets.redact(&mut endpoint);
+    let origin = secrets.origin(&sf.url);
+    use crate::detect::findings::ReproducibleRequest;
+    let source = match sf.source_kind {
+        crate::secretscan::SourceKind::ExternalBundle => "external bundle",
+        crate::secretscan::SourceKind::InlineScript => "inline script",
+        crate::secretscan::SourceKind::ApiJson => "API JSON body",
+        crate::secretscan::SourceKind::ConfigBody => "config body",
+    };
+    Finding {
+        kind: "secret: exposed".to_string(),
+        severity: sf.severity,
+        confidence: sf.confidence,
+        cwe: Some(798),
+        endpoint,
+        param: sf.provider.clone(),
+        payload: format!("{} credential in {}", sf.provider, source),
+        evidence: sf.value.expose().to_string(),
+        request: ReproducibleRequest {
+            method: "GET".to_string(),
+            url: origin.clone(),
+            headers: Vec::new(),
+            curl: format!("curl {origin}"),
+            body: None,
+        },
+    }
+}
+
+/// The surface's secret findings as shared findings, highest severity first (stable within a
+/// severity). The SARIF rule takes the severity of the first finding of its kind, so this order
+/// makes the rule carry the highest one.
+#[cfg(feature = "secretscan")]
+fn secret_findings_by_severity(surface: &AttackSurface) -> Vec<Finding> {
+    // one matcher for all findings
+    let secrets = crate::secretscan::Secrets::new(&surface.secret_findings, surface.secret_coverage.is_partial());
+    let mut findings: Vec<Finding> =
+        surface.secret_findings.iter().map(|sf| secret_finding_to_finding(sf, &secrets)).collect();
+    findings.sort_by_key(|finding| finding.severity as u8);
+    findings
+}
+
+#[cfg(feature = "secretscan")]
+impl ScanReport {
+    /// Withhold, in everything the report carries about the target's operations, each location and
+    /// text that holds a reported credential or key text (SECRET-02). The surface was redacted when
+    /// the scan began; enrichers and detectors add operations, invariants, flows and links after
+    /// that, and detectors need the real URLs to send their requests, so this runs once, last,
+    /// before any output format is written. A second pass over an already redacted surface changes
+    /// nothing. Findings evidence of the detectors is left as it is; the secret findings keep their
+    /// own values. Every string of another detector's finding except its `evidence` is redacted too, and
+    /// so is the note of every row of the coverage tables. Fields are bound by exhaustive patterns, so a field added to one of these types
+    /// does not compile until it is decided here.
+    pub fn redact_secret_locations(&mut self) {
+        self.surface.redact_secret_locations();
+        let secrets = crate::secretscan::Secrets::new(&self.surface.secret_findings, self.surface.secret_coverage.is_partial());
+        #[cfg(feature = "discover")]
+        let redact = |value: &mut String| secrets.redact(value);
+        // page text, not a location: a `%` that starts no escape is an ordinary character
+        #[cfg(feature = "discover")]
+        let redact_text = |value: &mut String| secrets.redact_text(value);
+        // a field of another detector's finding: control characters and escapes are compared, not refused
+        let redact_field = |value: &mut String| secrets.redact_field(value);
+        let Self {
+            // redacted above
+            surface: _,
+            findings,
+            // a detector's free text: redacted like a coverage note, below
+            notes,
+            finding_fidelity,
+            // rows of the coverage tables: bound below, their notes are free text
+            coverage,
+            #[cfg(feature = "proto")]
+            adapter_capabilities,
+            #[cfg(feature = "inject")]
+            family_coverage,
+            #[cfg(feature = "discover")]
+            discovered_operations,
+            #[cfg(feature = "discover")]
+            discovery_links,
+            #[cfg(feature = "discover")]
+            discovery_coverage,
+            #[cfg(feature = "proto-grpcweb-mutate")]
+            grpcweb_mutate_status,
+        } = self;
+        for note in notes {
+            redact_field(note);
+        }
+        for finding in findings {
+            // a secret finding's location follows the rule for its own location, applied when it was
+            // converted, and its value is its report
+            if finding.kind == "secret: exposed" {
+                continue;
+            }
+            let Finding {
+                // fixed labels and numbers of the detector
+                kind: _,
+                severity: _,
+                confidence: _,
+                cwe: _,
+                endpoint,
+                param,
+                payload,
+                // the detector's own evidence, accepted as it is
+                evidence: _,
+                request,
+            } = finding;
+            let crate::detect::findings::ReproducibleRequest { method, url, headers, curl, body } = request;
+            // the curl line is built from the method, the address, the headers and the body, and its
+            // quoting or escaping may split a value (a quote, a control character) so that the line
+            // no longer holds it: when any of those parts held a reported value, the line is
+            // withheld whole, whatever the quoting is
+            let parts = (method.clone(), url.clone(), headers.clone(), body.clone());
+            [&mut *endpoint, &mut *url, &mut *param, &mut *payload, &mut *method, &mut *curl].into_iter().for_each(redact_field);
+            for (name, value) in headers.iter_mut() {
+                redact_field(name);
+                redact_field(value);
+            }
+            body.iter_mut().for_each(redact_field);
+            if parts != (method.clone(), url.clone(), headers.clone(), body.clone()) {
+                *curl = crate::secretscan::REDACTED_LOCATION.to_owned();
+            }
+        }
+        // A note names operations as "METHOD address", and an address can hold a reported
+        // credential (an OpenAPI description adds operations after the surface was redacted). A note
+        // that holds one is replaced whole; its status stays.
+        for row in coverage {
+            let crate::detect::relation::RelationCoverage {
+                // fixed enums
+                class: _,
+                status: _,
+                note,
+            } = row;
+            redact_field(note);
+        }
+        #[cfg(feature = "proto")]
+        for row in adapter_capabilities {
+            let AdapterCapability {
+                // the adapter's `capability_id` and the capability name, constants of the table
+                adapter: _,
+                capability: _,
+                // a fixed enum
+                status: _,
+                note,
+            } = row;
+            redact_field(note);
+        }
+        #[cfg(feature = "inject")]
+        for row in family_coverage {
+            let FamilyCoverage {
+                // the detector's `name()`, a constant
+                family: _,
+                // a fixed enum
+                status: _,
+                note,
+            } = row;
+            redact_field(note);
+        }
+        #[cfg(feature = "discover")]
+        for row in discovery_coverage {
+            let AdapterCapability {
+                // the adapter's `capability_id` and the capability name, constants of the table
+                adapter: _,
+                capability: _,
+                // a fixed enum
+                status: _,
+                note,
+            } = row;
+            redact_field(note);
+        }
+        for row in finding_fidelity {
+            let crate::report::FindingFidelity {
+                endpoint,
+                kind: _,
+                evo_derived: _,
+                confirmation: _,
+                reached_via_submission: _,
+            } = row;
+            // the endpoint of the finding it describes: the same rule, so the two rows agree
+            redact_field(endpoint);
+        }
+        #[cfg(feature = "discover")]
+        {
+            for operation in discovered_operations {
+                let crate::protocol::RecoveredOperation {
+                    adapter,
+                    id,
+                    method,
+                    endpoint,
+                    evidence,
+                    reachable: _,
+                    provenance: _,
+                    inferred_schema,
+                    evidence_status: _,
+                } = operation;
+                [adapter, id, method, endpoint].into_iter().for_each(redact);
+                evidence.iter_mut().for_each(redact_text);
+                // a JSON document: leaving it out keeps the rest of the record readable
+                if let Some(schema) = inferred_schema.as_deref() {
+                    let mut probe = schema.to_owned();
+                    redact_text(&mut probe);
+                    if probe != schema {
+                        *inferred_schema = None;
+                    }
+                }
+            }
+            for link in discovery_links {
+                let crate::protocol::EffectLink { producer, consumer, identifier } = link;
+                // operation ids are locations; the identifier is a field name or token from a body
+                [producer, consumer].into_iter().for_each(redact);
+                redact_text(identifier);
+            }
+        }
+        #[cfg(feature = "proto-grpcweb-mutate")]
+        for row in grpcweb_mutate_status {
+            // `status` is one of the fixed labels and `check` a fixed name; the endpoint is an address
+            // and the note holds numbers, but a note is free text in the report's form: replaced
+            // whole when it holds a reported value, like the notes of the coverage tables
+            let grpcweb_mutate::GrpcWebMutateStatus { endpoint, status: _, note, check: _ } = row;
+            redact(endpoint);
+            redact_field(note);
+        }
+    }
+}
+
+#[cfg(feature = "secretscan")]
+pub fn render_passive_surface(mut surface: AttackSurface) -> ScanReport {
+    surface.secret_coverage = surface.secret_coverage.unavailable();
+    surface.redact_secret_locations();
+    let findings = secret_findings_by_severity(&surface);
+    ScanReport {
+        surface,
+        findings,
+        notes: Vec::new(),
+        finding_fidelity: Vec::new(),
+        coverage: Vec::new(),
+        #[cfg(feature = "proto")]
+        adapter_capabilities: Vec::new(),
+        #[cfg(feature = "inject")]
+        family_coverage: Vec::new(),
+        #[cfg(feature = "discover")]
+        discovered_operations: Vec::new(),
+        #[cfg(feature = "discover")]
+        discovery_links: Vec::new(),
+        #[cfg(feature = "discover")]
+        discovery_coverage: Vec::new(),
+        #[cfg(feature = "proto-grpcweb-mutate")]
+        grpcweb_mutate_status: Vec::new(),
+    }
+}
+
+/// Stands in for a candidate in log lines when the URL must not be logged.
+#[cfg(feature = "secretscan")]
+struct WithheldCandidate {
+    url: &'static str,
+}
+
 // ── run_scan ──────────────────────────────────────────────────────────────────
 
 /// Run all registered detectors against the frozen surface (ENGINE-04a: no re-crawl).
@@ -447,16 +739,34 @@ pub async fn run_scan(
     });
 
     let mut findings: Vec<Finding> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+
+    // SECRET-01: the passive scan runs during the crawl and lands its findings on the surface. Here
+    // they are converted into the shared `Finding` shape so they reach JSON/NDJSON/SARIF like any
+    // other finding. The credential VALUE goes into `evidence` (2026-09-07 product decision), which
+    // the SARIF message interpolates; `request` stays fully redacted, shared with every detector.
+    #[cfg(feature = "secretscan")]
+    findings.extend(secret_findings_by_severity(&surface));
 
     for detector in &registry.detectors {
         let candidates = detector.candidates(&surface);
         for candidate in &candidates {
+            #[cfg(feature = "secretscan")]
+            if candidate.url.as_str() == crate::secretscan::REDACTED_LOCATION {
+                continue;
+            }
             // Per-candidate fault tolerance: a single request failure (host down, timeout,
             // connection refused) or detector error must NOT abort the whole scan. Log it and
             // continue so the scan completes and partial findings are flushed (ENGINE-03 spirit).
             match detector.run(candidate, &harness).await {
                 Ok(mut detector_findings) => findings.append(&mut detector_findings),
                 Err(e) => {
+                    // the URL and the error text are target text: with secretscan on, the warning
+                    // below names the detector and a fixed marker instead
+                    #[cfg(feature = "secretscan")]
+                    let _ = &e;
+                    #[cfg(feature = "secretscan")]
+                    let (e, candidate) = ("[target text withheld]", WithheldCandidate { url: "[withheld]" });
                     tracing::warn!(
                         detector = detector.name(),
                         url = %candidate.url,
@@ -465,6 +775,10 @@ pub async fn run_scan(
                     );
                 }
             }
+        }
+        if let Some(note) = detector.untested() {
+            tracing::warn!(detector = detector.name(), "{note}");
+            notes.push(note);
         }
     }
 
@@ -500,6 +814,9 @@ pub async fn run_scan(
         // render their honest reachability alongside the per-family rows — `NotObserved`/
         // `PolicyBlocked` under `proto`, `Unavailable` (feature absent) without it. Present in the
         // table, never `NotObserved`-when-absent, never omitted.
+        #[cfg(feature = "proto")]
+        fc.extend(self::inject::synth::protocol_plane_coverage_for(&surface));
+        #[cfg(not(feature = "proto"))]
         fc.extend(self::inject::synth::protocol_plane_coverage());
         fc
     };
@@ -507,6 +824,7 @@ pub async fn run_scan(
     Ok(ScanReport {
         surface,
         findings,
+        notes,
         finding_fidelity,
         coverage,
         #[cfg(feature = "proto")]

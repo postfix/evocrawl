@@ -187,8 +187,8 @@ async fn forms_captured_with_method_action_and_inputs() {
         .expect("the /submit form must be captured");
 
     assert_eq!(form.form.method, "POST");
-    assert_eq!(form.form.action, format!("{}/submit", fx.base));
-    assert_eq!(form.url, format!("{}/form", fx.base));
+    assert_eq!(&*form.form.action, format!("{}/submit", fx.base));
+    assert_eq!(&*form.url, format!("{}/form", fx.base));
 
     let got: Vec<(&str, &str)> = form
         .form
@@ -340,4 +340,83 @@ async fn summary_prints_correct_counts() {
     assert!(out.contains("notable forms:"));
     assert!(out.contains("POST"));
     assert!(out.contains("notable endpoints:"));
+}
+
+// ---------------------------------------------------------------------------
+// robustness4-3: the memory of `canonical` does not grow with length times count
+// ---------------------------------------------------------------------------
+
+mod memory {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    /// Counts the live bytes of blocks of 4 KiB or more allocated by the current thread, and their
+    /// peak. Other threads (other tests) do not disturb it.
+    pub struct Counting;
+
+    thread_local! {
+        static LIVE: Cell<usize> = const { Cell::new(0) };
+        static PEAK: Cell<usize> = const { Cell::new(0) };
+    }
+
+    const BIG: usize = 4096;
+
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+            if l.size() >= BIG {
+                LIVE.with(|v| v.set(v.get() + l.size()));
+                PEAK.with(|p| p.set(p.get().max(LIVE.with(Cell::get))));
+            }
+            unsafe { System.alloc(l) }
+        }
+        unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+            if l.size() >= BIG {
+                LIVE.with(|v| v.set(v.get().saturating_sub(l.size())));
+            }
+            unsafe { System.dealloc(p, l) }
+        }
+        unsafe fn realloc(&self, p: *mut u8, l: Layout, new: usize) -> *mut u8 {
+            let (old, big_new) = (l.size() >= BIG, new >= BIG);
+            if old {
+                LIVE.with(|v| v.set(v.get().saturating_sub(l.size())));
+            }
+            if big_new {
+                LIVE.with(|v| v.set(v.get() + new));
+                PEAK.with(|p| p.set(p.get().max(LIVE.with(Cell::get))));
+            }
+            unsafe { System.realloc(p, l, new) }
+        }
+    }
+
+    /// Peak live big-block bytes of this thread while `f` runs.
+    pub fn peak_during(f: impl FnOnce()) -> usize {
+        let base = LIVE.with(Cell::get);
+        PEAK.with(|p| p.set(base));
+        f();
+        PEAK.with(Cell::get) - base
+    }
+}
+
+#[global_allocator]
+static ALLOC: memory::Counting = memory::Counting;
+
+#[test]
+fn a_long_path_with_many_numeric_parts_does_not_copy_its_name_for_each() {
+    use evocrawl::surface::SurfaceInventory;
+    // One part of 20,000 bytes, then 20,000 numeric parts: the template and the parameter names
+    // are about 100 KB in all, but a copy of the long part for each numeric one is 400 MB.
+    let url = url::Url::parse(&format!(
+        "http://ex.com/{}{}",
+        "a".repeat(20_000),
+        "/1".repeat(20_000)
+    ))
+    .unwrap();
+    let mut inventory = SurfaceInventory::new();
+    let peak = memory::peak_during(|| inventory.observe(&url));
+    assert!(peak < 8 << 20, "peak {} MiB", peak >> 20);
+    let endpoints = inventory.into_endpoints();
+    assert_eq!(endpoints.len(), 1);
+    // The long part is one parameter name, once, and the 19,999 later numeric parts add no more.
+    assert_eq!(endpoints[0].params.len(), 1);
+    assert_eq!(endpoints[0].params[0].len(), 20_000);
 }

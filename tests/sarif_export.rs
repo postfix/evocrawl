@@ -23,6 +23,10 @@ fn empty_surface(seed: &str) -> AttackSurface {
         grpcweb_endpoints: Vec::new(),
         #[cfg(feature = "proto")]
         asyncapi_channels: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_findings: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_coverage: Default::default(),
         stopped_reason: StopReason::Completed,
         pages: vec![],
         forms: vec![],
@@ -67,6 +71,7 @@ fn report_with(findings: Vec<Finding>) -> ScanReport {
     ScanReport {
         surface: empty_surface("https://example.test/"),
         findings,
+        notes: Vec::new(),
         finding_fidelity: Vec::new(),
         coverage: Vec::new(),
         #[cfg(feature = "proto")]
@@ -224,6 +229,10 @@ fn sarif_cli_smoke() {
         grpcweb_endpoints: Vec::new(),
         #[cfg(feature = "proto")]
         asyncapi_channels: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_findings: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_coverage: Default::default(),
         stopped_reason: StopReason::Completed,
         pages: vec![],
         forms: vec![],
@@ -289,6 +298,7 @@ fn report_with_taint(findings: Vec<Finding>, taint: Vec<TaintFlowRecord>) -> Sca
     ScanReport {
         surface,
         findings,
+        notes: Vec::new(),
         finding_fidelity: Vec::new(),
         coverage: Vec::new(),
         #[cfg(feature = "proto")]
@@ -486,4 +496,49 @@ fn sarif_no_coverage_adds_no_properties() {
         v["runs"][0].get("properties").is_none(),
         "empty coverage ⇒ no run properties (byte-identical SARIF)"
     );
+}
+
+/// A capped idor finding (a check was not made) and a later checked one of the same endpoint are two
+/// alerts: their `partialFingerprints` differ, and each stays stable.
+#[test]
+fn sarif_capped_idor_fingerprint_differs_from_the_checked_one() {
+    let fp = |evidence: &str| {
+        let mut f = finding("idor", Severity::Medium, Some(639), "/api/order/{id}", "seg2");
+        f.evidence = evidence.to_string();
+        let v = to_sarif(&report_with(vec![f]));
+        v["runs"][0]["results"][0]["partialFingerprints"]["evocrawl/v1"].clone()
+    };
+    let checked = fp("cross-object BOLA at /api/order/{id}: id[1002] (similarity 1.00)");
+    for note in ["public check not made", "not-found check not made", "control gave no usable answer", "userC check not made", "ctrlB2 check not made"] {
+        let capped = fp(&format!("cross-object BOLA at /api/order/{{id}}: id[1002] (similarity 1.00); {note}"));
+        assert_ne!(capped, checked, "{note}");
+        assert_eq!(capped, fp(&format!("another text; {note}")), "{note}: stable");
+    }
+    // a note about an absent control is not a capped check
+    assert_eq!(checked, fp("id[1003]; no userC — personalization not excluded"));
+}
+
+/// A GET and a POST of one kind, endpoint and parameter are two findings: their fingerprints differ.
+#[test]
+fn sarif_fingerprint_differs_by_request_method() {
+    let fp = |method: &str| {
+        let mut f = finding("sqli", Severity::High, Some(89), "/search", "q");
+        f.request.method = method.to_string();
+        let v = to_sarif(&report_with(vec![f]));
+        v["runs"][0]["results"][0]["partialFingerprints"]["evocrawl/v1"].clone()
+    };
+    assert_ne!(fp("GET"), fp("POST"));
+    assert_eq!(fp("POST"), fp("POST"), "stable");
+}
+
+/// A capped idor finding still differs from the checked one when the method is in the fingerprint.
+#[test]
+fn sarif_capped_idor_still_differs_with_the_method_in_the_fingerprint() {
+    let fp = |evidence: &str| {
+        let mut f = finding("idor", Severity::Medium, Some(639), "/api/order/{id}", "seg2");
+        f.evidence = evidence.to_string();
+        let v = to_sarif(&report_with(vec![f]));
+        v["runs"][0]["results"][0]["partialFingerprints"]["evocrawl/v1"].clone()
+    };
+    assert_ne!(fp("id[1002]; public check not made"), fp("id[1002]"));
 }

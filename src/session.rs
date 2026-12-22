@@ -33,6 +33,8 @@ pub enum ReAuth {
         login: FormLogin,
         /// A reqwest client sharing the crawl jar (redirects on).
         client: reqwest::Client,
+        /// Where the credentials may go (the same guard as the crawl login).
+        guard: crate::login::LoginGuard,
     },
     /// Re-fetch an OAuth2 token and publish it into the shared token cell (AUTH-05/06).
     OAuth {
@@ -195,7 +197,7 @@ impl ReloginGuard {
     async fn perform(&self) -> Result<bool> {
         match &self.reauth {
             ReAuth::None => Ok(false),
-            ReAuth::Form { login, client } => login::submit(login, client).await,
+            ReAuth::Form { login, client, guard } => login::submit_guarded(login, client, guard).await,
             ReAuth::OAuth {
                 settings,
                 http,
@@ -250,7 +252,7 @@ mod tests {
             .timeout(Duration::from_millis(50))
             .build()
             .unwrap();
-        let g = ReloginGuard::new(ReAuth::Form { login, client }, 3, Duration::ZERO, vec![]);
+        let g = ReloginGuard::new(ReAuth::Form { guard: crate::login::LoginGuard::new(&login.login_url, &[]), login, client }, 3, Duration::ZERO, vec![]);
         let mut session_gen = 0u64;
         let mut outcomes = Vec::new();
         for _ in 0..6 {
@@ -281,7 +283,7 @@ mod tests {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let client = reqwest::Client::new();
         let g = ReloginGuard::new(
-            ReAuth::Form { login, client },
+            ReAuth::Form { guard: crate::login::LoginGuard::new(&login.login_url, &[]), login, client },
             2,
             Duration::ZERO,
             vec!["session expired".into()],
@@ -293,5 +295,43 @@ mod tests {
             Some("Your SESSION EXPIRED, please log in")
         ));
         assert!(!g.detects(None, "http://h/dashboard", Some("welcome back")));
+    }
+
+    /// The re-login goes through the same guard as the crawl login: a form whose action is on a
+    /// host that is not the login host is not sent, and the re-login fails.
+    #[tokio::test]
+    async fn relogin_refuses_a_form_action_on_another_host() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        async fn serve(ip: &'static str, page: String) -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+            let l = tokio::net::TcpListener::bind((ip, 0)).await.unwrap();
+            let port = l.local_addr().unwrap().port();
+            let n = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let count = n.clone();
+            tokio::spawn(async move {
+                while let Ok((mut s, _)) = l.accept().await {
+                    count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let mut b = [0u8; 4096];
+                    let _ = s.read(&mut b).await;
+                    let r = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len());
+                    let _ = s.write_all(r.as_bytes()).await;
+                }
+            });
+            (port, n)
+        }
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let (other, other_hits) = serve("127.0.0.2", "in".into()).await;
+        let (port, _) = serve("127.0.0.1", format!("<form method=post action='http://127.0.0.2:{other}/do'><input name=u><input type=password name=p></form>")).await;
+        let login = FormLogin {
+            login_url: format!("http://127.0.0.1:{port}/login"),
+            user_field: "u".into(),
+            pass_field: "p".into(),
+            username: "a".into(),
+            password: "b".into(),
+        };
+        let guard = crate::login::LoginGuard::new(&login.login_url, &[]);
+        let client = reqwest::Client::new();
+        let g = ReloginGuard::new(ReAuth::Form { login, client, guard }, 1, Duration::ZERO, vec![]);
+        assert!(!matches!(g.ensure(0).await, Outcome::Reauthed(_)));
+        assert_eq!(other_hits.load(std::sync::atomic::Ordering::SeqCst), 0, "the other host is not requested");
     }
 }

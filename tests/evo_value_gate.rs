@@ -356,7 +356,7 @@ fn evo_harness(base: &str) -> Arc<Harness> {
 fn seed_form(base: &str) -> Form {
     Form {
         method: "POST".to_string(),
-        action: format!("{base}/submit"),
+        action: format!("{base}/submit").into(),
         inputs: vec![Input {
             name: "item".to_string(),
             kind: "text".to_string(),
@@ -439,7 +439,7 @@ async fn nodt_ablation_reports_on_vs_off_delta() {
 fn wizard_form(base: &str) -> Form {
     Form {
         method: "POST".to_string(),
-        action: format!("{base}/wizard"),
+        action: format!("{base}/wizard").into(),
         inputs: vec![Input {
             name: "item".to_string(),
             kind: "text".to_string(),
@@ -547,6 +547,10 @@ async fn candidate_extractor_ignores_evo_provenance() {
         grpcweb_endpoints: Vec::new(),
         #[cfg(feature = "proto")]
         asyncapi_channels: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_findings: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_coverage: Default::default(),
         stopped_reason: StopReason::Completed,
         pages: vec![PageEntry {
             url: "http://ex.com/item?id=1".to_string(),
@@ -554,7 +558,7 @@ async fn candidate_extractor_ignores_evo_provenance() {
             auth_state: "unauthenticated".to_string(),
         }],
         forms: vec![PageForm {
-            url: "http://ex.com/".to_string(),
+            url: "http://ex.com/".into(),
             form: seed_form("http://ex.com"),
         }],
         endpoints: vec![],
@@ -577,7 +581,7 @@ async fn candidate_extractor_ignores_evo_provenance() {
     // Attach ADDITIVE evo provenance — detect must consume the surface UNCHANGED.
     surface.evo = EvoProvenance {
         discovered_forms: vec![PageForm {
-            url: "http://ex.com/deep".to_string(),
+            url: "http://ex.com/deep".into(),
             form: seed_form("http://ex.com/deep"),
         }],
         discovered_endpoints: vec![DiscoveredEndpoint {

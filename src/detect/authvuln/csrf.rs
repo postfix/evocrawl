@@ -103,6 +103,8 @@ impl CsrfDetector {
         }
     }
 
+    // the arguments are the parts of one finding; a parameter struct would only move them
+    #[allow(clippy::too_many_arguments)]
     fn emit(
         &self,
         candidate: &Candidate,
@@ -161,8 +163,8 @@ impl Detector for CsrfDetector {
                 continue;
             }
             let has_token = pf.form.inputs.iter().any(|i| is_csrf_token_name(&i.name));
-            map.entry(pf.url.clone()).or_default().push(CsrfForm {
-                action: pf.form.action.clone(),
+            map.entry(pf.url.to_string()).or_default().push(CsrfForm {
+                action: pf.form.action.to_string(),
                 has_token,
             });
         }

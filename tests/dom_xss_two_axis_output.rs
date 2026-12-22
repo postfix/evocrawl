@@ -57,6 +57,10 @@ fn empty_surface() -> AttackSurface {
         declared_invariants: Vec::new(),
         #[cfg(feature = "multistep")]
         declared_flows: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_findings: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_coverage: Default::default(),
     }
 }
 
@@ -66,6 +70,7 @@ fn scan_report(evo: EvoProvenance) -> ScanReport {
     ScanReport {
         surface,
         findings: Vec::new(),
+        notes: Vec::new(),
         finding_fidelity: Vec::new(),
         coverage: Vec::new(),
         #[cfg(feature = "proto")]

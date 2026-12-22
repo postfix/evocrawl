@@ -58,6 +58,8 @@ pub enum Command {
         crawl_timeout: Option<u64>,
 
         /// Additional in-scope host (repeatable). Bare host matches any port; `host:port` is exact.
+        /// The host is crawled, and the form login (--form-login-url) may send the user name and
+        /// password to it (to its form action and redirects); no other host receives them.
         #[arg(long = "scope-host")]
         scope_host: Vec<String>,
 
@@ -69,7 +71,9 @@ pub enum Command {
         #[arg(long = "exclude")]
         exclude: Vec<String>,
 
-        /// Per-host request rate (requests/second); 0 disables rate limiting.
+        /// Per-host request rate (requests/second); 0 disables rate limiting. A digest login sends
+        /// its answer to the challenge as a second request on the same rate slot, so the host sees
+        /// two requests for the first one.
         #[arg(long)]
         rate: Option<u32>,
 
@@ -147,7 +151,9 @@ pub enum Command {
         headers_file: Option<PathBuf>,
 
         // --- form login (AUTH-01) ---
-        /// Form-login page URL — enables form login (AUTH-01).
+        /// Form-login page URL — enables form login (AUTH-01). The user name and password are sent
+        /// only to this host (http or https) and to hosts named with --scope-host, for the form's
+        /// action and every redirect; any other host is refused with a warning and the login fails.
         #[arg(long = "form-login-url")]
         form_login_url: Option<String>,
 
@@ -279,14 +285,24 @@ pub enum Command {
 
         // --- resumable frontier (redb), Phase 23 (PERSIST-01..05) — requires the `persist` build ---
         /// Checkpoint the frontier + dedup + evo state to this redb file for resumable crawls
-        /// (PERSIST-01). Absent, the crawl is pure in-memory. (Built only with `--features persist`.)
+        /// (PERSIST-01). Starts a NEW checkpoint: an earlier one in the file is replaced, never
+        /// resumed (use `--resume` for that), also when it is damaged or in an old format. A file in
+        /// use by another run, one that cannot be opened for another reason (for example no
+        /// permission) and a file that is not a redb database are left as they are: the crawl warns
+        /// and runs without storing. Absent, the crawl is pure in-memory. (Built only with
+        /// `--features persist`.)
         #[cfg(feature = "persist")]
         #[arg(long = "persist")]
         persist: Option<PathBuf>,
 
         /// Resume a crawl from the last checkpoint at this redb file (PERSIST-02): already-crawled
-        /// surface is not re-fetched. Fails open (fresh crawl + warning) on a corrupt/incompatible
-        /// database. (Built only with `--features persist`.)
+        /// surface is not re-fetched. A checkpoint that is damaged, in an old format or of another
+        /// crawl (other seed, options or target revision) is not resumed: the crawl warns, starts
+        /// fresh and its checkpoints replace the old one. When the start page cannot be read, a
+        /// checkpoint of the same crawl is resumed, and one of another crawl is kept (the crawl then
+        /// runs without storing). A file in use by another run, or one that cannot be opened for
+        /// another reason, is left as it is and the crawl runs without storing. (Built only with
+        /// `--features persist`.)
         #[cfg(feature = "persist")]
         #[arg(long = "resume")]
         resume: Option<PathBuf>,
@@ -297,7 +313,10 @@ pub enum Command {
         /// Path to a JSON attack-surface report produced by `crawl`.
         surface: std::path::PathBuf,
 
-        /// Detectors to run, comma-separated (e.g. `xss,idor`). Default: all registered.
+        /// Detectors to run, comma-separated (e.g. `xss,idor`). Default: all registered. Every name
+        /// that no detector of this build has is reported on stderr (the names are checked once the
+        /// detectors are built, so after the requests that `--openapi-spec` and the like send), and a
+        /// list with no known name, empty or blank, is an error.
         #[arg(long)]
         scan: Option<String>,
 
@@ -305,9 +324,42 @@ pub enum Command {
         #[arg(long)]
         allow_destructive: bool,
 
-        /// Max total injection requests before stopping (0 = unlimited).
+        /// Max injection requests before stopping (0 = unlimited). The limit holds for the shared
+        /// detectors; each race family, the gRPC-Web mutation and the gRPC-Web access test count up
+        /// to the same limit on their own, so the total can be higher. For the two gRPC-Web tests
+        /// the limit is at most 128, and 0 means 128, not unlimited. The access test (IDOR) counts
+        /// against the limit on its own (the object-access test), and each further identity multiplies its requests.
+        /// `rapid-reset` sends a fixed 26 requests (2 warm-up requests and 3 bursts of 8), whatever
+        /// the limit is.
         #[arg(long, default_value = "500")]
         injection_budget: usize,
+
+        /// Per-host request rate (requests/second); 0 disables rate limiting. `scan` has NO rate
+        /// limit unless this is given: the `--rate` of the crawl is not taken over. The login of the
+        /// session-fixation test is not spaced by it (it sends two or three requests). A digest login
+        /// sends its answer to the challenge as a second request on the same rate slot, so the host
+        /// sees two requests for the first one.
+        #[arg(long)]
+        rate: Option<u32>,
+
+        /// Disable per-host rate limiting (equivalent to `--rate 0`).
+        #[arg(long = "no-rate-limit")]
+        no_rate_limit: bool,
+
+        /// URL must contain at least one include pattern, if any given (repeatable). The patterns
+        /// of the crawl are not taken over: `scan` has none unless they are given here.
+        #[arg(long = "include")]
+        include: Vec<String>,
+
+        /// URL must not contain any exclude pattern (repeatable). The patterns of the crawl are not
+        /// taken over: give them here again to keep `scan` away from the same addresses.
+        #[arg(long = "exclude")]
+        exclude: Vec<String>,
+
+        /// Replace the destructive-action blocklist with these tokens (repeatable). Without it the
+        /// default words apply; the words of the crawl are not taken over.
+        #[arg(long = "destructive")]
+        destructive: Vec<String>,
 
         /// OAST deferred-confirmation poll rounds after the scan (v8.0, requires an `oast` build).
         /// The bounded, operator-configurable window ([RT:m4]) the drain polls the collaborator for
@@ -337,9 +389,15 @@ pub enum Command {
         #[arg(long = "oast-token")]
         oast_token: Option<String>,
 
-        /// Self-hosted OAST listener base domain (v8.0, requires an `oast-listener` build): starts a
-        /// capture-only DNS/HTTP responder for `*.<domain>` and uses it as the collaborator. The
-        /// operator is responsible for DNS delegation + privileged-port binding.
+        /// Self-hosted OAST listener (v8.0, requires an `oast-listener` build), as `<zone>=<public
+        /// IPv4>` or just `<zone>`, e.g. `oast.example.net=203.0.113.10`. Starts a capture-only
+        /// responder for `*.<zone>` on UDP 53 (DNS) and TCP 80 (HTTP), on all interfaces, and uses
+        /// it as the collaborator. With the address every `A` query in the zone is answered with it
+        /// (the address the target reaches); without it only DNS callbacks are possible (a hit is at
+        /// most Tentative). Both ports need privilege: when one cannot be bound a random port is
+        /// taken and a warning names the port to forward. The parent zone needs two records:
+        /// `<zone>. NS ns1.<zone>.` and `ns1.<zone>. A <address>`. An invalid value is an error at
+        /// the start.
         #[cfg(feature = "oast-listener")]
         #[arg(long = "oast-listen")]
         oast_listen: Option<String>,
@@ -413,11 +471,14 @@ pub enum Command {
         // --- v19.0 undocumented-op discovery (UNDOC-01), requires the `discover` build ---
         /// v19.0 UNDOC-01 (opt-in): enable GA-driven UNDOCUMENTED-op discovery (guessed candidates).
         /// OFF by default even under a `discover` build; guessed candidates are QUARANTINED (P107).
+        /// Accepted so that a command line can be shared with `crawl`; it only has an effect in
+        /// `crawl` (the discovery runs during the crawl), `scan` ignores it and says so.
         #[cfg(feature = "discover")]
         #[arg(long = "undoc-discovery")]
         undoc_discovery: bool,
 
-        /// v19.0 UNDOC-01: per-scan undocumented-candidate cap C (0 ⇒ default 64).
+        /// v19.0 UNDOC-01: per-scan undocumented-candidate cap C (0 ⇒ default 64). Only has an
+        /// effect in `crawl`; `scan` ignores it and says so.
         #[cfg(feature = "discover")]
         #[arg(long = "undoc-probe-budget", default_value = "0")]
         undoc_probe_budget: usize,
@@ -456,6 +517,7 @@ pub enum Command {
         /// Form-login page URL — enables the session-fixation oracle (SESSFIX-01). Without it the
         /// family reports `Unavailable` (honest). The oracle performs ONE non-destructive login on an
         /// isolated jar and diffs the session cookie pre/post-auth (never leaks the value, SEC-02).
+        /// The user name and password go only to the host of this address (this scan has no --scope-host).
         #[cfg(feature = "authvuln")]
         #[arg(long = "form-login-url")]
         form_login_url: Option<String>,

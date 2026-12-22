@@ -123,6 +123,11 @@ impl Frontier {
         self.queue.remove(idx)
     }
 
+    /// Has this canonical key been accepted already (so a push of it would be a repeat)?
+    pub fn has_key(&self, key: &str) -> bool {
+        self.visited.contains(key)
+    }
+
     /// Is the frontier queue empty?
     pub fn is_empty(&self) -> bool {
         self.queue.is_empty()

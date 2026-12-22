@@ -7,7 +7,7 @@
 //!
 //! ## Structural oracle (XSS-02, CRITICAL)
 //! A substring match is NOT enough to prove exploitability. After a context-fitted breakout
-//! injection, the response body is re-parsed with `scraper::Html::parse_document` and queried
+//! injection, the response body is re-parsed with `extract::parse_page` (bounded) and queried
 //! for the injected element (`img[data-evo=<marker>]`). Only if the parser *materializes* our
 //! element as a live DOM node do we report **Firm**. If the raw unencoded breakout tag is
 //! present but not materialized, we report **Tentative**. If the metacharacters were
@@ -17,7 +17,6 @@
 use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use parking_lot::Mutex;
 use scraper::{Html, Selector};
@@ -26,11 +25,9 @@ use crate::report::AttackSurface;
 
 use super::Detector;
 use super::candidate::{Candidate, CandidateExtractor, Locus};
-use super::findings::{Confidence, Finding, Severity};
-use super::harness::{Harness, HarnessError};
-
-/// Probe counter — makes every canary/marker grep-unique across concurrent runs.
-static PROBE_COUNTER: AtomicUsize = AtomicUsize::new(0);
+use super::findings::{next_marker_counters, scan_marker, scan_nonce, Confidence, Finding, Severity};
+use super::findings::{SendVerdict, Skipped};
+use super::harness::{Harness, HarnessError, HarnessResult};
 
 /// The HTML sink context a reflected value lands in.
 ///
@@ -77,13 +74,42 @@ enum Verdict {
 pub struct XssDetector {
     /// Reported triples `(endpoint | param | context-label)` for dedup (XSS-04).
     seen: Mutex<HashSet<String>>,
+    /// The fields a gate refused, whose answer was cut or whose request failed: counted, never read
+    /// as "no reflection".
+    skipped: Mutex<Skipped>,
+    /// A request of this detector was sent and its answer judged.
+    tested: std::sync::atomic::AtomicBool,
 }
 
 impl XssDetector {
     pub fn new() -> Self {
         Self {
             seen: Mutex::new(HashSet::new()),
+            skipped: Mutex::new(Skipped::default()),
+            tested: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// The answer of one send when it can be judged: a whole body. A refusal, a cut body and a failed
+    /// request are counted in `skipped` and give `None` (the failed request is the error).
+    fn judged(&self, sent: Result<HarnessResult, HarnessError>) -> anyhow::Result<Option<HarnessResult>> {
+        let whole = matches!(self.skipped.lock().judge(&sent), SendVerdict::Judged(_));
+        match sent {
+            Ok(r) if whole => {
+                self.tested.store(true, std::sync::atomic::Ordering::Relaxed);
+                Ok(Some(r))
+            }
+            Ok(_) => Ok(None),
+            Err(e) if e.is_refusal() => Ok(None),
+            Err(HarnessError::Request(e)) => Err(e),
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// The fields this detector could not test, with the reasons (`None` when it tested every field).
+    pub fn untested_note(&self) -> Option<String> {
+        let skipped = self.skipped.lock();
+        (skipped.total() > 0).then(|| skipped.annotate("xss"))
     }
 
     /// Human-readable parameter name for a candidate locus.
@@ -131,19 +157,12 @@ impl XssDetector {
 
         // Phase 1: plant persistent breakout markers.
         for candidate in self.candidates(surface) {
-            let id = PROBE_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let marker = format!("EVOSTORED{id:x}z");
+            let marker = scan_marker("evo", next_marker_counters(1), scan_nonce());
             let payload = format!("<img src=x data-evo={marker}>");
 
-            let result = match harness.inject(&candidate, &payload).await {
-                Ok(r) => r,
-                Err(
-                    HarnessError::OutOfScope(_)
-                    | HarnessError::MethodDenied { .. }
-                    | HarnessError::DestructiveUrl(_)
-                    | HarnessError::BudgetExhausted,
-                ) => continue,
-                Err(HarnessError::Request(e)) => return Err(e),
+            let result = match self.judged(harness.inject(&candidate, &payload).await)? {
+                Some(r) => r,
+                None => continue,
             };
 
             injected.push((
@@ -171,23 +190,32 @@ impl XssDetector {
             if injected_urls.contains(page.url.as_str()) {
                 continue;
             }
-            let result = match harness.observe(&page.url).await {
-                Ok(r) => r,
-                Err(
-                    HarnessError::OutOfScope(_)
-                    | HarnessError::MethodDenied { .. }
-                    | HarnessError::DestructiveUrl(_)
-                    | HarnessError::BudgetExhausted,
-                ) => continue,
-                Err(HarnessError::Request(e)) => return Err(e),
+            let result = match self.judged(harness.observe(&page.url).await)? {
+                Some(r) => r,
+                None => continue,
             };
 
-            let live = materialized_markers(&result.body);
+            let (live, complete) = materialized_markers(&result.body, &page.url);
             for (marker, inj) in &injected {
                 if reported.contains(marker) {
                     continue;
                 }
-                if live.contains(marker) {
+                // Firm only when the parse left nothing out: a marker that is live in a bounded
+                // parse, or absent from it, may differ from what a browser builds. The raw payload
+                // in the text is then the evidence that something was stored.
+                let confidence = if live.contains(marker) {
+                    Some(if complete {
+                        Confidence::Firm
+                    } else {
+                        Confidence::Tentative
+                    })
+                } else if !complete && result.body.contains(&format!("<img src=x data-evo={marker}>"))
+                {
+                    Some(Confidence::Tentative)
+                } else {
+                    None
+                };
+                if let Some(confidence) = confidence {
                     reported.insert(marker.clone());
                     let evidence = format!(
                         "stored xss [inject: {} param={}] [observe: {}] {}",
@@ -199,7 +227,7 @@ impl XssDetector {
                     findings.push(Finding {
                         kind: "xss".to_string(),
                         severity: Severity::High,
-                        confidence: Confidence::Firm,
+                        confidence,
                         cwe: Some(79),
                         endpoint: inj.endpoint.clone(),
                         param: inj.param.clone(),
@@ -230,6 +258,22 @@ impl Detector for XssDetector {
         CandidateExtractor::extract(surface)
     }
 
+    fn untested(&self) -> Option<String> {
+        self.untested_note()
+    }
+
+    /// A row only when a field could not be tested: a clean run adds nothing to the report.
+    #[cfg(feature = "inject")]
+    fn family_coverage(&self) -> Vec<super::inject::coverage::FamilyCoverage> {
+        let skipped = self.skipped.lock();
+        if skipped.total() == 0 {
+            return Vec::new();
+        }
+        let tested = self.tested.load(std::sync::atomic::Ordering::Relaxed);
+        let status = skipped.status(tested, crate::capability::CapabilityStatus::NotObserved);
+        vec![super::inject::coverage::FamilyCoverage::new("xss", status, skipped.annotate("xss: some fields were not tested"))]
+    }
+
     fn run<'a>(
         &'a self,
         candidate: &'a Candidate,
@@ -237,18 +281,11 @@ impl Detector for XssDetector {
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<Finding>>> + Send + 'a>> {
         Box::pin(async move {
             // 1. Inject a unique high-entropy canary.
-            let id = PROBE_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let canary = format!("EVOXSS{id:x}z");
+            let canary = scan_marker("evo", next_marker_counters(1), scan_nonce());
 
-            let result = match harness.inject(candidate, &canary).await {
-                Ok(r) => r,
-                Err(
-                    HarnessError::OutOfScope(_)
-                    | HarnessError::MethodDenied { .. }
-                    | HarnessError::DestructiveUrl(_)
-                    | HarnessError::BudgetExhausted,
-                ) => return Ok(Vec::new()),
-                Err(HarnessError::Request(e)) => return Err(e),
+            let result = match self.judged(harness.inject(candidate, &canary).await)? {
+                Some(r) => r,
+                None => return Ok(Vec::new()),
             };
 
             // 2. No reflection → no probe.
@@ -260,7 +297,7 @@ impl Detector for XssDetector {
             let ctx = classify_context(&result.body, idx);
             let label = ctx.label();
             let param = Self::param_name(candidate);
-            let triple = format!("{}|{}|{}", candidate.endpoint_template, param, label);
+            let triple = format!("{}|{label}", candidate.dedup_key(&param));
 
             // 4. Dedup (XSS-04): skip a triple already reported. Guard dropped before await.
             {
@@ -271,23 +308,16 @@ impl Detector for XssDetector {
             }
 
             // 5. Context-fitted breakout probe carrying a fresh unique marker.
-            let mid = PROBE_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let marker = format!("EVOXSS{mid:x}z");
+            let marker = scan_marker("evo", next_marker_counters(1), scan_nonce());
             let breakout = breakout_for(&ctx, &marker);
 
-            let result2 = match harness.inject(candidate, &breakout).await {
-                Ok(r) => r,
-                Err(
-                    HarnessError::OutOfScope(_)
-                    | HarnessError::MethodDenied { .. }
-                    | HarnessError::DestructiveUrl(_)
-                    | HarnessError::BudgetExhausted,
-                ) => return Ok(Vec::new()),
-                Err(HarnessError::Request(e)) => return Err(e),
+            let result2 = match self.judged(harness.inject(candidate, &breakout).await)? {
+                Some(r) => r,
+                None => return Ok(Vec::new()),
             };
 
             // 6. Structural oracle: re-parse and demand a materialized element.
-            let confidence = match structural_verdict(&result2.body, &marker) {
+            let confidence = match structural_verdict(&result2.body, &marker, &candidate.url) {
                 Verdict::Firm => Confidence::Firm,
                 Verdict::Tentative => Confidence::Tentative,
                 Verdict::None => return Ok(Vec::new()),
@@ -410,10 +440,23 @@ fn breakout_for(ctx: &XssContext, marker: &str) -> String {
 
 // ── Structural oracle ───────────────────────────────────────────────────────────
 
-/// Set of `data-evo` marker values that materialized as live `<img>` DOM nodes.
-fn materialized_markers(body: &str) -> HashSet<String> {
+/// The parsed page, and whether the bounded parse left nothing out (see
+/// `extract::parse_page_checked`).
+fn page_doc(body: &str, page: &str) -> (Html, bool) {
+    let page = url::Url::parse(page)
+        .unwrap_or_else(|_| url::Url::parse("http://invalid/").expect("static url"));
+    // The oracle reads `<img>`, which the extractor itself does not keep in deep nesting.
+    crate::extract::parse_page_checked(body, &page, &["img"])
+}
+
+/// Set of `data-evo` marker values that materialized as live `<img>` DOM nodes, and whether the
+/// parse was complete: if not, a marker may be missing from the set, or present where a browser
+/// would not build it, so no verdict from this set is Firm.
+fn materialized_markers(body: &str, page: &str) -> (HashSet<String>, bool) {
     let mut out = HashSet::new();
-    let doc = Html::parse_document(body);
+    // Bounded parse: a hostile page cannot stall the scan (see `extract::parse_page`). Its verdicts
+    // equal those of the unbounded parse for pages below the limits.
+    let (doc, complete) = page_doc(body, page);
     if let Ok(sel) = Selector::parse("img[data-evo]") {
         for el in doc.select(&sel) {
             if let Some(v) = el.value().attr("data-evo") {
@@ -421,16 +464,18 @@ fn materialized_markers(body: &str) -> HashSet<String> {
             }
         }
     }
-    out
+    (out, complete)
 }
 
 /// Structural verdict: did our breakout materialize a live element with `marker`?
-fn structural_verdict(body: &str, marker: &str) -> Verdict {
-    if materialized_markers(body).contains(marker) {
+fn structural_verdict(body: &str, marker: &str, page: &str) -> Verdict {
+    let (live, complete) = materialized_markers(body, page);
+    if live.contains(marker) && complete {
         return Verdict::Firm;
     }
-    // Raw, unencoded breakout tag present but not parsed into a live node (e.g. textarea sink).
-    if body.contains(&format!("<img src=x data-evo={marker}>")) {
+    // Raw, unencoded breakout tag present but not parsed into a live node (e.g. textarea sink), or
+    // a live one in a parse that left something out.
+    if live.contains(marker) || body.contains(&format!("<img src=x data-evo={marker}>")) {
         return Verdict::Tentative;
     }
     Verdict::None
@@ -460,4 +505,59 @@ fn floor_char_boundary(s: &str, mut i: usize) -> usize {
         i -= 1;
     }
     i
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_of_nested_unclosed_elements_is_parsed_in_bounded_time() {
+        let body = format!("{}<img data-evo='m1' src=x>", "<rt>".repeat(25_000));
+        let t = std::time::Instant::now();
+        let (live, _) = materialized_markers(&body, "http://ex.com/p");
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(10),
+            "{:?}",
+            t.elapsed()
+        );
+        assert!(live.contains("m1"));
+    }
+
+    #[test]
+    fn markers_of_an_ordinary_page_are_those_of_a_live_img() {
+        // Structure, not text: a marker inside a comment, a script string or an attribute is no node.
+        let body = "<p><img data-evo='live' src=x></p><!-- <img data-evo='c' src=x> -->\
+            <script>var s=\"<img data-evo='s' src=x>\";</script><textarea><img data-evo='t'></textarea>\
+            <div title=\"<img data-evo='a'>\"></div>";
+        let (live, complete) = materialized_markers(body, "http://ex.com/p");
+        assert_eq!(live, HashSet::from(["live".to_string()]));
+        assert!(complete);
+    }
+
+    #[test]
+    fn a_marker_in_a_parse_that_left_something_out_is_not_firm() {
+        // html-v1-8: 100 `<div>`, then `<svg><p></p><style><img data-evo=m></style>`: a bounded
+        // parse and a browser disagree about the `<style>` (text in HTML, markup in svg).
+        let deep = "<div>".repeat(100);
+        let raw = "<img src=x data-evo=m>";
+        for (label, body) in [
+            ("svg style", format!("{deep}<svg><p></p><style>{raw}</style>")),
+            ("objects", format!("{}{raw}", "<object>".repeat(200))),
+        ] {
+            let (live, complete) = materialized_markers(&body, "http://ex.com/p");
+            assert!(!complete, "{label}: the parse left tags out");
+            assert!(live.contains("m") || body.contains(raw), "{label}");
+            assert_eq!(
+                structural_verdict(&body, "m", "http://ex.com/p"),
+                Verdict::Tentative,
+                "{label}"
+            );
+        }
+        // Complete parse: unchanged.
+        assert_eq!(
+            structural_verdict(raw, "m", "http://ex.com/p"),
+            Verdict::Firm
+        );
+    }
 }

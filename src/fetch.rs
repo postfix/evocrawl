@@ -54,6 +54,8 @@ pub fn build_client(cfg: &Config) -> Result<reqwest::Client> {
     let client = reqwest::Client::builder()
         .use_preconfigured_tls(tls)
         .redirect(redirect)
+        // the operator's address (it may hold a token) must not go on to another host in a `Referer`
+        .referer(false)
         .timeout(Duration::from_secs(cfg.timeout_secs))
         .build()?;
 
@@ -100,6 +102,8 @@ where
     let client = reqwest::Client::builder()
         .use_preconfigured_tls(tls)
         .redirect(reqwest::redirect::Policy::limited(max_redirects))
+        // the address of a GET login holds the password: it must not go on in a `Referer`
+        .referer(false)
         .user_agent(user_agent.to_string())
         .timeout(request_timeout)
         .cookie_provider(cookie_provider)
@@ -165,8 +169,37 @@ pub struct FetchOutcome {
     pub final_url: String,
 }
 
+/// The request of [`fetch`] with `secretscan` on: a failure is the fixed text `the request failed`,
+/// without the URL (the operator's, or one that a redirecting server supplied). A wrapper, so that
+/// the always-compiled line of `fetch` stays what it was (the cfg guards compare it with HEAD).
+#[cfg(feature = "secretscan")]
+struct NoUrlInErrors<'a>(&'a reqwest::Client);
+
+#[cfg(feature = "secretscan")]
+struct NoUrlRequest(reqwest::RequestBuilder);
+
+#[cfg(feature = "secretscan")]
+impl NoUrlInErrors<'_> {
+    fn get(&self, url: &str) -> NoUrlRequest {
+        NoUrlRequest(self.0.get(url))
+    }
+}
+
+#[cfg(feature = "secretscan")]
+impl NoUrlRequest {
+    async fn send(self) -> Result<reqwest::Response> {
+        self.0
+            .send()
+            .await
+            .map_err(|_| anyhow::anyhow!("the request failed"))
+    }
+}
+
 /// Perform an HTTPS GET and report status + final URL.
 pub async fn fetch(client: &reqwest::Client, url: &str) -> Result<FetchOutcome> {
+    // with `secretscan` on, the error names no URL (the operator's, or one a redirecting server supplied)
+    #[cfg(feature = "secretscan")]
+    let client = &NoUrlInErrors(client);
     let resp = client.get(url).send().await?;
     Ok(FetchOutcome {
         status: resp.status(),

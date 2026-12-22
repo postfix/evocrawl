@@ -325,10 +325,19 @@ impl SoapAdapter {
             }
         }
 
+        // The bodies of the documents that were recovered: read again for the invariants below.
+        let mut documents: Vec<String> = Vec::new();
         for url in &fetch_urls {
+            let mut cut = false;
             let parsed = match harness.observe(url).await {
+                // a cut body is empty: it is no document, and the warning says it was cut
+                Ok(res) if res.end != crate::detect::harness::BodyEnd::Complete => {
+                    cut = true;
+                    false
+                }
                 Ok(res) if looks_like_wsdl(&res.body) => {
                     ops.extend(Self::import_wsdl(&res.body));
+                    documents.push(res.body);
                     true
                 }
                 _ => false,
@@ -336,9 +345,18 @@ impl SoapAdapter {
             // Operator-facing honesty (v10 close, Info-2): an EXPLICIT `--soap-wsdl` that fails
             // to fetch/parse gets a warning — otherwise indistinguishable from "doc had no ops".
             if !parsed && wsdl_url == Some(url.as_str()) {
-                tracing::warn!(
-                    "--soap-wsdl {url}: not recovered (off-scope, fetch failed, or not a WSDL doc)"
-                );
+                // the operator's URL is target text: not logged when secretscan is on
+                #[cfg(feature = "secretscan")]
+                let url = "[withheld]";
+                if cut {
+                    tracing::warn!(
+                        "--soap-wsdl {url}: not recovered (the document was cut: over the size limit, broken off or timed out)"
+                    );
+                } else {
+                    tracing::warn!(
+                        "--soap-wsdl {url}: not recovered (off-scope, fetch failed, or not a WSDL doc)"
+                    );
+                }
             }
         }
 
@@ -384,12 +402,8 @@ impl SoapAdapter {
         // 1.1 and 2.0; no XSD `ref=` resolution; no `<types>` ⇒ ∅ invariants ⇒ BIZLOGIC-08
         // `Unavailable`). Reuse the already-fetched bodies (no extra `observe`, no new egress).
         let mut invs: Vec<crate::surface::DeclaredInvariant> = Vec::new();
-        for url in &fetch_urls {
-            if let Ok(res) = harness.observe(url).await
-                && looks_like_wsdl(&res.body)
-            {
-                invs.extend(Self::import_invariants(&res.body));
-            }
+        for body in &documents {
+            invs.extend(Self::import_invariants(body));
         }
         surface.declared_invariants.extend(invs);
     }
@@ -864,6 +878,7 @@ fn emit_soap_facets(
         out.push(DeclaredInvariant {
             method: "POST".to_string(),
             path: op.to_string(),
+            server: String::new(),
             field: field.to_string(),
             kind: InvariantKind::NumericBounds,
             source: InvariantSource::SpecDerived,
@@ -882,6 +897,7 @@ fn emit_soap_facets(
         out.push(DeclaredInvariant {
             method: "POST".to_string(),
             path: op.to_string(),
+            server: String::new(),
             field: field.to_string(),
             kind: InvariantKind::NonNegative,
             source: InvariantSource::SpecDerived,
@@ -895,6 +911,7 @@ fn emit_soap_facets(
         out.push(DeclaredInvariant {
             method: "POST".to_string(),
             path: op.to_string(),
+            server: String::new(),
             field: field.to_string(),
             kind: InvariantKind::EnumOrRole,
             source: InvariantSource::SpecDerived,
@@ -1078,6 +1095,9 @@ impl ProtocolAdapter for SoapAdapter {
 }
 
 /// Map a recovered [`SoapOperation`] into the uniform [`RecoveredOperation`] fact.
+// `..Default::default()` fills the fields that only the `discover` feature adds; without it the literal
+// names every field and the update has no effect.
+#[allow(clippy::needless_update)]
 fn to_recovered(op: &SoapOperation) -> RecoveredOperation {
     let id = if op.name.is_empty() {
         format!("soap {}", op.endpoint)

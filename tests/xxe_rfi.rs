@@ -25,7 +25,7 @@ use evocrawl::detect::harness::{Identity, ScanConfig};
 use evocrawl::detect::{run_scan, Detector, DetectorRegistry, ScanReport};
 use evocrawl::oast::pending::PendingRegistry;
 use evocrawl::oast::{
-    drain_and_correlate, Collaborator, Interaction, InteractionProtocol, MockCollaborator, PollConfig,
+    drain_and_correlate, Interaction, InteractionProtocol, MockCollaborator, PollConfig,
 };
 use evocrawl::ratelimit::HostRateLimiter;
 use evocrawl::report::{AttackSurface, PageEntry};
@@ -68,6 +68,10 @@ fn surface(base: &str, param: &str) -> AttackSurface {
         declared_invariants: Vec::new(),
         #[cfg(feature = "multistep")]
         declared_flows: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_findings: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_coverage: Default::default(),
     }
 }
 

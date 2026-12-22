@@ -135,9 +135,10 @@ impl Dec {
             }
         }
         // Strip leading zeros.
-        while digits.len() > 1 && digits[0] == 0 {
-            digits.remove(0);
-        }
+        // Count them first and drop them in one move: removing one at a time shifts the whole
+        // vector each time (quadratic in the number of zeros).
+        let zeros = digits.iter().take(digits.len().saturating_sub(1)).take_while(|&&d| d == 0).count();
+        digits.drain(..zeros);
         if digits.is_empty() || (digits.len() == 1 && digits[0] == 0) {
             return Self::zero();
         }

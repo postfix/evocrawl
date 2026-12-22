@@ -149,6 +149,10 @@ fn sc1a_discover_from_surface_dedups_and_ignores_http() {
         declared_invariants: Vec::new(),
         #[cfg(feature = "multistep")]
         declared_flows: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_findings: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_coverage: Default::default(),
     };
 
     let recovered = WsAdapter::discover_from_surface(&surface);

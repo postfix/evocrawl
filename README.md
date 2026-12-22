@@ -340,7 +340,9 @@ polled after the scan and correlated by exact token).
 | `rfi` | `rfi` | CWE-98 | minted remote include in an include/template param → target fetch | yes |
 
 OOB confidence is set **at correlation time**: a full HTTP callback ⇒ `Firm`, a DNS-only lookup ⇒
-`Tentative` (never upgraded). All probes are **read-safe** — destructive OOB (`INTO OUTFILE`,
+`Tentative`; a DNS lookup followed by the HTTP request for the same token is raised to `Firm`. The
+self-hosted listener can only report an HTTP callback (and so `Firm`) when it has a public address,
+see below. All probes are **read-safe** — destructive OOB (`INTO OUTFILE`,
 `xp_cmdshell`, webshell RFI, XXE file-exfil) and advanced SSRF (cloud-metadata / gopher / rebinding)
 are out of scope. `xxe-oob` is an XML **POST**, so it is method-gated: it fires only under
 `--allow-destructive` (no read-classified bypass — the one chokepoint is extended, never bypassed),
@@ -355,12 +357,46 @@ cargo build -p evocrawl --release --features oast-interactsh
 
 # Self-hosted capture-only DNS/HTTP listener (operator controls a delegated zone):
 cargo build -p evocrawl --release --features oast-listener
-"$EVOCRAWL" scan surface.json --oast-listen oast.mydomain.tld -o findings.json
+"$EVOCRAWL" scan surface.json --oast-listen oast.mydomain.tld=203.0.113.10 -o findings.json
 
 # Time-based families need no collaborator (plain `oast` build):
 cargo build -p evocrawl --release --features oast
 "$EVOCRAWL" scan surface.json --scan sqli-blind-time,cmdi-blind-time -o findings.json
 ```
+
+**Self-hosted listener (`--oast-listen`).** The value is `<zone>=<public IPv4>` or just `<zone>`
+(`--help` does not spell out the form). An invalid value (an address that is not IPv4, an empty or
+malformed zone) is an error at the start: the listener does not start and the OOB families report
+`unavailable`.
+
+- **With the address** (`oast.mydomain.tld=203.0.113.10`) the listener answers every `A` query inside
+  the zone with that address, so a target that resolves a planted `http://<token>.oast.mydomain.tld/`
+  connects to the listener. It binds **UDP 53** (DNS) and **TCP 80** (HTTP) on all interfaces. Both
+  ports need privilege (root, or `CAP_NET_BIND_SERVICE`, or a forward to the listener's ports); when
+  a port cannot be bound the listener takes a random port and logs a warning that names the port to
+  forward. The address must be the one the target reaches: this host's public address, or the
+  address a forward points to.
+- **Delegation.** The parent zone needs two records: `oast.mydomain.tld. NS ns1.oast.mydomain.tld.`
+  and `ns1.oast.mydomain.tld. A 203.0.113.10`. The second is the glue record the first needs, because
+  the name server lies inside the delegated zone. Nothing else is served: AAAA and other types
+  inside the zone get an empty answer, a name outside the zone, a query with other than one question,
+  a malformed packet and a response get **no reply at all** (so two responders cannot answer each
+  other, and the port cannot reflect traffic to a forged address). The reply is built from the header
+  and the question only (authoritative, no recursion offered, no EDNS record).
+- **Dropped connections.** The HTTP port has an accept queue of 4096 (the kernel caps it at
+  `net.core.somaxconn`), so a burst waits there. All connections of one burst share a single wait of
+  2 s for a free slot; the rest of the burst is turned away at once and counted as possibly missed.
+  When the queue still overflows, the kernel drops the surplus without the listener seeing it. The rise of the host's
+  `ListenOverflows` counter (`/proc/net/netstat`, Linux) since the start is added to the count of
+  possibly missed callbacks, so the result is `unavailable` rather than `not_observed`; the counter is
+  host wide, so another program's overflows make the result more cautious, never less.
+- **Without the address** (`oast.mydomain.tld`) no `A` record is returned, so a target never connects
+  and **only DNS callbacks are possible**: a hit is at most `Tentative`, and an HTTP-only callback
+  (a target that fetches an address it resolves elsewhere) is not seen. The coverage note of each
+  OOB family says so and names the form with the address. The ports are 53 and 80 as with the address, so a delegated zone given without it still receives its DNS queries.
+- The listener is capture-only: it never fetches, forwards or proxies, makes no outbound request, and
+  records only the tokens this run minted. Its connection and packet limits are named in the coverage
+  note when a callback may have been missed.
 
 **Honest coverage.** Every OOB family always appears in the per-family `family_coverage` table (all
 three formats). With no reachable collaborator ⇒ `unavailable`; probes planted but no callback in the

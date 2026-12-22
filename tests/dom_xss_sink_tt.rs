@@ -106,7 +106,7 @@ fn policy(port: u16) -> WirePolicy {
 }
 
 /// DOMSINK-01: every broadened NATIVE sink is observed as a distinct labelled source->sink flow.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires real Chrome + built evocrawl-sidecar; run: cargo build -p evocrawl-sidecar && cargo test -p evocrawl --features sidecar,dom-xss --test dom_xss_sink_tt -- --ignored --nocapture"]
 async fn broadened_native_sinks_are_each_observed_via_sidecar() {
     let bin = sidecar_bin();
@@ -144,7 +144,7 @@ async fn broadened_native_sinks_are_each_observed_via_sidecar() {
 /// DOMSINK-02 (a): ENFORCING require-trusted-types-for 'script' — the marker->innerHTML string write
 /// throws (throw-on-string-sink), so the flow stays NotObserved and a `trusted-types`/`NotObserved`
 /// capability row is recorded. The honest downgrade FIRES.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires real Chrome + built evocrawl-sidecar; run: cargo build -p evocrawl-sidecar && cargo test -p evocrawl --features sidecar,dom-xss --test dom_xss_sink_tt -- --ignored --nocapture"]
 async fn trusted_types_enforcing_downgrades_flow_to_notobserved() {
     let bin = sidecar_bin();
@@ -180,7 +180,7 @@ async fn trusted_types_enforcing_downgrades_flow_to_notobserved() {
 /// DOMSINK-02 (b): FIRING negative control. REPORT-ONLY require-trusted-types-for 'script' — the
 /// string write still executes, so the marker->innerHTML flow IS observed live. This turns RED if the
 /// downgrade over-fires (i.e. wrongly suppresses a report-only flow).
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires real Chrome + built evocrawl-sidecar; run: cargo build -p evocrawl-sidecar && cargo test -p evocrawl --features sidecar,dom-xss --test dom_xss_sink_tt -- --ignored --nocapture"]
 async fn trusted_types_report_only_still_observes_flow_firing_control() {
     let bin = sidecar_bin();
@@ -211,7 +211,7 @@ async fn trusted_types_report_only_still_observes_flow_firing_control() {
 /// `window.opener`, `location.searchParams` — are each seeded by the sidecar and observed flowing to
 /// a sink. Proves the `taint_seed_script`/`taint_nav_url` seed branches AND the `DOM_XSS_TAINT_SOURCES`
 /// extension are non-vacuous end-to-end (the counterpart to the nm cfg-coverage symbol proof).
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires real Chrome + built evocrawl-sidecar; run: cargo build -p evocrawl-sidecar && cargo test -p evocrawl --features sidecar,dom-xss --test dom_xss_sink_tt -- --ignored --nocapture"]
 async fn dom_xss_extended_sources_are_each_seeded_and_observed() {
     let bin = sidecar_bin();

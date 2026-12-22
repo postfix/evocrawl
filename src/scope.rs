@@ -7,9 +7,11 @@
 //!
 //! On top of the authority check, optional `include`/`exclude` substring patterns further constrain
 //! scope: if any include patterns are set the URL must contain at least one; it must contain no
-//! exclude pattern.
+//! exclude pattern, neither in the address as it is nor in its percent-decodings.
 
 use url::Url;
+
+use crate::destructive::{address_forms, word_forms};
 
 /// A configured allowed-host specifier.
 #[derive(Debug, Clone)]
@@ -21,11 +23,31 @@ enum HostSpec {
 }
 
 /// The resolved crawl scope.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Scope {
     allowed: Vec<HostSpec>,
     includes: Vec<String>,
     excludes: Vec<String>,
+    /// The user info the user gave with the seed (user name, password), and the seed's origin.
+    seed_login: (String, Option<String>),
+    seed_origin: Option<String>,
+}
+
+/// `Debug` leaves out the login of the seed address (a password would reach a log line).
+impl std::fmt::Debug for Scope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Scope")
+            .field("allowed", &self.allowed)
+            .field("includes", &self.includes)
+            .field("excludes", &self.excludes)
+            .field("seed_origin", &self.seed_origin)
+            .finish_non_exhaustive()
+    }
+}
+
+fn tuple_origin(url: &Url) -> Option<String> {
+    let origin = url.origin();
+    matches!(origin, url::Origin::Tuple(..)).then(|| origin.ascii_serialization())
 }
 
 /// Effective `host:port` authority of a URL (default ports made explicit), or `None` if hostless.
@@ -58,7 +80,19 @@ impl Scope {
             allowed,
             includes: includes.iter().filter(|p| !p.is_empty()).cloned().collect(),
             excludes: excludes.iter().filter(|p| !p.is_empty()).cloned().collect(),
+            seed_login: (seed.username().to_owned(), seed.password().map(str::to_owned)),
+            seed_origin: tuple_origin(seed),
         }
+    }
+
+    /// Does `url` carry exactly the user info that the user gave with the seed, on the seed's own
+    /// origin (scheme, host and port)? Name and password are compared. An address without user info
+    /// on the seed's origin is true only when the seed has none either.
+    pub fn has_seed_user_info(&self, url: &Url) -> bool {
+        self.seed_origin.is_some()
+            && self.seed_origin == tuple_origin(url)
+            && self.seed_login.0 == url.username()
+            && self.seed_login.1.as_deref() == url.password()
     }
 
     /// The configured allowed host / `host:port` authority specs as plain strings — for handing the
@@ -98,7 +132,10 @@ impl Scope {
         if !self.includes.is_empty() && !self.includes.iter().any(|p| s.contains(p.as_str())) {
             return false;
         }
-        if self.excludes.iter().any(|p| s.contains(p.as_str())) {
+        // an exclude also holds against the percent-decodings of the address (a server decodes them),
+        // and may itself name an encoded character; the includes stay as they are
+        let forms = address_forms(s);
+        if self.excludes.iter().any(|p| word_forms(p).iter().any(|p| !p.is_empty() && forms.iter().any(|form| form.contains(p.as_str())))) {
             return false;
         }
         true

@@ -25,6 +25,7 @@ pub mod dec;
 pub mod enum_role;
 pub mod invariants;
 pub mod non_negative;
+mod op_index;
 pub mod numeric_bounds;
 pub mod probe;
 pub mod reserved;

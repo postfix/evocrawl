@@ -56,7 +56,7 @@ use super::reserved::{
 use crate::capability::CapabilityStatus;
 use crate::detect::Detector;
 use crate::detect::candidate::{Candidate, Locus};
-use crate::detect::findings::{Confidence, Finding, Severity};
+use crate::detect::findings::{scan_nonce, Confidence, Finding, SendVerdict, Severity, Skipped};
 use crate::detect::harness::{Harness, HarnessError, HarnessResult};
 use crate::evo::default_executor::TaintGen;
 use crate::report::AttackSurface;
@@ -161,6 +161,17 @@ impl ChainClass {
         }
     }
 
+    /// The arithmetic canary values `(a, b, r1, r2)` of the cmdi class, drawn from the WHOLE marker
+    /// (not its length): plant and witness both call this, so they cannot differ, and two markers
+    /// never expect the same shell output.
+    fn canary(self, marker: &str) -> (u32, u32, u16, u16) {
+        let seed = marker
+            .bytes()
+            .fold(self.taint_seed(), |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        (rng.random_range(2..100), rng.random_range(2..100), rng.random(), rng.random())
+    }
+
     /// Build the class-specific plant payload embedding `marker` at the source endpoint.
     ///
     /// Each payload is read-safe (no destructive/stacked queries; the arithmetic canary uses seeded
@@ -178,18 +189,14 @@ impl ChainClass {
                 // can produce it (an echoed payload comes back as the literal `$((…))`). The TaintGen
                 // marker prefixes the payload so the `surfaced` correlation check finds it in the
                 // reflected body (the marker is inert text before the `;` separator).
-                let mut rng = ChaCha8Rng::seed_from_u64(marker.len() as u64 ^ self.taint_seed());
-                let a: u32 = rng.random_range(2..100);
-                let b: u32 = rng.random_range(2..100);
-                let r1: u16 = rng.random();
-                let r2: u16 = rng.random();
+                let (a, b, r1, r2) = self.canary(marker);
                 format!("{marker};echo m{r1:x}$(({a}*{b}))m{r2:x}")
             }
             ChainClass::Ssrf => {
                 // A URL the server may fetch (v8 OAST callback). The marker is in the path so the
                 // callback log records it. Uses 127.0.0.1 (loopback, read-safe) — in production this
                 // would be a collaborator host; the witness mechanism is the same.
-                format!("http://127.0.0.1:1/{marker}")
+                ssrf_address(marker)
             }
             ChainClass::Redirect => {
                 // Off-origin canary host (RFC 6761 reserved TLD `.invalid` — off-origin from any
@@ -223,11 +230,7 @@ impl ChainClass {
                 // Arithmetic canary: reconstruct the expected product string from the same seeded
                 // operands used in the plant payload. Only a shell that EXECUTED the command can
                 // produce `m{r1}{product}m{r2}`.
-                let mut rng = ChaCha8Rng::seed_from_u64(marker.len() as u64 ^ self.taint_seed());
-                let a: u32 = rng.random_range(2..100);
-                let b: u32 = rng.random_range(2..100);
-                let r1: u16 = rng.random();
-                let r2: u16 = rng.random();
+                let (a, b, r1, r2) = self.canary(marker);
                 let product = a * b;
                 let expected = format!("m{r1:x}{product}m{r2:x}");
                 if result.body.contains(&expected) {
@@ -240,7 +243,9 @@ impl ChainClass {
                 // HTTP callback: the server fetched the planted URL. In the net-free fixture, the
                 // fetch handler records the URL path; the observe body shows the marker (the callback
                 // log). In production, this would be an OAST collaborator interaction log.
-                if result.body.contains(marker) {
+                // A page that only prints the planted address (a comment, an echo) fetched nothing: the
+                // marker must appear OUTSIDE the complete planted address (a callback log shows the path).
+                if result.body.replace(&ssrf_address(marker), "").contains(marker) {
                     WitnessVerdict::Firm
                 } else {
                     WitnessVerdict::Degraded
@@ -274,6 +279,11 @@ impl ChainClass {
             }
         }
     }
+}
+
+/// The address the SSRF class plants for `marker` (the marker rides in the path).
+fn ssrf_address(marker: &str) -> String {
+    format!("http://127.0.0.1:1/{marker}")
 }
 
 /// The per-sink execution-witness verdict.
@@ -319,11 +329,16 @@ static SQL_ERROR_PATTERNS: std::sync::LazyLock<Vec<Regex>> = std::sync::LazyLock
 #[derive(Default)]
 struct ChainObs {
     has_flows: bool,
+    /// A plant request was sent.
     probed: bool,
-    policy_blocked: bool,
     firm: bool,
     degraded: bool,
-    budget_exhausted: bool,
+    /// What was not tested: a refused plant, a spent budget, a sink that was cut, refused or failed.
+    skipped: Skipped,
+    /// A plant request ended in an error after it may have left (the sink was observed anyway).
+    plant_failed: bool,
+    /// The sink was not read (its request failed, or its witness budget was spent): unknown result.
+    sink_unread: bool,
 }
 
 /// The source-to-sink chain oracle detector (MULTISTEP-05/06), parameterized by [`ChainClass`].
@@ -472,7 +487,7 @@ impl Detector for ChainDetector {
                     },
                     None => Locus::FormField {
                         field: step.field.clone(),
-                        other_fields: Vec::new(),
+                        controls: Default::default(),
                     },
                 };
                 cands.push(Candidate {
@@ -518,11 +533,8 @@ impl Detector for ChainDetector {
             };
 
             // Spend one probe unit.
-            {
-                self.obs.lock().probed = true;
-            }
             if !self.spend_probe() {
-                self.obs.lock().budget_exhausted = true;
+                self.obs.lock().skipped.refusal(&HarnessError::BudgetExhausted);
                 return Ok(Vec::new());
             }
 
@@ -530,7 +542,7 @@ impl Detector for ChainDetector {
             // verbatim). The marker is high-entropy (32-hex splitmix64 tail) + keyed by the run seed,
             // so a stale prior-run marker never matches (kills stale-taint FP).
             let id = PROBE_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let mut tg = TaintGen::new(self.class.taint_seed().wrapping_add(id as u64));
+            let mut tg = TaintGen::new(self.class.taint_seed().wrapping_add(id as u64) ^ scan_nonce());
             let marker = tg.next_marker(self.class.family());
             let _token = ChainToken::new(marker.clone());
 
@@ -559,39 +571,56 @@ impl Detector for ChainDetector {
             });
 
             // PLANT at the source via the EXISTING Harness::inject door.
-            let plant_result = match harness.inject(candidate, &payload).await {
-                Ok(r) => r,
-                Err(HarnessError::MethodDenied { .. }) => {
-                    // [FORK:chain-plant-destructive]: mutating source gated off.
-                    self.obs.lock().policy_blocked = true;
-                    // Consume the pending entry (it will never be correlated).
+            // A request error after the send was attempted (a timeout, a reset) keeps the marker
+            // recorded: the plant may have arrived, and the sink is still observed within its budget.
+            // The error is kept and stays visible (returned when no finding comes out of the sink).
+            let mut plant_error: Option<anyhow::Error> = None;
+            let (plant_outcome, sent) = harness.inject_recorded(candidate, &payload).await;
+            let plant_request = match plant_outcome {
+                Ok(r) => {
+                    self.obs.lock().probed = true;
+                    r.request
+                }
+                Err(HarnessError::Request(e)) => match sent {
+                    Some(request) => {
+                        self.obs.lock().probed = true;
+                        self.obs.lock().plant_failed = true;
+                        plant_error = Some(e);
+                        request
+                    }
+                    // never built, so nothing left: nothing stays recorded
+                    None => {
+                        self.registry.take(&marker);
+                        return Err(e);
+                    }
+                },
+                // [FORK:chain-plant-destructive] and the other gates: nothing was sent. The refusal is
+                // counted, and the pending entry is consumed (it will never be correlated).
+                Err(e) => {
+                    self.obs.lock().skipped.refusal(&e);
                     self.registry.take(&marker);
                     return Ok(Vec::new());
-                }
-                Err(
-                    HarnessError::OutOfScope(_)
-                    | HarnessError::DestructiveUrl(_)
-                    | HarnessError::BudgetExhausted,
-                ) => {
-                    self.registry.take(&marker);
-                    return Ok(Vec::new());
-                }
-                Err(HarnessError::Request(e)) => {
-                    self.registry.take(&marker);
-                    return Err(e);
                 }
             };
 
             // OBSERVE the sink via Harness::observe (rate-limited by witness_budget).
             if !self.spend_witness() {
                 // Witness budget exhausted — can't observe. Leave pending for a later drain.
-                return Ok(Vec::new());
+                let mut obs = self.obs.lock();
+                obs.sink_unread = true;
+                obs.skipped.refusal(&HarnessError::BudgetExhausted);
+                drop(obs);
+                return plant_error.map_or(Ok(Vec::new()), Err);
             }
-            let obs_result = match harness.observe(&sink_url).await {
-                Ok(r) => r,
-                Err(_) => {
-                    // Observe failed — leave pending for a later drain.
-                    return Ok(Vec::new());
+            let sink = harness.observe(&sink_url).await;
+            // Only a whole sink answer is judged: a cut, refused or failed one is no empty answer.
+            let verdict = self.obs.lock().skipped.judge(&sink);
+            let obs_result = match verdict {
+                SendVerdict::Judged(r) => r,
+                _ => {
+                    // The sink was not read — leave pending for a later drain.
+                    self.obs.lock().sink_unread = true;
+                    return plant_error.map_or(Ok(Vec::new()), Err);
                 }
             };
 
@@ -602,13 +631,14 @@ impl Detector for ChainDetector {
                     return None;
                 }
                 // Check if the marker surfaced at the sink.
-                let surfaced = self.class == ChainClass::Redirect
-                    || obs_result.body.contains(m);
+                // Only the marker itself counts, in the body or (a redirect) in a header.
+                let surfaced = obs_result.body.contains(m)
+                    || obs_result.headers.iter().any(|(_, v)| v.contains(m));
                 if !surfaced {
                     return None;
                 }
                 // Check the per-sink execution witness.
-                let verdict = self.class.check_witness(&obs_result, m);
+                let verdict = self.class.check_witness(obs_result, m);
                 Some(ChainCorrelation {
                     marker: m.to_string(),
                     sink_url: probe.sink_url.clone(),
@@ -645,7 +675,7 @@ impl Detector for ChainDetector {
                             witness.readback_url,
                             self.class.cwe(),
                         ),
-                        request: plant_result.request.clone(),
+                        request: plant_request.clone(),
                     });
                 } else {
                     self.obs.lock().degraded = true;
@@ -668,9 +698,14 @@ impl Detector for ChainDetector {
                             witness.readback_url,
                             self.class.cwe(),
                         ),
-                        request: plant_result.request.clone(),
+                        request: plant_request.clone(),
                     });
                 }
+            }
+
+            // The plant failed and nothing surfaced: the error stays visible, the marker stays recorded.
+            if let Some(e) = plant_error.filter(|_| findings.is_empty()) {
+                return Err(e);
             }
 
             // Mark as seen (dedup).
@@ -711,19 +746,19 @@ impl Detector for ChainDetector {
                     self.class.label(),
                 ),
             )
-        } else if obs.policy_blocked {
+        } else if obs.sink_unread || obs.plant_failed {
             (
-                CapabilityStatus::PolicyBlocked,
+                CapabilityStatus::Unassessed,
                 format!(
-                    "{} chain: plant at a mutating source gated off (supply --allow-destructive to confirm)",
+                    "{} chain: the result is unknown (the sink could not be read, or a plant request failed)",
                     self.class.label(),
                 ),
             )
-        } else if obs.budget_exhausted {
+        } else if obs.skipped.total() > 0 {
             (
-                CapabilityStatus::NotObserved,
+                obs.skipped.status(obs.probed, CapabilityStatus::NotObserved),
                 format!(
-                    "{} chain: probe partition exhausted before a surfacing — remaining Unassessed",
+                    "{} chain: no chain confirmed, and not every plant was sent (--allow-destructive sends one to a mutating source)",
                     self.class.label(),
                 ),
             )
@@ -735,6 +770,13 @@ impl Detector for ChainDetector {
                     self.class.label(),
                 ),
             )
+        };
+        let note = obs.skipped.annotate(&note);
+        let note = if obs.plant_failed {
+            let read = if obs.sink_unread { "the sink gave no answer" } else { "the sink was still observed" };
+            format!("{note}; a plant request failed after it may have left ({read})")
+        } else {
+            note
         };
         vec![FamilyCoverage::new(self.family(), status, note)]
     }

@@ -63,7 +63,7 @@ async fn infer_submit(server: &FixtureServer, path: &str) -> (bool, bool) {
     let action = format!("{}{path}", server.base_url());
     let form = Form {
         method: "POST".to_string(),
-        action,
+        action: action.into(),
         inputs: vec![text_input("comment")],
         enctype: None,
     };

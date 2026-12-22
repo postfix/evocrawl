@@ -11,7 +11,8 @@
 //!    tracked. This borrows the POC's `clusterURL`/`replaceRandom` idea (numeric-segment + random-
 //!    value normalization) without its per-app hardcoded name maps.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -37,8 +38,11 @@ pub struct Input {
 pub struct Form {
     /// HTTP method, upper-cased; defaults to `GET` when unspecified.
     pub method: String,
-    /// The form `action`, resolved against the page URL (empty action → the page URL itself).
-    pub action: String,
+    /// The form `action`, resolved against the page URL (empty action → the page URL itself). One
+    /// allocation for the forms of a page whose action is the address of the page: a page with
+    /// thousands of such forms and a long address must not hold thousands of copies of it.
+    #[serde(with = "shared_str")]
+    pub action: Arc<str>,
     /// The form's controls in document order.
     pub inputs: Vec<Input>,
     /// The form `enctype` attribute (lower-cased), when present (UPLOAD-02). `multipart/form-data`
@@ -65,11 +69,121 @@ impl Form {
 /// A [`Form`] tagged with the page URL it was found on (report entry shape).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageForm {
-    /// The page the form appears on.
-    pub url: String,
+    /// The page the form appears on. One allocation per page, shared by all of its forms: a page
+    /// with a long address and thousands of forms must not hold thousands of copies of it.
+    #[serde(with = "shared_str")]
+    pub url: Arc<str>,
     /// The form itself (flattened into the same JSON object as `url`).
     #[serde(flatten)]
     pub form: Form,
+}
+
+/// A list of forms in the report: the address of a page is written with the FIRST form of each run
+/// of forms that share it, and the forms that follow in that run omit it (a page with thousands of
+/// forms and a long address would otherwise write the address thousands of times). Reading takes a
+/// form without `url` to be on the page of the form before it, and gives every form of one address
+/// one shared `Arc`. A list in which every form names its page (the older shape) reads as before.
+pub mod page_forms {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    use serde::ser::SerializeSeq;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::{Form, PageForm};
+
+    /// One form of the list as written: `url` only on the first form of a page run, `action` only
+    /// when it is not the address of the page (an empty action of the page is resolved to that
+    /// address, so it would repeat it for every form).
+    #[derive(Serialize)]
+    struct Written<'a> {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        url: Option<&'a str>,
+        method: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        action: Option<&'a str>,
+        inputs: &'a [super::Input],
+        enctype: &'a Option<String>,
+    }
+
+    /// Does `form` continue the page of `previous`?
+    pub fn continues(previous: Option<&PageForm>, form: &PageForm) -> bool {
+        previous.is_some_and(|p| Arc::ptr_eq(&p.url, &form.url) || p.url == form.url)
+    }
+
+    fn written<'a>(previous: Option<&PageForm>, form: &'a PageForm) -> Written<'a> {
+        Written {
+            url: (!continues(previous, form)).then_some(&*form.url),
+            method: &form.form.method,
+            action: (*form.form.action != *form.url).then_some(&*form.form.action),
+            inputs: &form.form.inputs,
+            enctype: &form.form.enctype,
+        }
+    }
+
+    /// The JSON value of form `i` of `forms`, as the list writes it (for the NDJSON `form` lines).
+    pub fn entry_value(forms: &[PageForm], i: usize) -> serde_json::Value {
+        serde_json::to_value(written(i.checked_sub(1).map(|j| &forms[j]), &forms[i])).unwrap_or(serde_json::Value::Null)
+    }
+
+    pub fn serialize<S: Serializer>(forms: &[PageForm], s: S) -> Result<S::Ok, S::Error> {
+        let mut seq = s.serialize_seq(Some(forms.len()))?;
+        for (i, form) in forms.iter().enumerate() {
+            seq.serialize_element(&written(i.checked_sub(1).map(|j| &forms[j]), form))?;
+        }
+        seq.end()
+    }
+
+    #[derive(Deserialize)]
+    struct Entry {
+        #[serde(default)]
+        url: Option<String>,
+        method: String,
+        #[serde(default)]
+        action: Option<String>,
+        inputs: Vec<super::Input>,
+        #[serde(default)]
+        enctype: Option<String>,
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<PageForm>, D::Error> {
+        let mut addresses: HashMap<String, Arc<str>> = HashMap::new();
+        let mut current: Option<Arc<str>> = None;
+        let mut out = Vec::new();
+        for Entry { url, method, action, inputs, enctype } in Vec::<Entry>::deserialize(d)? {
+            if let Some(url) = url {
+                let shared = match addresses.get(&url) {
+                    Some(known) => known.clone(),
+                    None => {
+                        let new: Arc<str> = Arc::from(url.as_str());
+                        addresses.insert(url, new.clone());
+                        new
+                    }
+                };
+                current = Some(shared);
+            }
+            let url = current.clone().ok_or_else(|| serde::de::Error::custom("the first form of a list names no page address (`url`)"))?;
+            // no `action`: the form submits to its own page
+            let action = action.map_or_else(|| url.clone(), Arc::from);
+            out.push(PageForm { url, form: Form { method, action, inputs, enctype } });
+        }
+        Ok(out)
+    }
+}
+
+/// (De)serialize an `Arc<str>` as a plain JSON string (serde's `rc` feature is not enabled).
+mod shared_str {
+    use std::sync::Arc;
+
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &Arc<str>, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(value)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<str>, D::Error> {
+        String::deserialize(d).map(Arc::from)
+    }
 }
 
 /// A normalized endpoint: a canonical template plus the set of parameter names observed for it.
@@ -185,6 +299,12 @@ pub struct BodyFieldSchema {
     pub items: Option<Box<BodyFieldSchema>>,
     /// For `"object"`: nested properties (deterministic `BTreeMap` ordering).
     pub properties: BTreeMap<String, BodyFieldSchema>,
+    /// The description marks the field `readOnly: true` (itself, through a `$ref`, or in an `allOf`
+    /// member): it forbids writing it, so a write that is accepted is a weaker finding than one for
+    /// a writable field. Left out of the output when false, so a report without such fields reads as
+    /// before, and a report written before this field loads.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 
 /// An argument of a recovered [`GraphQlOperation`] (P36, GRAPHQL-01). Owned data only (RT:B1).
@@ -382,6 +502,14 @@ pub struct DeclaredInvariant {
     pub method: String,
     /// Path template of the endpoint (e.g. `/items/{id}`); for SOAP, the operation name.
     pub path: String,
+    /// The address (server) of the operation the invariant was written for, when the source knows
+    /// it: a description gives each operation one, and several operations may share a method and a
+    /// path (a page `/users` and an API `GET /users` below `/api`). Empty when the source names no
+    /// address (a user's `--invariants`, a SOAP operation): such an invariant is tested at the
+    /// described operation of its method and path. Left out of the output when empty, so a report
+    /// without addresses reads as before, and a report written before this field loads.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub server: String,
     /// The field/parameter the invariant constrains (query/path/header/body field name). For a body
     /// property this is `body.<property>`; for SOAP it is the XSD element/field local name.
     pub field: String,
@@ -538,11 +666,15 @@ impl SurfaceInventory {
 
     /// Record one URL: canonicalize it to a template and merge its parameter names.
     pub fn observe(&mut self, url: &Url) {
-        let (template, params) = canonical(url);
-        let entry = self.map.entry(template).or_default();
-        for p in params {
-            entry.insert(p);
-        }
+        // Each name once: a path with many numeric parts after one long part must not keep a copy
+        // of the long part for each of them.
+        let mut names: BTreeSet<String> = BTreeSet::new();
+        let template = canonical_with(url, |name| {
+            if !names.contains(name) {
+                names.insert(name.to_string());
+            }
+        });
+        self.map.entry(template).or_default().extend(names);
     }
 
     /// Number of distinct endpoint templates seen.
@@ -572,12 +704,32 @@ impl SurfaceInventory {
 /// - Path: dynamic segments → `{id}`; each contributes a param named after the preceding static
 ///   segment (`/item/1` → `item`), or `seg{index}` when there is none.
 /// - Query: keys collected (values dropped); appended to the template as sorted `?a&b`.
+///
+/// The names are listed once each, in the order of their first appearance (path, then query).
 pub(crate) fn canonical(url: &Url) -> (String, Vec<String>) {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut params: Vec<String> = Vec::new();
+    let template = canonical_with(url, |name| {
+        if !seen.contains(name) {
+            seen.insert(name.to_string());
+            params.push(name.to_string());
+        }
+    });
+    (template, params)
+}
+
+/// [`canonical`] without a list: `param` is called with each parameter name in turn, a name once for
+/// each of its appearances, as a borrow. The caller decides what to keep, so a path that has one
+/// long static segment and very many numeric ones costs no copy of the segment for each.
+fn canonical_with(url: &Url, mut param: impl FnMut(&str)) -> String {
     let origin = url.origin().ascii_serialization();
 
     let mut path = String::new();
-    let mut params: Vec<String> = Vec::new();
-    let mut prev_static: Option<String> = None;
+    let mut prev_static: Option<&str> = None;
+    // The name of the static part before is handed over once, for the first numeric part after it:
+    // the later ones add nothing (names are kept once), and a long name would be compared and
+    // hashed again for each of them.
+    let mut named = false;
     let mut idx = 0usize;
 
     if let Some(segments) = url.path_segments() {
@@ -588,11 +740,18 @@ pub(crate) fn canonical(url: &Url) -> (String, Vec<String>) {
             path.push('/');
             if is_dynamic(seg) {
                 path.push_str("{id}");
-                let name = prev_static.clone().unwrap_or_else(|| format!("seg{idx}"));
-                params.push(name);
+                match prev_static {
+                    Some(name) if !named => {
+                        named = true;
+                        param(name);
+                    }
+                    Some(_) => {}
+                    None => param(&format!("seg{idx}")),
+                }
             } else {
                 path.push_str(seg);
-                prev_static = Some(seg.to_string());
+                prev_static = Some(seg);
+                named = false;
             }
             idx += 1;
         }
@@ -615,9 +774,10 @@ pub(crate) fn canonical(url: &Url) -> (String, Vec<String>) {
         template.push('?');
         template.push_str(&query_names.iter().cloned().collect::<Vec<_>>().join("&"));
     }
-    params.extend(query_names);
-
-    (template, params)
+    for name in &query_names {
+        param(name);
+    }
+    template
 }
 
 /// Does a path segment look like a dynamic value (id/uuid/token) that should collapse?
@@ -797,5 +957,41 @@ mod tests {
         assert_eq!(inv.len(), 1);
         let eps = inv.into_endpoints();
         assert_eq!(eps[0].template, "http://ex.com/");
+    }
+
+    /// robustness: the work of `canonical` is linear in the length of the address. A long static
+    /// part followed by very many numeric ones hands its name over once, not once for each.
+    #[test]
+    fn canonical_hands_over_a_long_name_once_for_all_the_numeric_parts_after_it() {
+        let url = u(&format!(
+            "http://ex.com/{}{}",
+            "a".repeat(200_000),
+            "/1".repeat(100_000)
+        ));
+        let (mut calls, mut bytes) = (0usize, 0usize);
+        let template = canonical_with(&url, |name| {
+            calls += 1;
+            bytes += name.len();
+        });
+        assert!(template.starts_with("http://ex.com/aaa"), "template kept");
+        assert_eq!((calls, bytes), (1, 200_000));
+        // A second static part names the numeric parts after it, once each run.
+        let (mut calls, mut bytes) = (0usize, 0usize);
+        canonical_with(&u("http://ex.com/a/1/2/3/bb/4/5/a/6"), |name| {
+            calls += 1;
+            bytes += name.len();
+        });
+        assert_eq!((calls, bytes), (3, 1 + 2 + 1));
+    }
+
+    #[test]
+    fn canonical_lists_each_parameter_name_once_in_order_of_appearance() {
+        let (template, params) = canonical(&u("http://ex.com/a/1/2/b/3?y=2&x=1&x=3"));
+        assert_eq!(template, "http://ex.com/a/{id}/{id}/b/{id}?x&y");
+        assert_eq!(params, ["a", "b", "x", "y"]);
+        // No static segment before a numeric one: the name is the position.
+        let (template, params) = canonical(&u("http://ex.com/1/2/c/4"));
+        assert_eq!(template, "http://ex.com/{id}/{id}/c/{id}");
+        assert_eq!(params, ["seg0", "seg1", "c"]);
     }
 }

@@ -46,7 +46,7 @@
 use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use parking_lot::Mutex;
 use url::Url;
@@ -56,11 +56,12 @@ use super::candidate::{is_race_candidate, EndpointTraits};
 use super::contract::{duplicate_verdict, RaceVerdict};
 use super::coverage::{honest_status, race_burst_degraded, FamilyCoverage};
 use super::knobs::RaceKnobs;
+use super::{classify, Addresses, Branch, Untested};
 use super::redact::redact_evidence;
 use crate::capability::CapabilityStatus;
 use crate::detect::candidate::{Candidate, Locus};
-use crate::detect::findings::{Confidence, Finding, ReproducibleRequest, Severity};
-use crate::detect::harness::{Harness, HarnessError, Identity, RaceResponse};
+use crate::detect::findings::{next_marker_counters, scan_marker, scan_nonce, Confidence, Finding, ReproducibleRequest, Severity};
+use crate::detect::harness::{BodyEnd, Harness, HarnessError, Identity, RaceResponse};
 use crate::detect::Detector;
 use crate::report::AttackSurface;
 
@@ -103,7 +104,10 @@ struct Obs {
     degraded: bool,
     firm: bool,
     tentative: bool,
-    budget_exhausted: bool,
+    /// What could not be tested (no answer, refused before sending), for the coverage note.
+    untested: Untested,
+    /// How the addresses ended, counted once each.
+    addresses: Addresses,
 }
 
 /// The `race-duplicate-resource` firing detector (RACE-04 / CWE-362) + the Declared-only balance leg.
@@ -114,7 +118,9 @@ pub struct RaceDuplicateResourceDetector {
     /// Operator knobs (clamped): burst width `k`, rounds, margin, warming count.
     knobs: RaceKnobs,
     /// Reserved per-family burst budget partitions (never the shared detect budget, MI-4).
-    budgets: RaceBudgets,
+    budgets: OnceLock<RaceBudgets>,
+    /// The number of candidates `candidates()` returned (sizes the reserved budget).
+    operations: std::sync::atomic::AtomicUsize,
     /// Dedup of already-probed endpoint templates.
     seen: Mutex<HashSet<String>>,
     /// Declared balance ceilings captured from `--invariants` (Declared source ONLY). Empty ⇒ the
@@ -130,7 +136,8 @@ impl RaceDuplicateResourceDetector {
         Self {
             identities,
             knobs,
-            budgets: RaceBudgets::with_defaults(),
+            budgets: OnceLock::new(),
+            operations: std::sync::atomic::AtomicUsize::new(0),
             seen: Mutex::new(HashSet::new()),
             balance_decls: Mutex::new(Vec::new()),
             obs: Mutex::new(Obs::default()),
@@ -138,8 +145,21 @@ impl RaceDuplicateResourceDetector {
     }
 
     /// The reserved burst partition for this family.
-    fn budget(&self) -> Option<&crate::detect::harness::EnumBudget> {
-        self.budgets.burst_budget(FAMILY_DUPLICATE_RESOURCE)
+    /// Requests one candidate sends: warming, the spaced baseline and the bursts.
+    fn per_operation(&self) -> usize {
+        self.knobs.warm + self.knobs.k + self.knobs.rounds * self.knobs.k
+    }
+
+    /// The reserved burst partition for this family, sized from the operations and capped by
+    /// `--injection-budget` (the harness carries it).
+    fn budget(&self, harness: &Harness) -> &crate::detect::harness::EnumBudget {
+        self.budgets
+            .get_or_init(|| {
+                let ops = self.operations.load(std::sync::atomic::Ordering::Relaxed);
+                RaceBudgets::for_operations(ops, self.per_operation(), harness.config.budget_max)
+            })
+            .burst_budget(FAMILY_DUPLICATE_RESOURCE)
+            .expect("known race family")
     }
 
     /// Build a phase candidate: `base` URL with the rendezvous-cohort hint `_evo_rv=w` set, injecting
@@ -167,7 +187,7 @@ impl RaceDuplicateResourceDetector {
             url,
             locus: Locus::FormField {
                 field: CREATE_PARAM.to_string(),
-                other_fields: Vec::new(),
+                controls: Default::default(),
             },
             endpoint_template: base.endpoint_template.clone(),
         }
@@ -175,9 +195,16 @@ impl RaceDuplicateResourceDetector {
 
     /// Map one gated-send outcome to `(accepted, resource_id)`: accepted iff a 2xx; the resource id
     /// is extracted from the response body (`{"id": …}`) when accepted.
+    /// A 2xx answer whose body was cut off: accepted by its status, but the id in it is missing, so the
+    /// create cannot be shown unique or duplicate. (Where only the status counts, as in the balance
+    /// leg's accepted count, a cut body changes nothing.)
+    fn cut_accept(r: &RaceResponse) -> bool {
+        matches!((&r.result, classify(r)), (Ok(res), Branch::Accepted) if res.end != BodyEnd::Complete)
+    }
+
     fn outcome_of(r: &RaceResponse) -> (bool, Option<String>) {
-        match &r.result {
-            Ok(res) if (200..300).contains(&res.status) => (true, extract_id(&res.body)),
+        match (&r.result, classify(r)) {
+            (Ok(res), Branch::Accepted) => (true, extract_id(&res.body)),
             _ => (false, None),
         }
     }
@@ -267,7 +294,7 @@ impl Detector for RaceDuplicateResourceDetector {
             }
             let action = pf.form.action.trim();
             let url = if action.is_empty() {
-                pf.url.clone()
+                pf.url.to_string()
             } else if let Ok(u) = Url::parse(&pf.url).and_then(|base| base.join(action)) {
                 u.to_string()
             } else {
@@ -285,12 +312,14 @@ impl Detector for RaceDuplicateResourceDetector {
                 url: url.clone(),
                 locus: Locus::FormField {
                     field: CREATE_PARAM.to_string(),
-                    other_fields: Vec::new(),
+                    controls: Default::default(),
                 },
                 endpoint_template: url,
             });
         }
         self.obs.lock().has_surface |= !cands.is_empty();
+        // The reserved budget grows with the operations: warming, the spaced baseline and the bursts.
+        self.operations.store(cands.len(), std::sync::atomic::Ordering::Relaxed);
         cands
     }
 
@@ -300,7 +329,8 @@ impl Detector for RaceDuplicateResourceDetector {
         harness: &'a Harness,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<Finding>>> + Send + 'a>> {
         Box::pin(async move {
-            let dedup = candidate.endpoint_template.clone();
+            // The method is part of the key: a POST and a PUT to one URL are separate operations.
+            let dedup = format!("{}|{}", candidate.method, candidate.endpoint_template);
             {
                 let mut seen = self.seen.lock();
                 if !seen.insert(dedup) {
@@ -320,14 +350,19 @@ impl Detector for RaceDuplicateResourceDetector {
             // Destructive gate (RACE-06): the create burst is method-gated. Without --allow-destructive
             // the burst is PolicyBlocked and NO request leaves — never a false clean.
             if !harness.config.allow_destructive {
-                self.obs.lock().policy_blocked = true;
+                let mut obs = self.obs.lock();
+                obs.policy_blocked = true;
+                obs.addresses.method += 1;
                 return Ok(Vec::new());
             }
 
-            let budget = match self.budget() {
-                Some(b) => b,
-                None => return Ok(Vec::new()),
-            };
+            let budget = self.budget(harness);
+            // An address whose requests no longer fit as a whole is not started: the rest of the
+            // budget is not spent on half a test.
+            if budget.remaining() < self.per_operation() {
+                self.obs.lock().addresses.limit += 1;
+                return Ok(Vec::new());
+            }
 
             // Connection warming (FP-mode c) — non-destructive GET reads through the gate, metered
             // against the reserved race budget, PRECEDING the burst.
@@ -339,17 +374,37 @@ impl Detector for RaceDuplicateResourceDetector {
             // Baseline (spaced): k sequential width-1 creates — a correct endpoint yields a fresh id
             // per request (collision-free). This IS the discriminating spaced-out control.
             let base_cand = Self::phase_candidate(candidate, 1);
+            // Names carry this scan's random value: a target with a unique-name rule keeps the names
+            // of an earlier scan and would reject every create of this one.
+            // One counter for the whole process (both race detectors): the next operation of this scan
+            // gets other names; baseline and bursts have one prefix and one length.
+            let nonce = scan_nonce();
+            let first = next_marker_counters(self.knobs.k + self.knobs.rounds);
+            let first_token = scan_marker("evo", first + self.knobs.k, nonce);
             let mut baseline_ids: Vec<String> = Vec::new();
+            let mut unanswered_base = 0usize;
+            let mut cut = 0usize;
+            let mut refused = Untested::default();
             for i in 0..self.knobs.k {
-                let token = format!("evorace-base{i}");
+                let token = scan_marker("evo", first + i, nonce);
                 let resp = harness
                     .race_burst(&self.identities, &base_cand, &token, 1, 0, budget)
                     .await;
                 if Self::all_method_denied(&resp) {
-                    self.obs.lock().policy_blocked = true;
+                    let mut obs = self.obs.lock();
+                    obs.policy_blocked = true;
+                    obs.addresses.method += 1;
                     return Ok(Vec::new());
                 }
                 for r in &resp {
+                    if Self::cut_accept(r) {
+                        unanswered_base += 1;
+                        cut += 1;
+                    }
+                    match classify(r) {
+                        Branch::NoAnswer => unanswered_base += 1,
+                        b => refused.add_refused(b),
+                    }
                     let (accepted, id) = Self::outcome_of(r);
                     if accepted && let Some(id) = id {
                         baseline_ids.push(id);
@@ -363,11 +418,22 @@ impl Detector for RaceDuplicateResourceDetector {
             let mut round_ids: Vec<Vec<String>> = Vec::new();
             let mut round_accepted: Vec<usize> = Vec::new();
             let mut sample_body: Option<String> = None;
+            let mut unanswered_burst = 0usize;
             for r in 0..self.knobs.rounds {
-                let token = format!("evorace-b{r}");
+                let token = scan_marker("evo", first + self.knobs.k + r, nonce);
                 let resp = harness
                     .race_burst(&self.identities, &burst_cand, &token, self.knobs.k, 0, budget)
                     .await;
+                for r in &resp {
+                    if Self::cut_accept(r) {
+                        unanswered_burst += 1;
+                        cut += 1;
+                    }
+                    match classify(r) {
+                        Branch::NoAnswer => unanswered_burst += 1,
+                        b => refused.add_refused(b),
+                    }
+                }
                 let mut ids = Vec::new();
                 let mut acc = 0usize;
                 for rr in &resp {
@@ -387,10 +453,16 @@ impl Detector for RaceDuplicateResourceDetector {
             }
 
             let mut findings = Vec::new();
-
             // ── Uniqueness leg (Firm-capable, directly observable) ──────────────────────────────
             let id_refs: Vec<&[String]> = round_ids.iter().map(|r| r.as_slice()).collect();
-            let verdict = duplicate_verdict(&baseline_ids, &id_refs, self.knobs.rounds);
+            // An unanswered baseline create may have taken an id the baseline never saw: the baseline
+            // cannot show that ids are unique, so a collision inside the bursts is Tentative at most.
+            // An unanswered burst branch may have returned a colliding id the answered branches
+            // cannot show: with no finding the probe is inconclusive, not "not observed".
+            let mut verdict = duplicate_verdict(&baseline_ids, &id_refs, self.knobs.rounds);
+            if unanswered_base > 0 && verdict == RaceVerdict::Firm {
+                verdict = RaceVerdict::Tentative;
+            }
             let dup_conf = match verdict {
                 RaceVerdict::Firm => {
                     self.obs.lock().firm = true;
@@ -402,16 +474,38 @@ impl Detector for RaceDuplicateResourceDetector {
                 }
                 RaceVerdict::NotObserved => None,
             };
+            {
+                let mut obs = self.obs.lock();
+                obs.untested.no_answer += unanswered_base + unanswered_burst;
+                obs.untested.cut += cut;
+                // The address counts as tested only when no request was refused before sending and
+                // the missing answers did not leave the verdict open.
+                if !obs.addresses.refused(&refused) {
+                    if dup_conf.is_none() && unanswered_base + unanswered_burst > 0 {
+                        obs.addresses.failed += 1;
+                    } else {
+                        obs.addresses.tested += 1;
+                    }
+                }
+            }
             if let Some((confidence, severity)) = dup_conf {
                 let colliding = id_refs
                     .iter()
                     .filter(|ids| super::contract::round_has_duplicate(ids))
                     .count();
                 let resp_snip = sample_body.as_deref().map(redact_evidence).unwrap_or_default();
+                let missing = if unanswered_base + unanswered_burst > 0 {
+                    format!(
+                        "; {} request(s) got no answer (baseline {unanswered_base}, burst {unanswered_burst})",
+                        unanswered_base + unanswered_burst
+                    )
+                } else {
+                    String::new()
+                };
                 let evidence = format!(
                     "duplicate-resource (uniqueness violation, CWE-362): a spaced baseline yielded \
                      {b} unique resource id(s); a concurrent burst of {k} produced DUPLICATE ids on \
-                     {colliding}/{total} round(s) (a create-unique TOCTOU). resp: {resp_snip}",
+                     {colliding}/{total} round(s) (a create-unique TOCTOU){missing}. name `{first_token}`. resp: {resp_snip}",
                     b = baseline_ids.len(),
                     k = self.knobs.k,
                     total = self.knobs.rounds,
@@ -421,7 +515,7 @@ impl Detector for RaceDuplicateResourceDetector {
                     &candidate.method,
                     &burst_cand.url,
                     Vec::new(),
-                    Some(format!("{CREATE_PARAM}=evorace-b0")),
+                    Some(format!("{CREATE_PARAM}={first_token}")),
                 );
                 findings.push(Finding {
                     kind: FAMILY_DUPLICATE_RESOURCE.to_string(),
@@ -430,7 +524,7 @@ impl Detector for RaceDuplicateResourceDetector {
                     cwe: Some(CWE_RACE),
                     endpoint: candidate.endpoint_template.clone(),
                     param: CREATE_PARAM.to_string(),
-                    payload: "evorace-b0".to_string(),
+                    payload: first_token.clone(),
                     evidence,
                     request,
                 });
@@ -452,7 +546,7 @@ impl Detector for RaceDuplicateResourceDetector {
                          ceiling (start/delta) allows {allowed} concurrent op(s), but a burst of {k} \
                          succeeded {burst_max} time(s) on {over_rounds}/{total} round(s) — a declared \
                          over-draw (Tentative: the balance is declared, not black-box observed). \
-                         resp: {resp_snip}",
+                         name `{first_token}`. resp: {resp_snip}",
                         k = self.knobs.k,
                         total = self.knobs.rounds,
                     );
@@ -461,7 +555,7 @@ impl Detector for RaceDuplicateResourceDetector {
                         &candidate.method,
                         &burst_cand.url,
                         Vec::new(),
-                        Some(format!("{CREATE_PARAM}=evorace-b0")),
+                        Some(format!("{CREATE_PARAM}={first_token}")),
                     );
                     findings.push(Finding {
                         kind: FAMILY_DUPLICATE_RESOURCE.to_string(),
@@ -470,7 +564,7 @@ impl Detector for RaceDuplicateResourceDetector {
                         cwe: Some(CWE_RACE),
                         endpoint: candidate.endpoint_template.clone(),
                         param: CREATE_PARAM.to_string(),
-                        payload: "evorace-b0".to_string(),
+                        payload: first_token.clone(),
                         evidence,
                         request,
                     });
@@ -485,12 +579,20 @@ impl Detector for RaceDuplicateResourceDetector {
         let obs = self.obs.lock();
         let precondition_absent = !obs.has_surface && !obs.probed;
         let fired = obs.firm || obs.tentative;
-        let status = if obs.budget_exhausted && !fired {
+        let untested = [obs.addresses.text(), obs.untested.text()]
+            .into_iter()
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join("; ");
+        let table = if fired { None } else { obs.addresses.status() };
+        let status = if let Some(s) = table {
+            s // the refusal table: Degraded, PolicyBlocked or Unassessed
+        } else if obs.untested.no_answer > 0 && !fired && !obs.policy_blocked {
             CapabilityStatus::Unassessed
         } else {
             honest_status(precondition_absent, obs.policy_blocked, obs.degraded, fired)
         };
-        let note = match status {
+        let mut note = match status {
             CapabilityStatus::Unavailable => {
                 "no state-changing single-endpoint create candidate on the surface".to_string()
             }
@@ -498,6 +600,9 @@ impl Detector for RaceDuplicateResourceDetector {
                 "state-changing create burst is destructive — blocked without --allow-destructive \
                  (PolicyBlocked, never a false clean)"
                     .to_string()
+            }
+            CapabilityStatus::Degraded if !obs.degraded => {
+                "part of the addresses were tested, the others were not".to_string()
             }
             CapabilityStatus::Degraded => {
                 "burst weakened via observable proxies (< K supplied identities ⇒ shared-identity \
@@ -510,11 +615,12 @@ impl Detector for RaceDuplicateResourceDetector {
                  and/or a Declared balance over-draw (Tentative)"
                     .to_string()
             }
-            CapabilityStatus::Unassessed => {
-                "reserved race burst budget exhausted before assessment".to_string()
-            }
+            CapabilityStatus::Unassessed => format!("uniqueness could not be judged: {untested}"),
             _ => "burst sent; no reproducible duplicate id observed (NotObserved ≠ clean)".to_string(),
         };
+        if status != CapabilityStatus::Unassessed && !untested.is_empty() {
+            note = format!("{note}; not tested: {untested}");
+        }
         vec![FamilyCoverage::new(FAMILY_DUPLICATE_RESOURCE, status, note)]
     }
 }
@@ -577,7 +683,7 @@ mod tests {
         let cand = Candidate {
             method: "POST".to_string(),
             url: "http://ex.com/spend".to_string(),
-            locus: Locus::FormField { field: CREATE_PARAM.to_string(), other_fields: Vec::new() },
+            locus: Locus::FormField { field: CREATE_PARAM.to_string(), controls: Default::default() },
             endpoint_template: "http://ex.com/spend".to_string(),
         };
         assert!(d.matching_balance(&cand).is_none());

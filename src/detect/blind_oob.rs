@@ -19,14 +19,14 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 
 use super::candidate::{Candidate, CandidateExtractor};
-use super::findings::{Confidence, Finding, Severity};
+use super::findings::{Confidence, Finding, Severity, Skipped};
 use super::harness::{Harness, HarnessError};
 use super::inject::budget::FamilyBudgets;
 use super::inject::coverage::FamilyCoverage;
 use super::inject::param_name;
 use super::Detector;
 use crate::capability::CapabilityStatus;
-use crate::oast::pending::{ConfidenceRule, PendingProbe, PendingRegistry};
+use crate::oast::pending::{ConfidenceRule, PendingProbe, PendingRegistry, Unprobed};
 use crate::oast::Collaborator;
 use crate::report::AttackSurface;
 
@@ -55,6 +55,8 @@ pub struct OobDetector {
     budgets: FamilyBudgets,
     seen: Mutex<HashSet<String>>,
     obs: Mutex<OobObs>,
+    /// The inputs a gate refused, by reason (the drain also names them, see `Unprobed`).
+    skipped: Mutex<Skipped>,
 }
 
 impl OobDetector {
@@ -203,6 +205,7 @@ impl OobDetector {
             budgets: FamilyBudgets::with_defaults(),
             seen: Mutex::new(HashSet::new()),
             obs: Mutex::new(OobObs::default()),
+            skipped: Mutex::new(Skipped::default()),
         }
     }
 
@@ -235,14 +238,11 @@ impl Detector for OobDetector {
             {
                 return Ok(Vec::new()); // not a forgery-/include-prone param for this family
             }
-            let triple = format!("{}|{}", candidate.endpoint_template, param);
+            let triple = candidate.dedup_key(&param);
             {
                 if self.seen.lock().contains(&triple) {
                     return Ok(Vec::new());
                 }
-            }
-            {
-                self.obs.lock().probed = true;
             }
 
             // No collaborator ⇒ plant nothing; the drain reports the family `Unavailable`.
@@ -250,26 +250,67 @@ impl Detector for OobDetector {
                 return Ok(Vec::new());
             };
 
+            // The first request error: the probe is still recorded (the request may have left and
+            // the callback may still arrive), the other primitives are still sent, and the error is
+            // returned at the end.
+            let input = triple.as_str();
+            let mut failed: Option<anyhow::Error> = None;
+            // why part of this input was not probed, if it was not: the drain names the inputs (own-2)
+            let mut left_out: Option<Unprobed> = None;
             for build in &self.primitives {
                 if !self.spend() {
+                    left_out.get_or_insert(Unprobed::FamilyBudget);
                     break;
                 }
                 let minted = collab.mint();
                 let payload = build(&minted.host);
-                let result = match harness.inject(candidate, &payload).await {
-                    Ok(r) => r,
+                let (result, sent) = harness.inject_recorded(candidate, &payload).await;
+                let request = match result {
+                    Ok(r) => r.request,
                     // A policy gate (method / destructive-URL) denial ⇒ honest `PolicyBlocked` for a
                     // family whose only loci are gate-blocked (e.g. XXE POST without allow_destructive),
                     // never a misleading `NotObserved` "no injectable loci" (`[RT:M5]`).
-                    Err(HarnessError::MethodDenied { .. } | HarnessError::DestructiveUrl(_)) => {
-                        self.pending.mark_policy_blocked(self.name);
+                    Err(e @ HarnessError::MethodDenied { .. }) => {
+                        self.skipped.lock().refusal(&e);
+                        self.pending.note_unprobed(self.name, input, Unprobed::MethodRefused);
                         return Ok(Vec::new());
                     }
-                    Err(HarnessError::OutOfScope(_) | HarnessError::BudgetExhausted) => {
-                        return Ok(Vec::new())
+                    Err(e @ HarnessError::DestructiveUrl(_)) => {
+                        self.skipped.lock().refusal(&e);
+                        self.pending.note_unprobed(self.name, input, Unprobed::AddressRefused);
+                        return Ok(Vec::new());
                     }
-                    Err(HarnessError::Request(e)) => return Err(e),
+                    Err(e @ HarnessError::OutOfScope(_)) => {
+                        self.skipped.lock().refusal(&e);
+                        self.pending.note_unprobed(self.name, input, Unprobed::OutOfScope);
+                        return Ok(Vec::new());
+                    }
+                    Err(e @ HarnessError::BudgetExhausted) => {
+                        self.skipped.lock().refusal(&e);
+                        self.pending.note_unprobed(self.name, input, Unprobed::RequestBudget);
+                        return Ok(Vec::new());
+                    }
+                    Err(err @ HarnessError::Request(_)) => {
+                        // no connection came up: nothing left, so there is no callback to wait for
+                        let never_connected = err.never_connected();
+                        let HarnessError::Request(e) = err else { unreachable!() };
+                        failed.get_or_insert(e);
+                        if never_connected {
+                            left_out.get_or_insert(Unprobed::NoConnection);
+                            continue;
+                        }
+                        match sent {
+                            Some(request) => request,
+                            None => {
+                                // never built: nothing to record, but the input was not probed
+                                left_out.get_or_insert(Unprobed::NotBuilt);
+                                continue;
+                            }
+                        }
+                    }
                 };
+                // A request was sent: the family is probed (not before, a refusal sent nothing).
+                self.obs.lock().probed = true;
                 // Record the pending probe; correlation happens out of band in the drain.
                 self.pending.record(PendingProbe {
                     token: minted.token,
@@ -281,9 +322,15 @@ impl Detector for OobDetector {
                     endpoint: candidate.endpoint_template.clone(),
                     param: param.clone(),
                     payload,
-                    request: result.request,
+                    request,
                     note: self.note.to_string(),
                 });
+            }
+            if let Some(reason) = left_out {
+                self.pending.note_unprobed(self.name, input, reason);
+            }
+            if let Some(e) = failed {
+                return Err(e);
             }
             // Dedup this locus (don't re-plant on a repeated candidate).
             self.seen.lock().insert(triple);
@@ -309,7 +356,7 @@ impl Detector for OobDetector {
                 "no injectable loci observed for this out-of-band family".to_string(),
             )
         };
-        vec![FamilyCoverage::new(self.name, status, note)]
+        vec![FamilyCoverage::new(self.name, status, self.skipped.lock().annotate(&note))]
     }
 }
 
@@ -379,7 +426,7 @@ fn xml_body_candidates(surface: &AttackSurface) -> Vec<Candidate> {
         .pages
         .iter()
         .map(|p| p.url.clone())
-        .chain(surface.forms.iter().map(|f| f.form.action.clone()))
+        .chain(surface.forms.iter().map(|f| f.form.action.to_string()))
     {
         if seen.insert(url.clone()) {
             out.push(Candidate {

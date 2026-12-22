@@ -32,7 +32,7 @@ use super::coverage::FamilyCoverage;
 use crate::capability::CapabilityStatus;
 use crate::detect::Detector;
 use crate::detect::candidate::{Candidate, Locus};
-use crate::detect::findings::{Confidence, Finding, Severity};
+use crate::detect::findings::{Confidence, Finding, Severity, Skipped};
 use crate::detect::harness::{Harness, HarnessError};
 use crate::report::AttackSurface;
 
@@ -66,7 +66,12 @@ fn location_host(request_url: &Url, location: &str) -> Option<String> {
 
 #[derive(Default)]
 struct Obs {
+    /// A candidate was run (the surface has an authorize endpoint).
+    seen: bool,
+    /// A request was sent to one.
     probed: bool,
+    /// Requests that were refused or failed, by reason.
+    skipped: Skipped,
     firm: bool,
     degraded: bool,
 }
@@ -134,9 +139,7 @@ impl Detector for OAuthDetector {
         harness: &'a Harness,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<Finding>>> + Send + 'a>> {
         Box::pin(async move {
-            {
-                self.obs.lock().probed = true;
-            }
+            self.obs.lock().seen = true;
             let request_url = match Url::parse(&candidate.url) {
                 Ok(u) => u,
                 Err(_) => return Ok(Vec::new()),
@@ -170,7 +173,7 @@ impl Detector for OAuthDetector {
                     weaknesses.push("absent PKCE `code_challenge` (public clients are exposed to code interception)");
                 }
                 if !weaknesses.is_empty() {
-                    let key = candidate.endpoint_template.clone();
+                    let key = candidate.dedup_key("authorize");
                     let mut seen = self.seen_flow.lock();
                     if seen.insert(key) {
                         drop(seen);
@@ -199,12 +202,15 @@ impl Detector for OAuthDetector {
             }
 
             // ── OAUTH-01: redirect_uri off-origin oracle (Firm) ──
-            if self.spend() {
+            if !self.spend() {
+                self.obs.lock().skipped.refusal(&HarnessError::BudgetExhausted);
+            } else {
                 let id = PROBE_COUNTER.fetch_add(1, Ordering::Relaxed);
                 let canary = format!("evooauth{id:x}.invalid");
                 let payload = format!("https://{canary}/cb");
                 match harness.inject(candidate, &payload).await {
                     Ok(result) => {
+                        self.obs.lock().probed = true;
                         let location = result
                             .headers
                             .iter()
@@ -215,7 +221,7 @@ impl Detector for OAuthDetector {
                             && host.eq_ignore_ascii_case(&canary)
                             && Some(&host) != request_host.as_ref()
                         {
-                            let key = candidate.endpoint_template.clone();
+                            let key = candidate.dedup_key("redirect_uri");
                             let mut seen = self.seen_redirect.lock();
                             if seen.insert(key) {
                                 drop(seen);
@@ -237,13 +243,9 @@ impl Detector for OAuthDetector {
                             }
                         }
                     }
-                    Err(
-                        HarnessError::OutOfScope(_)
-                        | HarnessError::MethodDenied { .. }
-                        | HarnessError::DestructiveUrl(_)
-                        | HarnessError::BudgetExhausted,
-                    ) => {}
                     Err(HarnessError::Request(e)) => return Err(e),
+                    // a gate refused it: nothing was sent, and the row says so
+                    Err(e) => self.obs.lock().skipped.refusal(&e),
                 }
             }
 
@@ -253,7 +255,7 @@ impl Detector for OAuthDetector {
 
     fn family_coverage(&self) -> Vec<FamilyCoverage> {
         let obs = self.obs.lock();
-        let (status, note) = if !obs.probed {
+        let (status, note) = if !obs.seen {
             (
                 CapabilityStatus::Unavailable,
                 "no OAuth2 authorize endpoint discovered in the surface".to_string(),
@@ -270,10 +272,15 @@ impl Detector for OAuthDetector {
             )
         } else {
             (
-                CapabilityStatus::NotObserved,
-                "probed authorize endpoint(s); redirect_uri validated and no flow-integrity weakness observed".to_string(),
+                obs.skipped.status(obs.probed, CapabilityStatus::NotObserved),
+                if obs.skipped.total() == 0 {
+                    "probed authorize endpoint(s); redirect_uri validated and no flow-integrity weakness observed".to_string()
+                } else {
+                    "the redirect_uri probe was not sent to every authorize endpoint".to_string()
+                },
             )
         };
+        let note = obs.skipped.annotate(&note);
         vec![FamilyCoverage::new("oauth", status, note)]
     }
 }

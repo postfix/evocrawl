@@ -5,33 +5,43 @@
 //! values). This preserves the real parameter values needed to make the injection re-issuable.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::report::AttackSurface;
+use crate::surface::Input;
 
 /// Where in a request the payload is injected.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Locus {
-    /// A URL query parameter by name.
+    /// A URL query parameter by name. Sent with the candidate's method (a read method is a GET).
     QueryParam(String),
     /// A path segment at the given 0-based index (was a concrete id value).
     PathSegment(usize),
-    /// A form field: the injectable field name + the other fields frozen at empty placeholder values.
+    /// A form field: the injectable field name + all controls of the form as the crawl recorded them
+    /// (name, kind and value; the tested one may be among them). The list is held once per form and
+    /// shared by its candidates, so a form with many fields does not multiply its values. What is sent
+    /// for a control that is not tested is decided by the harness (`form_fields` in harness.rs): most
+    /// keep their recorded value, a button or a box is empty, one with a blocked word is empty or left
+    /// out. Sent with the candidate's method, as a browser sends the form: a GET form carries its fields
+    /// in the query (the query of the action is replaced) and no body; POST, PUT, PATCH and DELETE
+    /// carry them as an urlencoded body.
     FormField {
         field: String,
-        other_fields: Vec<(String, String)>,
+        #[serde(with = "shared_list")]
+        controls: Arc<[Input]>,
     },
     /// A field inside a JSON request body, at an object-key `path`, with the canonical base body
-    /// frozen alongside (mirrors `FormField`'s `other_fields`) so the candidate stays self-contained
+    /// frozen alongside (mirrors `FormField`'s `controls`) so the candidate stays self-contained
     /// and re-issuable. The payload is injected at `path`; `base` is the surrounding JSON. Gated on
     /// `proto` (RT:B2): only protocol adapters (P35/P36) produce JSON-body candidates, so the default
     /// build neither compiles this variant nor changes codegen. Base is owned `String` (RT:B1).
     #[cfg(feature = "proto")]
     JsonBody { base: String, path: Vec<String> },
     /// A named request header (INJ-02, v7.0). The payload is injected as the value of the header
-    /// `name` on an otherwise-unmodified GET to the candidate URL. Gated on `inject`: only the
+    /// `name` on an otherwise-unmodified request to the candidate URL (the candidate's method). Gated on `inject`: only the
     /// header/host family (HDR-01) produces these, so the default build neither compiles this variant
     /// nor changes codegen. Reuses the existing `send()` door via the `build_request` header arm — no
     /// new harness send method. `name` is owned `String` (RT:B1).
@@ -63,6 +73,20 @@ pub enum Locus {
         headers: Vec<(String, String)>,
         field_path: Vec<u32>,
     },
+}
+
+/// `Arc<[Input]>` as a plain list (serde has no support for `Arc` without its `rc` feature).
+mod shared_list {
+    use super::{Arc, Input};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(list: &Arc<[Input]>, s: S) -> Result<S::Ok, S::Error> {
+        list.as_ref().serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<[Input]>, D::Error> {
+        Ok(Vec::deserialize(d)?.into())
+    }
 }
 
 impl Locus {
@@ -104,7 +128,9 @@ impl Locus {
 /// Derived from `pages[]`/`forms[]` (concrete URLs), **not** from `endpoints[]`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Candidate {
-    /// HTTP method (GET / POST / etc.), upper-cased.
+    /// HTTP method (GET / POST / etc.), upper-cased. The harness judges, sends and reports this one
+    /// method (POST for the XML and proto loci, which are POST by protocol, and for a JSON body with
+    /// a read method); see `Harness::inject`.
     pub method: String,
     /// Concrete URL with real id values preserved (not collapsed to `{id}`).
     pub url: String,
@@ -112,6 +138,15 @@ pub struct Candidate {
     pub locus: Locus,
     /// The endpoint template this candidate maps to (for dedup and reporting).
     pub endpoint_template: String,
+}
+
+impl Candidate {
+    /// `METHOD|endpoint_template|param`, the dedup key of a detector. The method is the one that goes
+    /// on the wire ([`wire_method`](super::harness::wire_method), the only source): a GET and a POST
+    /// of one path and field are two keys, and an XML or proto locus is a POST whatever `method` says.
+    pub fn dedup_key(&self, param: &str) -> String {
+        format!("{}|{}|{}", super::harness::wire_method(self), self.endpoint_template, param)
+    }
 }
 
 /// Extract injection candidates from a frozen `AttackSurface`.
@@ -180,29 +215,19 @@ impl CandidateExtractor {
             let method = pf.form.method.to_uppercase();
             let tmpl = template_for_url(&url);
 
-            let input_names: Vec<String> = pf
-                .form
-                .inputs
-                .iter()
-                .filter(|i| !i.name.is_empty())
-                .map(|i| i.name.clone())
-                .collect();
+            // One list for all candidates of the form.
+            let controls: Arc<[Input]> = pf.form.inputs.as_slice().into();
 
-            for field in &input_names {
-                let other_fields: Vec<(String, String)> = input_names
-                    .iter()
-                    .filter(|n| *n != field)
-                    .map(|n| (n.clone(), String::new()))
-                    .collect();
+            for input in controls.iter().filter(|i| !i.name.is_empty()) {
                 let locus = Locus::FormField {
-                    field: field.clone(),
-                    other_fields,
+                    field: input.name.clone(),
+                    controls: controls.clone(),
                 };
                 let dedup = format!("{}:{}:{}", method, pf.form.action, locus.key());
                 if seen.insert(dedup) {
                     candidates.push(Candidate {
                         method: method.clone(),
-                        url: pf.form.action.clone(),
+                        url: pf.form.action.to_string(),
                         locus,
                         endpoint_template: tmpl.clone(),
                     });

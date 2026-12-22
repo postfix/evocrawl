@@ -53,6 +53,7 @@ pub struct FamilyBudgets {
 impl FamilyBudgets {
     /// Build one reserved partition per family, each with ceiling `per_family` (`0` ⇒ unlimited).
     pub fn new(per_family: usize) -> Self {
+        #[cfg_attr(not(feature = "oast"), allow(unused_mut))]
         let mut partitions: Vec<(&'static str, EnumBudget)> = INJECT_FAMILIES
             .iter()
             .map(|&name| (name, EnumBudget::new(per_family)))

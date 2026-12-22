@@ -46,7 +46,18 @@ fn harness_for(server: &FixtureServer) -> Harness {
     });
     Harness {
         config,
-        identity: Arc::new(Identity::anonymous().unwrap()),
+        // The scan's own identity: authenticated for the fixture's origin, so that the owner's token
+        // may be sent there (the detector asks the owner's scope before it sends the real token).
+        identity: Arc::new(
+            Identity::authenticated(
+                "owner",
+                evocrawl::auth::Auth::Bearer(HS256_ARBITRARY.to_string()),
+                evocrawl::auth::AuthScope::new(&seed),
+                Default::default(),
+                None,
+            )
+            .unwrap(),
+        ),
     }
 }
 
@@ -85,6 +96,10 @@ fn surface_protected(seed: &str, page_url: &str) -> AttackSurface {
         declared_invariants: Vec::new(),
         #[cfg(feature = "multistep")]
         declared_flows: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_findings: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_coverage: Default::default(),
     }
 }
 

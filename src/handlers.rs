@@ -29,7 +29,7 @@ impl Tier for HandlersTier {
         if !resp.is_html() {
             return Signals::default();
         }
-        let doc = Html::parse_document(&resp.body);
+        let doc = crate::extract::parse_page(&resp.body, &resp.url);
         handle_route_manifests(&doc, resp, acc);
         handle_data_endpoints(&doc, resp, acc);
         Signals::default()
@@ -193,5 +193,22 @@ mod tests {
             &mut acc,
         );
         assert!(acc.endpoints.is_empty());
+    }
+
+    #[test]
+    fn a_page_of_nested_unclosed_elements_is_parsed_in_bounded_time() {
+        let mut acc = Discovered::default();
+        let body = format!(
+            "{}<div data-url='/api/status'></div>",
+            "<rt>".repeat(25_000)
+        );
+        let t = std::time::Instant::now();
+        HandlersTier.analyze(&ctx(&body), &mut acc);
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(10),
+            "{:?}",
+            t.elapsed()
+        );
+        assert!(urls(&acc).contains(&"http://ex.com/api/status".to_string()));
     }
 }

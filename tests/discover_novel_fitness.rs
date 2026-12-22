@@ -20,6 +20,9 @@
 //!     reserved `DiscoveryBudget` is spent while the shared detect budget is asserted UNTOUCHED.
 
 #![cfg(feature = "discover")]
+// A `Weights` literal ends with `..Weights::default()`, so a weight that a feature adds does not stop it
+// from compiling; with fewer features the literal names every field, and the update has no effect.
+#![allow(clippy::needless_update)]
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -130,6 +133,7 @@ fn full_weights(w_novel_ops: f64) -> Weights {
         p_invalid: -2.0,
         w_discover: 12.0,
         w_novel_ops,
+        ..Weights::default()
     }
 }
 

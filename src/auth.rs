@@ -144,25 +144,40 @@ impl std::fmt::Debug for Auth {
     }
 }
 
-/// The authenticated origin — the single `host:port` authority that MAY receive credentials.
+/// The authenticated origin — the single scheme and `host:port` authority that MAY receive credentials.
 ///
-/// Keyed on **authority** (host + effective port), matching [`crate::scope`], so a different port on
-/// the same host is a distinct origin and gets no credentials — the exact cross-origin boundary
-/// SEC-02 must enforce. Deliberately the **seed origin only**: a crawl whose scope spans multiple
+/// Keyed on **scheme and authority** (host + effective port), matching [`crate::scope`] and adding the
+/// scheme: `http://host:443/` has the same authority as `https://host/` and is still another origin
+/// (plain text to the TLS port). A different port on the same host is a distinct origin too and gets
+/// no credentials — the exact cross-origin boundary SEC-02 must enforce. `ws` counts as `http` and
+/// `wss` as `https`. Deliberately the **seed origin only**: a crawl whose scope spans multiple
 /// hosts still crawls those extra hosts, but they are *not* authenticated origins, so no
 /// Authorization/API-key header or token is ever sent to them (credentials never leak past the
 /// origin the user authenticated against). Cookies remain domain-scoped by `cookie_store`.
 #[derive(Debug, Clone)]
 pub struct AuthScope {
-    origin: Option<String>,
+    origin: Option<(bool, String)>,
+}
+
+/// Whether the scheme is a secure one (`https`, `wss`), or `None` for a scheme that carries no
+/// credentials (anything but `http`, `https`, `ws`, `wss`).
+fn secure(url: &Url) -> Option<bool> {
+    match url.scheme() {
+        "http" | "ws" => Some(false),
+        "https" | "wss" => Some(true),
+        _ => None,
+    }
+}
+
+/// The scheme class and lower-cased authority of `url`.
+fn origin_of(url: &Url) -> Option<(bool, String)> {
+    Some((secure(url)?, authority(url)?.to_ascii_lowercase()))
 }
 
 impl AuthScope {
-    /// Build the authenticated origin from the seed URL (its `host:port` authority).
+    /// Build the authenticated origin from the seed URL (its scheme and `host:port` authority).
     pub fn new(seed: &Url) -> Self {
-        Self {
-            origin: authority(seed).map(|a| a.to_ascii_lowercase()),
-        }
+        Self { origin: origin_of(seed) }
     }
 
     /// Build an anonymous scope that never grants credentials to any origin.
@@ -175,10 +190,7 @@ impl AuthScope {
 
     /// Is `url`'s origin the authenticated origin — MAY it receive credentials?
     pub fn allows(&self, url: &Url) -> bool {
-        match (&self.origin, authority(url)) {
-            (Some(origin), Some(a)) => *origin == a.to_ascii_lowercase(),
-            _ => false,
-        }
+        self.origin.is_some() && self.origin == origin_of(url)
     }
 }
 
@@ -247,6 +259,31 @@ impl AuthContext {
         }
     }
 
+    /// The names (never the values) of the headers that carry this identity's credential on a
+    /// request to `url`: `Authorization` for Basic, Digest, Bearer and OAuth2, the API-key header,
+    /// every headers-file header, and `Cookie` for a form or imported session. Empty off the
+    /// authenticated origin (SEC-02) and for no auth: the request carries no credential there.
+    pub fn credential_header_names(&self, url: &Url) -> Vec<String> {
+        if matches!(self.auth, Auth::None) || !self.scope.allows(url) {
+            return Vec::new();
+        }
+        let mut names: Vec<String> = Vec::new();
+        match &self.auth {
+            Auth::Basic { .. } | Auth::Digest { .. } | Auth::Bearer(_) | Auth::OAuth2(_) => names.push("Authorization".to_string()),
+            Auth::Form(_) | Auth::ImportedSession => names.push("Cookie".to_string()),
+            // as configured: the header map below keeps only the lower-case form
+            Auth::ApiKey { header, .. } => names.push(header.clone()),
+            Auth::None => {}
+        }
+        for name in self.origin_headers.keys() {
+            names.push(name.as_str().to_string());
+        }
+        // header names are case-insensitive: `cookie` from a headers file is the `Cookie` above
+        let mut seen = std::collections::HashSet::new();
+        names.retain(|n| seen.insert(n.to_ascii_lowercase()));
+        names
+    }
+
     /// Attach the non-Digest credentials to `rb`, **only** when `url` is an authenticated origin
     /// (SEC-02). Digest is handled in [`AuthContext::send`], cookies by the shared jar.
     fn apply(&self, rb: RequestBuilder, url: &Url) -> RequestBuilder {
@@ -284,10 +321,18 @@ impl AuthContext {
     /// normally. Off-origin requests carry no credentials in either path (SEC-02).
     pub async fn send(&self, rb: RequestBuilder, url: &Url) -> Result<reqwest::Response> {
         match (&self.auth, &self.digest) {
+            // the shown text is `digest auth failed: <error>`; the error itself stays the source, so a
+            // timeout is still recognized by its type (`downcast_ref::<reqwest::Error>()`)
             (Auth::Digest { .. }, Some(session)) if self.scope.allows(url) => rb
                 .send_digest_auth(session.as_ref())
                 .await
-                .map_err(|e| anyhow::anyhow!("digest auth failed: {e}")),
+                .map_err(|e| {
+                    let shown = format!("digest auth failed: {e}");
+                    match e {
+                        diqwest::error::Error::Reqwest(e) => anyhow::Error::new(e).context(shown),
+                        e => anyhow::Error::new(e).context(shown),
+                    }
+                }),
             _ => self
                 .apply(rb, url)
                 .send()

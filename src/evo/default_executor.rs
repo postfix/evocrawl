@@ -541,7 +541,7 @@ impl DefaultExecutor {
                 sref.clone(),
                 SubmitTarget {
                     method: form.method.clone(),
-                    url: form.action.clone(),
+                    url: form.action.to_string(),
                     multipart: form.is_multipart(),
                 },
             );
@@ -598,6 +598,8 @@ impl DefaultExecutor {
     fn observe_surface(&mut self, body: &str, base: &Url) -> (usize, Vec<ElementRef>) {
         let mut new_surface = 0usize;
         let mut revealed: Vec<ElementRef> = Vec::new();
+        // The forms and the links parse the same body: one budget for both.
+        let _parse = crate::extract::ParseScope::enter();
 
         for form in extract_forms(body, base) {
             let key = format!("form\u{1f}{}\u{1f}{}", form.method, form.action);
@@ -1156,7 +1158,7 @@ mod tests {
     fn gene_pool_builds_field_and_submit_genes() {
         let form = Form {
             method: "POST".to_string(),
-            action: "http://ex.com/submit".to_string(),
+            action: "http://ex.com/submit".into(),
             inputs: vec![input("user", "text"), input("role", "select")],
             enctype: None,
         };
@@ -1209,6 +1211,38 @@ mod tests {
         assert_eq!(genes[0].action, Action::Submit);
         assert_eq!(genes[0].element_ref.as_str(), "capture#0");
     }
+    /// A response is one page: the forms and the links that R_surface reads from it are parsed on
+    /// one budget (400 ms here; one parse of this page takes seconds).
+    #[test]
+    fn the_surface_of_a_response_is_read_on_one_budget() {
+        use crate::scope::Scope;
+        let identity = Arc::new(crate::detect::harness::Identity::anonymous().unwrap());
+        let seed = url::Url::parse("http://ex.com/").unwrap();
+        let scope = Scope::new(&seed, &[], &[], &[]);
+        let cfg = EvoEgressConfig::default().to_scan_config(scope, vec![], HostRateLimiter::new(0));
+        let harness = Arc::new(Harness {
+            config: Arc::new(cfg),
+            identity,
+        });
+        let mut exec = DefaultExecutor::new(harness, vec![]);
+        let body: String = (0..150_000)
+            .map(|i| format!("<div><a href='/p/{i}'>l</a></div>"))
+            .collect();
+        // The control: the response on the whole budget. (The tests of this crate run side by side,
+        // so the bound is a share of this time, not a number of milliseconds.)
+        let started = std::time::Instant::now();
+        let _ = exec.observe_surface(&body, &seed);
+        let whole = started.elapsed();
+        let _budget = crate::extract::set_page_budget(std::time::Duration::from_millis(400));
+        let started = std::time::Instant::now();
+        let _ = exec.observe_surface(&body, &seed);
+        let took = started.elapsed();
+        assert!(
+            took < whole / 2,
+            "{took:?} for a page budget of 400 ms; the whole page took {whole:?}"
+        );
+    }
+
     // ── Black-box oracle helpers (EVO-05) ───────────────────────────────────────
     #[test]
     fn canary_echo_matches_full_token_not_substring() {
@@ -1298,7 +1332,7 @@ mod tests {
     fn gene_pool_routes_file_input_to_upload_gene_not_text() {
         let form = Form {
             method: "POST".to_string(),
-            action: "http://ex.com/upload".to_string(),
+            action: "http://ex.com/upload".into(),
             inputs: vec![input("note", "text"), input("avatar", "file")],
             enctype: Some("multipart/form-data".to_string()),
         };

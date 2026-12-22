@@ -90,7 +90,7 @@ fn policy(port: u16) -> WirePolicy {
 /// `<img onerror>` executes on the SAME run, so the per-run mechanism stamps the location -> innerHTML
 /// flow Firm — the exact signal `w_dom` rewards. Set-membership (>= 1), NOT an exact multi-eval count
 /// (multi-eval delta correctness lands with P113 context isolation — ✎RT-m2).
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires real Chrome + built evocrawl-sidecar; run: cargo build -p evocrawl-sidecar && cargo test -p evocrawl --features sidecar,dom-xss --test dom_xss_sidecar_e2e -- --ignored --nocapture"]
 async fn firm_taint_flow_count_nonzero_via_sidecar() {
     let bin = sidecar_bin();

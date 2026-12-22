@@ -81,3 +81,6 @@ pub mod qjs;
 
 #[cfg(feature = "jstier2")]
 pub mod jsanalyze;
+
+#[cfg(feature = "secretscan")]
+pub mod secretscan;

@@ -4,6 +4,10 @@
 //! The server dispatches requests to registered route handlers via a shared `parking_lot::Mutex`
 //! map so tests can add routes after construction.
 
+// Each test crate uses a part of this module, and under a feature set that leaves a part out the rest
+// is unused there.
+#![allow(dead_code)]
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -110,19 +114,11 @@ impl FixtureServer {
                 let raw_routes = raw_routes_task.clone();
                 let fallback = fallback_task.clone();
                 tokio::spawn(async move {
-                    // Read request (one read; fixtures send small requests).
-                    let mut buf = vec![0u8; 16384];
-                    let n = match tokio::time::timeout(
-                        Duration::from_millis(500),
-                        stream.read(&mut buf),
-                    )
-                    .await
-                    {
-                        Ok(Ok(n)) => n,
-                        _ => return,
+                    // Read the whole request (headers, and the body its Content-Length names).
+                    let Some(buf) = read_request(&mut stream).await else {
+                        return;
                     };
-
-                    let raw = String::from_utf8_lossy(&buf[..n]);
+                    let raw = String::from_utf8_lossy(&buf);
                     let req = parse_http_request(&raw);
 
                     // Raw handlers (full header control) take precedence, then plain handlers.
@@ -254,6 +250,42 @@ fn parse_http_request(raw: &str) -> FixtureRequest {
         headers,
         body,
     }
+}
+
+/// Backstop against a client that never finishes its request: not part of the normal path, which
+/// ends when the request is complete.
+const READ_BACKSTOP: Duration = Duration::from_secs(10);
+
+/// Read one request: until the end of the headers (`\r\n\r\n`), then, when they carry
+/// `Content-Length: N`, until N body bytes are in. A request that arrives in several segments is
+/// read whole; `None` when the peer closes or errors before the headers end, or the backstop runs out.
+async fn read_request<R: tokio::io::AsyncRead + Unpin>(stream: &mut R) -> Option<Vec<u8>> {
+    let read = async {
+        let mut buf: Vec<u8> = Vec::with_capacity(16384);
+        let mut chunk = [0u8; 4096];
+        let mut needed: Option<usize> = None; // total length once the headers are in
+        loop {
+            if needed.is_none()
+                && let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4)
+            {
+                let head = String::from_utf8_lossy(&buf[..end]).to_ascii_lowercase();
+                let body_len = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length:"))
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                needed = Some(end + body_len);
+            }
+            if needed.is_some_and(|n| buf.len() >= n) {
+                return Some(buf);
+            }
+            match stream.read(&mut chunk).await {
+                Ok(0) | Err(_) => return None,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            }
+        }
+    };
+    tokio::time::timeout(READ_BACKSTOP, read).await.ok().flatten()
 }
 
 /// Extract a named query parameter from a query string.
@@ -425,6 +457,71 @@ pub fn classify_spec_output(exited_ok: bool, combined: &str) -> SpecOutcome {
     SpecOutcome::Unavailable("smtc produced no recognisable spec verdict".to_string())
 }
 
+// ── Report builders ───────────────────────────────────────────────────────────
+
+/// An attack surface with nothing found, for every feature set. `AttackSurface` and `ScanReport`
+/// have a field for each feature, so a test that wrote the struct literal broke in each build with a
+/// feature it did not name. The literal is written here, once: a test starts from this and sets what
+/// it checks (`let mut s = blank_surface(seed); s.pages = ...;`), and a field added for a new
+/// feature is added here only.
+pub fn blank_surface(seed: impl Into<String>) -> evocrawl::report::AttackSurface {
+    evocrawl::report::AttackSurface {
+        seed: seed.into(),
+        stopped_reason: evocrawl::crawl::StopReason::Completed,
+        pages: Vec::new(),
+        forms: Vec::new(),
+        endpoints: Vec::new(),
+        discovered_endpoints: Vec::new(),
+        evo: Default::default(),
+        evo_fidelity: None,
+        target_revision: Default::default(),
+        #[cfg(feature = "proto")]
+        rest_operations: Vec::new(),
+        #[cfg(feature = "proto")]
+        graphql_operations: Vec::new(),
+        #[cfg(feature = "proto")]
+        ws_endpoints: Vec::new(),
+        #[cfg(feature = "proto")]
+        soap_operations: Vec::new(),
+        #[cfg(feature = "proto")]
+        grpcweb_endpoints: Vec::new(),
+        #[cfg(feature = "proto")]
+        asyncapi_channels: Vec::new(),
+        #[cfg(feature = "proto")]
+        declared_invariants: Vec::new(),
+        #[cfg(feature = "multistep")]
+        declared_flows: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_findings: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_coverage: Default::default(),
+    }
+}
+
+/// A scan report over `surface` with no findings and every table empty, for every feature set; the
+/// same reason as [`blank_surface`].
+pub fn blank_report(surface: evocrawl::report::AttackSurface) -> evocrawl::detect::ScanReport {
+    evocrawl::detect::ScanReport {
+        surface,
+        findings: Vec::new(),
+        notes: Vec::new(),
+        finding_fidelity: Vec::new(),
+        coverage: Vec::new(),
+        #[cfg(feature = "proto")]
+        adapter_capabilities: Vec::new(),
+        #[cfg(feature = "inject")]
+        family_coverage: Vec::new(),
+        #[cfg(feature = "discover")]
+        discovered_operations: Vec::new(),
+        #[cfg(feature = "discover")]
+        discovery_links: Vec::new(),
+        #[cfg(feature = "discover")]
+        discovery_coverage: Vec::new(),
+        #[cfg(feature = "proto-grpcweb-mutate")]
+        grpcweb_mutate_status: Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod spec_outcome_tests {
     use super::{SpecOutcome, classify_spec_output};
@@ -564,5 +661,85 @@ mod spec_outcome_tests {
             SpecOutcome::Findings(_) => {}
             other => panic!("findings must outrank unavailability, got {other:?}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod read_request_tests {
+    use super::{FixtureServer, read_request};
+    use std::pin::Pin;
+    use std::sync::Arc;
+    use std::task::{Context, Poll};
+    use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf};
+
+    /// A reader that hands out one byte per read, as a request arriving in many segments would: the
+    /// arrival is fixed by construction, no timing is involved.
+    struct OneByteAtATime(std::io::Cursor<Vec<u8>>);
+
+    impl AsyncRead for OneByteAtATime {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            let mut one = [0u8; 1];
+            let n = std::io::Read::read(&mut self.0, &mut one)?;
+            buf.put_slice(&one[..n]);
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_that_arrives_byte_by_byte_is_read_whole() {
+        let request = b"GET /p0?x=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_vec();
+        let mut reader = OneByteAtATime(std::io::Cursor::new(request.clone()));
+        assert_eq!(read_request(&mut reader).await, Some(request));
+    }
+
+    #[tokio::test]
+    async fn a_post_body_after_the_headers_is_read_to_its_content_length() {
+        let request =
+            b"POST /p HTTP/1.1\r\nHost: h\r\ncontent-length: 11\r\n\r\n{\"a\":\"bcd\"}".to_vec();
+        let mut reader = OneByteAtATime(std::io::Cursor::new(request.clone()));
+        assert_eq!(read_request(&mut reader).await, Some(request));
+    }
+
+    #[tokio::test]
+    async fn a_request_larger_than_the_first_buffer_is_read_whole() {
+        let body = "x".repeat(40_000);
+        let request =
+            format!("POST /p HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}", body.len()).into_bytes();
+        let mut reader = std::io::Cursor::new(request.clone());
+        assert_eq!(read_request(&mut reader).await, Some(request));
+    }
+
+    #[tokio::test]
+    async fn a_request_with_no_body_returns_without_waiting_for_the_close() {
+        // the duplex stream stays open: only the end of the headers can end the read
+        let (mut client, mut server) = tokio::io::duplex(1024);
+        client.write_all(b"GET / HTTP/1.1\r\nHost: h\r\n\r\n").await.unwrap();
+        let got = read_request(&mut server).await.unwrap();
+        assert!(got.ends_with(b"\r\n\r\n"));
+    }
+
+    /// Through the server, over loopback: the request is written in two writes, split across the
+    /// header boundary, and the body in a third; the routed response carries the whole body.
+    #[tokio::test]
+    async fn the_server_routes_a_request_written_in_parts() {
+        let server = FixtureServer::new().await;
+        server.register(
+            "/parts",
+            Arc::new(|req| (200, "text/plain".to_string(), format!("{}|{}", req.method, req.body))),
+        );
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", server.port())).await.unwrap();
+        s.write_all(b"POST /parts HTTP/1.1\r\nHost: h\r\nContent-Le").await.unwrap();
+        s.flush().await.unwrap();
+        s.write_all(b"ngth: 5\r\n\r\nab").await.unwrap();
+        s.flush().await.unwrap();
+        s.write_all(b"cde").await.unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).await.unwrap();
+        assert!(out.starts_with("HTTP/1.1 200"), "{out}");
+        assert!(out.ends_with("POST|abcde"), "{out}");
     }
 }

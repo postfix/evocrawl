@@ -18,25 +18,25 @@
 //!
 //! Replaces the P65 reserved `enum-role` detector (honest `Unavailable`) with a real oracle.
 
-use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use parking_lot::Mutex;
 
 use super::coverage::FamilyCoverage;
-use super::probe::{accepted, differential_probe, build_candidate, LocusKind, ProbeOutcome, ProbeSpec};
+use super::op_index::OpIndex;
+use super::probe::{accepted, differential_probe, build_candidate, is_rejection, LocusKind, ProbeOutcome, ProbeSpec};
 use super::reserved::FAMILY_ENUM_ROLE;
-use crate::capability::honest_status;
+use crate::capability::{CapabilityStatus, honest_status};
 use crate::detect::Detector;
 use crate::detect::candidate::Candidate;
-use crate::detect::findings::{Confidence, Finding, Severity};
+use crate::detect::findings::{scan_marker, scan_nonce, Confidence, Finding, Severity};
 use crate::detect::harness::{Harness, HarnessError, Identity};
 use crate::detect::inject::differential::{is_stable, normalized, DEFAULT_THRESHOLD};
 use crate::report::AttackSurface;
-use crate::surface::{DeclaredInvariant, InvariantKind, RestOperation};
+use crate::surface::{DeclaredInvariant, InvariantKind};
 
 /// Deterministic probe counter (SEC-13 hygiene — self-identifying, no captured secret/PII leak).
 static PROBE_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -44,16 +44,14 @@ static PROBE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 /// One oracle's observed coverage state.
 #[derive(Default)]
 struct Obs {
+    /// What the probes concluded (for the coverage row).
+    tally: super::probe::Tally,
     /// `true` once `candidates()` found ≥1 enum/role-gated invariant with a matching op + locus.
     has_surface: bool,
     /// `true` once a candidate actually fired probes (reached `run`).
     probed: bool,
     /// `true` once a violation fired (a Tentative finding emitted).
     fired: bool,
-    /// `true` if the only outcome was `PolicyBlocked` (method-gated mutating op).
-    policy_blocked: bool,
-    /// `true` if the probe partition was exhausted before a fire (remaining ⇒ Unassessed).
-    budget_exhausted: bool,
     /// `true` if role-gated candidates were present but no extra identity was supplied
     /// ([FLAG:role-degraded] — single-identity baseline ⇒ Degraded).
     role_gated_no_identity: bool,
@@ -63,14 +61,11 @@ struct Obs {
 pub struct EnumRoleDetector {
     /// Side-channel carrying each candidate's probe spec (the surface is NOT available in
     /// `run()`); keyed by `(method, url, locus.key())`.
-    specs: Mutex<HashMap<String, ProbeSpec>>,
-    /// The set of candidate keys that are ROLE-GATED (the rest are enum-allowlist). The
-    /// `run()` arm dispatches on membership here — no ProbeSpec widening needed.
-    role_gated_keys: Mutex<HashSet<String>>,
+    specs: Mutex<super::probe::SpecStore<(ProbeSpec, bool, Vec<String>)>>,
     /// Extra authenticated identities for the role-gated differential (threaded from
     /// `--idor-*` in `main.rs`). Empty ⇒ single-identity ⇒ Degraded ([FLAG:role-degraded]).
     others: Vec<Arc<Identity>>,
-    budgets: super::budget::FamilyBudgets,
+    budgets: OnceLock<super::budget::FamilyBudgets>,
     obs: Mutex<Obs>,
 }
 
@@ -79,17 +74,20 @@ impl EnumRoleDetector {
     /// ⇒ single-identity baseline ⇒ role-gated ships Degraded ([FLAG:role-degraded]).
     pub fn new(others: Vec<Arc<Identity>>) -> Self {
         Self {
-            specs: Mutex::new(HashMap::new()),
-            role_gated_keys: Mutex::new(HashSet::new()),
+            specs: Mutex::new(Default::default()),
             others,
-            budgets: super::budget::FamilyBudgets::with_defaults(),
+            budgets: OnceLock::new(),
             obs: Mutex::new(Obs::default()),
         }
     }
 
     /// Spend one probe-budget unit for this family. `false` ⇒ partition exhausted.
+    fn budgets(&self) -> &super::budget::FamilyBudgets {
+        self.budgets.get_or_init(super::budget::FamilyBudgets::with_defaults)
+    }
+
     fn spend_probe(&self) -> bool {
-        match self.budgets.probe_budget(FAMILY_ENUM_ROLE) {
+        match self.budgets().probe_budget(FAMILY_ENUM_ROLE) {
             Some(eb) => eb.try_spend_one().is_ok(),
             None => true,
         }
@@ -113,44 +111,67 @@ impl Detector for EnumRoleDetector {
     fn candidates(&self, surface: &AttackSurface) -> Vec<Candidate> {
         let mut cands = Vec::new();
         let mut specs = self.specs.lock();
-        let mut role_keys = self.role_gated_keys.lock();
+        #[cfg_attr(not(feature = "proto"), allow(unused_mut))]
+        let mut unfilled: Vec<String> = Vec::new();
+        #[cfg_attr(not(feature = "proto"), allow(unused_mut))]
+        let mut no_probe: Vec<String> = Vec::new();
         let mut role_gated_no_identity = false;
+        #[cfg_attr(not(feature = "proto"), allow(unused_mut))]
+        let mut blocked_money = 0usize;
+        #[cfg(feature = "proto")]
+        let index = OpIndex::new(&surface.rest_operations);
         #[cfg(feature = "proto")]
         for inv in &surface.declared_invariants {
             if !matches!(inv.kind, InvariantKind::EnumOrRole) {
                 continue;
             }
-            let obj = match inv.constraint.as_object() {
-                Some(o) => o,
-                None => continue,
+            if super::probe::money_blocked(inv, &index) {
+                blocked_money += 1;
+                continue;
+            }
+            let Some(obj) = inv.constraint.as_object() else {
+                no_probe.push(format!("{} {}: {}", inv.method.to_uppercase(), inv.path, inv.field));
+                continue;
             };
             let is_role = obj.contains_key("roles");
             let is_enum = obj.contains_key("allowed");
             if !is_role && !is_enum {
-                continue; // no discriminator — not a probeable enum/role invariant
+                // no discriminator — not a probeable enum/role invariant, and named as such
+                no_probe.push(format!("{} {}: {}", inv.method.to_uppercase(), inv.path, inv.field));
+                continue;
             }
-            let Some(spec) = build_enum_role_spec(inv, &surface.rest_operations, is_role) else {
+            let Some((spec, values)) = build_enum_role_spec(inv, &index, is_role) else {
+                no_probe.push(format!("{} {}: {}", inv.method.to_uppercase(), inv.path, inv.field));
                 continue;
             };
-            let url = join_op_url(inv, &surface.rest_operations);
+            let url = join_op_url(inv, &index);
             let Some(url) = url else { continue };
+            if url.contains('{') {
+                // An unfilled variable in the address: no concrete resource, nothing is sent.
+                unfilled.push(format!("{} {}", inv.method.to_uppercase(), inv.path));
+                continue;
+            }
             let candidate = build_candidate(&inv.method, &url, &spec);
             let key = ProbeSpec::key(&inv.method, &url, &candidate.locus);
-            if is_role {
-                role_keys.insert(key.clone());
-                if self.others.is_empty() {
-                    role_gated_no_identity = true;
-                }
+            if is_role && self.others.is_empty() {
+                role_gated_no_identity = true;
             }
-            specs.insert(key, spec);
+            // The role flag travels with the probe: a role rule and an enum rule on one field keep
+            // their own probes (the later no longer replaces the earlier).
+            specs.insert(key, (spec, is_role, values));
             cands.push(candidate);
         }
         let _ = surface;
         {
             let mut o = self.obs.lock();
-            o.has_surface = !cands.is_empty() || role_gated_no_identity;
+            o.has_surface = !cands.is_empty() || role_gated_no_identity || !unfilled.is_empty() || !no_probe.is_empty() || blocked_money > 0;
+            o.tally.not_sent = unfilled;
+            o.tally.no_probe = no_probe;
+            o.tally.money = blocked_money;
             o.role_gated_no_identity = role_gated_no_identity && self.others.is_empty();
         }
+        // The reserved budget grows with the operations (a long surface is not left untested).
+        let _ = self.budgets.set(super::budget::FamilyBudgets::for_operations(cands.len()));
         cands
     }
 
@@ -161,17 +182,25 @@ impl Detector for EnumRoleDetector {
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<Finding>>> + Send + 'a>> {
         Box::pin(async move {
             let key = ProbeSpec::key(&candidate.method, &candidate.url, &candidate.locus);
-            let (spec, is_role) = {
-                let specs = self.specs.lock();
-                let role_keys = self.role_gated_keys.lock();
-                match specs.get(&key).cloned() {
-                    Some(s) => (s, role_keys.contains(&key)),
+            let (mut spec, is_role, values) = {
+                let mut specs = self.specs.lock();
+                match specs.take(&key) {
+                    Some(s) => s,
                     None => return Ok(Vec::new()),
                 }
             };
             {
                 self.obs.lock().probed = true;
             }
+            // The valid value is the first declared one without a blocked word (raw or percent-encoded):
+            // a description-derived value such as `delete` is never sent. With none left nothing is
+            // sent and the candidate is counted under the address rule.
+            let blocklist = &harness.config.destructive_blocklist;
+            let Some(valid) = values.iter().find(|v| !crate::destructive::has_blocked_word(v, blocklist)) else {
+                self.obs.lock().tally.value_blocked += 1;
+                return Ok(Vec::new());
+            };
+            spec.set_valid(valid);
             // ── Dispatch: role-gated arm vs enum arm ──
             if is_role {
                 self.run_role_gated(candidate, harness, &spec).await
@@ -183,16 +212,17 @@ impl Detector for EnumRoleDetector {
 
     fn family_coverage(&self) -> Vec<FamilyCoverage> {
         let obs = self.obs.lock();
+        let refusal = if obs.fired { None } else { obs.tally.refusal_status() };
         // Precedence: Unavailable (no surface) > PolicyBlocked > Degraded (role-gated
         // single-identity OR partition cap) > Supported (fired) > NotObserved.
         let status = if !obs.has_surface {
             honest_status(true, false, false, false) // Unavailable
-        } else if obs.policy_blocked {
-            honest_status(false, true, false, false) // PolicyBlocked
-        } else if obs.role_gated_no_identity
-            || (obs.budget_exhausted && !obs.fired)
-        {
+        } else if obs.role_gated_no_identity && obs.tally.complete() && !obs.fired {
             honest_status(false, false, true, false) // Degraded
+        } else if let Some(s) = refusal {
+            s // the refusal table: Degraded, PolicyBlocked or Unassessed
+        } else if !obs.fired && !obs.tally.complete() {
+            CapabilityStatus::Unassessed // some probed candidates could not be tested
         } else {
             honest_status(false, false, false, obs.fired) // Supported | NotObserved
         };
@@ -200,25 +230,30 @@ impl Detector for EnumRoleDetector {
             "no sourced enum/role-gated invariant (no --invariants declaration, no spec-derived \
              enum facet) — family Unavailable"
                 .to_string()
-        } else if obs.role_gated_no_identity {
+        } else if obs.role_gated_no_identity && obs.tally.complete() && !obs.fired {
             "role-gated invariant sourced but no second identity (--idor-*); single-identity \
              baseline ⇒ Degraded (the cross-role differential needs a second identity)"
                 .to_string()
-        } else if obs.policy_blocked {
-            "enum/role-gated probe was a mutating op gated off (supply --allow-destructive to \
-             confirm)"
-                .to_string()
-        } else if obs.budget_exhausted && !obs.fired {
-            "probe partition exhausted before a violation — remaining candidates Unassessed"
-                .to_string()
+        } else if refusal.is_some() {
+            format!("not every candidate could be tested: {}", obs.tally.summary())
         } else if obs.fired {
-            "an out-of-enum value was accepted, or a role-gated field was accepted for an \
-             unauthorized role (acceptance-only Tentative; Firm deferred)"
-                .to_string()
+            obs.tally.annotate(
+                "an out-of-enum value was accepted, or a role-gated field was accepted for an \
+                 unauthorized role (acceptance-only Tentative; Firm deferred)",
+            )
+        } else if !obs.tally.complete() {
+            format!("not every probed candidate could be tested: {}", obs.tally.summary())
         } else {
-            "probed in-enum/out-of-enum (or owner/lower-priv); the endpoint enforced the \
-             constraint (no violation)"
-                .to_string()
+            obs.tally.no_violation_note(
+                "probed in-enum/out-of-enum (or owner/lower-priv); the endpoint enforced the \
+                 constraint (no violation)",
+            )
+        };
+        // A role rule that could not be run is named beside whatever else the row says.
+        let note = if obs.role_gated_no_identity && !note.starts_with("role-gated") {
+            format!("{note}; role-gated rule(s) not tested: no second identity (--idor-*)")
+        } else {
+            note
         };
         vec![FamilyCoverage::new(FAMILY_ENUM_ROLE, status, note)]
     }
@@ -235,6 +270,7 @@ impl EnumRoleDetector {
         let me: &Self = self;
         let spend = move || me.spend_probe();
         let outcome = differential_probe(harness, candidate, spec, Box::new(spend)).await;
+        self.obs.lock().tally.record(&outcome);
         match outcome {
             ProbeOutcome::Violation(b) => {
                 let (breach_a, _breach_b) = *b;
@@ -264,14 +300,19 @@ impl EnumRoleDetector {
                 }])
             }
             ProbeOutcome::PolicyBlocked => {
-                self.obs.lock().policy_blocked = true;
+                self.obs.lock().tally.method += 1;
                 Ok(Vec::new())
             }
             ProbeOutcome::BudgetExhausted => {
-                self.obs.lock().budget_exhausted = true;
+                self.obs.lock().tally.limit += 1;
                 Ok(Vec::new())
             }
-            ProbeOutcome::Silence => Ok(Vec::new()),
+            ProbeOutcome::Silence
+                | ProbeOutcome::Coerced
+                | ProbeOutcome::Inconclusive
+                | ProbeOutcome::Cut
+                | ProbeOutcome::OutOfScope
+                | ProbeOutcome::AddressBlocked => Ok(Vec::new()),
             ProbeOutcome::Error(e) => Err(e),
         }
     }
@@ -295,104 +336,161 @@ impl EnumRoleDetector {
 
         // ── Baseline A: the OWNER injects an authorized role value (in_bounds). ──
         if !self.spend_probe() {
-            self.obs.lock().budget_exhausted = true;
+            self.obs.lock().tally.limit += 1;
             return Ok(Vec::new());
         }
         let baseline_a = match harness.inject(candidate, &spec.in_bounds).await {
             Ok(r) => r,
             Err(HarnessError::MethodDenied { .. }) => {
-                self.obs.lock().policy_blocked = true;
+                self.obs.lock().tally.method += 1;
                 return Ok(Vec::new());
             }
             Err(HarnessError::BudgetExhausted) => {
-                self.obs.lock().budget_exhausted = true;
+                self.obs.lock().tally.limit += 1;
                 return Ok(Vec::new());
             }
-            Err(HarnessError::OutOfScope(_) | HarnessError::DestructiveUrl(_)) => {
+            Err(HarnessError::OutOfScope(_)) => {
+                self.obs.lock().tally.scope += 1;
                 return Ok(Vec::new());
             }
-            Err(HarnessError::Request(e)) => return Err(e),
+            Err(HarnessError::DestructiveUrl(_)) => {
+                self.obs.lock().tally.address += 1;
+                return Ok(Vec::new());
+            }
+            Err(HarnessError::Request(e)) => {
+                self.obs.lock().tally.failed += 1;
+                return Err(e);
+            }
         };
         // ── Baseline B: identical, for the C2 noise guard. ──
         if !self.spend_probe() {
-            self.obs.lock().budget_exhausted = true;
+            self.obs.lock().tally.limit += 1;
             return Ok(Vec::new());
         }
         let baseline_b = match harness.inject(candidate, &spec.in_bounds).await {
             Ok(r) => r,
             Err(HarnessError::MethodDenied { .. }) => {
-                self.obs.lock().policy_blocked = true;
+                self.obs.lock().tally.method += 1;
                 return Ok(Vec::new());
             }
             Err(HarnessError::BudgetExhausted) => {
-                self.obs.lock().budget_exhausted = true;
+                self.obs.lock().tally.limit += 1;
                 return Ok(Vec::new());
             }
-            Err(HarnessError::OutOfScope(_) | HarnessError::DestructiveUrl(_)) => {
+            Err(HarnessError::OutOfScope(_)) => {
+                self.obs.lock().tally.scope += 1;
                 return Ok(Vec::new());
             }
-            Err(HarnessError::Request(e)) => return Err(e),
+            Err(HarnessError::DestructiveUrl(_)) => {
+                self.obs.lock().tally.address += 1;
+                return Ok(Vec::new());
+            }
+            Err(HarnessError::Request(e)) => {
+                self.obs.lock().tally.failed += 1;
+                return Err(e);
+            }
         };
-        if !is_stable(&baseline_a.body, &baseline_b.body, DEFAULT_THRESHOLD) {
+        if !super::probe::is_whole(&baseline_a) || !super::probe::is_whole(&baseline_b) {
+            // Two cut-off bodies are empty, not "stable": nothing is judged.
+            let mut obs = self.obs.lock();
+            obs.tally.inconclusive += 1;
+            obs.tally.cut += 1;
             return Ok(Vec::new());
         }
-        if !accepted(baseline_a.status) {
-            return Ok(Vec::new()); // owner rejected ⇒ endpoint needs auth/fields ⇒ inconclusive
+        if !is_stable(&baseline_a.body, &baseline_b.body, DEFAULT_THRESHOLD)
+            || !accepted(baseline_a.status)
+        {
+            // Unstable, or the owner was rejected ⇒ the endpoint needs auth/fields ⇒ inconclusive.
+            self.obs.lock().tally.inconclusive += 1;
+            return Ok(Vec::new());
         }
 
         // ── Breach A: the LOWER-PRIV identity injects the SAME authorized value. ──
         // If accepted, the unauthorized identity can set the role-gated field = violation.
         if !self.spend_probe() {
-            self.obs.lock().budget_exhausted = true;
+            self.obs.lock().tally.limit += 1;
             return Ok(Vec::new());
         }
         let breach_a = match harness.inject_as(other, candidate, &spec.in_bounds).await {
             Ok(r) => r,
             Err(HarnessError::MethodDenied { .. }) => {
-                self.obs.lock().policy_blocked = true;
+                self.obs.lock().tally.method += 1;
                 return Ok(Vec::new());
             }
             Err(HarnessError::BudgetExhausted) => {
-                self.obs.lock().budget_exhausted = true;
+                self.obs.lock().tally.limit += 1;
                 return Ok(Vec::new());
             }
-            Err(HarnessError::OutOfScope(_) | HarnessError::DestructiveUrl(_)) => {
+            Err(HarnessError::OutOfScope(_)) => {
+                self.obs.lock().tally.scope += 1;
                 return Ok(Vec::new());
             }
-            Err(HarnessError::Request(e)) => return Err(e),
+            Err(HarnessError::DestructiveUrl(_)) => {
+                self.obs.lock().tally.address += 1;
+                return Ok(Vec::new());
+            }
+            Err(HarnessError::Request(e)) => {
+                self.obs.lock().tally.failed += 1;
+                return Err(e);
+            }
         };
         if !accepted(breach_a.status) {
-            return Ok(Vec::new()); // lower-priv rejected ⇒ the role gate enforced
+            // A refusal (401, 403, 404, ...) shows the role gate enforced; a timeout, throttle or
+            // server error shows nothing.
+            let mut obs = self.obs.lock();
+            if is_rejection(breach_a.status) {
+                obs.tally.enforced += 1;
+            } else {
+                obs.tally.inconclusive += 1;
+            }
+            return Ok(Vec::new());
         }
 
         // ── Breach B: the SAME lower-priv identity injects a DISTINCT value. ──
         // Sentinel-asymmetry: if both accepted + distinct responses ⇒ the field is effective
         // for the unauthorized identity (not coerced/clamped).
         if !self.spend_probe() {
-            self.obs.lock().budget_exhausted = true;
+            self.obs.lock().tally.limit += 1;
             return Ok(Vec::new());
         }
         let breach_b = match harness.inject_as(other, candidate, &spec.breach_b).await {
             Ok(r) => r,
             Err(HarnessError::MethodDenied { .. }) => {
-                self.obs.lock().policy_blocked = true;
+                self.obs.lock().tally.method += 1;
                 return Ok(Vec::new());
             }
             Err(HarnessError::BudgetExhausted) => {
-                self.obs.lock().budget_exhausted = true;
+                self.obs.lock().tally.limit += 1;
                 return Ok(Vec::new());
             }
-            Err(HarnessError::OutOfScope(_) | HarnessError::DestructiveUrl(_)) => {
+            Err(HarnessError::OutOfScope(_)) => {
+                self.obs.lock().tally.scope += 1;
                 return Ok(Vec::new());
             }
-            Err(HarnessError::Request(e)) => return Err(e),
+            Err(HarnessError::DestructiveUrl(_)) => {
+                self.obs.lock().tally.address += 1;
+                return Ok(Vec::new());
+            }
+            Err(HarnessError::Request(e)) => {
+                self.obs.lock().tally.failed += 1;
+                return Err(e);
+            }
         };
         if !accepted(breach_b.status) {
+            self.obs.lock().tally.inconclusive += 1;
             return Ok(Vec::new()); // asymmetric acceptance ⇒ inconclusive
+        }
+        // Where only the status counted (above) a cut body changes nothing; here the bodies are compared.
+        if !super::probe::is_whole(&breach_a) || !super::probe::is_whole(&breach_b) {
+            let mut obs = self.obs.lock();
+            obs.tally.inconclusive += 1;
+            obs.tally.cut += 1;
+            return Ok(Vec::new());
         }
         let na = normalized(&breach_a.body);
         let nb = normalized(&breach_b.body);
         if na == nb {
+            self.obs.lock().tally.coerced += 1;
             return Ok(Vec::new()); // coerced / field-ignored
         }
 
@@ -430,8 +528,8 @@ impl EnumRoleDetector {
 // ── Spec construction (shared helpers, mirroring numeric_bounds) ──────────────
 
 /// Join a REST operation's server + path into the concrete probe URL.
-fn join_op_url(inv: &DeclaredInvariant, ops: &[RestOperation]) -> Option<String> {
-    let op = find_op(inv, ops)?;
+fn join_op_url(inv: &DeclaredInvariant, ops: &OpIndex<'_>) -> Option<String> {
+    let op = ops.find(inv)?;
     Some(format!(
         "{}/{}",
         op.server.trim_end_matches('/'),
@@ -439,15 +537,9 @@ fn join_op_url(inv: &DeclaredInvariant, ops: &[RestOperation]) -> Option<String>
     ))
 }
 
-/// Find the REST operation matching the invariant's (method, path).
-fn find_op<'o>(inv: &DeclaredInvariant, ops: &'o [RestOperation]) -> Option<&'o RestOperation> {
-    ops.iter()
-        .find(|op| op.method.eq_ignore_ascii_case(&inv.method) && op.path == inv.path)
-}
-
 /// Resolve the field's locus: query param if `field` is a query RestParam; else JSON-body.
-fn field_locus(inv: &DeclaredInvariant, ops: &[RestOperation]) -> Option<LocusKind> {
-    let op = find_op(inv, ops)?;
+fn field_locus(inv: &DeclaredInvariant, ops: &OpIndex<'_>) -> Option<LocusKind> {
+    let op = ops.find(inv)?;
     let fname = field_name(inv);
     if op
         .params
@@ -486,35 +578,38 @@ fn read_str_array<'o>(obj: &'o serde_json::Map<String, serde_json::Value>, key: 
 /// allowlist/roles set.
 fn build_enum_role_spec(
     inv: &DeclaredInvariant,
-    ops: &[RestOperation],
+    ops: &OpIndex<'_>,
     is_role: bool,
-) -> Option<ProbeSpec> {
+) -> Option<(ProbeSpec, Vec<String>)> {
     let locus_kind = field_locus(inv, ops)?;
     let fname = field_name(inv).to_string();
     let obj = inv.constraint.as_object()?;
-    let (set_key, kind_label) = if is_role {
-        ("roles", "role-gated")
-    } else {
-        ("allowed", "enum-allowlist")
-    };
+    let set_key = if is_role { "roles" } else { "allowed" };
     let allowed: Vec<&str> = read_str_array(obj, set_key);
     if allowed.is_empty() {
         return None; // empty allowlist/roles ⇒ not probeable
     }
+    // The first value; `run` takes the first one without a blocked word (`ProbeSpec::set_valid`).
     let in_bounds = allowed[0].to_string();
+    let values: Vec<String> = allowed.iter().map(|v| v.to_string()).collect();
 
     // Two DISTINCT out-of-set sentinels (SEC-13: deterministic self-identifying, no captured
     // secret/PII). The `zzz-evocrawl-` prefix guarantees they are NOT in any sane allowlist.
-    let id = PROBE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let breach_a = format!("zzz-evocrawl-{kind_label}-A-{id:x}");
-    let breach_b = format!("zzz-evocrawl-{kind_label}-B-{:x}", id + 1);
+    let nonce = scan_nonce();
+    // Short: 15 characters of prefix and 7 of marker, so a field with a length limit of 32 takes them.
+    // The two values differ in the prefix; the counter is the one of the whole process.
+    // Never read back, and the two differ in their prefix: no counter is taken, so none is used up
+    // (a large description would otherwise make every later marker longer).
+    let counter = 0;
+    let breach_a = scan_marker("zzz-evocrawl-A-", counter, nonce);
+    let breach_b = scan_marker("zzz-evocrawl-B-", counter, nonce);
     debug_assert!(
         !allowed.contains(&breach_a.as_str()) && !allowed.contains(&breach_b.as_str()),
         "breach sentinels must NOT be in the allowlist"
     );
 
     let base_body = if locus_kind == LocusKind::Body {
-        format!("{{\"{fname}\":\"{in_bounds}\"}}")
+        serde_json::json!({ fname.as_str(): in_bounds }).to_string()
     } else {
         String::new()
     };
@@ -523,15 +618,18 @@ fn build_enum_role_spec(
     } else {
         format!("allowed [{}] (enum-allowlist)", allowed.join(","))
     };
-    Some(ProbeSpec {
-        field: fname,
-        locus_kind,
-        base_body,
-        in_bounds,
-        breach_a,
-        breach_b,
-        boundary_desc,
-    })
+    Some((
+        ProbeSpec {
+            field: fname,
+            locus_kind,
+            base_body,
+            in_bounds,
+            breach_a,
+            breach_b,
+            boundary_desc,
+        },
+        values,
+    ))
 }
 
 #[cfg(test)]

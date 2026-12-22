@@ -409,3 +409,108 @@ async fn pure_html_page_yields_no_ladder_discoveries() {
     // The page itself + its single HTML link are still crawled (Tier 1 works normally).
     assert!(fx.state.count("/plain") >= 1);
 }
+
+// ---------------------------------------------------------------------------
+// The lists of found addresses stay linear in their size (robustness3-2)
+// ---------------------------------------------------------------------------
+
+mod discovered_lists {
+    use std::time::{Duration, Instant};
+
+    use evocrawl::ladder::Discovered;
+    use evocrawl::normalize::normalize;
+    use evocrawl::surface::DiscoveredEndpoint;
+    use url::Url;
+
+    const N: usize = 150_000;
+
+    fn base() -> Url {
+        Url::parse("http://ex.com/").unwrap()
+    }
+
+    /// Fails as soon as `what` has used more than 20 s (the quadratic version needs minutes at
+    /// this size, the linear one well under a second).
+    fn within_limit(t: Instant, what: &str, i: usize) {
+        assert!(
+            t.elapsed() < Duration::from_secs(20),
+            "{what}: {i} of {N} distinct entries took {:?}",
+            t.elapsed()
+        );
+    }
+
+    #[test]
+    fn many_distinct_links_are_added_in_linear_time() {
+        let mut acc = Discovered::default();
+        let t = Instant::now();
+        for i in 0..N {
+            acc.push_link(normalize(&base(), &format!("/s0x{i}")).unwrap());
+            if i % 1000 == 0 {
+                within_limit(t, "links", i);
+            }
+        }
+        assert_eq!(acc.links.len(), N);
+    }
+
+    #[test]
+    fn many_distinct_endpoints_are_added_in_linear_time() {
+        let mut acc = Discovered::default();
+        let t = Instant::now();
+        for i in 0..N {
+            acc.push_endpoint(DiscoveredEndpoint {
+                url: format!("http://ex.com/s0x{i}"),
+                method: "GET".into(),
+                source: "t".into(),
+            });
+            if i % 1000 == 0 {
+                within_limit(t, "endpoints", i);
+            }
+        }
+        assert_eq!(acc.endpoints.len(), N);
+    }
+
+    /// The order of the results is the order of first sight, a repeat changes nothing, and an
+    /// endpoint is distinct by method AND url.
+    #[test]
+    fn duplicates_are_dropped_and_first_seen_order_is_kept() {
+        let mut acc = Discovered::default();
+        for p in ["/b", "/a", "/b", "/c", "/a?x=1&utm_source=t", "/a?x=1"] {
+            acc.push_link(normalize(&base(), p).unwrap());
+        }
+        let keys: Vec<&str> = acc.links.iter().map(|l| l.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                "http://ex.com/b",
+                "http://ex.com/a",
+                "http://ex.com/c",
+                "http://ex.com/a?x=1"
+            ]
+        );
+        let ep = |m: &str, u: &str, s: &str| DiscoveredEndpoint {
+            url: u.into(),
+            method: m.into(),
+            source: s.into(),
+        };
+        for e in [
+            ep("GET", "http://ex.com/x", "first"),
+            ep("POST", "http://ex.com/x", "post"),
+            ep("GET", "http://ex.com/x", "second"),
+            ep("GET", "http://ex.com/y", "y"),
+        ] {
+            acc.push_endpoint(e);
+        }
+        let got: Vec<(&str, &str, &str)> = acc
+            .endpoints
+            .iter()
+            .map(|e| (e.method.as_str(), e.url.as_str(), e.source.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("GET", "http://ex.com/x", "first"),
+                ("POST", "http://ex.com/x", "post"),
+                ("GET", "http://ex.com/y", "y"),
+            ]
+        );
+    }
+}

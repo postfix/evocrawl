@@ -33,7 +33,7 @@ use regex::Regex;
 use url::Url;
 
 use super::candidate::{Candidate, CandidateExtractor, Locus};
-use super::findings::{Confidence, Finding, Severity};
+use super::findings::{Confidence, Finding, SendVerdict, Severity, Skipped};
 use super::harness::{Harness, HarnessError};
 use super::inject::budget::FamilyBudgets;
 use super::inject::coverage::FamilyCoverage;
@@ -102,6 +102,8 @@ pub struct PathTraversalDetector {
     budgets: FamilyBudgets,
     /// Coverage observations for `family_coverage()`.
     obs: Mutex<Obs>,
+    /// The fields this run could not test (refused by a gate, or answered with a cut body).
+    skipped: Mutex<Skipped>,
 }
 
 impl PathTraversalDetector {
@@ -111,6 +113,7 @@ impl PathTraversalDetector {
             seen: Mutex::new(HashSet::new()),
             budgets: FamilyBudgets::with_defaults(),
             obs: Mutex::new(Obs::default()),
+            skipped: Mutex::new(Skipped::default()),
         }
     }
 
@@ -145,7 +148,7 @@ impl PathTraversalDetector {
         request: super::findings::ReproducibleRequest,
         evidence: String,
     ) -> anyhow::Result<Vec<Finding>> {
-        let triple = format!("{}|{}", candidate.endpoint_template, param);
+        let triple = candidate.dedup_key(&param);
         {
             let mut seen = self.seen.lock();
             if !seen.insert(triple) {
@@ -175,6 +178,30 @@ impl Default for PathTraversalDetector {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Judge one send: a refusal or a cut body ends this field (counted in `skipped`, never read as an
+/// empty answer); a request error is the caller's error. A send that went out marks the family probed.
+macro_rules! gate_or_return {
+    ($self:expr, $sent:expr) => {{
+        let sent = $sent;
+        let (refused, cut) = match $self.skipped.lock().judge(&sent) {
+            SendVerdict::Refused(_) => (true, false),
+            SendVerdict::Cut(_) => (false, true),
+            SendVerdict::Judged(_) | SendVerdict::Failed(_) => (false, false),
+        };
+        if !refused {
+            $self.obs.lock().probed = true;
+        }
+        if refused || cut {
+            return Ok(Vec::new());
+        }
+        match sent {
+            Ok(r) => r,
+            Err(HarnessError::Request(e)) => return Err(e),
+            Err(_) => unreachable!("a refusal returned above"),
+        }
+    }};
 }
 
 impl Detector for PathTraversalDetector {
@@ -231,34 +258,20 @@ impl Detector for PathTraversalDetector {
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<Finding>>> + Send + 'a>> {
         Box::pin(async move {
             let param = param_name(candidate);
-            let triple = format!("{}|{}", candidate.endpoint_template, param);
+            let triple = candidate.dedup_key(&param);
             {
                 let seen = self.seen.lock();
                 if seen.contains(&triple) {
                     return Ok(Vec::new());
                 }
             }
-            {
-                let mut obs = self.obs.lock();
-                obs.probed = true;
-            }
-
             // Benign baseline for this locus (differential): inject an innocuous non-traversing token.
             if !self.spend() {
                 return Ok(Vec::new());
             }
             let bid = PROBE_COUNTER.fetch_add(1, Ordering::Relaxed);
             let benign = format!("evobenign{bid:x}");
-            let baseline_body = match harness.inject(candidate, &benign).await {
-                Ok(r) => r.body,
-                Err(
-                    HarnessError::OutOfScope(_)
-                    | HarnessError::MethodDenied { .. }
-                    | HarnessError::DestructiveUrl(_)
-                    | HarnessError::BudgetExhausted,
-                ) => return Ok(Vec::new()),
-                Err(HarnessError::Request(e)) => return Err(e),
-            };
+            let baseline_body = gate_or_return!(self, harness.inject(candidate, &benign).await).body;
 
             for kf in KNOWN_FILES.iter() {
                 // Differential: if the benign baseline ALREADY carries this signature, the endpoint
@@ -271,16 +284,7 @@ impl Detector for PathTraversalDetector {
                     if !self.spend() {
                         return Ok(Vec::new());
                     }
-                    let result = match harness.inject(candidate, &payload).await {
-                        Ok(r) => r,
-                        Err(
-                            HarnessError::OutOfScope(_)
-                            | HarnessError::MethodDenied { .. }
-                            | HarnessError::DestructiveUrl(_)
-                            | HarnessError::BudgetExhausted,
-                        ) => return Ok(Vec::new()),
-                        Err(HarnessError::Request(e)) => return Err(e),
-                    };
+                    let result = gate_or_return!(self, harness.inject(candidate, &payload).await);
                     if kf.sig.is_match(&result.body) && !kf.sig.is_match(&baseline_body) {
                         return self.emit(
                             candidate,
@@ -302,6 +306,7 @@ impl Detector for PathTraversalDetector {
 
     fn family_coverage(&self) -> Vec<FamilyCoverage> {
         let obs = self.obs.lock();
+        let skipped = self.skipped.lock();
         let (status, note) = if obs.fired {
             (
                 CapabilityStatus::Supported,
@@ -309,10 +314,16 @@ impl Detector for PathTraversalDetector {
             )
         } else {
             (
-                CapabilityStatus::NotObserved,
-                "probed query/path loci with a ../ depth ladder + encodings; no known-file signature observed".to_string(),
+                skipped.status(obs.probed, CapabilityStatus::NotObserved),
+                if obs.probed {
+                    "probed query/path loci with a ../ depth ladder + encodings; no known-file signature observed"
+                } else {
+                    "no query/path locus was probed"
+                }
+                .to_string(),
             )
         };
+        let note = skipped.annotate(&note);
         vec![FamilyCoverage::new("path-traversal", status, note)]
     }
 }

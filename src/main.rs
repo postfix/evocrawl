@@ -30,11 +30,46 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 /// Initialize tracing. `RUST_LOG` wins if set; otherwise the resolved config log level.
 fn init_logging(level: &str) {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(level));
+    // only EvoCrawl's own lines are written: a dependency may log target text, and the `log` bridge
+    // checks the real target of its records against this filter
+    #[cfg(feature = "secretscan")]
+    let filter = EnvFilter::new(own_crates_directives(&filter.to_string()));
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_target(true)
         .with_writer(std::io::stderr)
         .init();
+}
+
+/// The directives of `spec` (the syntax of `RUST_LOG`) that concern EvoCrawl's own crates, behind
+/// `off`: `EnvFilter::new("")` would mean ERROR for every crate, so the string never starts empty.
+/// Order: `off`, the bare level (the last one) as a directive for each own crate that has no directive
+/// of its own, then the specific own directives. Every other directive is dropped, a directive with a
+/// span or field part (`[...]`) too, and so is a level this function cannot read.
+#[cfg(feature = "secretscan")]
+fn own_crates_directives(spec: &str) -> String {
+    const OWN: [&str; 3] = ["evocrawl", "evocrawl_sidecar", "evocrawl_sidecar_proto"];
+    const LEVELS: [&str; 6] = ["off", "error", "warn", "info", "debug", "trace"];
+    let level = |text: &str| LEVELS.iter().find(|level| level.eq_ignore_ascii_case(text.trim())).copied();
+    let own = |target: &str| {
+        !target.is_empty()
+            && target.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':'))
+            && OWN.iter().any(|own| target == *own || target.starts_with(&format!("{own}::")))
+    };
+    let (mut bare, mut specific) = (None, Vec::new());
+    for directive in spec.split(',').map(str::trim) {
+        match directive.split_once('=') {
+            None if level(directive).is_some() => bare = level(directive),
+            None if own(directive) => specific.push((directive, "trace")),
+            Some((target, text)) if own(target.trim()) => specific.extend(level(text).map(|level| (target.trim(), level))),
+            _ => {}
+        }
+    }
+    let defaults = bare.into_iter().flat_map(|bare| OWN.iter().filter(|own| specific.iter().all(|(target, _)| target != *own)).map(move |own| (*own, bare)));
+    std::iter::once("off".to_owned())
+        .chain(defaults.chain(specific.iter().copied()).map(|(target, level)| format!("{target}={level}")))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// Build a scan [`Identity`] from a bundle of credential flags (SEC-02: scope = seed origin).
@@ -101,6 +136,8 @@ fn build_relation_attrs(
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    #[cfg(feature = "jstier2")]
+    evocrawl::jsanalyze::init_process();
     // Install the ring crypto provider process-wide (self-contained; no OpenSSL/aws-lc-rs).
     let _ = rustls::crypto::ring::default_provider().install_default();
 
@@ -108,11 +145,25 @@ async fn main() -> Result<()> {
     let overrides = cli.crawl_overrides().unwrap_or_else(|| cli.overrides());
     let cfg = Config::load(cli.config.as_deref(), overrides)?;
     init_logging(&cfg.log_level);
+    // the configuration holds the operator's login and OAuth URLs: not logged when secretscan is on
+    #[cfg(feature = "secretscan")]
+    let kept_cfg = cfg;
+    #[cfg(feature = "secretscan")]
+    let cfg = "[withheld]";
     tracing::debug!(?cfg, "configuration loaded");
+    #[cfg(feature = "secretscan")]
+    let cfg = kept_cfg;
 
     match &cli.command {
         Command::Fetch { url } => {
+            // the operator's URL is not logged when secretscan is on (the output below keeps it)
+            #[cfg(feature = "secretscan")]
+            let kept_url = url;
+            #[cfg(feature = "secretscan")]
+            let url = "[withheld]";
             tracing::info!(%url, "fetching");
+            #[cfg(feature = "secretscan")]
+            let url = kept_url;
             let client = fetch::build_client(&cfg)?;
             let outcome = fetch::fetch(&client, url).await?;
             println!("status: {}", outcome.status);
@@ -140,7 +191,13 @@ async fn main() -> Result<()> {
             resume,
             ..
         } => {
+            #[cfg(feature = "secretscan")]
+            let crawl_url = url;
+            #[cfg(feature = "secretscan")]
+            let url = "[redacted]";
             tracing::info!(%url, "crawling");
+            #[cfg(feature = "secretscan")]
+            let url = crawl_url;
             let mut opts = CrawlOptions::from_config(&cfg);
 
             // Evo (ESM) integration is wired via DIRECT flags (P15 convention, not figment). Absent
@@ -227,7 +284,7 @@ async fn main() -> Result<()> {
             let report = crawl::crawl(url, opts).await?;
 
             // Build the structured attack surface (OUT-01) + human summary (OUT-02).
-            let surface = AttackSurface::from_report(&report);
+            let surface = AttackSurface::from_report(report);
             if let Some(path) = cfg.output.as_deref() {
                 let format = ReportFormat::parse(&cfg.output_format)?;
                 surface.write_to(std::path::Path::new(path), format)?;
@@ -241,6 +298,11 @@ async fn main() -> Result<()> {
             scan,
             allow_destructive,
             injection_budget,
+            rate,
+            no_rate_limit,
+            include,
+            exclude,
+            destructive,
             #[cfg(feature = "oast")]
             oast_poll_rounds,
             #[cfg(feature = "oast")]
@@ -361,11 +423,28 @@ async fn main() -> Result<()> {
             // undocumented-op discovery ESM runs during CRAWL (`run_esm`), not the static-surface Scan
             // pass — so these are inert here (bind-ignored), mirroring the shipped inert Scan `--evo-*`.
             #[cfg(feature = "discover")]
-            undoc_discovery: _,
+            undoc_discovery,
             #[cfg(feature = "discover")]
-            undoc_probe_budget: _,
+            undoc_probe_budget,
         } => {
             tracing::info!(?surface, "scanning attack surface");
+            // The two options exist so that a command line can be shared with `crawl`, but the
+            // discovery runs during the crawl: say so instead of ignoring them silently.
+            #[cfg(feature = "discover")]
+            if *undoc_discovery || *undoc_probe_budget != 0 {
+                eprintln!(
+                    "evocrawl: --undoc-discovery / --undoc-probe-budget: the discovery only has an effect in `crawl`; `scan` ignores these options."
+                );
+            }
+
+            // A list without a name tests nothing: an error before anything is read or sent.
+            if let Some(list) = scan
+                && list.split(',').all(|n| n.trim().is_empty())
+            {
+                anyhow::bail!(
+                    "--scan: the list names no detector ({list:?}), so nothing would be tested. Leave --scan out to run all."
+                );
+            }
 
             // 1. Read surface JSON from file. `mut` because OpenAPI recovery (proto-openapi) enriches
             //    it pre-scan; under the default build it is never mutated (allow(unused_mut) then).
@@ -373,9 +452,29 @@ async fn main() -> Result<()> {
             #[cfg_attr(not(feature = "proto-openapi"), allow(unused_mut))]
             let mut attack_surface: AttackSurface = serde_json::from_str(&data)?;
 
-            // 2. Build ScanConfig — scope seeded from surface.seed, default blocklist.
+            #[cfg(feature = "secretscan")]
+            {
+                attack_surface.redact_secret_locations();
+                if attack_surface.seed == evocrawl::secretscan::WITHHELD_SEED {
+                    let report = detect::render_passive_surface(attack_surface);
+                    let mut out: Box<dyn Write> = match output {
+                        Some(path) => Box::new(std::fs::File::create(path)?),
+                        None => Box::new(std::io::stdout()),
+                    };
+                    match ReportFormat::parse(format.as_deref().unwrap_or("json"))? {
+                        ReportFormat::Json => writeln!(out, "{}", serde_json::to_string_pretty(&report)?)?,
+                        ReportFormat::Ndjson => report.write_ndjson(&mut out)?,
+                        ReportFormat::Sarif => writeln!(out, "{}", serde_json::to_string_pretty(&detect::sarif::to_sarif(&report))?)?,
+                    }
+                    return Ok(());
+                }
+                attack_surface.secret_coverage = attack_surface.secret_coverage.unavailable();
+            }
+
+            // 2. Build ScanConfig — scope seeded from surface.seed. Without `--include`/`--exclude`/
+            //    `--destructive`/`--rate` there are no patterns, the default blocklist and no rate limit.
             let seed_url = Url::parse(&attack_surface.seed)?;
-            let scope = Scope::new(&seed_url, &[], &[], &[]);
+            let scope = Scope::new(&seed_url, &[], include, exclude);
             let budget_max = *injection_budget;
             let initial_budget = if budget_max == 0 {
                 usize::MAX
@@ -385,12 +484,91 @@ async fn main() -> Result<()> {
             let config = Arc::new(ScanConfig {
                 scope,
                 allow_destructive: *allow_destructive,
-                destructive_blocklist: default_blocklist(),
-                rate_limiter: HostRateLimiter::new(0), // unlimited; Phase 12 wires config
+                destructive_blocklist: if destructive.is_empty() {
+                    default_blocklist()
+                } else {
+                    destructive.clone()
+                },
+                rate_limiter: HostRateLimiter::new(if *no_rate_limit {
+                    0
+                } else {
+                    rate.unwrap_or(0)
+                }),
                 budget: Arc::new(AtomicUsize::new(initial_budget)),
                 budget_max,
             });
 
+            // Address options that leave no address of the surface: nothing would be tested, and the
+            // report would read as clean. An error before the first request.
+            if !include.is_empty() || !exclude.is_empty() || !destructive.is_empty() {
+                let pages = attack_surface.pages.iter().map(|p| p.url.as_str());
+                let actions = attack_surface.forms.iter().map(|f| &*f.form.action);
+                let templates = attack_surface.endpoints.iter().map(|e| e.template.as_str());
+                let found = attack_surface.discovered_endpoints.iter().map(|e| e.url.as_str());
+                let any = pages.chain(actions).chain(templates).chain(found).any(|a| {
+                    Url::parse(a).is_ok_and(|u| {
+                        config.scope.in_scope(&u)
+                            && (destructive.is_empty()
+                                || !evocrawl::destructive::is_destructive(&u, &config.destructive_blocklist))
+                    })
+                });
+                if !any {
+                    anyhow::bail!(
+                        "--include/--exclude/--destructive leave no address of the surface to test: no address passes them, so nothing would be tested."
+                    );
+                }
+            }
+
+            // OAST collaborator (`--oast-listen`, `--oast-server`): started before the first request,
+            // so that an unreadable `--oast-listen` value ends the scan at the start.
+            #[cfg(feature = "oast")]
+            let oast_collaborator: Option<std::sync::Arc<dyn evocrawl::oast::Collaborator>> = {
+                #[allow(unused_mut)]
+                let mut collab: Option<std::sync::Arc<dyn evocrawl::oast::Collaborator>> = None;
+                // Self-hosted listener (`--oast-listen`) takes precedence when built + requested.
+                #[cfg(feature = "oast-listener")]
+                if let Some(domain) = oast_listen.as_deref() {
+                    match evocrawl::oast::LocalCollaborator::start(
+                        domain,
+                        std::net::Ipv4Addr::UNSPECIFIED,
+                        rand::random::<u64>(),
+                    )
+                    .await
+                    {
+                        Ok(l) => {
+                            tracing::info!(dns = %l.dns_addr(), http = %l.http_addr(), "OAST listener bound (capture-only)");
+                            collab = Some(std::sync::Arc::new(l));
+                        }
+                        // A value that cannot be read ends the scan before the first request; a port
+                        // that cannot be bound stays a warning and the OOB rows say `unavailable`.
+                        Err(e) if oast_listen_value_unreadable(&e) => {
+                            anyhow::bail!("--oast-listen: {e}")
+                        }
+                        Err(e) => tracing::warn!("OAST listener failed to start: {e}; OOB families report Unavailable"),
+                    }
+                }
+                // External interactsh collaborator (`--oast-server`), origin-locked; register pre-scan.
+                #[cfg(feature = "oast-interactsh")]
+                if collab.is_none()
+                    && let Some(server) = oast_server.as_deref()
+                {
+                    use evocrawl::oast::Collaborator as _;
+                    match evocrawl::oast::InteractshClient::new(server, oast_token.clone(), rand::random::<u64>()) {
+                        Ok(c) => match c.register().await {
+                            Ok(()) => {
+                                // the operator's collaborator address is not logged when secretscan is on
+                                #[cfg(feature = "secretscan")]
+                                let server = "[withheld]";
+                                tracing::info!(%server, "OAST interactsh collaborator registered (origin-locked)");
+                                collab = Some(std::sync::Arc::new(c));
+                            }
+                            Err(e) => tracing::warn!("OAST interactsh register failed: {e}; OOB families report Unavailable"),
+                        },
+                        Err(e) => tracing::warn!("OAST interactsh init failed: {e}; OOB families report Unavailable"),
+                    }
+                }
+                collab
+            };
             // Evo egress policy (Phase 15). Not wired into a live command yet (P17/P18); the flags
             // populate EvoEgressConfig and BOTH ceilings are logged in the run header (EVO-09).
             let evo_egress = evocrawl::evo::EvoEgressConfig {
@@ -416,6 +594,13 @@ async fn main() -> Result<()> {
                 build_relation_attrs(role.as_deref(), tenant.as_deref(), lifecycle.as_deref())?,
             )?;
 
+            if *allow_destructive {
+                // One line at the start, so that an operator can recognize what a scan wrote.
+                eprintln!(
+                    "evocrawl: --allow-destructive: this scan marks what it writes with the marker prefix evo{}.",
+                    detect::findings::scan_tag()
+                );
+            }
             // 3b. OpenAPI recovery enrichment (P35, proto-openapi): import the operator spec + recover
             //     description-free from the observed surface, fuse (§9.1), confirm reachability via
             //     read-only discriminator probes through the harness, and fold concrete reachable
@@ -836,6 +1021,12 @@ async fn main() -> Result<()> {
             //    starve XSS / same-object IDOR (RT:MAJOR-1). With the widened matrix (~70 GETs/
             //    candidate, ≈2× v4) the reserved partition defaults to 2× the shared budget so
             //    enumeration is not starved before all candidates are classified (RT:MAJOR-4).
+            // The senders that run outside the registry honour `--scan` through this.
+            #[allow(unused_variables)]
+            let scan_selects = |name: &str| {
+                scan.as_ref()
+                    .is_none_or(|l| l.split(',').any(|n| n.trim() == name))
+            };
             let relations_configured = trialb.is_some() || triallow.is_some() || revoked.is_some();
             let reserved_budget = if relations_configured {
                 budget_max.saturating_mul(2)
@@ -860,26 +1051,47 @@ async fn main() -> Result<()> {
             // fired findings fold into the report after `run_scan`. Gated ⇒ absent from default +
             // non-reflect builds (observe-only ceiling preserved).
             #[cfg(all(feature = "proto-grpcweb-reflect", feature = "discover"))]
-            let grpcweb_oracle_findings: Vec<crate::detect::findings::Finding> = {
+            let (grpcweb_oracle_findings, grpcweb_oracle_statuses, grpcweb_oracle_selected, grpcweb_has_endpoints): (
+                Vec<crate::detect::findings::Finding>,
+                Vec<evocrawl::detect::grpcweb_oracle::CountedStatus>,
+                bool,
+                bool,
+            ) = {
                 let oracle_harness = evocrawl::detect::harness::Harness {
                     config: config.clone(),
                     identity: identity.clone(),
                 };
-                let (f, statuses) = evocrawl::detect::grpcweb_oracle::run(
-                    &grpcweb_reflect_adapter,
-                    &attack_surface,
-                    &relations,
-                    &oracle_harness,
-                )
-                .await;
-                for (ep, st) in &statuses {
+                // Runs outside the registry, so `--scan` is applied here: only when it is absent or
+                // names `grpcweb-bola`. An excluded oracle sends nothing.
+                let selected = scan_selects("grpcweb-bola");
+                let (f, statuses) = if selected {
+                    evocrawl::detect::grpcweb_oracle::run_counted(
+                        &grpcweb_reflect_adapter,
+                        &attack_surface,
+                        &relations,
+                        &oracle_harness,
+                    )
+                    .await
+                } else {
+                    tracing::info!("gRPC-Web BOLA/IDOR oracle not run: `--scan` does not name grpcweb-bola");
+                    (Vec::new(), Vec::new())
+                };
+                for (ep, st, tally) in &statuses {
+                    // a gRPC-Web endpoint is target text: not logged when secretscan is on
+                    #[cfg(feature = "secretscan")]
+                    let ep = {
+                        let _ = ep;
+                        "[withheld]"
+                    };
+                    // the row the report carries (a build without the mutation family has no list for it)
                     tracing::info!(
                         endpoint = %ep,
-                        status = ?st,
+                        status = st.label(),
+                        note = %st.note_with(tally),
                         "gRPC-Web BOLA/IDOR oracle runtime status (§9.3 GRPCWEB-12)"
                     );
                 }
-                f
+                (f, statuses, selected, !attack_surface.grpcweb_endpoints.is_empty())
             };
             // P99 (GRPCWEB-11): Scan-path NAMES-ONLY producer-consumer correlate. Reachable HERE
             // where the P97 reflection pools live: correlates the reflection-covered gRPC-Web ops
@@ -901,45 +1113,6 @@ async fn main() -> Result<()> {
                     })
                     .collect();
                 grpcweb_reflect_adapter.correlate(&observations)
-            };
-            // P103 (MUTATE-01..05, Leg 3) — protobuf-body mutation/fuzzing family. Runs HERE, in the
-            // Scan/detect path, where the descriptor pools (v17 reflection OR P102 import), the gated
-            // destructive door, and `--allow-destructive` coexist. Every send rides the reserved-
-            // budget destructive door `Harness::inject_proto_metered` (gate-2 enforced ⇒ PolicyBlocked
-            // without --allow-destructive, no byte leaves); ChaCha-seeded deterministic. The fired
-            // findings fold into the report after `run_scan`. The RUNTIME per-family status is logged
-            // (the static §9.3 `mutate` row stays PolicyBlocked). Gated ⇒ absent from default + all
-            // non-mutate builds.
-            #[cfg(feature = "proto-grpcweb-mutate")]
-            let (grpcweb_mutate_findings, grpcweb_mutate_statuses): (
-                Vec<crate::detect::findings::Finding>,
-                Vec<evocrawl::detect::grpcweb_mutate::GrpcWebMutateStatus>,
-            ) = {
-                let mutate_harness = evocrawl::detect::harness::Harness {
-                    config: config.clone(),
-                    identity: identity.clone(),
-                };
-                let (f, statuses) = evocrawl::detect::grpcweb_mutate::run(
-                    &grpcweb_reflect_adapter,
-                    &attack_surface,
-                    &mutate_harness,
-                    evocrawl::detect::grpcweb_mutate::DEFAULT_SEED,
-                )
-                .await;
-                // §9.3 mutate runtime axis (OUT-20): log each verdict AND carry it into the report so
-                // it round-trips across JSON/NDJSON/SARIF (never silently omitted, never a false clean).
-                let rows = statuses
-                    .into_iter()
-                    .map(|(ep, st)| {
-                        tracing::info!(
-                            endpoint = %ep,
-                            status = ?st,
-                            "gRPC-Web protobuf-body mutation runtime status (§9.3 mutate runtime axis)"
-                        );
-                        evocrawl::detect::grpcweb_mutate::GrpcWebMutateStatus::new(ep, st)
-                    })
-                    .collect();
-                (f, rows)
             };
             let mut registry = DetectorRegistry::new();
             registry.register(Box::new(crate::detect::xss::XssDetector::new()));
@@ -975,46 +1148,6 @@ async fn main() -> Result<()> {
             // OOB family, so with an empty registry the drain is a clean no-op.
             #[cfg(feature = "oast")]
             let oast_pending = std::sync::Arc::new(evocrawl::oast::PendingRegistry::new());
-            #[cfg(feature = "oast")]
-            let oast_collaborator: Option<std::sync::Arc<dyn evocrawl::oast::Collaborator>> = {
-                #[allow(unused_mut)]
-                let mut collab: Option<std::sync::Arc<dyn evocrawl::oast::Collaborator>> = None;
-                // Self-hosted listener (`--oast-listen`) takes precedence when built + requested.
-                #[cfg(feature = "oast-listener")]
-                if let Some(domain) = oast_listen.as_deref() {
-                    match evocrawl::oast::LocalCollaborator::start(
-                        domain,
-                        std::net::Ipv4Addr::UNSPECIFIED,
-                        rand::random::<u64>(),
-                    )
-                    .await
-                    {
-                        Ok(l) => {
-                            tracing::info!(dns = %l.dns_addr(), http = %l.http_addr(), "OAST listener bound (capture-only)");
-                            collab = Some(std::sync::Arc::new(l));
-                        }
-                        Err(e) => tracing::warn!("OAST listener failed to start: {e}; OOB families report Unavailable"),
-                    }
-                }
-                // External interactsh collaborator (`--oast-server`), origin-locked; register pre-scan.
-                #[cfg(feature = "oast-interactsh")]
-                if collab.is_none()
-                    && let Some(server) = oast_server.as_deref()
-                {
-                    use evocrawl::oast::Collaborator as _;
-                    match evocrawl::oast::InteractshClient::new(server, oast_token.clone(), rand::random::<u64>()) {
-                        Ok(c) => match c.register().await {
-                            Ok(()) => {
-                                tracing::info!(%server, "OAST interactsh collaborator registered (origin-locked)");
-                                collab = Some(std::sync::Arc::new(c));
-                            }
-                            Err(e) => tracing::warn!("OAST interactsh register failed: {e}; OOB families report Unavailable"),
-                        },
-                        Err(e) => tracing::warn!("OAST interactsh init failed: {e}; OOB families report Unavailable"),
-                    }
-                }
-                collab
-            };
             // v7.0 injection oracle suite (INJ-01, [RT:m3]): register the seven reserved family
             // detectors so their `name()`s are `--scan`-selectable and each family appears in the
             // honest coverage table (`NotObserved`). Default-on-`inject` — compiling the OFF-by-default
@@ -1081,7 +1214,24 @@ async fn main() -> Result<()> {
                 // Session-fixation (P55): build the configured form-login (if any) so the oracle can
                 // perform ONE non-destructive login and diff the session cookie pre/post-auth; `None`
                 // ⇒ the family reports `Unavailable` (honest).
-                let sessfix_login = form_login_url.as_ref().map(|url| evocrawl::login::FormLogin {
+                // The test logs in with its own client, outside the gates of the harness: the login
+                // address, the form's action and each redirect must pass `--include`/`--exclude`/
+                // `--destructive` too, or that address is not requested and the row says why. It is
+                // not spaced by `--rate` (it sends two or three requests).
+                let sessfix_url = form_login_url.as_ref();
+                let gate: evocrawl::login::AddressGate = {
+                    let (config, limited, words) = (
+                        config.clone(),
+                        !include.is_empty() || !exclude.is_empty() || !destructive.is_empty(),
+                        !destructive.is_empty(),
+                    );
+                    Arc::new(move |u: &Url| {
+                        !limited
+                            || (config.scope.in_scope(u)
+                                && (!words || !evocrawl::destructive::is_destructive(u, &config.destructive_blocklist)))
+                    })
+                };
+                let sessfix_login = sessfix_url.map(|url| evocrawl::login::FormLogin {
                     login_url: url.clone(),
                     user_field: form_user_field
                         .clone()
@@ -1095,7 +1245,8 @@ async fn main() -> Result<()> {
                 registry.register(Box::new(
                     crate::detect::authvuln::session_fixation::SessionFixationDetector::new(
                         sessfix_login,
-                    ),
+                    )
+                    .with_gate(gate),
                 ));
                 registry.register(Box::new(crate::detect::authvuln::oauth::OAuthDetector::new()));
                 // JWT abuse (P57): forge from the captured baseline bearer token, replayed via an
@@ -1106,9 +1257,6 @@ async fn main() -> Result<()> {
                     jwt_baseline,
                     Arc::new(Identity::anonymous()?),
                 )));
-                registry.register(Box::new(
-                    crate::detect::authvuln::mass_assignment::MassAssignmentDetector::new(),
-                ));
                 for d in crate::detect::authvuln::reserved::reserved_detectors() {
                     registry.register(d);
                 }
@@ -1126,9 +1274,6 @@ async fn main() -> Result<()> {
                 ));
                 registry.register(Box::new(
                     crate::detect::bizlogic::NonNegativeDetector::new(),
-                ));
-                registry.register(Box::new(
-                    crate::detect::bizlogic::EnumRoleDetector::new(bizlogic_others.clone()),
                 ));
                 registry.register(Box::new(
                     crate::detect::bizlogic::CrossFieldDetector::new(),
@@ -1229,14 +1374,117 @@ async fn main() -> Result<()> {
                     registry.register(d);
                 }
             }
+            // security-v6-36: the probes that can change the role of the scan's own account run LAST, so
+            // that no other detector runs on an account they have changed: these two are registered
+            // last, and the gRPC-Web mutation runs after `run_scan`.
+            #[cfg(feature = "authvuln")]
+            registry.register(Box::new(
+                crate::detect::authvuln::mass_assignment::MassAssignmentDetector::new(),
+            ));
+            #[cfg(feature = "bizlogic")]
+            registry.register(Box::new(crate::detect::bizlogic::EnumRoleDetector::new(
+                bizlogic_others.clone(),
+            )));
             if let Some(scan_list) = scan {
                 let names: Vec<&str> = scan_list.split(',').map(str::trim).collect();
+                // A name that selects nothing tests nothing and ends in a clean report: say so. The
+                // names come from the registry just built plus the two senders that run outside it.
+                // This is the first point where they are all known: the registry needs the identities
+                // and the enrichment above, so the check cannot come before the first request without
+                // building the registry twice (the enrichers read the target for any list).
+                #[allow(unused_mut)] // the two senders outside the registry exist only with their features
+                let mut available: Vec<String> =
+                    registry.names().iter().map(|n| n.to_string()).collect();
+                #[cfg(all(feature = "proto-grpcweb-reflect", feature = "discover"))]
+                available.push("grpcweb-bola".to_string());
+                #[cfg(feature = "proto-grpcweb-mutate")]
+                available.push("grpcweb-mutate".to_string());
+                let unknown: Vec<&str> = names
+                    .iter()
+                    .copied()
+                    .filter(|n| !n.is_empty() && !available.iter().any(|a| a == n))
+                    .collect();
+                let asked = names.iter().filter(|n| !n.is_empty()).count();
+                let complaint = |names: &[&str]| {
+                    let shown: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
+                    format!(
+                        "--scan: {} {} not a detector, or not in this build. Available: {}.",
+                        shown.join(", "),
+                        if names.len() == 1 { "is" } else { "are" },
+                        available.join(", ")
+                    )
+                };
+                if asked > 0 && unknown.len() == asked {
+                    anyhow::bail!("{}", complaint(&unknown));
+                }
+                if !unknown.is_empty() {
+                    eprintln!("evocrawl: {}", complaint(&unknown));
+                }
                 registry = registry.filter_by_names(&names);
             }
 
-            // 6. Run scan.
+            // 6. Run scan. The gRPC-Web mutation runs after it, on copies of what `run_scan` takes.
+            #[cfg(feature = "proto-grpcweb-mutate")]
+            let (mutate_config, mutate_identity, mutate_surface) =
+                (config.clone(), identity.clone(), attack_surface.clone());
             #[allow(unused_mut)]
             let mut report = detect::run_scan(attack_surface, registry, config, identity).await?;
+            // P103 (MUTATE-01..05, Leg 3) — protobuf-body mutation/fuzzing family. Runs HERE, in the
+            // Scan/detect path, AFTER `run_scan` (security-v6-36: it changes the role of the scan's own
+            // account, so no other detector may run after it), where the descriptor pools (v17 reflection OR P102 import), the gated
+            // destructive door, and `--allow-destructive` coexist. Every send rides the reserved-
+            // budget destructive door `Harness::inject_proto_metered` (gate-2 enforced ⇒ PolicyBlocked
+            // without --allow-destructive, no byte leaves); ChaCha-seeded deterministic. The fired
+            // findings fold into the report after `run_scan`. The RUNTIME per-family status is logged
+            // (the static §9.3 `mutate` row stays PolicyBlocked). Gated ⇒ absent from default + all
+            // non-mutate builds.
+            #[cfg(feature = "proto-grpcweb-mutate")]
+            let (grpcweb_mutate_findings, grpcweb_mutate_statuses): (
+                Vec<crate::detect::findings::Finding>,
+                Vec<evocrawl::detect::grpcweb_mutate::GrpcWebMutateStatus>,
+            ) = {
+                let mutate_harness = evocrawl::detect::harness::Harness {
+                    config: mutate_config,
+                    identity: mutate_identity,
+                };
+                // Runs outside the registry: only when `--scan` is absent or names `grpcweb-mutate`.
+                // An excluded mutation sends nothing and its status row says so.
+                let mutate_selected = scan_selects("grpcweb-mutate");
+                let (f, statuses) = if mutate_selected {
+                    evocrawl::detect::grpcweb_mutate::run_counted(
+                        &grpcweb_reflect_adapter,
+                        &mutate_surface,
+                        &mutate_harness,
+                        evocrawl::detect::grpcweb_mutate::DEFAULT_SEED,
+                    )
+                    .await
+                } else {
+                    (Vec::new(), Vec::new())
+                };
+                // §9.3 mutate runtime axis (OUT-20): log each verdict AND carry it into the report so
+                // it round-trips across JSON/NDJSON/SARIF (never silently omitted, never a false clean).
+                let rows = statuses
+                    .into_iter()
+                    .map(|(ep, st, tally)| {
+                        // the endpoint is target text: logged as a marker when secretscan is on
+                        #[cfg(feature = "secretscan")]
+                        let (kept, ep) = (ep, "[withheld]");
+                        tracing::info!(
+                            endpoint = %ep,
+                            status = ?st,
+                            "gRPC-Web protobuf-body mutation runtime status (§9.3 mutate runtime axis)"
+                        );
+                        #[cfg(feature = "secretscan")]
+                        let ep = kept;
+                        evocrawl::detect::grpcweb_mutate::GrpcWebMutateStatus::with_counts(ep, st, &tally)
+                    })
+                    .collect();
+                let mut rows: Vec<_> = rows;
+                if !mutate_selected && !mutate_surface.grpcweb_endpoints.is_empty() {
+                    rows.push(evocrawl::detect::grpcweb_mutate::GrpcWebMutateStatus::not_selected());
+                }
+                (f, rows)
+            };
             // P98 (GRPCWEB-10): fold the gRPC-Web BOLA/IDOR oracle's fired findings into the report
             // (post-`run_scan` attach precedent; `run_scan` stays byte-identical). Gated ⇒ default +
             // non-reflect output unchanged.
@@ -1252,7 +1500,20 @@ async fn main() -> Result<()> {
             #[cfg(feature = "proto-grpcweb-mutate")]
             {
                 report.grpcweb_mutate_status = grpcweb_mutate_statuses;
+                // the access test's rows ride the same list, tagged with their check
+                report.grpcweb_mutate_status.extend(evocrawl::detect::grpcweb_mutate::GrpcWebMutateStatus::bola_rows(
+                    grpcweb_oracle_statuses,
+                    grpcweb_oracle_selected,
+                    grpcweb_has_endpoints,
+                ));
             }
+            // without the mutation family the report has nowhere to carry the access test's rows
+            #[cfg(all(
+                feature = "proto-grpcweb-reflect",
+                feature = "discover",
+                not(feature = "proto-grpcweb-mutate")
+            ))]
+            let _ = (grpcweb_oracle_statuses, grpcweb_oracle_selected, grpcweb_has_endpoints);
             // P99 (GRPCWEB-11): surface the Scan-path names-only correlate EffectLinks (for P100
             // output). Gated ⇒ default + non-reflect output unchanged.
             #[cfg(all(feature = "proto-grpcweb-reflect", feature = "discover"))]
@@ -1263,6 +1524,12 @@ async fn main() -> Result<()> {
             {
                 report.adapter_capabilities = evocrawl::protocol::adapter_capability_table();
             }
+            // The native-h2 reflections that were not tried or failed at the door, with their reason
+            // (a runtime observation; the static rows above stay as they are).
+            #[cfg(feature = "proto-h2-reflect")]
+            report
+                .adapter_capabilities
+                .extend(grpcweb_reflect_adapter.native_reflect_capability());
             // v13.0 (OUT-16): attach the static per-family discovery-capability table (every §9.3
             // status present; feature-off families report `unavailable`). Gated ⇒ default output
             // byte-identical. Mirrors the P38 adapter_capabilities post-scan attach.
@@ -1289,6 +1556,12 @@ async fn main() -> Result<()> {
                 )
                 .await?;
             }
+
+            // 6b. Operations, invariants, flows and links were added after the input surface was
+            //     redacted; withhold the credentials they hold now that every detector has run and
+            //     before any format is written (SECRET-02).
+            #[cfg(feature = "secretscan")]
+            report.redact_secret_locations();
 
             // 7. Serialize and output.
             let fmt_str = format.as_deref().unwrap_or("json");
@@ -1323,4 +1596,113 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Why `LocalCollaborator::start` failed: a value of `--oast-listen` that cannot be read (an error
+/// of its own, no I/O behind it) is told apart from a socket that cannot be bound (an I/O error).
+#[cfg(feature = "oast-listener")]
+fn oast_listen_value_unreadable(e: &anyhow::Error) -> bool {
+    !e.chain().any(|c| c.is::<std::io::Error>())
+}
+
+#[cfg(all(test, feature = "oast-listener"))]
+mod oast_listen_tests {
+    use super::oast_listen_value_unreadable;
+
+    /// A port that cannot be bound is an I/O error: a warning, the rows say `unavailable`.
+    #[test]
+    fn a_socket_that_cannot_be_bound_is_not_an_unreadable_value() {
+        let bind = anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::AddrInUse));
+        assert!(!oast_listen_value_unreadable(&bind));
+        let wrapped = bind.context("bind");
+        assert!(!oast_listen_value_unreadable(&wrapped));
+        assert!(oast_listen_value_unreadable(&anyhow::anyhow!("not a zone")));
+    }
+}
+
+#[cfg(feature = "secretscan")]
+#[cfg(test)]
+mod own_crates_tests {
+    use super::own_crates_directives;
+    use tracing_subscriber::{layer::SubscriberExt, EnvFilter};
+
+    fn own(spec: &str) -> String {
+        own_crates_directives(&EnvFilter::new(spec).to_string())
+    }
+
+    #[test]
+    fn the_filter_starts_with_off_and_keeps_only_directives_of_own_crates() {
+        let all = |level: &str| format!("off,evocrawl={level},evocrawl_sidecar={level},evocrawl_sidecar_proto={level}");
+        assert_eq!(own("oas3=trace,evocrawl::crawl=debug"), "off,evocrawl::crawl=debug");
+        assert_eq!(own("oas3=trace"), "off");
+        assert_eq!(own("hyper=debug"), "off");
+        assert_eq!(own("info"), all("info"));
+        // a specific directive wins over a bare level, whatever their order
+        assert_eq!(own("error,evocrawl=warn"), "off,evocrawl_sidecar=error,evocrawl_sidecar_proto=error,evocrawl=warn");
+        assert_eq!(own("evocrawl=warn,error"), own("error,evocrawl=warn"));
+        assert_eq!(own("evocrawl=warn,hyper=trace,evocrawlx=trace"), "off,evocrawl=warn");
+        // span and field directives are dropped
+        assert_eq!(own("evocrawl::x[span]=debug"), "off");
+        assert_eq!(own("[x]=debug"), "off");
+        assert_eq!(own_crates_directives("x[{a,evocrawl=trace}]=debug"), "off");
+    }
+
+    /// Events of each target, counted through a filter built from `spec`.
+    fn written(spec: &str) -> Vec<&'static str> {
+        use std::sync::{Arc, Mutex};
+        struct Collect(Arc<Mutex<Vec<&'static str>>>);
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Collect {
+            fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+                self.0.lock().unwrap().push(event.metadata().target());
+            }
+        }
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let filter = EnvFilter::new(own(spec));
+        let subscriber = tracing_subscriber::registry().with(filter).with(Collect(seen.clone()));
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::error!(target: "oas3::spec::operation", "x");
+            tracing::trace!(target: "hyper::proto", "x");
+            tracing::warn!(target: "reqwest", "x");
+            tracing::error!(target: "evocrawl::crawl", "x");
+            tracing::info!(target: "evocrawl_sidecar::run", "x");
+            tracing::trace!(target: "evocrawl_sidecar_proto", "x");
+        });
+        // the guard must drop before `seen`, so the copy is bound first
+        #[allow(clippy::let_and_return)]
+        let out = seen.lock().unwrap().clone();
+        out
+    }
+
+    /// 4,000 generated settings: no event of another crate gets through any of them.
+    #[test]
+    fn no_other_crate_gets_through_any_generated_setting() {
+        let pieces = [
+            "", "off", "error", "warn", "info", "debug", "trace", "ERROR", "Trace", "3", " info", "oas3", "oas3=trace", "hyper=debug", "reqwest=info", "hyper::proto=trace",
+            "evocrawl", "evocrawl=debug", "evocrawl=off", "evocrawl::crawl=trace", "evocrawl_sidecar=warn", "evocrawl_sidecar_proto", "evocrawlx=trace", "evocrawl_x=trace",
+            "[x]=debug", "[x{f=a.*}]=trace", "evocrawl[x]=debug", "evocrawl::x[span]=info", "x[{a", "evocrawl=trace}]=debug", "=debug", "=", ",", "bad==x", "oas3::spec=trace", "*=trace",
+        ];
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = |n: usize| {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((state >> 33) as usize) % n
+        };
+        let mut own_lines = 0;
+        for _ in 0..4000 {
+            let spec = (0..1 + next(4)).map(|_| pieces[next(pieces.len())]).collect::<Vec<_>>().join(",");
+            let got = written(&spec);
+            assert!(got.iter().all(|t| t.starts_with("evocrawl")), "setting {spec:?} lets {got:?} through");
+            own_lines += got.len();
+        }
+        assert!(own_lines > 1000, "the generator never enabled an own line");
+    }
+
+    #[test]
+    fn a_bare_level_reaches_the_own_crates_and_a_specific_directive_wins() {
+        assert_eq!(written("info"), ["evocrawl::crawl", "evocrawl_sidecar::run"]);
+        // `evocrawl=warn` lets the error of the crate through; the sidecar keeps the bare level `error`
+        assert_eq!(written("error,evocrawl=warn"), ["evocrawl::crawl"]);
+        assert_eq!(written("error,evocrawl_sidecar=info"), ["evocrawl::crawl", "evocrawl_sidecar::run"]);
+        assert_eq!(written("error,evocrawl_sidecar=off"), ["evocrawl::crawl"]);
+        assert!(written("hyper=debug").is_empty());
+    }
 }

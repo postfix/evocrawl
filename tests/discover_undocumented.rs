@@ -26,11 +26,13 @@
 //!     SARIF result), carrying `DiscoveryProvenance::Guessed` + `evidence_status=Confirmed`.
 
 #![cfg(feature = "discover")]
+// A `Weights` literal ends with `..Weights::default()`, so a weight that a feature adds does not stop it
+// from compiling; with fewer features the literal names every field, and the update has no effect.
+#![allow(clippy::needless_update)]
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use evocrawl::crawl::StopReason;
 use evocrawl::detect::ScanReport;
 use evocrawl::detect::harness::{Harness, Identity, ScanConfig};
 use evocrawl::detect::sarif::to_sarif;
@@ -141,28 +143,12 @@ fn full_weights(w_novel_ops: f64) -> Weights {
         p_invalid: -2.0,
         w_discover: 12.0,
         w_novel_ops,
+        ..Weights::default()
     }
 }
 
 fn empty_surface(seed: &str) -> AttackSurface {
-    AttackSurface {
-        seed: seed.to_string(),
-        target_revision: Default::default(),
-        rest_operations: Vec::new(),
-        graphql_operations: Vec::new(),
-        ws_endpoints: Vec::new(),
-        soap_operations: Vec::new(),
-        grpcweb_endpoints: Vec::new(),
-        asyncapi_channels: Vec::new(),
-        stopped_reason: StopReason::Completed,
-        pages: vec![],
-        forms: vec![],
-        endpoints: vec![],
-        discovered_endpoints: vec![],
-        evo: Default::default(),
-        evo_fidelity: None,
-        declared_invariants: Vec::new(),
-    }
+    crate::common::blank_surface(seed.to_string())
 }
 
 /// The two guessed genes the ON run drives: the undocumented op C + the undocumented GraphQL field.
@@ -455,16 +441,9 @@ async fn produced_undocumented_surface_round_trips_out21() {
     assert_eq!(produced.len(), 2, "two produced undocumented ops to round-trip");
 
     let report = ScanReport {
-        surface: empty_surface(&base),
-        findings: Vec::new(),
-        finding_fidelity: Vec::new(),
-        coverage: Vec::new(),
-        adapter_capabilities: Vec::new(),
         discovered_operations: produced.clone(),
-        discovery_links: Vec::new(),
         discovery_coverage: discovery_coverage_table(),
-        #[cfg(feature = "proto-grpcweb-mutate")]
-        grpcweb_mutate_status: Vec::new(),
+        ..crate::common::blank_report(empty_surface(&base))
     };
 
     // ── JSON round-trip ──

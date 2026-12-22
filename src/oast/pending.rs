@@ -72,6 +72,42 @@ pub struct PendingProbe {
     pub note: String,
 }
 
+/// Why an input of an OOB family was not probed (or not probed in full): the drain names the number of
+/// such inputs and the reason, so that a family with inputs and no sent probe is never read as "no
+/// injectable loci observed".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Unprobed {
+    /// The address of the input is outside the scan's scope.
+    OutOfScope,
+    /// The method of the input is refused (a mutating method without `--allow-destructive`).
+    MethodRefused,
+    /// The address of the input is refused (a destructive URL).
+    AddressRefused,
+    /// The scan's request budget was used up.
+    RequestBudget,
+    /// The family's own probe budget was used up.
+    FamilyBudget,
+    /// The request could not be built, so nothing was sent.
+    NotBuilt,
+    /// No connection to the target came up, so nothing was sent.
+    NoConnection,
+}
+
+impl Unprobed {
+    /// The reason as the coverage note words it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Unprobed::OutOfScope => "out of scope",
+            Unprobed::MethodRefused => "refused by the method rule, needs --allow-destructive",
+            Unprobed::AddressRefused => "refused by the address rule",
+            Unprobed::RequestBudget => "scan request budget used up",
+            Unprobed::FamilyBudget => "family probe budget used up",
+            Unprobed::NotBuilt => "request could not be built",
+            Unprobed::NoConnection => "no connection to the target",
+        }
+    }
+}
+
 /// The shared registry of pending OOB probes + the set of registered OOB families (register-always).
 ///
 /// Keyed by exact token. Correlation is exact-key; a stale prior-run interaction carries a different
@@ -83,10 +119,11 @@ pub struct PendingRegistry {
     /// family → planted-any-probe? (register-always: registered even before any candidate is seen, so
     /// the family always appears in the coverage table).
     families: DashMap<String, bool>,
-    /// family → was every probe send policy-disabled (method/destructive gate) so nothing planted?
-    /// Set when a probe is denied by a policy gate (`[RT:M5]`: a policy-disabled probe ⇒ `PolicyBlocked`,
-    /// distinct from "no injectable loci" ⇒ `NotObserved`). Cleared implicitly once anything plants.
-    policy_blocked: DashMap<String, bool>,
+    /// family → input (`endpoint|param`) → why it was not probed in full (the first reason; one entry
+    /// per distinct input, however often its candidate comes up). A family whose inputs were all
+    /// refused by the method or address rule reports `PolicyBlocked` (`[RT:M5]`), distinct from "no
+    /// injectable loci" ⇒ `NotObserved`.
+    unprobed: DashMap<String, std::collections::HashMap<String, Unprobed>>,
 }
 
 impl PendingRegistry {
@@ -95,21 +132,28 @@ impl PendingRegistry {
         Self {
             pending: DashMap::new(),
             families: DashMap::new(),
-            policy_blocked: DashMap::new(),
+            unprobed: DashMap::new(),
         }
     }
 
     /// Register an OOB family (register-always). Idempotent; does not clear a prior `planted` flag.
     pub fn register_family(&self, family: &str) {
         self.families.entry(family.to_string()).or_insert(false);
-        self.policy_blocked.entry(family.to_string()).or_insert(false);
     }
 
-    /// Mark a family's probe as policy-disabled (denied by the method/destructive gate). Honest
-    /// `[RT:M5]` signal so a family whose ONLY loci were gate-blocked reports `PolicyBlocked`, not a
-    /// misleading `NotObserved` "no injectable loci". Idempotent; overridden by an actual plant.
-    pub fn mark_policy_blocked(&self, family: &str) {
-        self.policy_blocked.insert(family.to_string(), true);
+    /// Note that `input` of `family` was not probed in full, for `reason`. An input counts once, with
+    /// the reason that came first.
+    pub fn note_unprobed(&self, family: &str, input: &str, reason: Unprobed) {
+        self.unprobed.entry(family.to_string()).or_default().entry(input.to_string()).or_insert(reason);
+    }
+
+    /// The inputs of `family` that were not probed in full, counted per reason (sorted by reason).
+    pub fn unprobed(&self, family: &str) -> Vec<(Unprobed, usize)> {
+        let mut counts = std::collections::BTreeMap::new();
+        for reason in self.unprobed.get(family).into_iter().flat_map(|m| m.values().copied().collect::<Vec<_>>()) {
+            *counts.entry(reason).or_insert(0) += 1;
+        }
+        counts.into_iter().collect()
     }
 
     /// Record a planted probe (marks its family planted). The token is the correlation key.
@@ -133,10 +177,9 @@ impl PendingRegistry {
             .map(|e| {
                 let planted = *e.value();
                 let blocked = self
-                    .policy_blocked
-                    .get(e.key())
-                    .map(|b| *b)
-                    .unwrap_or(false);
+                    .unprobed(e.key())
+                    .iter()
+                    .any(|(r, _)| matches!(r, Unprobed::MethodRefused | Unprobed::AddressRefused));
                 (e.key().clone(), planted, blocked)
             })
             .collect();
@@ -158,5 +201,19 @@ impl PendingRegistry {
 impl Default for PendingRegistry {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An input counts once, with the reason that came first.
+    #[test]
+    fn an_input_keeps_the_first_reason_it_was_given() {
+        let registry = PendingRegistry::new();
+        registry.note_unprobed("ssrf", "a|b", Unprobed::OutOfScope);
+        registry.note_unprobed("ssrf", "a|b", Unprobed::RequestBudget);
+        assert_eq!(registry.unprobed("ssrf"), vec![(Unprobed::OutOfScope, 1)]);
     }
 }

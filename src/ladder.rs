@@ -16,10 +16,11 @@
 //! The whole ladder is CPU-bound + synchronous; the crawl engine runs [`Ladder::run`] inside
 //! `tokio::task::spawn_blocking`.
 
+
 use url::Url;
 
 use crate::extract::extract_page;
-use crate::normalize::Normalized;
+use crate::normalize::{AddressBudget, KeyIndex, Normalized};
 #[cfg(feature = "proto")]
 use crate::surface::WsEndpoint;
 use crate::surface::{DiscoveredEndpoint, Form};
@@ -143,24 +144,54 @@ pub struct Discovered {
     /// `AttackSurface.ws_endpoints` by the crawl. Never serialized here.
     #[cfg(feature = "proto")]
     pub ws: Vec<WsEndpoint>,
+    // Where the keys of the entries above are, so that a new entry is checked in constant time
+    // instead of against all earlier ones (a page may name 100,000 addresses), without a copy of
+    // any key (a page may have a long address). `push_*` is the only writer of `links`,
+    // `endpoints`, `ws` and `forms`: the indexes are private, so a struct literal cannot leave them
+    // out of step, and the lists stay readable and movable by callers.
+    link_index: KeyIndex,
+    endpoint_index: KeyIndex,
+    #[cfg(feature = "proto")]
+    ws_index: KeyIndex,
+    /// What the page may still add, over all its sources (see [`MAX_ADDRESS_BYTES`]).
+    budget: AddressBudget,
 }
 
 impl Discovered {
-    /// Append a link, deduped within this response by its canonical key.
+    /// Append a link, deduped within this response by its canonical key, if the page still has room
+    /// for its addresses.
     pub fn push_link(&mut self, n: Normalized) {
-        if !self.links.iter().any(|l| l.key == n.key) {
+        if self
+            .link_index
+            .contains(&n.key, |i| self.links[i].key == n.key)
+        {
+            return;
+        }
+        if self.budget.admit(n.fetch_url.as_str().len() + n.key.len()) {
+            self.link_index.add(&n.key, self.links.len());
             self.links.push(n);
         }
     }
 
     /// Append a discovered endpoint, deduped by (method, url).
     pub fn push_endpoint(&mut self, e: DiscoveredEndpoint) {
-        if !self
-            .endpoints
-            .iter()
-            .any(|x| x.method == e.method && x.url == e.url)
-        {
+        let key = (&e.method, &e.url);
+        if self.endpoint_index.contains(key, |i| {
+            self.endpoints[i].method == e.method && self.endpoints[i].url == e.url
+        }) {
+            return;
+        }
+        if self.budget.admit(e.url.len()) {
+            self.endpoint_index.add(key, self.endpoints.len());
             self.endpoints.push(e);
+        }
+    }
+
+    /// Append a form, if the page still has room for its action. The address of the page is stored
+    /// once for all of its forms (`PageForm::url` is shared), so it is not charged per form.
+    pub fn push_form(&mut self, f: Form) {
+        if self.budget.admit(f.action.len()) {
+            self.forms.push(f);
         }
     }
 
@@ -172,9 +203,23 @@ impl Discovered {
     /// Append a recovered WebSocket endpoint, deduped by URL (first-seen provenance wins).
     #[cfg(feature = "proto")]
     pub fn push_ws(&mut self, e: WsEndpoint) {
-        if !self.ws.iter().any(|x| x.url == e.url) {
+        if self.ws_index.contains(&e.url, |i| self.ws[i].url == e.url) {
+            return;
+        }
+        if self.budget.admit(e.url.len()) {
+            self.ws_index.add(&e.url, self.ws.len());
             self.ws.push(e);
         }
+    }
+
+    /// Entries that were not kept because the page reached its limit for addresses.
+    pub fn left_out(&self) -> usize {
+        self.budget.left_out()
+    }
+
+    /// Count entries that an earlier stage of the same page (the extraction) left out.
+    pub fn add_left_out(&mut self, n: usize) {
+        self.budget.add_left_out(n);
     }
 }
 
@@ -408,6 +453,10 @@ impl Ladder {
 
     /// Run the ladder on one response, escalating only when justified.
     pub fn run(&self, resp: &ResponseCtx) -> LadderOutcome {
+        // The analysis of this page: a permit for a large page, if it takes one, is held until here.
+        let _page = crate::normalize::PageScope::enter();
+        // The parses of this page's body, in every tier, share one CPU budget.
+        let _parse = crate::extract::ParseScope::enter();
         let mut out = LadderOutcome::default();
         // Seed a response-level signal so a JS response escalates straight to Tier 2.
         out.signals.is_javascript = resp.is_javascript();
@@ -422,6 +471,16 @@ impl Ladder {
             let s = entry.tier.analyze(resp, &mut out.discovered);
             out.signals.merge(&s);
             out.tiers_run.push(entry.id);
+        }
+        // One warning for the page, with the number of entries (links, endpoints, forms, WebSocket
+        // addresses; a script address counts as a link and as an endpoint) and never an address:
+        // with `secretscan` the page is not named either.
+        if out.discovered.left_out() > 0 {
+            tracing::warn!(
+                left_out = out.discovered.left_out(),
+                page = %crate::extract::page_for_log(&resp.url),
+                "entries beyond the limit for one page were left out"
+            );
         }
         out
     }
@@ -448,7 +507,10 @@ impl Tier for HtmlTier {
         for src in &pe.script_srcs {
             acc.push_link(src.clone());
         }
-        acc.forms.extend(pe.forms);
+        for form in pe.forms {
+            acc.push_form(form);
+        }
+        acc.add_left_out(pe.left_out);
 
         let mut script_bytes = 0usize;
         for (i, body) in pe.scripts.into_iter().enumerate() {

@@ -219,7 +219,7 @@ async fn crlf_body_split_fires() {
     let f = &findings[0];
     assert_eq!(f.kind, "header-injection");
     assert_eq!(f.cwe, Some(113));
-    assert!(f.evidence.contains("EVOCRLFBODY"), "evidence names the body-split marker: {}", f.evidence);
+    assert!(f.evidence.contains(&f.payload[f.payload.rfind("\r\n").map_or(0, |i| i + 2)..]), "evidence names the body-split marker: {}", f.evidence);
 }
 
 /// SC4 negative control: a server that reflects the STILL-encoded (non-decoded) value → no CRLF
@@ -290,6 +290,10 @@ fn candidates_synthesize_host_header_loci_per_page() {
         declared_invariants: Vec::new(),
         #[cfg(feature = "multistep")]
         declared_flows: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_findings: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_coverage: Default::default(),
     };
 
     let det = HeaderInjectionDetector::new();

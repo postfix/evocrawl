@@ -30,6 +30,13 @@
 //! leaves (never a false clean). Both warming AND bursts meter the reserved [`RapidResetBudget`]
 //! partition, never the shared detect budget (non-starvation).
 //!
+//! ## Rate limit
+//!
+//! With a rate limit (`--rate`) NOTHING is sent and the family is `Unassessed`: the limiter spaces the
+//! concurrent bursts (its wait would read as a latency climb) and the storm's single poll stops in
+//! the limiter before the request is sent. A report never says `not_observed` for a storm that did
+//! not take place.
+//!
 //! ## Send monopoly (SEC-18)
 //!
 //! NEVER touches an HTTP client directly — every send rides [`Harness::rapid_reset_burst`] → the
@@ -73,6 +80,8 @@ struct Obs {
     degraded: bool,
     /// The reserved burst budget was exhausted before assessment.
     budget_exhausted: bool,
+    /// A rate limit is on: no burst was sent (see `run`).
+    rate_limited: bool,
 }
 
 /// The `rapid-reset` resilience detector (H2DESYNC-03 / CWE-400, destructive-gated, `Degraded`).
@@ -166,6 +175,15 @@ impl Detector for RapidResetResilienceDetector {
                 return Ok(Vec::new());
             }
 
+            // A rate limit spaces the concurrent bursts (the latency of a branch would then be the
+            // limiter's wait, which the oracle reads as a climb) and stops the storm's single poll
+            // in the limiter before its request is sent. Nothing can be tested, so nothing is sent
+            // and the family says so: never `not_observed`, never a finding from the limiter.
+            if harness.config.rate_limiter.enabled() {
+                self.obs.lock().rate_limited = true;
+                return Ok(Vec::new());
+            }
+
             let budget = self.budget.burst_budget();
             let k = self.knobs.k;
 
@@ -243,7 +261,7 @@ impl Detector for RapidResetResilienceDetector {
         // Degraded is the CEILING for this family — `fired_hit` is ALWAYS false (a bounded probe never
         // confirms a vuln; that is rapid-reset-vuln-confirm=Unavailable). So the honest lattice yields
         // Unavailable / PolicyBlocked / Degraded / NotObserved — never Supported.
-        let status = if obs.budget_exhausted && !obs.degraded {
+        let status = if obs.rate_limited || (obs.budget_exhausted && !obs.degraded) {
             CapabilityStatus::Unassessed
         } else {
             honest_status(precondition_absent, obs.policy_blocked, obs.degraded, false)
@@ -261,6 +279,11 @@ impl Detector for RapidResetResilienceDetector {
                 "follow-up burst degraded (elevated connection error-rate / latency climb) vs an \
                  identical completed-burst control after a bounded open+immediate-cancel storm — an \
                  OBSERVATION, never a vuln confirmation (CWE-400)"
+                    .to_string()
+            }
+            CapabilityStatus::Unassessed if obs.rate_limited => {
+                "not assessed: a rate limit is on (--rate), which spaces the concurrent bursts and \
+                 stops the reset storm before it is sent; nothing was sent. Run without --rate."
                     .to_string()
             }
             CapabilityStatus::Unassessed => {

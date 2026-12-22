@@ -17,10 +17,10 @@
 //! The write is intrinsically destructive ⇒ **method-gated** (gate 2): without `--allow-destructive`
 //! the probe is denied neutrally and the family reports `PolicyBlocked` (never a false clean).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
 
 use parking_lot::Mutex;
 use url::Url;
@@ -30,11 +30,9 @@ use super::coverage::FamilyCoverage;
 use crate::capability::CapabilityStatus;
 use crate::detect::Detector;
 use crate::detect::candidate::{Candidate, Locus};
-use crate::detect::findings::{Confidence, Finding, Severity};
-use crate::detect::harness::{Harness, HarnessError};
+use crate::detect::findings::{next_marker_counters, scan_marker, scan_nonce, Confidence, Finding, Severity};
+use crate::detect::harness::{BodyEnd, Harness, HarnessError};
 use crate::report::AttackSurface;
-
-static PROBE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 /// Extra "protected" field names a client should not be able to set (bounded, high-signal).
 const PROTECTED_FIELDS: &[&str] = &[
@@ -60,19 +58,51 @@ fn field_of(candidate: &Candidate) -> Option<String> {
     }
 }
 
+/// What happened to the write of one field of one operation. The order is the order of what is
+/// known: later is more.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum OpState {
+    /// No request left (denied, out of scope, unusable URL, budget spent, or not run).
+    #[default]
+    NotSent,
+    /// A request went out and no answer was received.
+    NoAnswer,
+    /// A write was answered with a status outside 2xx: nothing was learned about the field.
+    Rejected,
+    /// A write was answered with 2xx, but the resource could not be read back (no address to
+    /// read, or the read was not 2xx): whether the field persisted is unknown.
+    AcceptedNotReadBack,
+    /// A write was answered with 2xx and the readback was 2xx.
+    Accepted,
+}
+
 #[derive(Default)]
 struct Obs {
     has_surface: bool,
     probed: bool,
-    policy_blocked: bool,
+    /// Every operation the candidates came from, with what became of its writes. Only when all of
+    /// them were accepted can the family say the endpoints took the fields and ignored them.
+    ops: HashMap<(String, String), BTreeMap<String, OpState>>,
+    /// Operations whose address still has an unfilled `{variable}`: no request can be built.
+    unfilled: Vec<String>,
     firm: bool,
     degraded: bool,
+    /// Operations (`METHOD url`) with a field write not made, by reason: the request limit (the
+    /// shared budget or the reserved partition), the method rule, the address rule, the scan scope.
+    /// A set, so an operation is counted once however many of its fields were refused.
+    limit: std::collections::BTreeSet<String>,
+    method: std::collections::BTreeSet<String>,
+    address: std::collections::BTreeSet<String>,
+    scope: std::collections::BTreeSet<String>,
+    /// Per operation (`METHOD url`): the top-level fields its request schema lists, and whether the
+    /// description marks each `readOnly`. Only the top level matters: the probe writes `{field: canary}`.
+    listed: HashMap<(String, String), BTreeMap<String, bool>>,
 }
 
 /// Mass-assignment detector.
 pub struct MassAssignmentDetector {
     seen: Mutex<HashSet<String>>,
-    budgets: FamilyBudgets,
+    budgets: OnceLock<FamilyBudgets>,
     obs: Mutex<Obs>,
 }
 
@@ -80,13 +110,21 @@ impl MassAssignmentDetector {
     pub fn new() -> Self {
         Self {
             seen: Mutex::new(HashSet::new()),
-            budgets: FamilyBudgets::with_defaults(),
+            budgets: OnceLock::new(),
             obs: Mutex::new(Obs::default()),
         }
     }
 
+    /// Record what became of the write of the field of `candidate` (the best state is kept).
+    fn note_op(&self, candidate: &Candidate, state: OpState) {
+        let mut obs = self.obs.lock();
+        let fields = obs.ops.entry((candidate.method.clone(), candidate.url.clone())).or_default();
+        let slot = fields.entry(field_of(candidate).unwrap_or_default()).or_default();
+        *slot = (*slot).max(state);
+    }
+
     fn spend(&self) -> bool {
-        match self.budgets.for_family("mass-assignment") {
+        match self.budgets.get_or_init(FamilyBudgets::with_defaults).for_family("mass-assignment") {
             Some(eb) => eb.try_spend_one().is_ok(),
             None => true,
         }
@@ -109,6 +147,10 @@ impl Detector for MassAssignmentDetector {
     fn candidates(&self, surface: &AttackSurface) -> Vec<Candidate> {
         let mut cands = Vec::new();
         #[cfg(feature = "proto")]
+        let mut unfilled = Vec::new();
+        #[cfg(feature = "proto")]
+        let mut listed = HashMap::new();
+        #[cfg(feature = "proto")]
         for op in &surface.rest_operations {
             if !op.mutating || !op.has_request_body {
                 continue;
@@ -126,7 +168,15 @@ impl Detector for MassAssignmentDetector {
                 op.path.trim_start_matches('/')
             );
             if url.contains('{') {
-                continue; // unfilled path template — no concrete resource
+                // Unfilled variable — no concrete resource; counted and named as not sent.
+                unfilled.push(format!("{} {url}", op.method.to_uppercase()));
+                continue;
+            }
+            if let Some(schema) = &op.request_body_schema {
+                listed.insert(
+                    (op.method.to_uppercase(), url.clone()),
+                    schema.properties.iter().map(|(name, f)| (name.clone(), f.read_only)).collect(),
+                );
             }
             for field in PROTECTED_FIELDS {
                 cands.push(Candidate {
@@ -141,7 +191,24 @@ impl Detector for MassAssignmentDetector {
             }
         }
         let _ = surface;
-        self.obs.lock().has_surface = !cands.is_empty();
+        {
+            let mut obs = self.obs.lock();
+            obs.has_surface = !cands.is_empty();
+            #[cfg(feature = "proto")]
+            {
+                obs.unfilled = unfilled;
+                obs.listed = listed;
+            }
+            for c in &cands {
+                obs.ops
+                    .entry((c.method.clone(), c.url.clone()))
+                    .or_default()
+                    .entry(field_of(c).unwrap_or_default())
+                    .or_default();
+            }
+        }
+        // The reserved budget grows with the operations: one spend per candidate.
+        let _ = self.budgets.set(FamilyBudgets::for_operations(cands.len()));
         cands
     }
 
@@ -154,7 +221,9 @@ impl Detector for MassAssignmentDetector {
             let Some(field) = field_of(candidate) else {
                 return Ok(Vec::new());
             };
-            let dedup = format!("{}|{field}", candidate.endpoint_template);
+            // The method is part of the key: PUT and PATCH on one URL are separate operations.
+            let dedup = format!("{}|{}|{field}", candidate.method, candidate.endpoint_template);
+            let op_key = format!("{} {}", candidate.method, candidate.url);
             {
                 let seen = self.seen.lock();
                 if seen.contains(&dedup) {
@@ -165,30 +234,47 @@ impl Detector for MassAssignmentDetector {
                 self.obs.lock().probed = true;
             }
             if !self.spend() {
+                self.obs.lock().limit.insert(op_key.clone());
                 return Ok(Vec::new());
             }
 
-            let id = PROBE_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let canary = format!("evomass{id:x}");
+            // `e` and 7 characters: 8 in all, so a field with a length limit of 8 takes it.
+            let canary = scan_marker("e", next_marker_counters(1), scan_nonce());
 
             // The extra-field write (method-gated: destructive ⇒ needs --allow-destructive).
             let write = match harness.inject(candidate, &canary).await {
                 Ok(r) => r,
                 Err(HarnessError::MethodDenied { .. }) => {
-                    self.obs.lock().policy_blocked = true;
+                    self.obs.lock().method.insert(op_key.clone());
                     return Ok(Vec::new());
                 }
-                Err(
-                    HarnessError::OutOfScope(_)
-                    | HarnessError::DestructiveUrl(_)
-                    | HarnessError::BudgetExhausted,
-                ) => return Ok(Vec::new()),
-                Err(HarnessError::Request(e)) => return Err(e),
+                Err(HarnessError::OutOfScope(_)) => {
+                    self.obs.lock().scope.insert(op_key.clone());
+                    return Ok(Vec::new());
+                }
+                Err(HarnessError::DestructiveUrl(_)) => {
+                    self.obs.lock().address.insert(op_key.clone());
+                    return Ok(Vec::new());
+                }
+                Err(HarnessError::BudgetExhausted) => {
+                    self.obs.lock().limit.insert(op_key.clone());
+                    return Ok(Vec::new());
+                }
+                Err(HarnessError::Request(e)) => {
+                    // A URL that does not parse (relative) never left; any other failure did: the
+                    // request went out and no answer came back.
+                    if Url::parse(&candidate.url).is_ok() {
+                        self.note_op(candidate, OpState::NoAnswer);
+                    }
+                    return Err(e);
+                }
             };
             if !accepted(write.status) {
+                self.note_op(candidate, OpState::Rejected);
                 return Ok(Vec::new()); // rejected (e.g. missing required fields) — inconclusive
             }
-            let reflected = write.body.contains(&canary);
+            // A cut-off write answer is an empty body: it does not show an echo.
+            let reflected = write.end == BodyEnd::Complete && write.body.contains(&canary);
 
             // Effect witness: read the resource back and check the canary PERSISTED.
             let readback_url = if candidate.method == "POST" {
@@ -201,14 +287,22 @@ impl Detector for MassAssignmentDetector {
             } else {
                 Some(candidate.url.clone()) // PUT/PATCH: the same resource
             };
-            let persisted = if let Some(url) = &readback_url {
+            // `None`: the resource could not be read back (no address, a failed or non-2xx read).
+            let read_back = if let Some(url) = &readback_url {
                 match harness.observe(url).await {
-                    Ok(r) => r.body.contains(&canary),
-                    Err(_) => false,
+                    // A cut-off readback body is empty: it would read as "the canary is not there".
+                    // Persistence is unknown, the same as a readback that failed.
+                    Ok(r) if accepted(r.status) && r.end == BodyEnd::Complete => Some(r.body.contains(&canary)),
+                    _ => None,
                 }
             } else {
-                false
+                None
             };
+            let persisted = read_back == Some(true);
+            self.note_op(
+                candidate,
+                if read_back.is_some() { OpState::Accepted } else { OpState::AcceptedNotReadBack },
+            );
 
             {
                 let mut seen = self.seen.lock();
@@ -218,18 +312,45 @@ impl Detector for MassAssignmentDetector {
             }
 
             if persisted {
+                // Does the request schema of this operation list the field? `Some(read_only)` if so.
+                let documented = self.obs.lock().listed.get(&(candidate.method.clone(), candidate.url.clone())).and_then(|f| f.get(&field).copied());
+                let (severity, confidence, evidence) = match documented {
+                    // listed and writable: many descriptions are generated from the data model and list
+                    // `role` too, so this is a defect only if this user must not set the field
+                    Some(false) => (
+                        Severity::Medium,
+                        Confidence::Tentative,
+                        format!(
+                            "mass-assignment: the field `{field}` set by the request PERSISTED (a readback returns the injected value), but the description of the operation lists the field; it is a defect only if this user must not set it (CWE-915)."
+                        ),
+                    ),
+                    // listed as readOnly: the description itself forbids writing it
+                    Some(true) => (
+                        Severity::High,
+                        Confidence::Firm,
+                        format!(
+                            "mass-assignment: the field `{field}` is listed as readOnly in the description, yet the request set it and it PERSISTED (a readback returns the injected value) — it is EFFECTIVE, not merely accepted (CWE-915)."
+                        ),
+                    ),
+                    None => (
+                        Severity::High,
+                        Confidence::Firm,
+                        format!(
+                            "mass-assignment: the extra protected field `{field}` set by the request PERSISTED (a readback returns the injected canary) — it is EFFECTIVE, not merely accepted (CWE-915)."
+                        ),
+                    ),
+                };
+                // the readback witness holds whatever the grade of the finding
                 self.obs.lock().firm = true;
                 return Ok(vec![Finding {
                     kind: "mass-assignment".to_string(),
-                    severity: Severity::High,
-                    confidence: Confidence::Firm,
+                    severity,
+                    confidence,
                     cwe: Some(915),
                     endpoint: candidate.endpoint_template.clone(),
                     param: format!("json:{field}"),
                     payload: canary.clone(),
-                    evidence: format!(
-                        "mass-assignment: the extra protected field `{field}` set by the request PERSISTED (a readback returns the injected canary) — it is EFFECTIVE, not merely accepted (CWE-915)."
-                    ),
+                    evidence,
                     request: write.request,
                 }]);
             }
@@ -255,7 +376,88 @@ impl Detector for MassAssignmentDetector {
 
     fn family_coverage(&self) -> Vec<FamilyCoverage> {
         let obs = self.obs.lock();
-        let (status, note) = if !obs.has_surface {
+        // An operation counts as tested only as far as its LEAST known field: one accepted write
+        // does not make an operation whose other fields were rejected, unanswered or not sent tested.
+        let state_of = |fields: &BTreeMap<String, OpState>| fields.values().copied().min().unwrap_or_default();
+        let count = |want: OpState| obs.ops.values().filter(|f| state_of(f) == want).count();
+        let (accepted_n, unread_n, rejected_n, no_answer_n, unsent_n) = (
+            count(OpState::Accepted),
+            count(OpState::AcceptedNotReadBack),
+            count(OpState::Rejected),
+            count(OpState::NoAnswer),
+            count(OpState::NotSent),
+        );
+        // The refusal table: some written, some refused is Degraded; none written and all refused by
+        // the method or address rule is PolicyBlocked; none written for another reason is Unassessed.
+        let written = accepted_n + unread_n + rejected_n;
+        let refused = obs.limit.len() + obs.method.len() + obs.address.len();
+        let refusal = if refused == 0 {
+            None
+        } else if written > 0 {
+            Some(CapabilityStatus::Degraded)
+        } else if obs.limit.is_empty() && no_answer_n == 0 && obs.scope.is_empty() && obs.unfilled.is_empty() {
+            Some(CapabilityStatus::PolicyBlocked)
+        } else {
+            Some(CapabilityStatus::Unassessed)
+        };
+        let mut refused_text = Vec::new();
+        if !obs.limit.is_empty() {
+            refused_text.push(format!("{} operation(s) not tested in full: the request limit was reached (raise --injection-budget, 0 = unlimited)", obs.limit.len()));
+        }
+        if !obs.method.is_empty() {
+            refused_text.push(format!("{} operation(s) not tested in full: the method changes state and --allow-destructive is not set", obs.method.len()));
+        }
+        if !obs.address.is_empty() {
+            refused_text.push(format!("{} operation(s) not tested in full: the address holds a blocked word", obs.address.len()));
+        }
+        if !obs.scope.is_empty() {
+            refused_text.push(format!("{} operation(s) not tested in full: the address is outside the scan scope", obs.scope.len()));
+        }
+        let refused_text = refused_text.join("; ");
+        let all_accepted = !obs.ops.is_empty() && accepted_n == obs.ops.len() && obs.unfilled.is_empty();
+        // The fields whose write was not accepted, per operation (at most three operations named).
+        let mut untested: Vec<String> = obs
+            .ops
+            .iter()
+            .filter(|(_, f)| state_of(f) != OpState::Accepted)
+            .map(|((method, url), f)| {
+                let names: Vec<&str> = f
+                    .iter()
+                    .filter(|(_, st)| **st != OpState::Accepted)
+                    .map(|(name, _)| name.as_str())
+                    .collect();
+                format!("{method} {url}: {}", names.join(", "))
+            })
+            .collect();
+        untested.sort();
+        let more = untested.len().saturating_sub(3);
+        untested.truncate(3);
+        let mut tally = format!(
+            "fully answered {} of {} operations: {accepted_n} accepted and read back, {unread_n} accepted but not read back, {rejected_n} rejected; no answer was received for {no_answer_n}; {unsent_n} not sent",
+            accepted_n + unread_n + rejected_n,
+            obs.ops.len(),
+        );
+        if !obs.unfilled.is_empty() {
+            let mut names = obs.unfilled.clone();
+            names.sort();
+            let more = names.len().saturating_sub(3);
+            names.truncate(3);
+            tally.push_str(&format!(
+                "; {} operation(s) not sent, the address has an unfilled variable: {}",
+                obs.unfilled.len(),
+                names.join("; ")
+            ));
+            if more > 0 {
+                tally.push_str(&format!("; and {more} more"));
+            }
+        }
+        if !untested.is_empty() {
+            tally.push_str(&format!("; fields not accepted or not read back: {}", untested.join("; ")));
+            if more > 0 {
+                tally.push_str(&format!("; and {more} more operations"));
+            }
+        }
+        let (status, note) = if !obs.has_surface && obs.unfilled.is_empty() {
             (
                 CapabilityStatus::Unavailable,
                 "no mutating JSON-body REST operation to test for mass-assignment".to_string(),
@@ -270,16 +472,27 @@ impl Detector for MassAssignmentDetector {
                 CapabilityStatus::Degraded,
                 "a protected field was accepted/echoed but persistence was not confirmed (reflection-only)".to_string(),
             )
-        } else if obs.policy_blocked {
-            (
-                CapabilityStatus::PolicyBlocked,
-                "the extra-field write is destructive and gated off (supply --allow-destructive to confirm)".to_string(),
-            )
+        } else if let Some(status) = refusal {
+            (status, "not every field write could be made".to_string())
+        } else if !all_accepted {
+            (CapabilityStatus::Unassessed, tally.clone())
         } else {
             (
                 CapabilityStatus::NotObserved,
-                "injected extra protected fields; the endpoint ignored them (no acceptance/persistence)".to_string(),
+                "injected extra protected fields; the endpoint accepted them, and they were not visible when read back".to_string(),
             )
+        };
+        // Whatever the status, say what was not tested when not every operation took a write.
+        let note = if all_accepted || matches!(status, CapabilityStatus::Unassessed | CapabilityStatus::Unavailable) {
+            note
+        } else {
+            format!("{note} ({tally})")
+        };
+        // The refused field writes, by reason, whatever the status (a finding keeps its status).
+        let note = if refused_text.is_empty() || note.contains(&refused_text) {
+            note
+        } else {
+            format!("{note}; {refused_text}")
         };
         vec![FamilyCoverage::new("mass-assignment", status, note)]
     }

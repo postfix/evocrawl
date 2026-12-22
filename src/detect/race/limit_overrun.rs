@@ -34,7 +34,7 @@
 use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use parking_lot::Mutex;
 use url::Url;
@@ -44,10 +44,11 @@ use super::candidate::{is_race_candidate, EndpointTraits};
 use super::contract::{accepted_count, Outcome, RaceContract, RaceVerdict};
 use super::coverage::{honest_status, race_burst_degraded, FamilyCoverage};
 use super::knobs::RaceKnobs;
+use super::{classify, Addresses, Branch, Untested};
 use super::redact::redact_evidence;
 use crate::capability::CapabilityStatus;
 use crate::detect::candidate::{Candidate, Locus};
-use crate::detect::findings::{Confidence, Finding, ReproducibleRequest, Severity};
+use crate::detect::findings::{next_marker_counters, scan_marker, scan_nonce, Confidence, Finding, ReproducibleRequest, Severity};
 use crate::detect::harness::{Harness, HarnessError, Identity, RaceResponse};
 use crate::detect::Detector;
 use crate::report::AttackSurface;
@@ -77,7 +78,10 @@ struct Obs {
     degraded: bool,
     firm: bool,
     tentative: bool,
-    budget_exhausted: bool,
+    /// What could not be tested (no answer, refused before sending), for the coverage note.
+    untested: Untested,
+    /// How the addresses ended, counted once each.
+    addresses: Addresses,
 }
 
 /// The `race-limit-overrun` firing detector (RACE-03 / CWE-367).
@@ -88,7 +92,9 @@ pub struct RaceLimitOverrunDetector {
     /// Operator knobs (clamped): burst width `k`, rounds, margin, warming count.
     knobs: RaceKnobs,
     /// Reserved per-family burst budget partitions (never the shared detect budget, MI-4).
-    budgets: RaceBudgets,
+    budgets: OnceLock<RaceBudgets>,
+    /// The number of candidates `candidates()` returned (sizes the reserved budget).
+    operations: std::sync::atomic::AtomicUsize,
     /// Dedup of already-probed endpoint templates.
     seen: Mutex<HashSet<String>>,
     /// Coverage observation state.
@@ -101,15 +107,29 @@ impl RaceLimitOverrunDetector {
         Self {
             identities,
             knobs,
-            budgets: RaceBudgets::with_defaults(),
+            budgets: OnceLock::new(),
+            operations: std::sync::atomic::AtomicUsize::new(0),
             seen: Mutex::new(HashSet::new()),
             obs: Mutex::new(Obs::default()),
         }
     }
 
     /// The reserved burst partition for this family.
-    fn budget(&self) -> Option<&crate::detect::harness::EnumBudget> {
-        self.budgets.burst_budget(FAMILY_LIMIT_OVERRUN)
+    /// Requests one candidate sends: warming, the spaced baseline and the bursts.
+    fn per_operation(&self) -> usize {
+        self.knobs.warm + self.knobs.k + self.knobs.rounds * self.knobs.k
+    }
+
+    /// The reserved burst partition for this family, sized from the operations and capped by
+    /// `--injection-budget` (the harness carries it).
+    fn budget(&self, harness: &Harness) -> &crate::detect::harness::EnumBudget {
+        self.budgets
+            .get_or_init(|| {
+                let ops = self.operations.load(std::sync::atomic::Ordering::Relaxed);
+                RaceBudgets::for_operations(ops, self.per_operation(), harness.config.budget_max)
+            })
+            .burst_budget(FAMILY_LIMIT_OVERRUN)
+            .expect("known race family")
     }
 
     /// Build a phase candidate: `base` URL with the rendezvous-cohort hint `_evo_rv=w` set, injecting
@@ -139,16 +159,10 @@ impl RaceLimitOverrunDetector {
             // downgrade to a GET). The rendezvous-cohort hint stays in the URL query.
             locus: Locus::FormField {
                 field: COUPON_PARAM.to_string(),
-                other_fields: Vec::new(),
+                controls: Default::default(),
             },
             endpoint_template: base.endpoint_template.clone(),
         }
-    }
-
-    /// Map one gated-send outcome to the oracle signal: accepted iff the send succeeded with a 2xx
-    /// (the limited resource was granted). Non-2xx / gate-denied / transport-error ⇒ not accepted.
-    fn accepted(r: &RaceResponse) -> bool {
-        matches!(&r.result, Ok(res) if (200..300).contains(&res.status))
     }
 
     /// Whether every branch in a burst was method-gated (destructive burst denied — PolicyBlocked).
@@ -182,7 +196,7 @@ impl Detector for RaceLimitOverrunDetector {
             // Resolve the action against the page URL (empty action → the page URL itself).
             let action = pf.form.action.trim();
             let url = if action.is_empty() {
-                pf.url.clone()
+                pf.url.to_string()
             } else if let Ok(u) = Url::parse(&pf.url).and_then(|base| base.join(action)) {
                 u.to_string()
             } else {
@@ -200,12 +214,14 @@ impl Detector for RaceLimitOverrunDetector {
                 url: url.clone(),
                 locus: Locus::FormField {
                     field: COUPON_PARAM.to_string(),
-                    other_fields: Vec::new(),
+                    controls: Default::default(),
                 },
                 endpoint_template: url,
             });
         }
         self.obs.lock().has_surface |= !cands.is_empty();
+        // The reserved budget grows with the operations: warming, the spaced baseline and the bursts.
+        self.operations.store(cands.len(), std::sync::atomic::Ordering::Relaxed);
         cands
     }
 
@@ -215,7 +231,8 @@ impl Detector for RaceLimitOverrunDetector {
         harness: &'a Harness,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<Finding>>> + Send + 'a>> {
         Box::pin(async move {
-            let dedup = candidate.endpoint_template.clone();
+            // The method is part of the key: a POST and a PUT to one URL are separate operations.
+            let dedup = format!("{}|{}", candidate.method, candidate.endpoint_template);
             {
                 let mut seen = self.seen.lock();
                 if !seen.insert(dedup) {
@@ -236,14 +253,19 @@ impl Detector for RaceLimitOverrunDetector {
             // state-changing method, so without --allow-destructive the burst is PolicyBlocked and NO
             // request leaves — never a false clean.
             if !harness.config.allow_destructive {
-                self.obs.lock().policy_blocked = true;
+                let mut obs = self.obs.lock();
+                obs.policy_blocked = true;
+                obs.addresses.method += 1;
                 return Ok(Vec::new());
             }
 
-            let budget = match self.budget() {
-                Some(b) => b,
-                None => return Ok(Vec::new()),
-            };
+            let budget = self.budget(harness);
+            // An address whose requests no longer fit as a whole is not started: the rest of the
+            // budget is not spent on half a test.
+            if budget.remaining() < self.per_operation() {
+                self.obs.lock().addresses.limit += 1;
+                return Ok(Vec::new());
+            }
 
             // Connection warming (FP-mode c) — a few non-destructive GET reads through the gate,
             // metered against the reserved race budget, PRECEDING the burst. k=0 ⇒ warming only.
@@ -255,29 +277,57 @@ impl Detector for RaceLimitOverrunDetector {
             // Baseline (spaced): k sequential width-1 sends establish the legitimate `limit`. This IS
             // the discriminating spaced-out control (constraint 4).
             let base_cand = Self::phase_candidate(candidate, 1);
-            let mut baseline: Vec<Outcome> = Vec::new();
-            let mut method_denied_all = true;
+            // Coupons carry this scan's random value: the coupons of an earlier scan are used up on the
+            // target, and would make every redeem of this scan look rejected.
+            // One counter for the whole process (both race detectors): the next operation of this scan
+            // gets other coupons, instead of the used-up coupons of the first. The baseline and the
+            // bursts have one prefix and one length, so a length limit of the target treats them alike.
+            let nonce = scan_nonce();
+            let first = next_marker_counters(1 + self.knobs.rounds);
+            let base_coupon = scan_marker("evo", first, nonce);
+            let mut base_accepted = 0usize;
+            let mut base_no_answer = 0usize;
+            let mut refused = Untested::default();
             for _ in 0..self.knobs.k {
                 let resp = harness
-                    .race_burst(&self.identities, &base_cand, "evorace-base", 1, 0, budget)
+                    .race_burst(&self.identities, &base_cand, &base_coupon, 1, 0, budget)
                     .await;
                 if Self::all_method_denied(&resp) {
                     // (Defensive — the early allow_destructive gate already returned above.)
-                    self.obs.lock().policy_blocked = true;
+                    let mut obs = self.obs.lock();
+                    obs.policy_blocked = true;
+                    obs.addresses.method += 1;
                     return Ok(Vec::new());
                 }
-                method_denied_all = false;
-                baseline.extend(resp.iter().map(|r| Outcome::new(Self::accepted(r))));
+                // Only the status counts here: a cut-off body does not change whether a redeem was
+                // accepted, so `classify` (status, not body) is the whole rule.
+                for r in &resp {
+                    match classify(r) {
+                        Branch::Accepted => base_accepted += 1,
+                        Branch::NoAnswer => base_no_answer += 1,
+                        Branch::Rejected => {}
+                        b => refused.add_refused(b),
+                    }
+                }
             }
-            let _ = method_denied_all;
+            if refused.not_sent() > 0 {
+                // The baseline is incomplete: no limit can be read from it.
+                let mut obs = self.obs.lock();
+                obs.untested.no_answer += base_no_answer;
+                obs.addresses.refused(&refused);
+                return Ok(Vec::new());
+            }
 
             // Burst rounds: k CONCURRENT sends per round over a fresh coupon (a distinct limited
             // resource each round, so an over-run is a genuine re-run, not a stale coupon).
             let burst_cand = Self::phase_candidate(candidate, self.knobs.k);
             let mut rounds: Vec<Vec<Outcome>> = Vec::new();
+            // The same rounds with every unanswered branch counted as accepted (the worst case).
+            let mut rounds_if_committed: Vec<Vec<Outcome>> = Vec::new();
+            let mut unanswered_burst = 0usize;
             let mut sample_body: Option<String> = None;
             for r in 0..self.knobs.rounds {
-                let coupon = format!("evorace-b{r}");
+                let coupon = scan_marker("evo", first + 1 + r, nonce);
                 let resp = harness
                     .race_burst(&self.identities, &burst_cand, &coupon, self.knobs.k, 0, budget)
                     .await;
@@ -287,16 +337,50 @@ impl Detector for RaceLimitOverrunDetector {
                         _ => None,
                     });
                 }
-                rounds.push(resp.iter().map(|r| Outcome::new(Self::accepted(r))).collect());
+                let kinds: Vec<Branch> = resp.iter().map(classify).collect();
+                for b in &kinds {
+                    match b {
+                        Branch::NoAnswer => unanswered_burst += 1,
+                        b => refused.add_refused(*b),
+                    }
+                }
+                rounds_if_committed.push(
+                    kinds.iter().map(|b| Outcome::new(matches!(b, Branch::Accepted | Branch::NoAnswer))).collect(),
+                );
+                rounds.push(kinds.iter().map(|b| Outcome::new(*b == Branch::Accepted)).collect());
             }
 
-            let limit = accepted_count(&baseline);
+            // A baseline branch without an answer may have been accepted: the limit is at most
+            // `limit` (the answered ones plus the missing ones) and at least `base_accepted`.
+            let limit = base_accepted + base_no_answer;
+            let baseline_hi: Vec<Outcome> = (0..limit).map(|_| Outcome::new(true)).collect();
+            let baseline_lo: Vec<Outcome> = (0..base_accepted).map(|_| Outcome::new(true)).collect();
             let round_refs: Vec<&[Outcome]> = rounds.iter().map(|r| r.as_slice()).collect();
             let contract = RaceContract {
                 margin: self.knobs.margin,
                 min_rounds: 2,
             };
-            let verdict = contract.verdict(&baseline, &round_refs);
+            // The answered bursts judged against the highest possible limit: an over-run left is real.
+            let verdict = contract.verdict(&baseline_hi, &round_refs);
+            let mut untested = refused;
+            untested.no_answer = base_no_answer + unanswered_burst;
+            // The address counts as tested only when no request of it was refused before sending.
+            if !self.obs.lock().addresses.refused(&refused) {
+                self.obs.lock().addresses.tested += 1;
+            }
+            if verdict == RaceVerdict::NotObserved && untested.no_answer > 0 {
+                // The other extreme: the lowest limit, every unanswered burst branch accepted. When it
+                // would over-run, the missing answers decide, and nothing can be said.
+                let worst: Vec<&[Outcome]> = rounds_if_committed.iter().map(|r| r.as_slice()).collect();
+                if contract.verdict(&baseline_lo, &worst) != RaceVerdict::NotObserved {
+                    let mut obs = self.obs.lock();
+                    obs.untested.no_answer += untested.no_answer;
+                    // The address was counted as tested above: it was not judged.
+                    obs.addresses.tested = obs.addresses.tested.saturating_sub(1);
+                    obs.addresses.failed += 1;
+                    return Ok(Vec::new());
+                }
+            }
 
             let (confidence, severity) = match verdict {
                 RaceVerdict::Firm => {
@@ -309,7 +393,9 @@ impl Detector for RaceLimitOverrunDetector {
                 }
                 RaceVerdict::NotObserved => return Ok(Vec::new()),
             };
+            self.obs.lock().untested.no_answer += untested.no_answer;
 
+            let first_coupon = scan_marker("evo", first + 1, nonce);
             let burst_max = round_refs
                 .iter()
                 .map(|r| accepted_count(r))
@@ -320,10 +406,15 @@ impl Detector for RaceLimitOverrunDetector {
                 .as_deref()
                 .map(redact_evidence)
                 .unwrap_or_default();
+            let limit_text = if base_no_answer > 0 {
+                format!("at most {limit} ({base_accepted} answered, {base_no_answer} with no answer counted as accepted)")
+            } else {
+                limit.to_string()
+            };
             let evidence = format!(
-                "limit-overrun (TOCTOU, CWE-367): spaced baseline redeemed {limit}/{k} (the enforced \
+                "limit-overrun (TOCTOU, CWE-367): spaced baseline redeemed {limit_text}/{k} (the enforced \
                  limit); a concurrent burst redeemed {burst_max}/{k} on {rounds}/{total} round(s) \
-                 (over-limit, reproducible). resp: {resp_snip}",
+                 (over-limit, reproducible; {unanswered_burst} request(s) got no answer). coupon `{first_coupon}`. resp: {resp_snip}",
                 k = self.knobs.k,
                 rounds = round_refs.iter().filter(|r| accepted_count(r) >= limit + self.knobs.margin.max(1)).count(),
                 total = self.knobs.rounds,
@@ -334,7 +425,7 @@ impl Detector for RaceLimitOverrunDetector {
                 &candidate.method,
                 &burst_cand.url,
                 Vec::new(),
-                Some(format!("{COUPON_PARAM}=evorace-b0")),
+                Some(format!("{COUPON_PARAM}={first_coupon}")),
             );
 
             Ok(vec![Finding {
@@ -344,7 +435,7 @@ impl Detector for RaceLimitOverrunDetector {
                 cwe: Some(CWE_TOCTOU),
                 endpoint: candidate.endpoint_template.clone(),
                 param: COUPON_PARAM.to_string(),
-                payload: "evorace-b0".to_string(),
+                payload: first_coupon.clone(),
                 evidence,
                 request,
             }])
@@ -355,12 +446,20 @@ impl Detector for RaceLimitOverrunDetector {
         let obs = self.obs.lock();
         let precondition_absent = !obs.has_surface && !obs.probed;
         let fired = obs.firm || obs.tentative;
-        let status = if obs.budget_exhausted && !fired {
+        let untested = [obs.addresses.text(), obs.untested.text()]
+            .into_iter()
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join("; ");
+        let table = if fired { None } else { obs.addresses.status() };
+        let status = if let Some(s) = table {
+            s // the refusal table: Degraded, PolicyBlocked or Unassessed
+        } else if obs.untested.no_answer > 0 && !fired && !obs.policy_blocked {
             CapabilityStatus::Unassessed
         } else {
             honest_status(precondition_absent, obs.policy_blocked, obs.degraded, fired)
         };
-        let note = match status {
+        let mut note = match status {
             CapabilityStatus::Unavailable => {
                 "no state-changing single-endpoint race candidate on the surface".to_string()
             }
@@ -368,6 +467,9 @@ impl Detector for RaceLimitOverrunDetector {
                 "state-changing burst is destructive — blocked without --allow-destructive \
                  (PolicyBlocked, never a false clean)"
                     .to_string()
+            }
+            CapabilityStatus::Degraded if !obs.degraded => {
+                "part of the addresses were tested, the others were not".to_string()
             }
             CapabilityStatus::Degraded => {
                 "burst weakened via observable proxies (< K supplied identities ⇒ shared-identity \
@@ -378,11 +480,13 @@ impl Detector for RaceLimitOverrunDetector {
             CapabilityStatus::Supported => {
                 "limit-overrun burst confirmed a reproducible over-limit (CWE-367 TOCTOU)".to_string()
             }
-            CapabilityStatus::Unassessed => {
-                "reserved race burst budget exhausted before assessment".to_string()
-            }
+            CapabilityStatus::Unassessed => format!("the limit could not be judged: {untested}"),
             _ => "burst sent; no reproducible over-limit observed (NotObserved ≠ clean)".to_string(),
         };
+        // Beside a finding, or a weakened burst, the note still says what was not tested.
+        if status != CapabilityStatus::Unassessed && !untested.is_empty() {
+            note = format!("{note}; not tested: {untested}");
+        }
         vec![FamilyCoverage::new(FAMILY_LIMIT_OVERRUN, status, note)]
     }
 }

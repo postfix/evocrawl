@@ -12,6 +12,8 @@
 
 #![cfg(feature = "discover")]
 
+mod common;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::future::Future;
@@ -56,24 +58,7 @@ fn post_op(id: &str) -> RecoveredOperation {
 }
 
 fn empty_surface() -> AttackSurface {
-    AttackSurface {
-        seed: "http://localhost:1/".to_string(),
-        target_revision: Default::default(),
-        rest_operations: Vec::new(),
-        graphql_operations: Vec::new(),
-        ws_endpoints: Vec::new(),
-        soap_operations: Vec::new(),
-        grpcweb_endpoints: Vec::new(),
-        asyncapi_channels: Vec::new(),
-        stopped_reason: evocrawl::crawl::StopReason::Completed,
-        pages: vec![],
-        forms: vec![],
-        endpoints: vec![],
-        discovered_endpoints: vec![],
-        evo: Default::default(),
-        evo_fidelity: None,
-        declared_invariants: Vec::new(),
-    }
+    crate::common::blank_surface("http://localhost:1/".to_string())
 }
 
 /// A minimal Harness for the stub (the stub ignores it — its execute returns canned echoes, no
@@ -342,6 +327,8 @@ fn verdict_0_of_3_echo_is_unconfirmed_ghost_op() {
 }
 
 #[test]
+// the threshold is a constant: the assertion pins its value, so a change of it fails here
+#[allow(clippy::assertions_on_constants)]
 fn verdict_single_observation_never_confirms() {
     // THE load-bearing ghost-op-prevention assertion: a single echo is 1-of-1 < CONFIRM_THRESHOLD
     // (2) ⇒ Probed, NEVER Confirmed. A single observation can never confirm reachability.

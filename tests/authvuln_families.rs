@@ -72,6 +72,10 @@ fn base_surface(seed: &str) -> AttackSurface {
         declared_invariants: Vec::new(),
         #[cfg(feature = "multistep")]
         declared_flows: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_findings: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_coverage: Default::default(),
     }
 }
 
@@ -85,10 +89,10 @@ fn page(url: &str) -> PageEntry {
 
 fn post_form(page_url: &str, action: &str, input_names: &[&str]) -> PageForm {
     PageForm {
-        url: page_url.to_string(),
+        url: page_url.into(),
         form: Form {
             method: "POST".into(),
-            action: action.to_string(),
+            action: action.into(),
             inputs: input_names
                 .iter()
                 .map(|n| Input {

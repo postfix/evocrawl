@@ -24,6 +24,8 @@
 
 #![cfg(feature = "discover")]
 
+mod common;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -46,7 +48,6 @@ use evocrawl::protocol::{
 use evocrawl::protocol::asyncapi::AsyncApiAdapter;
 use evocrawl::ratelimit::HostRateLimiter;
 use evocrawl::report::AttackSurface;
-use evocrawl::crawl::StopReason;
 use evocrawl::scope::Scope;
 use evocrawl::surface::AsyncApiChannel;
 
@@ -129,22 +130,9 @@ fn surface_with_channels(
     discovered: Vec<evocrawl::surface::DiscoveredEndpoint>,
 ) -> AttackSurface {
     AttackSurface {
-        seed: seed.to_string(),
-        target_revision: Default::default(),
-        rest_operations: Vec::new(),
-        graphql_operations: Vec::new(),
-        ws_endpoints: Vec::new(),
-        soap_operations: Vec::new(),
-        grpcweb_endpoints: Vec::new(),
         asyncapi_channels: channels,
-        stopped_reason: StopReason::Completed,
-        pages: vec![],
-        forms: vec![],
-        endpoints: vec![],
         discovered_endpoints: discovered,
-        evo: Default::default(),
-        evo_fidelity: None,
-        declared_invariants: Vec::new(),
+        ..crate::common::blank_surface(seed.to_string())
     }
 }
 

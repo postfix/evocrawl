@@ -81,7 +81,7 @@ fn saw_carryover(exec: &SidecarExecutor) -> bool {
         .any(|x| x.detail.iter().any(|d| d.contains("carryover")))
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires real Chrome + built evocrawl-sidecar; run: cargo build -p evocrawl-sidecar && cargo test -p evocrawl --features sidecar,dom-xss --test dom_xss_spa_reach -- --ignored --nocapture"]
 async fn spa_shadow_reach_and_per_sequence_isolation_via_sidecar() {
     let bin = sidecar_bin();

@@ -50,6 +50,14 @@ pub fn h2_reflect_transport_marker() -> &'static str {
 /// canonical reflection service paths: v1 is tried first, v1alpha is the fallback on UNIMPLEMENTED.
 const REFLECTION_VERSIONS: &[&str] = &["v1", "v1alpha"];
 
+/// The `:path` of each reflection call, in the order they are tried (`v1`, then `v1alpha`), so the
+/// door can judge every address the transport may use before it connects.
+pub fn reflection_paths() -> impl Iterator<Item = String> {
+    REFLECTION_VERSIONS
+        .iter()
+        .map(|version| format!("/grpc.reflection.{version}.ServerReflection/ServerReflectionInfo"))
+}
+
 /// gRPC UNIMPLEMENTED — the v1 → v1alpha fallback trigger.
 const GRPC_STATUS_UNIMPLEMENTED: i64 = 12;
 
@@ -103,10 +111,11 @@ fn grpc_status_of(headers: &http::HeaderMap) -> Option<i64> {
 pub async fn reflect(
     authority: &url::Url,
     service: &str,
+    limiter: &crate::ratelimit::HostRateLimiter,
 ) -> anyhow::Result<ServerReflectionResponse> {
     let mut cfg = crate::fetch::rustls_config()?;
     cfg.alpn_protocols = vec![b"h2".to_vec()];
-    reflect_with_config(authority, service, cfg).await
+    reflect_with_config(authority, service, cfg, limiter).await
 }
 
 /// The core recon with an EXPLICIT rustls `ClientConfig` (the seam the net-free loopback fixture uses
@@ -119,11 +128,16 @@ pub async fn reflect_with_config(
     authority: &url::Url,
     service: &str,
     client_cfg: rustls::ClientConfig,
+    limiter: &crate::ratelimit::HostRateLimiter,
 ) -> anyhow::Result<ServerReflectionResponse> {
     let cfg = Arc::new(client_cfg);
     let mut last = ServerReflectionResponse::default();
-    for version in REFLECTION_VERSIONS {
-        let path = format!("/grpc.reflection.{version}.ServerReflection/ServerReflectionInfo");
+    for (attempt, path) in reflection_paths().enumerate() {
+        // The door waited for the limiter before the first connection; every further connection (the
+        // `v1alpha` fallback) is another request on the same address and waits for its own slot.
+        if attempt > 0 {
+            limiter.wait(&crate::scope::authority(authority).unwrap_or_default()).await;
+        }
         let (status, resp) = reflect_once(authority, &path, service, cfg.clone()).await?;
         // UNIMPLEMENTED (v1 absent) ⇒ fall back to v1alpha; anything else is the honest final answer.
         if status == GRPC_STATUS_UNIMPLEMENTED

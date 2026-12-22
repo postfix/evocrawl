@@ -76,7 +76,7 @@ async fn allowed_multi_field_submit_sends_all_fields() {
 
     let form = Form {
         method: "POST".to_string(),
-        action,
+        action: action.into(),
         inputs: vec![
             input("user", "text"),
             input("email", "email"),
@@ -137,7 +137,7 @@ async fn default_deny_post_sends_no_request_and_is_neutral() {
 
     let form = Form {
         method: "POST".to_string(),
-        action,
+        action: action.into(),
         inputs: vec![input("user", "text"), input("email", "email")],
         enctype: None,
     };
@@ -179,7 +179,7 @@ async fn destructive_url_submit_sends_no_request_and_is_neutral() {
 
     let form = Form {
         method: "POST".to_string(),
-        action,
+        action: action.into(),
         inputs: vec![input("id", "text")],
         enctype: None,
     };
@@ -217,7 +217,7 @@ async fn submit_one(
     let action = format!("{}{path}", server.base_url());
     let form = Form {
         method: "POST".to_string(),
-        action,
+        action: action.into(),
         inputs: vec![input("comment", "text")],
         enctype: None,
     };
@@ -296,7 +296,7 @@ async fn nonce_only_body_is_not_novel_after_first() {
     let action = format!("{}/state", server.base_url());
     let form = Form {
         method: "POST".to_string(),
-        action,
+        action: action.into(),
         inputs: vec![input("comment", "text")],
         enctype: None,
     };

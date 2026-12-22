@@ -41,7 +41,7 @@ use rand_chacha::ChaCha8Rng;
 use url::Url;
 
 use super::candidate::{Candidate, CandidateExtractor, Locus};
-use super::findings::{Confidence, Finding, ReproducibleRequest, Severity};
+use super::findings::{Confidence, Finding, ReproducibleRequest, Severity, SendVerdict, Skipped};
 use super::harness::{Harness, HarnessError};
 use super::inject::budget::FamilyBudgets;
 use super::inject::coverage::FamilyCoverage;
@@ -76,6 +76,8 @@ pub struct NosqliDetector {
     budgets: FamilyBudgets,
     /// Coverage observations for `family_coverage()`.
     obs: Mutex<Obs>,
+    /// The fields this run could not test (refused by a gate, or answered with a cut body).
+    skipped: Mutex<Skipped>,
 }
 
 impl NosqliDetector {
@@ -91,6 +93,7 @@ impl NosqliDetector {
             rng: Mutex::new(ChaCha8Rng::seed_from_u64(seed)),
             budgets: FamilyBudgets::with_defaults(),
             obs: Mutex::new(Obs::default()),
+            skipped: Mutex::new(Skipped::default()),
         }
     }
 
@@ -117,7 +120,7 @@ impl NosqliDetector {
         request: ReproducibleRequest,
         evidence: String,
     ) -> anyhow::Result<Vec<Finding>> {
-        let triple = format!("{}|{}", candidate.endpoint_template, param);
+        let triple = candidate.dedup_key(&param);
         {
             let mut seen = self.seen.lock();
             if !seen.insert(triple) {
@@ -193,7 +196,7 @@ impl Detector for NosqliDetector {
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<Finding>>> + Send + 'a>> {
         Box::pin(async move {
             let param = param_name(candidate);
-            let triple = format!("{}|{}", candidate.endpoint_template, param);
+            let triple = candidate.dedup_key(&param);
             {
                 let seen = self.seen.lock();
                 if seen.contains(&triple) {
@@ -214,56 +217,61 @@ impl Detector for NosqliDetector {
 
     fn family_coverage(&self) -> Vec<FamilyCoverage> {
         let obs = self.obs.lock();
+        let skipped = self.skipped.lock();
+        let row = |status: CapabilityStatus, note: &str| vec![FamilyCoverage::new("nosqli", status, skipped.annotate(note))];
         if obs.fired {
-            return vec![FamilyCoverage::new(
-                "nosqli",
+            return row(
                 CapabilityStatus::Supported,
-                "NoSQL operator injection confirmed by a stability-baselined $eq preserve/break differential (Firm)".to_string(),
-            )];
+                "NoSQL operator injection confirmed by a stability-baselined $eq preserve/break differential (Firm)",
+            );
         }
         if !obs.probed {
-            return vec![FamilyCoverage::new(
-                "nosqli",
-                CapabilityStatus::NotObserved,
-                "no injectable loci observed for NoSQL operator injection".to_string(),
-            )];
+            return row(
+                skipped.status(false, CapabilityStatus::NotObserved),
+                "no injectable loci observed for NoSQL operator injection",
+            );
         }
         // [RT:M4] honest cap: with `proto` both planes were probed → NotObserved; without it the
         // JSON-body operator plane is feature-absent → Degraded (query-string bracket-key covered).
         #[cfg(feature = "proto")]
         {
-            vec![FamilyCoverage::new(
-                "nosqli",
-                CapabilityStatus::NotObserved,
-                "probed the $eq operator differential over query-string bracket keys and JSON bodies; no operator interpretation observed".to_string(),
-            )]
+            row(
+                skipped.status(true, CapabilityStatus::NotObserved),
+                "probed the $eq operator differential over query-string bracket keys and JSON bodies; no operator interpretation observed",
+            )
         }
         #[cfg(not(feature = "proto"))]
         {
-            vec![FamilyCoverage::new(
-                "nosqli",
-                CapabilityStatus::Degraded,
-                "query-string bracket-key operator differential covered; JSON-body operator plane requires the `proto` feature (Unavailable) — never claimed silently".to_string(),
-            )]
+            row(
+                skipped.status(true, CapabilityStatus::Degraded),
+                "query-string bracket-key operator differential covered; JSON-body operator plane requires the `proto` feature (Unavailable) — never claimed silently",
+            )
         }
     }
 }
 
-/// Neutral-deny helper (mirrors the shipped detectors' error arms): safety-gate rejection → stop this
-/// candidate; a genuine request error propagates.
+/// Judge one send: a refusal or a cut body ends this field (counted in `skipped`, never read as an
+/// empty answer); a request error is the caller's error. A send that went out marks the family probed.
 macro_rules! gate_or_return {
-    ($e:expr) => {
-        match $e {
-            Ok(r) => r,
-            Err(
-                HarnessError::OutOfScope(_)
-                | HarnessError::MethodDenied { .. }
-                | HarnessError::DestructiveUrl(_)
-                | HarnessError::BudgetExhausted,
-            ) => return Ok(Vec::new()),
-            Err(HarnessError::Request(e)) => return Err(e),
+    ($self:expr, $sent:expr) => {{
+        let sent = $sent;
+        let (refused, cut) = match $self.skipped.lock().judge(&sent) {
+            SendVerdict::Refused(_) => (true, false),
+            SendVerdict::Cut(_) => (false, true),
+            SendVerdict::Judged(_) | SendVerdict::Failed(_) => (false, false),
+        };
+        if !refused {
+            $self.obs.lock().probed = true;
         }
-    };
+        if refused || cut {
+            return Ok(Vec::new());
+        }
+        match sent {
+            Ok(r) => r,
+            Err(HarnessError::Request(e)) => return Err(e),
+            Err(_) => unreachable!("a refusal returned above"),
+        }
+    }};
 }
 
 impl NosqliDetector {
@@ -277,11 +285,6 @@ impl NosqliDetector {
         param: String,
         harness: &Harness,
     ) -> anyhow::Result<Vec<Finding>> {
-        {
-            let mut obs = self.obs.lock();
-            obs.probed = true;
-        }
-
         let bid = PROBE_COUNTER.fetch_add(1, Ordering::Relaxed);
         let benign = format!("evobenign{bid:x}");
 
@@ -289,16 +292,17 @@ impl NosqliDetector {
         if !self.spend() {
             return Ok(Vec::new());
         }
-        let baseline_a = gate_or_return!(harness.inject(candidate, &benign).await).body;
+        let baseline_a = gate_or_return!(self, harness.inject(candidate, &benign).await).body;
         if !self.spend() {
             return Ok(Vec::new());
         }
-        let baseline_b = gate_or_return!(harness.inject(candidate, &benign).await).body;
+        let baseline_b = gate_or_return!(self, harness.inject(candidate, &benign).await).body;
 
         // The operator candidate: bracket key on a URL with the original scalar param removed.
         let op_url = strip_query_param(&candidate.url, name);
         let op_candidate = Candidate {
-            method: "GET".to_string(),
+            // the operator probe is sent as the field was: a write candidate stays a write
+            method: candidate.method.clone(),
             url: op_url,
             locus: Locus::QueryParam(format!("{name}[$eq]")),
             endpoint_template: candidate.endpoint_template.clone(),
@@ -309,12 +313,12 @@ impl NosqliDetector {
         if !self.spend() {
             return Ok(Vec::new());
         }
-        let true_resp = gate_or_return!(harness.inject(&op_candidate, &benign).await);
+        let true_resp = gate_or_return!(self, harness.inject(&op_candidate, &benign).await);
         let rand = self.rand_token();
         if !self.spend() {
             return Ok(Vec::new());
         }
-        let false_body = gate_or_return!(harness.inject(&op_candidate, &rand).await).body;
+        let false_body = gate_or_return!(self, harness.inject(&op_candidate, &rand).await).body;
 
         if three_way_differential(
             &baseline_a,
@@ -345,11 +349,6 @@ impl NosqliDetector {
         param: String,
         harness: &Harness,
     ) -> anyhow::Result<Vec<Finding>> {
-        {
-            let mut obs = self.obs.lock();
-            obs.probed = true;
-        }
-
         let bid = PROBE_COUNTER.fetch_add(1, Ordering::Relaxed);
         let benign = format!("evobenign{bid:x}");
         let id = &harness.identity;
@@ -361,6 +360,7 @@ impl NosqliDetector {
             return Ok(Vec::new());
         }
         let baseline_a = gate_or_return!(
+            self,
             harness.inject_json(id, url, method, base, path, &benign).await
         )
         .body;
@@ -368,6 +368,7 @@ impl NosqliDetector {
             return Ok(Vec::new());
         }
         let baseline_b = gate_or_return!(
+            self,
             harness.inject_json(id, url, method, base, path, &benign).await
         )
         .body;
@@ -380,6 +381,7 @@ impl NosqliDetector {
             return Ok(Vec::new());
         }
         let true_resp = gate_or_return!(
+            self,
             harness.inject_json(id, url, method, base, &op_path, &benign).await
         );
         let rand = self.rand_token();
@@ -387,6 +389,7 @@ impl NosqliDetector {
             return Ok(Vec::new());
         }
         let false_body = gate_or_return!(
+            self,
             harness.inject_json(id, url, method, base, &op_path, &rand).await
         )
         .body;
@@ -401,7 +404,7 @@ impl NosqliDetector {
             return self.emit(
                 candidate,
                 param,
-                format!("{{\"{}\":{{\"$eq\":\"{benign}\"}}}}", path.join(".")),
+                eq_payload_text(path, &benign),
                 true_resp.request,
                 "nosqli: operator:$eq interpreted in a JSON request body (TRUE reproduced the baseline, FALSE with a nonexistent value diverged); $ne/$gt are exploitable".to_string(),
             );
@@ -410,9 +413,25 @@ impl NosqliDetector {
     }
 }
 
+/// The text of the finding's payload: `{"<path>":{"$eq":"<value>"}}`, as JSON whatever the field
+/// name holds (a quote or a backslash in a name from the target stays valid JSON).
+#[cfg(feature = "proto")]
+fn eq_payload_text(path: &[String], value: &str) -> String {
+    serde_json::json!({ path.join("."): { "$eq": value } }).to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "proto")]
+    #[test]
+    fn the_payload_text_is_json_for_a_field_name_with_a_quote() {
+        let text = eq_payload_text(&["user".to_string(), "a\"b\\".to_string()], "v");
+        let parsed: serde_json::Value = serde_json::from_str(&text).expect("valid JSON");
+        assert_eq!(parsed, serde_json::json!({"user.a\"b\\": {"$eq": "v"}}));
+        assert_eq!(eq_payload_text(&["q".to_string()], "x"), r#"{"q":{"$eq":"x"}}"#, "an ordinary name reads as before");
+    }
 
     /// A minimal Express-`qs`/PHP-array-style parser for the bracket-key round-trip fixture (SC6):
     /// percent-decode each key, then parse `field[$op]` into `(field, op, value)`. Proves the harness's
@@ -420,13 +439,13 @@ mod tests {
     fn qs_parse_operator(query: &str) -> Option<(String, String, String)> {
         for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
             let k = k.into_owned();
-            if let Some(open) = k.find('[') {
-                if k.ends_with(']') {
-                    let field = k[..open].to_string();
-                    let op = k[open + 1..k.len() - 1].to_string();
-                    if op.starts_with('$') {
-                        return Some((field, op, v.into_owned()));
-                    }
+            if let Some(open) = k.find('[')
+                && k.ends_with(']')
+            {
+                let field = k[..open].to_string();
+                let op = k[open + 1..k.len() - 1].to_string();
+                if op.starts_with('$') {
+                    return Some((field, op, v.into_owned()));
                 }
             }
         }

@@ -194,7 +194,7 @@ fn synthetic_outcome(seed: u64) -> (SequenceOutcome, usize, usize) {
     let o = SequenceOutcome {
         filled: (seed % 3) as usize,
         new_surface: (seed % 4) as usize,
-        state_novel: seed % 2 == 0,
+        state_novel: seed.is_multiple_of(2),
         invalid: (seed % 2) as usize,
         taint_flow_count: k,
         gadget_flow_count: g,

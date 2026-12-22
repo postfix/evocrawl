@@ -12,7 +12,7 @@
 use crate::detect::findings::Finding;
 use crate::detect::ScanReport;
 
-use super::pending::PendingRegistry;
+use super::pending::{PendingRegistry, Unprobed};
 use super::{Collaborator, Interaction};
 use crate::capability::CapabilityStatus;
 use crate::detect::inject::coverage::FamilyCoverage;
@@ -43,8 +43,14 @@ impl Default for PollConfig {
 /// - no collaborator / collaborator not `Supported` ⇒ every registered OOB family ⇒ `Unavailable`
 ///   (never `PolicyBlocked`, never omitted, never clean); no poll.
 /// - a family with ≥1 correlated hit ⇒ `Supported` (+ one `Finding` per correlated probe).
-/// - a family that planted probes but got no hit ⇒ `NotObserved`.
+/// - a family that planted probes but got no hit ⇒ `NotObserved`, when at least one poll succeeded; a
+///   failed poll is logged and the next round goes on, and a note names the number of failed polls.
+///   When no poll succeeded while a probe is still pending, the result is unknown ⇒ `Unavailable`.
 /// - a registered family that planted nothing (no loci / unsupported engine) ⇒ `NotObserved`.
+/// - inputs that were left out (out of scope, a used-up budget, a request never built) are counted in
+///   the registry: a family without a hit that has some is `Degraded` when other inputs were probed
+///   and `Unassessed` when none were, its note names the number and reasons; an input out of scope is
+///   only named.
 pub async fn drain_and_correlate(
     report: &mut ScanReport,
     registry: &PendingRegistry,
@@ -69,14 +75,50 @@ pub async fn drain_and_correlate(
 
     // ── Bounded poll → exact-key correlate → finding. ──
     let mut hits: Vec<String> = Vec::new(); // families with ≥1 correlated hit
+    let mut outcome = PollOutcome::default();
+    // the collaborator's count is cumulative: this drain names only what its own polls skipped
+    let skipped_before = collaborator.undecodable();
+    // Hits by DNS alone whose HTTP request may still follow: a client resolves the name before it
+    // fetches it, so the finding of a DNS hit is raised to its HTTP confidence if that request comes.
+    // token → (index of its finding, the confidence of an HTTP callback)
+    let mut dns_only: std::collections::HashMap<String, (usize, crate::detect::findings::Confidence)> =
+        std::collections::HashMap::new();
     for round in 0..poll.rounds {
-        if registry.pending_len() == 0 {
+        if registry.pending_len() == 0 && dns_only.is_empty() {
             break; // everything already correlated
         }
-        let interactions: Vec<Interaction> = collaborator.poll().await?;
+        // A failed poll must not end the scan: the report is still written, with the hits of the
+        // rounds that worked (one dropped connection would otherwise lose every finding).
+        let interactions: Vec<Interaction> = match collaborator.poll().await {
+            Ok(interactions) => {
+                outcome.polled += 1;
+                interactions
+            }
+            Err(e) => {
+                outcome.polled += 1;
+                outcome.failed += 1;
+                tracing::warn!("OAST poll failed: {}; the next round goes on", logged(&e));
+                Vec::new()
+            }
+        };
         for interaction in interactions {
+            if let Some((index, firm)) = dns_only.get(&interaction.token).copied() {
+                if interaction.protocol == super::InteractionProtocol::Http {
+                    let finding = &mut report.findings[index];
+                    finding.confidence = firm;
+                    finding.evidence.push_str("; an HTTP request for the same token followed the DNS lookup");
+                    dns_only.remove(&interaction.token);
+                }
+                continue;
+            }
             if let Some(probe) = registry.take(&interaction.token) {
                 let confidence = probe.confidence.resolve(interaction.protocol);
+                if interaction.protocol == super::InteractionProtocol::Dns {
+                    let firm = probe.confidence.resolve(super::InteractionProtocol::Http);
+                    if firm != confidence {
+                        dns_only.insert(interaction.token.clone(), (report.findings.len(), firm));
+                    }
+                }
                 report.findings.push(Finding {
                     kind: probe.kind,
                     severity: probe.severity,
@@ -102,15 +144,49 @@ pub async fn drain_and_correlate(
         // Bounded, operator-configurable window: sleep between rounds unless this is the last one or
         // there is nothing left to wait for. `interval == 0` (tests) makes this a no-op.
         if round + 1 < poll.rounds
-            && registry.pending_len() > 0
+            && (registry.pending_len() > 0 || !dns_only.is_empty())
             && !poll.interval.is_zero()
         {
             tokio::time::sleep(poll.interval).await;
         }
     }
 
-    reconcile(report, &families, &hits);
+    outcome.unresolved = registry.pending_len() > 0;
+    outcome.skipped = collaborator.undecodable().saturating_sub(skipped_before);
+    reconcile(report, &families, &hits, outcome, collaborator, registry);
     Ok(())
+}
+
+/// The text of a poll error for the log. The error of an HTTP client names the collaborator URL (with
+/// the session secret), so with `secretscan` on a fixed text is logged instead.
+fn logged(e: &anyhow::Error) -> String {
+    #[cfg(feature = "secretscan")]
+    {
+        let _ = e;
+        "[withheld]".to_string()
+    }
+    #[cfg(not(feature = "secretscan"))]
+    format!("{e:#}")
+}
+
+/// What the polls of one drain did.
+#[derive(Debug, Default, Clone, Copy)]
+struct PollOutcome {
+    /// Rounds that polled.
+    polled: usize,
+    /// Rounds whose poll failed.
+    failed: usize,
+    /// A probe was still pending after the last round.
+    unresolved: bool,
+    /// Entries of the answers that the collaborator could not read.
+    skipped: usize,
+}
+
+impl PollOutcome {
+    /// No poll succeeded while a probe is still waiting: nothing can be said about the callbacks.
+    fn unknown(self) -> bool {
+        self.unresolved && self.polled == self.failed
+    }
 }
 
 /// Drop the OOB families' existing (provisional) coverage rows and return the retained set's family
@@ -139,10 +215,85 @@ fn reconcile_unavailable(report: &mut ScanReport, families: &[(String, bool, boo
 
 /// Replace the OOB families' coverage rows with reconciled honest rows after a poll. `hits` names the
 /// families that got ≥1 correlated interaction.
-fn reconcile(report: &mut ScanReport, families: &[(String, bool, bool)], hits: &[String]) {
+fn reconcile(
+    report: &mut ScanReport,
+    families: &[(String, bool, bool)],
+    hits: &[String],
+    outcome: PollOutcome,
+    collaborator: &dyn Collaborator,
+    registry: &PendingRegistry,
+) {
+    let (cause, limit, unreachable) = (collaborator.undecodable_cause(), collaborator.limits_note(), collaborator.callbacks_may_be_unreachable());
     drop_oob_rows(report, families);
     for (family, planted, blocked) in families {
-        let (status, note) = reconciled_status(family, *planted, *blocked, hits);
+        let (mut status, mut note) = reconciled_status(family, *planted, *blocked, hits);
+        // "nothing observed" needs a successful poll: a family that waits for a callback and has no hit
+        // is unknown when every poll failed (or none was made), and names the failed polls otherwise
+        if status == CapabilityStatus::NotObserved && *planted && !hits.contains(family) {
+            if outcome.unknown() {
+                status = CapabilityStatus::Unavailable;
+                note = if outcome.polled == 0 {
+                    "probes planted through the harness; result unknown: no out-of-band poll was made".to_string()
+                } else {
+                    format!(
+                        "probes planted through the harness; result unknown: no out-of-band poll succeeded ({} of {} polls failed)",
+                        outcome.failed, outcome.polled
+                    )
+                };
+            } else if outcome.skipped > 0 {
+                // entries were delivered that could not be read, and a server hands each out once: a
+                // callback may have been among them, so later empty answers prove nothing
+                status = CapabilityStatus::Unavailable;
+                note = "probes planted through the harness; result unknown: callbacks may have arrived that could not be read".to_string();
+            } else if outcome.failed > 0 {
+                note = format!("{note}; {} of {} polls failed, so a callback may have been missed", outcome.failed, outcome.polled);
+            }
+            // nothing shows that a callback could arrive (the DNS port is not the one a resolver asks and
+            // no query came): the missing hit proves nothing; the note names the port to forward
+            if unreachable && status == CapabilityStatus::NotObserved {
+                status = CapabilityStatus::Degraded;
+            }
+        }
+        // callbacks that arrived but were not understood: no result may claim to be complete
+        if *planted && outcome.skipped > 0 {
+            note = format!("{note}; {} {cause}", outcome.skipped);
+        }
+        // Inputs that were left out (or refused) were not probed, so "nothing observed" holds for the other
+        // inputs only. The status follows the shared table of the other families: some probed and some
+        // not is `Degraded`; none probed, all refused by the method or address rule, is `PolicyBlocked`;
+        // none probed for another reason (budget, request never built), with or without refused ones, is
+        // `Unassessed`. A family that is unknown stays `Unavailable` with both reasons named, a hit keeps
+        // `Supported`, and an input outside the scope is only named (the operator's choice).
+        let left_out = registry.unprobed(family);
+        let counted = |kind: fn(Unprobed) -> bool| -> usize { left_out.iter().filter(|(r, _)| kind(*r)).map(|(_, n)| n).sum() };
+        let refused = counted(|r| matches!(r, Unprobed::MethodRefused | Unprobed::AddressRefused));
+        let other = counted(|r| matches!(r, Unprobed::RequestBudget | Unprobed::FamilyBudget | Unprobed::NotBuilt | Unprobed::NoConnection));
+        let total = counted(|_| true);
+        if total > 0 {
+            let reasons: Vec<String> = left_out.iter().map(|(r, n)| format!("{n} {}", r.label())).collect();
+            let text = format!(
+                "{total} input{} not probed{} ({})",
+                if total == 1 { " was" } else { "s were" },
+                if *planted { " in full" } else { "" },
+                reasons.join(", ")
+            );
+            match status {
+                CapabilityStatus::NotObserved if *planted && refused + other > 0 => status = CapabilityStatus::Degraded,
+                CapabilityStatus::NotObserved | CapabilityStatus::PolicyBlocked if !*planted && other > 0 => {
+                    status = CapabilityStatus::Unassessed;
+                    note = "nothing was sent for this family".to_string();
+                }
+                // only inputs outside the scope: the status stays, but "no injectable loci" would say that
+                // there were none
+                CapabilityStatus::NotObserved if !*planted => note = "nothing was sent for this family".to_string(),
+                _ => {}
+            }
+            note = format!("{note}; {text}");
+        }
+        // a limit of the collaborator that bounds every family (the status stays what it is)
+        if let Some(limit) = limit {
+            note = format!("{note}; {limit}");
+        }
         report
             .family_coverage
             .push(FamilyCoverage::new(family.clone(), status, note));
@@ -173,7 +324,7 @@ fn reconciled_status(
     } else if policy_blocked {
         (
             CapabilityStatus::PolicyBlocked,
-            "probe policy-disabled by the send-monopoly method/destructive gate (needs --allow-destructive)".to_string(),
+            "probe policy-disabled by the send-monopoly method/destructive gate".to_string(),
         )
     } else {
         (
@@ -186,6 +337,12 @@ fn reconciled_status(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_logged_text_of_a_poll_error_holds_no_url_with_secretscan() {
+        let e = anyhow::anyhow!("error sending request for url (https://collab.example/poll?id=x&secret=s3cret)");
+        assert_eq!(logged(&e).contains("s3cret"), !cfg!(feature = "secretscan"));
+    }
 
     #[test]
     fn reconciled_status_hit_is_supported() {

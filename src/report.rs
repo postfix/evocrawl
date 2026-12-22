@@ -129,7 +129,7 @@ impl DomCapabilityRow {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EvoProvenance {
     /// Forms the ESM surfaced via fill→submit→reveal (not by BFS link-following).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "crate::surface::page_forms")]
     pub discovered_forms: Vec<PageForm>,
     /// Endpoints the ESM surfaced (submit redirect targets / captured requests).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -307,7 +307,8 @@ fn evo_xss_execution_match(url_or_endpoint: &str, evo: &EvoProvenance) -> bool {
 }
 
 /// The structured attack-surface report (OUT-01).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(not(feature = "secretscan"), derive(Debug))]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttackSurface {
     /// The seed URL the crawl started from.
     pub seed: String,
@@ -316,6 +317,7 @@ pub struct AttackSurface {
     /// Discovered pages with status + auth state.
     pub pages: Vec<PageEntry>,
     /// Forms + inputs discovered across all pages.
+    #[serde(with = "crate::surface::page_forms")]
     pub forms: Vec<PageForm>,
     /// Normalized endpoint/parameter inventory (dynamic duplicates collapsed).
     pub endpoints: Vec<Endpoint>,
@@ -342,6 +344,16 @@ pub struct AttackSurface {
     #[cfg(feature = "proto")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rest_operations: Vec<crate::surface::RestOperation>,
+    /// Exposed credentials found by the passive secret scan during the crawl (SECRET-01). Gated on
+    /// `secretscan` + `skip_serializing_if`: absent from the default build (byte-unchanged default)
+    /// and omitted from JSON when empty. Carried per the 2026-09-07 product decision — the value is
+    /// in each finding.
+    #[cfg(feature = "secretscan")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_findings: Vec<crate::secretscan::SecretFinding>,
+    #[cfg(feature = "secretscan")]
+    #[serde(default, skip_serializing_if = "crate::secretscan::Coverage::is_complete")]
+    pub secret_coverage: crate::secretscan::Coverage,
     /// Recovered GraphQL operations (P36, GRAPHQL-01..03). Gated on `proto` + `skip_serializing_if`
     /// exactly like `rest_operations` (byte-unchanged default; omitted when empty). Owned-String
     /// records keep `AttackSurface: Eq`.
@@ -407,24 +419,354 @@ impl ReportFormat {
     }
 }
 
+#[cfg(feature = "secretscan")]
+impl std::fmt::Debug for AttackSurface {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AttackSurface(<redacted>)")
+    }
+}
+
+/// A form discovered on a page. Extraction lower-cases `method`, `enctype` and the control type, so
+/// they are also checked in upper case; names, values and placeholders are page text.
+#[cfg(feature = "secretscan")]
+fn redact_form(
+    secrets: &crate::secretscan::Secrets,
+    page_form: &mut PageForm,
+    pages: &mut Vec<(std::sync::Arc<str>, std::sync::Arc<str>)>,
+) {
+    use crate::surface::{Form, Input};
+    let PageForm { url, form: Form { method, action, inputs, enctype } } = page_form;
+    // The forms of a page share one address: redact it once per page, and keep it shared.
+    let original = url.clone();
+    match pages.iter().find(|(old, _)| std::sync::Arc::ptr_eq(old, url)) {
+        Some((_, redacted)) => *url = redacted.clone(),
+        None => {
+            let old = url.clone();
+            let mut text = url.to_string();
+            secrets.redact(&mut text);
+            if *text != **url {
+                *url = std::sync::Arc::from(text);
+            }
+            pages.push((old, url.clone()));
+        }
+    }
+    // an action that is the address of the page stays the one allocation of the page address
+    if **action == *original {
+        *action = url.clone();
+    } else {
+        let mut text = action.to_string();
+        secrets.redact(&mut text);
+        *action = std::sync::Arc::from(text);
+    }
+    secrets.redact_normalized(method);
+    enctype.iter_mut().for_each(|value| secrets.redact_normalized(value));
+    for input in inputs {
+        let Input { name, kind, value, placeholder } = input;
+        secrets.redact_text(name);
+        secrets.redact_normalized(kind);
+        value.iter_mut().chain(placeholder).for_each(|text| secrets.redact_text(text));
+    }
+}
+
+/// `entries` with every name that holds a value replaced by a placeholder, each one distinct and
+/// none equal to a name that was kept, so that two withheld names stay two entries.
+#[cfg(all(feature = "secretscan", feature = "proto"))]
+fn redact_names<T, M: FromIterator<(String, T)>>(
+    secrets: &crate::secretscan::Secrets,
+    entries: impl IntoIterator<Item = (String, T)>,
+    mut visit: impl FnMut(&mut T),
+) -> M {
+    let (mut kept, mut withheld) = (Vec::new(), Vec::new());
+    for (name, mut item) in entries {
+        visit(&mut item);
+        let mut shown = name.clone();
+        secrets.redact_text(&mut shown);
+        if shown == name { kept.push((name, item)) } else { withheld.push(item) }
+    }
+    let taken: std::collections::HashSet<String> = kept.iter().map(|(name, _)| name.clone()).collect();
+    let placeholders = (0..).map(|n| match n {
+        0 => crate::secretscan::REDACTED_LOCATION.to_owned(),
+        n => format!("{}#{n}", crate::secretscan::REDACTED_LOCATION),
+    });
+    let fresh = placeholders.filter(|name| !taken.contains(name));
+    kept.into_iter().chain(fresh.zip(withheld)).collect()
+}
+
+/// Every string of a JSON value, and every key of its objects. Page text: a `%` that starts no
+/// escape is an ordinary character.
+#[cfg(all(feature = "secretscan", feature = "proto"))]
+fn redact_json(secrets: &crate::secretscan::Secrets, value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(text) => secrets.redact_text(text),
+        serde_json::Value::Array(items) => items.iter_mut().for_each(|item| redact_json(secrets, item)),
+        serde_json::Value::Object(map) => {
+            *map = redact_names(secrets, std::mem::take(map), |item| redact_json(secrets, item));
+        }
+        _ => {}
+    }
+}
+
+#[cfg(all(feature = "secretscan", feature = "proto"))]
+fn redact_schema(secrets: &crate::secretscan::Secrets, schema: &mut crate::surface::BodyFieldSchema) {
+    use crate::surface::BodyFieldSchema;
+    let BodyFieldSchema {
+        field_type, required: _, min, max, exclusive_min, exclusive_max, multiple_of, pattern, enum_values, items, properties, read_only: _,
+    } = schema;
+    // names, bounds and patterns come from a server's description: page text
+    let redact = |value: &mut String| secrets.redact_text(value);
+    redact(field_type);
+    [min, max, exclusive_min, exclusive_max, multiple_of, pattern].into_iter().flatten().for_each(redact);
+    enum_values.iter_mut().for_each(redact);
+    if let Some(items) = items {
+        redact_schema(secrets, items);
+    }
+    *properties = redact_names(secrets, std::mem::take(properties), |property| redact_schema(secrets, property));
+}
+
+/// The recovered protocol operations. A scan-time enricher adds more after redaction has run; that
+/// path is outside this pass.
+#[cfg(all(feature = "secretscan", feature = "proto"))]
+fn redact_protocols(
+    secrets: &crate::secretscan::Secrets,
+    rest: &mut [crate::surface::RestOperation],
+    graphql: &mut [crate::surface::GraphQlOperation],
+    ws: &mut [crate::surface::WsEndpoint],
+    soap: &mut [crate::surface::SoapOperation],
+    grpc: &mut [crate::surface::GrpcWebEndpoint],
+    asyncapi: &mut [crate::surface::AsyncApiChannel],
+) {
+    use crate::surface::{AsyncApiChannel, GraphQlArg, GraphQlOperation, GrpcWebEndpoint, RestOperation, RestParam, SoapOperation, WsEndpoint, WsMessage};
+    let redact = |value: &mut String| secrets.redact(value);
+    for operation in rest {
+        let RestOperation {
+            method, path, server, params, has_request_body: _, request_body_media_types, security, provenance,
+            reachable: _, mutating: _, request_body_schema,
+        } = operation;
+        [method, path, server].into_iter().for_each(redact);
+        for param in params {
+            let RestParam { name, location, required: _ } = param;
+            [name, location].into_iter().for_each(redact);
+        }
+        [request_body_media_types, security, provenance].into_iter().flatten().for_each(redact);
+        if let Some(schema) = request_body_schema {
+            redact_schema(secrets, schema);
+        }
+    }
+    for operation in graphql {
+        let GraphQlOperation {
+            name, op_type, endpoint, args, return_type, recovery, schema_existence: _, operation_reachable: _, mutating: _,
+        } = operation;
+        [name, op_type, endpoint, return_type, recovery].into_iter().for_each(redact);
+        for arg in args {
+            let GraphQlArg { name, type_name, required: _ } = arg;
+            [name, type_name].into_iter().for_each(redact);
+        }
+    }
+    for endpoint in ws {
+        let WsEndpoint { url, discovery, subprotocol, messages } = endpoint;
+        [url, discovery, subprotocol].into_iter().for_each(redact);
+        for message in messages {
+            let WsMessage { direction, frame_type, envelope, correlation_id } = message;
+            [direction, frame_type, envelope, correlation_id].into_iter().for_each(redact);
+        }
+    }
+    for operation in soap {
+        let SoapOperation { name, soap_action, endpoint, binding_style, soap_version, provenance, reachable: _ } = operation;
+        [name, soap_action, endpoint, binding_style, soap_version].into_iter().for_each(redact);
+        provenance.iter_mut().for_each(redact);
+    }
+    for endpoint in grpc {
+        let GrpcWebEndpoint { service, method, endpoint, content_subtype, schema_coverage, reachable: _, reflect_transport } = endpoint;
+        [service, method, endpoint, content_subtype, schema_coverage, reflect_transport].into_iter().for_each(redact);
+    }
+    for channel in asyncapi {
+        let AsyncApiChannel { name, address, protocol, action, binding_coverage, reachable: _ } = channel;
+        [name, address, protocol, action, binding_coverage].into_iter().for_each(redact);
+    }
+}
+
+/// A crawl report that [`AttackSurface::from_report`] can read: the report itself (its lists move
+/// into the surface) or a reference to it (the fields the surface reads are copied).
+pub trait SurfaceSource {
+    /// The report, owned.
+    fn into_report(self) -> CrawlReport;
+}
+
+impl SurfaceSource for CrawlReport {
+    fn into_report(self) -> CrawlReport {
+        self
+    }
+}
+
+impl SurfaceSource for &CrawlReport {
+    fn into_report(self) -> CrawlReport {
+        self.clone_for_surface()
+    }
+}
+
 impl AttackSurface {
+    /// Withhold every location, label and text of the surface that holds a reported value or key
+    /// text (SECRET-02). One matcher serves the whole pass. Every field is bound by an exhaustive
+    /// pattern without `..`, so a field added to one of these types does not compile until it is
+    /// decided here: redacted, or left with a stated reason (a fixed label, a number, a digest).
+    #[cfg(feature = "secretscan")]
+    pub fn redact_secret_locations(&mut self) {
+        use crate::secretscan::{Secrets, WITHHELD_SEED};
+        let secrets = Secrets::new(&self.secret_findings, self.secret_coverage.is_partial());
+        let Self {
+            seed,
+            // fixed enum label
+            stopped_reason: _,
+            pages,
+            forms,
+            endpoints,
+            discovered_endpoints,
+            evo,
+            // a fixed label of the run
+            evo_fidelity: _,
+            target_revision,
+            #[cfg(feature = "proto")]
+            rest_operations,
+            secret_findings,
+            // an enum
+            secret_coverage: _,
+            #[cfg(feature = "proto")]
+            graphql_operations,
+            #[cfg(feature = "proto")]
+            ws_endpoints,
+            #[cfg(feature = "proto")]
+            soap_operations,
+            #[cfg(feature = "proto")]
+            grpcweb_endpoints,
+            #[cfg(feature = "proto")]
+            asyncapi_channels,
+            #[cfg(feature = "proto")]
+            declared_invariants,
+            #[cfg(feature = "multistep")]
+            declared_flows,
+        } = self;
+        let redact = |value: &mut String| secrets.redact(value);
+        if secrets.sensitive(seed) {
+            *seed = WITHHELD_SEED.to_owned();
+        }
+        for page in pages {
+            let PageEntry { url, status: _, auth_state: _ } = page; // a number; a fixed label
+            redact(url);
+        }
+        let mut form_pages = Vec::new();
+        for form in forms.iter_mut().chain(&mut evo.discovered_forms) {
+            redact_form(&secrets, form, &mut form_pages);
+        }
+        for endpoint in endpoints {
+            let Endpoint { template, params } = endpoint;
+            redact(template);
+            params.iter_mut().for_each(redact);
+        }
+        for endpoint in discovered_endpoints.iter_mut().chain(&mut evo.discovered_endpoints) {
+            let DiscoveredEndpoint { url, method, source } = endpoint;
+            // the method comes from `data-method` or the first argument of `open`
+            [url, method, source].into_iter().for_each(redact);
+        }
+        let crate::revision::TargetRevision {
+            // 64-bit digests, not page text
+            revision_id: _,
+            asset_fingerprints,
+            schema_fingerprint: _,
+            build_headers,
+            // operator input
+            deployment_id: _,
+            first_seen: _,
+            last_confirmed: _,
+        } = target_revision;
+        asset_fingerprints.iter_mut().for_each(redact);
+        build_headers.retain(|key, value| !secrets.sensitive(key) && !secrets.sensitive(value));
+        let EvoProvenance { discovered_forms: _, discovered_endpoints: _, reveal_edges, execution_xss, taint_flows, dom_capabilities } = evo;
+        for edge in reveal_edges {
+            let RevealEdge { trigger, revealed } = edge;
+            redact(trigger);
+            revealed.iter_mut().for_each(redact);
+        }
+        for execution in execution_xss {
+            let ExecutionXssRecord { url, detail } = execution;
+            redact(url);
+            detail.iter_mut().for_each(redact);
+        }
+        for flow in taint_flows {
+            let TaintFlowRecord { url, source, sink, confidence: _ } = flow;
+            [url, source, sink].into_iter().for_each(redact);
+        }
+        for capability in dom_capabilities {
+            // the sidecar fills all three from a page object
+            let DomCapabilityRow { family, status, reason } = capability;
+            [family, status, reason].into_iter().for_each(redact);
+        }
+        #[cfg(feature = "proto")]
+        {
+            redact_protocols(
+                &secrets,
+                rest_operations,
+                graphql_operations,
+                ws_endpoints,
+                soap_operations,
+                grpcweb_endpoints,
+                asyncapi_channels,
+            );
+            for invariant in declared_invariants {
+                let crate::surface::DeclaredInvariant { method, path, server, field, kind: _, source: _, constraint } = invariant;
+                [method, path, server, field].into_iter().for_each(redact);
+                redact_json(&secrets, constraint);
+            }
+        }
+        #[cfg(feature = "multistep")]
+        for flow in declared_flows {
+            use crate::surface::{DeclaredFlow, FlowVariant, Step, WitnessSpec};
+            let DeclaredFlow { id, source: _, steps, variants } = flow;
+            redact(id);
+            for step in steps {
+                let Step { id, order: _, method, url, field, body, privileged: _, prerequisites, auth_transition: _, witness } = step;
+                [id, method, url, field].into_iter().chain(body).for_each(redact);
+                prerequisites.iter_mut().for_each(redact);
+                if let Some(WitnessSpec { readback_url, sink_class }) = witness {
+                    redact(readback_url);
+                    sink_class.iter_mut().for_each(redact);
+                }
+            }
+            for variant in variants {
+                let FlowVariant { id, steps } = variant;
+                redact(id);
+                steps.iter_mut().for_each(redact);
+            }
+        }
+        // a finding keeps its exact location unless that holds another finding's value or key text
+        for finding in secret_findings {
+            if secrets.finding(finding) {
+                finding.url = crate::secretscan::REDACTED_LOCATION.to_owned();
+            }
+        }
+    }
+
     /// Build the attack surface from a completed crawl report.
     ///
     /// Pages come from the fetched set; forms are carried through verbatim; the endpoint inventory
     /// observes every fetched page URL plus every form action so both navigated URLs and form
     /// targets are normalized and deduplicated (EXTRACT-03).
-    pub fn from_report(report: &CrawlReport) -> Self {
+    ///
+    /// Given the report by value, the lists move into the surface; given a reference, the fields
+    /// the surface reads are copied first. A crawl that ends in a report of millions of entries
+    /// must pass it by value (`from_report(report)`), or the entries are held twice.
+    pub fn from_report(report: impl SurfaceSource) -> Self {
+        let report = report.into_report();
         let mut inv = SurfaceInventory::new();
 
         let mut pages = Vec::with_capacity(report.fetched.len());
-        for p in &report.fetched {
+        for p in report.fetched {
             if let Ok(u) = Url::parse(&p.url) {
                 inv.observe(&u);
             }
             pages.push(PageEntry {
-                url: p.url.clone(),
+                url: p.url,
                 status: p.status,
-                auth_state: p.auth_state.clone(),
+                auth_state: p.auth_state,
             });
         }
 
@@ -442,19 +784,20 @@ impl AttackSurface {
             }
         }
 
-        AttackSurface {
-            seed: report.seed.clone(),
+        #[allow(unused_mut)]
+        let mut surface = AttackSurface {
+            seed: report.seed,
             stopped_reason: report.stopped_reason,
             pages,
-            forms: report.forms.clone(),
+            forms: report.forms,
             endpoints: inv.into_endpoints(),
-            discovered_endpoints: report.discovered_endpoints.clone(),
+            discovered_endpoints: report.discovered_endpoints,
             // Additive evo provenance carried through verbatim (EVO-08a); the pre-P17 fields above
             // are untouched, so detect consumes the surface byte-for-byte unchanged.
             evo_fidelity: EvoRunFidelity::for_surface(&report.evo),
-            evo: report.evo.clone(),
+            evo: report.evo,
             // The seed-pinned target revision (REVISION-02).
-            target_revision: report.target_revision.clone(),
+            target_revision: report.target_revision,
             #[cfg(feature = "proto")]
             rest_operations: {
                 // v15.0 DISCOVER-10 (P85): the crawl-path discovery loop folds discovered ops onto
@@ -462,7 +805,7 @@ impl AttackSurface {
                 // output stays byte-identical (still empty).
                 #[cfg(feature = "discover")]
                 {
-                    report.rest_operations.clone()
+                    report.rest_operations
                 }
                 #[cfg(not(feature = "discover"))]
                 {
@@ -472,7 +815,7 @@ impl AttackSurface {
             #[cfg(feature = "proto")]
             graphql_operations: Vec::new(),
             #[cfg(feature = "proto")]
-            ws_endpoints: report.ws_endpoints.clone(),
+            ws_endpoints: report.ws_endpoints,
             #[cfg(feature = "proto")]
             soap_operations: Vec::new(),
             #[cfg(feature = "proto")]
@@ -483,7 +826,14 @@ impl AttackSurface {
             declared_invariants: Vec::new(),
             #[cfg(feature = "multistep")]
             declared_flows: Vec::new(),
-        }
+            #[cfg(feature = "secretscan")]
+            secret_findings: report.secret_findings,
+            #[cfg(feature = "secretscan")]
+            secret_coverage: report.secret_coverage,
+        };
+        #[cfg(feature = "secretscan")]
+        surface.redact_secret_locations();
+        surface
     }
 
     /// Total number of form inputs across all forms.
@@ -532,6 +882,14 @@ impl AttackSurface {
             "endpoints": self.endpoints.len(),
             "discovered_endpoints": self.discovered_endpoints.len(),
         });
+        #[cfg(feature = "secretscan")]
+        let meta = {
+            let mut meta = meta;
+            if !self.secret_coverage.is_complete() {
+                meta["secret_coverage"] = serde_json::to_value(self.secret_coverage)?;
+            }
+            meta
+        };
         writeln!(w, "{}", serde_json::to_string(&meta)?)?;
 
         for p in &self.pages {
@@ -539,8 +897,9 @@ impl AttackSurface {
             tag(&mut v, "page");
             writeln!(w, "{}", serde_json::to_string(&v)?)?;
         }
-        for f in &self.forms {
-            let mut v = serde_json::to_value(f)?;
+        for i in 0..self.forms.len() {
+            // the address of the page only with the first form of a run; no `action` that is the page
+            let mut v = crate::surface::page_forms::entry_value(&self.forms, i);
             tag(&mut v, "form");
             writeln!(w, "{}", serde_json::to_string(&v)?)?;
         }
@@ -552,6 +911,12 @@ impl AttackSurface {
         for d in &self.discovered_endpoints {
             let mut v = serde_json::to_value(d)?;
             tag(&mut v, "discovered_endpoint");
+            writeln!(w, "{}", serde_json::to_string(&v)?)?;
+        }
+        #[cfg(feature = "secretscan")]
+        for finding in &self.secret_findings {
+            let mut v = serde_json::to_value(finding)?;
+            tag(&mut v, "secret_finding");
             writeln!(w, "{}", serde_json::to_string(&v)?)?;
         }
         // v4 DOM-taint (OUT-07): each confirmed source→sink flow surfaces as a distinct
@@ -703,6 +1068,10 @@ mod tests {
             declared_invariants: Vec::new(),
             #[cfg(feature = "multistep")]
             declared_flows: Vec::new(),
+            #[cfg(feature = "secretscan")]
+            secret_findings: Vec::new(),
+            #[cfg(feature = "secretscan")]
+            secret_coverage: Default::default(),
             stopped_reason: StopReason::Completed,
             pages: vec![
                 PageEntry {

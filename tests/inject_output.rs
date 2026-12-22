@@ -14,6 +14,8 @@
 
 #![cfg(feature = "inject")]
 
+mod common;
+
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 
@@ -87,6 +89,10 @@ fn empty_surface() -> AttackSurface {
         declared_invariants: Vec::new(),
         #[cfg(feature = "multistep")]
         declared_flows: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_findings: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_coverage: Default::default(),
     }
 }
 
@@ -136,13 +142,10 @@ fn family_table() -> Vec<FamilyCoverage> {
 fn synthetic_report() -> ScanReport {
     let findings = KIND_CWE.iter().map(|(kind, cwe)| finding(kind, *cwe)).collect();
     ScanReport {
-        surface: empty_surface(),
         findings,
-        finding_fidelity: Vec::new(),
-        coverage: Vec::new(),
-        #[cfg(feature = "proto")]
-        adapter_capabilities: Vec::new(),
+        notes: Vec::new(),
         family_coverage: family_table(),
+        ..crate::common::blank_report(empty_surface())
     }
 }
 

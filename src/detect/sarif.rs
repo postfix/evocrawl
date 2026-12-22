@@ -55,9 +55,18 @@ fn fnv1a(key: &str) -> String {
     format!("{hash:016x}")
 }
 
-/// Fingerprint a finding by `kind|endpoint|param`.
+/// Is this an idor finding that was made without a check (the not-found, public or control check
+/// was not made, or a control gave no usable answer)? Such a finding is capped, and the detector
+/// reports a later fully checked finding of the same endpoint beside it.
+fn is_capped_idor(f: &Finding) -> bool {
+    f.kind == "idor" && (f.evidence.contains("check not made") || f.evidence.contains("control gave no usable answer"))
+}
+
+/// Fingerprint a finding by `kind|method|endpoint|param`; a capped idor finding has its own (`|capped`), so
+/// code scanning keeps it apart from the checked finding of the same endpoint.
 fn fingerprint(f: &Finding) -> String {
-    fnv1a(&format!("{}|{}|{}", f.kind, f.endpoint, f.param))
+    let capped = if is_capped_idor(f) { "|capped" } else { "" };
+    fnv1a(&format!("{}|{}|{}|{}{capped}", f.kind, f.request.method, f.endpoint, f.param))
 }
 
 /// Build one SARIF `reportingDescriptor` (rule) from a representative finding of its kind.
@@ -238,6 +247,13 @@ pub fn to_sarif(report: &ScanReport) -> Value {
             json!(report.grpcweb_mutate_status),
         );
     }
+    #[cfg(feature = "secretscan")]
+    if !report.surface.secret_coverage.is_complete() {
+        props.insert(
+            "evocrawl/secret_coverage".to_string(),
+            json!(report.surface.secret_coverage),
+        );
+    }
     #[cfg(feature = "inject")]
     if !report.family_coverage.is_empty() {
         props.insert(
@@ -286,6 +302,14 @@ pub fn to_sarif(report: &ScanReport) -> Value {
     }
     if !props.is_empty() {
         run["properties"] = Value::Object(props);
+    }
+    // What a detector could not test (`ScanReport::notes`) is one run-level notification of the
+    // run's single invocation, which did run to the end. No note ⇒ no `invocations` key
+    // (byte-identical SARIF).
+    if !report.notes.is_empty() {
+        let notifications: Vec<Value> =
+            report.notes.iter().map(|n| json!({"level": "note", "message": {"text": n}})).collect();
+        run["invocations"] = json!([{"executionSuccessful": true, "toolExecutionNotifications": notifications}]);
     }
 
     json!({

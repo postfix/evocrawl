@@ -113,7 +113,7 @@ const IGN: &str = "requires real Chrome + built evocrawl-sidecar; run: cargo bui
 
 /// DOMTAINT-01: only a high-entropy sub-window of the marker reaches innerHTML -> a `partial`
 /// (char/substring-provenance) flow that is **Tentative**, never Firm.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires real Chrome + built evocrawl-sidecar"]
 async fn char_provenance_partial_is_tentative() {
     let bin = sidecar_bin();
@@ -147,7 +147,7 @@ async fn char_provenance_partial_is_tentative() {
 
 /// DOMTAINT-01 FIRING control: a benign string + a below-threshold marker fragment near a sink stay
 /// NotObserved — NO location taint flow is recorded (the FP-flood / determinism guard).
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires real Chrome + built evocrawl-sidecar"]
 async fn char_provenance_benign_control_stays_notobserved() {
     let bin = sidecar_bin();
@@ -171,7 +171,7 @@ async fn char_provenance_benign_control_stays_notobserved() {
 
 /// DOMTAINT-02: an incomplete sanitizer lets the <img onerror> through; the full marker reaches the
 /// executing innerHTML sink AND __xss fires -> **Firm** with `sanitizer_bypassed=true`.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires real Chrome + built evocrawl-sidecar"]
 async fn sanitizer_bypass_is_firm_only_on_execution() {
     let bin = sidecar_bin();
@@ -210,7 +210,7 @@ async fn sanitizer_bypass_is_firm_only_on_execution() {
 /// DOMTAINT-02 FIRING control: a CORRECT HTML-encode neutralizes the payload, so it never executes.
 /// The marker still flows (Tentative), but with NO execution there is NO sanitizer-bypass witness and
 /// NO Firm — turns RED if a bypass witness is claimed without execution.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires real Chrome + built evocrawl-sidecar"]
 async fn sanitizer_correct_neutralization_control_stays_tentative() {
     let bin = sidecar_bin();

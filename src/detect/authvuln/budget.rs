@@ -48,6 +48,12 @@ impl FamilyBudgets {
         Self::new(DEFAULT_PER_FAMILY_PROBES)
     }
 
+    /// Sized for `operations` probes per family: the default ceiling, or more when the operations
+    /// need more, so that a long surface is not left untested by the default alone.
+    pub fn for_operations(operations: usize) -> Self {
+        Self::new(DEFAULT_PER_FAMILY_PROBES.max(operations))
+    }
+
     /// The reserved partition for `family`, or `None` if the name is not a known authvuln family.
     pub fn for_family(&self, family: &str) -> Option<&EnumBudget> {
         self.partitions

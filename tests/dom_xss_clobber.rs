@@ -99,7 +99,7 @@ fn policy(port: u16) -> WirePolicy {
 /// DOMSINK-03 / ✎RT-B1: the per-candidate DOM-clobbering oracle drives ONE candidate clobber state
 /// and observes `__xss` firing for THAT probe -> a `domClobbering->innerHTML` taint finding carrying
 /// a non-empty `gadget_chain` whose step is `executed=true`, tiered **per-candidate `Firm`**.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires real Chrome + built evocrawl-sidecar; run: cargo build -p evocrawl-sidecar && cargo test -p evocrawl --features sidecar,dom-xss --test dom_xss_clobber -- --ignored --nocapture"]
 async fn clobber_gadget_fires_per_candidate_firm() {
     let bin = sidecar_bin();
@@ -137,7 +137,7 @@ async fn clobber_gadget_fires_per_candidate_firm() {
 /// keep the candidate `executed=false`: NO Firm gadget finding, and a `dom-clobbering`/`NotObserved`
 /// capability row. Turns RED if the oracle fires from the per-run stamp instead of the per-candidate
 /// delta (the exact ✎RT-B1 defect).
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires real Chrome + built evocrawl-sidecar; run: cargo build -p evocrawl-sidecar && cargo test -p evocrawl --features sidecar,dom-xss --test dom_xss_clobber -- --ignored --nocapture"]
 async fn clobber_benign_control_stays_notobserved() {
     let bin = sidecar_bin();

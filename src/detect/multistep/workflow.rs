@@ -33,7 +33,6 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use parking_lot::Mutex;
 
@@ -42,14 +41,13 @@ use super::coverage::FamilyCoverage;
 use crate::capability::CapabilityStatus;
 use crate::detect::Detector;
 use crate::detect::candidate::{Candidate, Locus};
-use crate::detect::findings::{Confidence, Finding, Severity};
+use crate::detect::findings::{next_marker_counters, scan_marker, scan_nonce, Confidence, Finding, SendVerdict, Severity, Skipped};
 use crate::detect::harness::{Harness, HarnessError, HarnessResult};
 use crate::report::AttackSurface;
 use crate::surface::{DeclaredFlow, Step};
 
-/// Deterministic probe counter (SEC-13 hygiene — self-identifying, no captured secret/PII leak).
-/// Each probe carries a unique sentinel marker used for the effect-witness readback.
-static PROBE_COUNTER: AtomicUsize = AtomicUsize::new(0);
+// Each probe carries a unique sentinel marker used for the effect-witness readback (SEC-13 hygiene:
+// self-identifying, no captured secret/PII leak).
 
 /// The finding kind for a step-SKIP violation (CWE-841).
 pub const KIND_SKIP: &str = "workflow-step-skip";
@@ -93,11 +91,12 @@ impl ProbeKind {
 #[derive(Default)]
 struct Obs {
     has_flows: bool,
+    /// A step request was sent.
     probed: bool,
-    policy_blocked: bool,
     firm: bool,
     tentative: bool,
-    budget_exhausted: bool,
+    /// What was not tested: a refused request, a spent budget, a readback that was cut or refused.
+    skipped: Skipped,
 }
 
 /// The workflow-bypass oracle detector (MULTISTEP-03/04/07).
@@ -222,7 +221,7 @@ impl Detector for WorkflowBypassDetector {
                             },
                             None => Locus::FormField {
                                 field: step.field.clone(),
-                                other_fields: Vec::new(),
+                                controls: Default::default(),
                             },
                         };
                         cands.push(Candidate {
@@ -280,16 +279,13 @@ impl Detector for WorkflowBypassDetector {
             };
 
             // Spend one probe unit.
-            {
-                self.obs.lock().probed = true;
-            }
             if !self.spend_probe() {
-                self.obs.lock().budget_exhausted = true;
+                self.obs.lock().skipped.refusal(&HarnessError::BudgetExhausted);
                 return Ok(Vec::new());
             }
 
-            let id = PROBE_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let marker = format!("evoWF{id:x}");
+            // One counter for the whole process, so no other detector hands out the same marker.
+            let marker = scan_marker("evo", next_marker_counters(1), scan_nonce());
 
             let seed = self.seed.lock().clone();
             let ctx = ProbeCtx {
@@ -350,16 +346,11 @@ impl Detector for WorkflowBypassDetector {
                  (acceptance-only / Tentative)"
                     .to_string(),
             )
-        } else if obs.policy_blocked {
+        } else if obs.skipped.total() > 0 {
             (
-                CapabilityStatus::PolicyBlocked,
-                "workflow probe was a mutating op gated off (supply --allow-destructive to confirm)"
-                    .to_string(),
-            )
-        } else if obs.budget_exhausted {
-            (
-                CapabilityStatus::NotObserved,
-                "probe partition exhausted before a violation — remaining candidates Unassessed"
+                obs.skipped.status(obs.probed, CapabilityStatus::NotObserved),
+                "no violation found, and not every step was tested (--allow-destructive tests a \
+                 mutating step)"
                     .to_string(),
             )
         } else {
@@ -369,6 +360,7 @@ impl Detector for WorkflowBypassDetector {
                     .to_string(),
             )
         };
+        let note = obs.skipped.annotate(&note);
         vec![FamilyCoverage::new(Self::family(), status, note)]
     }
 }
@@ -380,6 +372,22 @@ fn accepted(status: u16) -> bool {
 }
 
 impl WorkflowBypassDetector {
+    /// Send one probe request. `None`: a gate refused it (counted, nothing was sent); a request error
+    /// is the caller's error. Only the status of the answer is read, so a cut body does not matter.
+    async fn inject_step(&self, harness: &Harness, candidate: &Candidate, payload: &str) -> anyhow::Result<Option<HarnessResult>> {
+        match harness.inject(candidate, payload).await {
+            Ok(r) => {
+                self.obs.lock().probed = true;
+                Ok(Some(r))
+            }
+            Err(HarnessError::Request(e)) => Err(e),
+            Err(e) => {
+                self.obs.lock().skipped.refusal(&e);
+                Ok(None)
+            }
+        }
+    }
+
     /// SKIP probe (MULTISTEP-03, CWE-841): attempt the privileged step directly without its
     /// prerequisite.
     async fn probe_skip(
@@ -389,18 +397,8 @@ impl WorkflowBypassDetector {
         marker: &str,
         ctx: &ProbeCtx<'_>,
     ) -> anyhow::Result<Vec<Finding>> {
-        let result = match harness.inject(candidate, marker).await {
-            Ok(r) => r,
-            Err(HarnessError::MethodDenied { .. }) => {
-                self.obs.lock().policy_blocked = true;
-                return Ok(Vec::new());
-            }
-            Err(
-                HarnessError::OutOfScope(_)
-                | HarnessError::DestructiveUrl(_)
-                | HarnessError::BudgetExhausted,
-            ) => return Ok(Vec::new()),
-            Err(HarnessError::Request(e)) => return Err(e),
+        let Some(result) = self.inject_step(harness, candidate, marker).await? else {
+            return Ok(Vec::new());
         };
 
         if !accepted(result.status) {
@@ -427,38 +425,18 @@ impl WorkflowBypassDetector {
         ctx: &ProbeCtx<'_>,
     ) -> anyhow::Result<Vec<Finding>> {
         // First submission (complete the step).
-        let first_marker = format!("{marker}a");
-        let first = match harness.inject(candidate, &first_marker).await {
-            Ok(r) => r,
-            Err(HarnessError::MethodDenied { .. }) => {
-                self.obs.lock().policy_blocked = true;
-                return Ok(Vec::new());
-            }
-            Err(
-                HarnessError::OutOfScope(_)
-                | HarnessError::DestructiveUrl(_)
-                | HarnessError::BudgetExhausted,
-            ) => return Ok(Vec::new()),
-            Err(HarnessError::Request(e)) => return Err(e),
+        let first_marker = format!("{marker}-a");
+        let Some(first) = self.inject_step(harness, candidate, &first_marker).await? else {
+            return Ok(Vec::new());
         };
         if !accepted(first.status) {
             return Ok(Vec::new()); // first submission rejected — step can't be completed at all
         }
 
         // Second submission (replay): a DIFFERENT marker to prove the step executed twice.
-        let second_marker = format!("{marker}b");
-        let second = match harness.inject(candidate, &second_marker).await {
-            Ok(r) => r,
-            Err(HarnessError::MethodDenied { .. }) => {
-                self.obs.lock().policy_blocked = true;
-                return Ok(Vec::new());
-            }
-            Err(
-                HarnessError::OutOfScope(_)
-                | HarnessError::DestructiveUrl(_)
-                | HarnessError::BudgetExhausted,
-            ) => return Ok(Vec::new()),
-            Err(HarnessError::Request(e)) => return Err(e),
+        let second_marker = format!("{marker}-b");
+        let Some(second) = self.inject_step(harness, candidate, &second_marker).await? else {
+            return Ok(Vec::new());
         };
 
         if !accepted(second.status) {
@@ -483,18 +461,8 @@ impl WorkflowBypassDetector {
         marker: &str,
         ctx: &ProbeCtx<'_>,
     ) -> anyhow::Result<Vec<Finding>> {
-        let result = match harness.inject(candidate, marker).await {
-            Ok(r) => r,
-            Err(HarnessError::MethodDenied { .. }) => {
-                self.obs.lock().policy_blocked = true;
-                return Ok(Vec::new());
-            }
-            Err(
-                HarnessError::OutOfScope(_)
-                | HarnessError::DestructiveUrl(_)
-                | HarnessError::BudgetExhausted,
-            ) => return Ok(Vec::new()),
-            Err(HarnessError::Request(e)) => return Err(e),
+        let Some(result) = self.inject_step(harness, candidate, marker).await? else {
+            return Ok(Vec::new());
         };
 
         if !accepted(result.status) {
@@ -543,12 +511,14 @@ impl WorkflowBypassDetector {
 
         // Read back the witness URL via Harness::observe (rate-limited by witness_budget above).
         let readback_url = join_url(seed, &witness.readback_url);
-        let effect_confirmed = match harness.observe(&readback_url).await {
-            Ok(r) => r.body.contains(marker),
-            Err(_) => false,
+        let readback = harness.observe(&readback_url).await;
+        // Only a whole readback is judged: a cut, refused or failed one says nothing about the effect.
+        let effect_confirmed = match self.obs.lock().skipped.judge(&readback) {
+            SendVerdict::Judged(r) => Some(r.body.contains(marker)),
+            _ => None,
         };
 
-        if effect_confirmed {
+        if effect_confirmed == Some(true) {
             // FIRM: effect witness fired ⇒ CWE emitted (MULTISTEP-07).
             Ok(vec![Finding {
                 kind: kind.to_string(),
@@ -568,13 +538,21 @@ impl WorkflowBypassDetector {
             }])
         } else {
             // TENTATIVE: readback-without-effect ⇒ Degraded (CWE NOT emitted).
-            Ok(vec![tentative_finding(
-                kind, cwe, spec.label, spec.detail, flow_id, step_id, &step.field, marker, result,
-                &format!(
+            let reason = if effect_confirmed.is_some() {
+                format!(
                     "the probe marker did NOT surface in the readback of `{}` — the side-effect \
                      is NOT confirmed",
                     witness.readback_url
-                ),
+                )
+            } else {
+                format!(
+                    "the readback of `{}` was not judged (its answer was cut, refused or failed) — \
+                     the side-effect is NOT confirmed",
+                    witness.readback_url
+                )
+            };
+            Ok(vec![tentative_finding(
+                kind, cwe, spec.label, spec.detail, flow_id, step_id, &step.field, marker, result, &reason,
             )])
         }
     }

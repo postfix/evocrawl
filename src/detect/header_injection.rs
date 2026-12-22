@@ -8,7 +8,7 @@
 //! ## A. Host-header reflection (CWE-644, `kind:"host-injection"`, Medium, Firm)
 //! A spoofed `Host` / `X-Forwarded-Host` reflected into a **server-generated absolute URL** (an
 //! `<a href>`, `<base href>`, `<link>`, a `content=`/`src=` URL, or a redirect `Location`) is the
-//! password-reset / cache-poisoning vector. A unique off-origin canary host `evohost<id>.invalid`
+//! password-reset / cache-poisoning vector. A unique off-origin canary host `<scan marker>.invalid` (`scan_marker`, so it carries the characters of the scan)
 //! (RFC 6761 reserved TLD ⇒ off-origin by construction) is injected as the header value via a
 //! detector-local `Locus::Header` candidate. **Firm** iff the canary appears as the **host of an
 //! absolute URL** in the response (never inert body text — mirrors `open_redirect.rs`'s host-parse
@@ -20,7 +20,7 @@
 //! at build time — `harness.rs:1108-1109`). RAW `\r\n` payloads (the harness percent-encodes query
 //! values, so a vulnerable server that decodes once and reflects unsanitized splits; a double-encoded
 //! `%250d%250a` is the negative control). **Firm** iff a distinct retained `set-cookie` header carries
-//! the canary cookie `evocrlf<id>`, OR the body starts with the forced-split marker `EVOCRLFBODY<id>`.
+//! the canary cookie (a `scan_marker`), OR the body starts with the forced-split marker (a `scan_marker`).
 //!
 //! ## Honest coverage `[RT] D44-1/D44-3`
 //! Top-line **`CapabilityStatus::Degraded`** whenever probed, never bare `Supported`. Generic
@@ -31,13 +31,12 @@
 use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use parking_lot::Mutex;
 use url::Url;
 
 use super::candidate::{Candidate, CandidateExtractor, Locus};
-use super::findings::{Confidence, Finding, Severity};
+use super::findings::{next_marker_counters, scan_marker, scan_nonce, Confidence, Finding, SendVerdict, Severity, Skipped};
 use super::harness::{Harness, HarnessError};
 use super::inject::budget::FamilyBudgets;
 use super::inject::coverage::FamilyCoverage;
@@ -45,9 +44,6 @@ use super::inject::param_name;
 use super::Detector;
 use crate::capability::CapabilityStatus;
 use crate::report::AttackSurface;
-
-/// Probe counter — makes every canary grep-unique across concurrent runs (mirrors `xss.rs`).
-static PROBE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 /// Request-header names carrying an attacker-controlled Host for the reflection sub-oracle.
 const HOST_HEADERS: &[&str] = &["Host", "X-Forwarded-Host"];
@@ -67,6 +63,8 @@ pub struct HeaderInjectionDetector {
     budgets: FamilyBudgets,
     /// Coverage observations for `family_coverage()`.
     obs: Mutex<Obs>,
+    /// The fields this run could not test (refused by a gate, or answered with a cut body).
+    skipped: Mutex<Skipped>,
 }
 
 impl HeaderInjectionDetector {
@@ -76,6 +74,7 @@ impl HeaderInjectionDetector {
             seen: Mutex::new(HashSet::new()),
             budgets: FamilyBudgets::with_defaults(),
             obs: Mutex::new(Obs::default()),
+            skipped: Mutex::new(Skipped::default()),
         }
     }
 
@@ -100,7 +99,7 @@ impl HeaderInjectionDetector {
         request: super::findings::ReproducibleRequest,
         evidence: String,
     ) -> anyhow::Result<Vec<Finding>> {
-        let triple = format!("{}|{}|{}", candidate.endpoint_template, param, kind);
+        let triple = format!("{}|{kind}", candidate.dedup_key(param));
         {
             let mut seen = self.seen.lock();
             if !seen.insert(triple) {
@@ -196,6 +195,31 @@ fn location_host(request_url: &Url, location: &str) -> Option<String> {
         .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
 }
 
+/// Judge one send: a refusal or a cut body ends this field (counted in `skipped`, never read as an
+/// empty answer); a request error is the caller's error. `$cut_ends` is false where only headers are
+/// read (the cut is still counted). A send that went out marks the family probed.
+macro_rules! gate_or_return {
+    ($self:expr, $sent:expr, $cut_ends:expr) => {{
+        let sent = $sent;
+        let (refused, cut) = match $self.skipped.lock().judge(&sent) {
+            SendVerdict::Refused(_) => (true, false),
+            SendVerdict::Cut(_) => (false, true),
+            SendVerdict::Judged(_) | SendVerdict::Failed(_) => (false, false),
+        };
+        if !refused {
+            $self.obs.lock().probed = true;
+        }
+        if refused || ($cut_ends && cut) {
+            return Ok(Vec::new());
+        }
+        match sent {
+            Ok(r) => r,
+            Err(HarnessError::Request(e)) => return Err(e),
+            Err(_) => unreachable!("a refusal returned above"),
+        }
+    }};
+}
+
 impl HeaderInjectionDetector {
     /// Sub-oracle A: host-header reflection. Injects an off-origin canary as the `Host` /
     /// `X-Forwarded-Host` value and fires Firm iff the canary is the host of an absolute URL in the
@@ -215,19 +239,10 @@ impl HeaderInjectionDetector {
         if !self.spend() {
             return Ok(Vec::new());
         }
-        let id = PROBE_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let canary = format!("evohost{id:x}.invalid");
+        let canary = format!("{}.invalid", scan_marker("evo", next_marker_counters(1), scan_nonce()));
 
-        let result = match harness.inject(candidate, &canary).await {
-            Ok(r) => r,
-            Err(
-                HarnessError::OutOfScope(_)
-                | HarnessError::MethodDenied { .. }
-                | HarnessError::DestructiveUrl(_)
-                | HarnessError::BudgetExhausted,
-            ) => return Ok(Vec::new()),
-            Err(HarnessError::Request(e)) => return Err(e),
-        };
+        // the body links and the `Location` header are both read: a cut body ends the field
+        let result = gate_or_return!(self, harness.inject(candidate, &canary).await, true);
 
         // Absolute-URL hosts in the body + the retained `location` header target host.
         let mut hosts = absolute_url_hosts(&result.body);
@@ -270,70 +285,49 @@ impl HeaderInjectionDetector {
         if !self.spend() {
             return Ok(Vec::new());
         }
-        let id = PROBE_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let cookie_canary = format!("evocrlf{id:x}");
+        let cookie_canary = scan_marker("evo", next_marker_counters(1), scan_nonce());
         let cookie_payload = format!("x\r\nSet-Cookie: {cookie_canary}=1");
-        match harness.inject(candidate, &cookie_payload).await {
-            Ok(result) => {
-                if result
-                    .headers
-                    .iter()
-                    .any(|(k, v)| k == "set-cookie" && v.contains(&cookie_canary))
-                {
-                    return self.emit(
-                        candidate,
-                        &param,
-                        "header-injection",
-                        Severity::High,
-                        113,
-                        cookie_payload,
-                        result.request,
-                        format!(
-                            "header-injection: CRLF in {param} injected a distinct Set-Cookie ({cookie_canary}) into the response (HTTP response splitting; novel-header splits bounded by retain_headers → Degraded)"
-                        ),
-                    );
-                }
-            }
-            Err(
-                HarnessError::OutOfScope(_)
-                | HarnessError::MethodDenied { .. }
-                | HarnessError::DestructiveUrl(_)
-                | HarnessError::BudgetExhausted,
-            ) => return Ok(Vec::new()),
-            Err(HarnessError::Request(e)) => return Err(e),
+        // only the retained headers are read: a cut body does not end the field
+        let result = gate_or_return!(self, harness.inject(candidate, &cookie_payload).await, false);
+        if result
+            .headers
+            .iter()
+            .any(|(k, v)| k == "set-cookie" && v.contains(&cookie_canary))
+        {
+            return self.emit(
+                candidate,
+                &param,
+                "header-injection",
+                Severity::High,
+                113,
+                cookie_payload,
+                result.request,
+                format!(
+                    "header-injection: CRLF in {param} injected a distinct Set-Cookie ({cookie_canary}) into the response (HTTP response splitting; novel-header splits bounded by retain_headers → Degraded)"
+                ),
+            );
         }
 
         // (b) Body split — forced full split; the marker lands at the body start.
         if !self.spend() {
             return Ok(Vec::new());
         }
-        let id = PROBE_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let body_marker = format!("EVOCRLFBODY{id:x}");
+        let body_marker = scan_marker("evo", next_marker_counters(1), scan_nonce());
         let body_payload = format!("x\r\n\r\n{body_marker}");
-        match harness.inject(candidate, &body_payload).await {
-            Ok(result) => {
-                if result.body.trim_start().starts_with(&body_marker) {
-                    return self.emit(
-                        candidate,
-                        &param,
-                        "header-injection",
-                        Severity::High,
-                        113,
-                        body_payload,
-                        result.request,
-                        format!(
-                            "header-injection: CRLF in {param} forced a full header/body split; injected marker ({body_marker}) materialized at the body start"
-                        ),
-                    );
-                }
-            }
-            Err(
-                HarnessError::OutOfScope(_)
-                | HarnessError::MethodDenied { .. }
-                | HarnessError::DestructiveUrl(_)
-                | HarnessError::BudgetExhausted,
-            ) => return Ok(Vec::new()),
-            Err(HarnessError::Request(e)) => return Err(e),
+        let result = gate_or_return!(self, harness.inject(candidate, &body_payload).await, true);
+        if result.body.trim_start().starts_with(&body_marker) {
+            return self.emit(
+                candidate,
+                &param,
+                "header-injection",
+                Severity::High,
+                113,
+                body_payload,
+                result.request,
+                format!(
+                    "header-injection: CRLF in {param} forced a full header/body split; injected marker ({body_marker}) materialized at the body start"
+                ),
+            );
         }
 
         Ok(Vec::new())
@@ -388,10 +382,6 @@ impl Detector for HeaderInjectionDetector {
         harness: &'a Harness,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<Finding>>> + Send + 'a>> {
         Box::pin(async move {
-            {
-                let mut obs = self.obs.lock();
-                obs.probed = true;
-            }
             match &candidate.locus {
                 Locus::Header { .. } => self.run_host_reflection(candidate, harness).await,
                 Locus::QueryParam(_) | Locus::FormField { .. } => {
@@ -407,20 +397,22 @@ impl Detector for HeaderInjectionDetector {
 
     fn family_coverage(&self) -> Vec<FamilyCoverage> {
         let obs = self.obs.lock();
+        let skipped = self.skipped.lock();
         // D44-3: host-reflection + Set-Cookie/body-split fire Firm, but generic novel-header CRLF split
         // is bounded by retain_headers and reset/cache poisoning are OOB → the top-line is Degraded,
         // never bare Supported.
         let (status, note) = if obs.probed {
             (
-                CapabilityStatus::Degraded,
+                skipped.status(true, CapabilityStatus::Degraded),
                 "host-header reflection into absolute links + CRLF via Set-Cookie/body-split confirmable (Firm); generic novel-header CRLF split bounded by the retain_headers allow-list; reset-poisoning + cache-poisoning Unassessed → v8 (OOB)".to_string(),
             )
         } else {
             (
-                CapabilityStatus::NotObserved,
+                skipped.status(false, CapabilityStatus::NotObserved),
                 "no header/host injection candidate was probed".to_string(),
             )
         };
+        let note = skipped.annotate(&note);
         vec![FamilyCoverage::new("host-injection", status, note)]
     }
 }

@@ -30,6 +30,9 @@
 //! honestly DROPPED from the Confirmed-leg claim; openapi-alone satisfies the witness.
 
 #![cfg(feature = "discover")]
+// A `Weights` literal ends with `..Weights::default()`, so a weight that a feature adds does not stop it
+// from compiling; with fewer features the literal names every field, and the update has no effect.
+#![allow(clippy::needless_update)]
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -114,6 +117,10 @@ fn surface_with_endpoint(base: &str, path: &str, method: &str) -> AttackSurface 
         declared_invariants: Vec::new(),
         #[cfg(feature = "multistep")]
         declared_flows: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_findings: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_coverage: Default::default(),
     }
 }
 
@@ -286,6 +293,7 @@ async fn fit02_w_discover_ablation_delta_attributable_to_realized_discovery() {
         p_invalid: -2.0,
         w_discover,
         w_novel_ops: 0.0,
+        ..Weights::default()
     };
     let scorer = WeightedFitness::new(weights);
 

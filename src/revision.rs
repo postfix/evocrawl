@@ -21,7 +21,7 @@
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 
-use scraper::{Html, Selector};
+use scraper::Selector;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -151,7 +151,7 @@ fn schema_fingerprint(links: &[Normalized], forms: &[Form]) -> String {
     for f in forms {
         let action_template = Url::parse(&f.action)
             .map(|u| canonical(&u).0)
-            .unwrap_or_else(|_| f.action.clone());
+            .unwrap_or_else(|_| f.action.to_string());
         let mut names: Vec<String> = f
             .inputs
             .iter()
@@ -181,7 +181,11 @@ fn schema_fingerprint(links: &[Normalized], forms: &[Form]) -> String {
 /// build tool's `[contenthash]` in the filename changes iff the built asset changes. Asset bodies
 /// are never fetched or hashed (seed-only, FP-safe).
 pub fn extract_asset_paths(html: &str, base: &Url) -> Vec<String> {
-    let doc = Html::parse_document(html);
+    asset_paths_from_doc(&crate::extract::parse_page(html, base), base)
+}
+
+/// [`extract_asset_paths`] on a document that is already parsed (see [`seed_signals`]).
+pub fn asset_paths_from_doc(doc: &scraper::Html, base: &Url) -> Vec<String> {
     // Static selectors → parse cannot fail.
     let sel = Selector::parse("script[src], link[href], img[src]").expect("static selector");
     let mut out: Vec<String> = Vec::new();
@@ -200,6 +204,27 @@ pub fn extract_asset_paths(html: &str, base: &Url) -> Vec<String> {
     out.sort();
     out.dedup();
     out
+}
+
+/// What the revision takes from the start page: its own links, forms and asset paths.
+pub struct SeedSignals {
+    /// The page's links (as `extract::extract_links`).
+    pub links: Vec<Normalized>,
+    /// The page's forms (as `extract::extract_forms`).
+    pub forms: Vec<Form>,
+    /// The page's static assets (as [`extract_asset_paths`]).
+    pub assets: Vec<String>,
+}
+
+/// The links, forms and asset paths of the start page from ONE parse of `html`: a slow page costs
+/// its parse once here, not once for each of the three.
+pub fn seed_signals(html: &str, base: &Url) -> SeedSignals {
+    let doc = crate::extract::parse_page(html, base);
+    SeedSignals {
+        links: crate::extract::links_from_doc(&doc, base),
+        forms: crate::extract::forms_from_doc(&doc, base),
+        assets: asset_paths_from_doc(&doc, base),
+    }
 }
 
 /// Extract the seed-only build/version header subset (`Server`, `X-Powered-By`, any `X-*version*`),
@@ -238,7 +263,7 @@ mod tests {
     fn form(method: &str, action: &str, names: &[&str]) -> Form {
         Form {
             method: method.to_string(),
-            action: action.to_string(),
+            action: action.into(),
             inputs: names
                 .iter()
                 .map(|n| Input {
@@ -450,5 +475,24 @@ mod tests {
         assert!(d.revision_id.is_empty());
         assert!(d.asset_fingerprints.is_empty());
         assert!(d.deployment_id.is_none());
+    }
+
+    #[test]
+    fn a_page_of_nested_unclosed_elements_is_parsed_in_bounded_time() {
+        let html = format!(
+            "{}<script src='/assets/app.aa11.js'></script>",
+            "<rt>".repeat(25_000)
+        );
+        let t = std::time::Instant::now();
+        let assets = extract_asset_paths(&html, &base());
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(10),
+            "{:?}",
+            t.elapsed()
+        );
+        assert_eq!(
+            assets,
+            vec!["https://app.example/assets/app.aa11.js".to_string()]
+        );
     }
 }

@@ -22,7 +22,6 @@
 use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::LazyLock;
 
 use parking_lot::Mutex;
@@ -31,7 +30,7 @@ use rand_chacha::ChaCha8Rng;
 use regex::Regex;
 
 use super::candidate::{Candidate, CandidateExtractor};
-use super::findings::{Confidence, Finding, Severity};
+use super::findings::{next_marker_counters, scan_marker, scan_nonce, Confidence, Finding, Severity, SendVerdict, Skipped};
 use super::harness::{Harness, HarnessError};
 use super::inject::budget::FamilyBudgets;
 use super::inject::coverage::FamilyCoverage;
@@ -39,9 +38,6 @@ use super::inject::param_name;
 use super::Detector;
 use crate::capability::CapabilityStatus;
 use crate::report::AttackSurface;
-
-/// Probe counter — makes every canary marker grep-unique across concurrent runs (mirrors `xss.rs`).
-static PROBE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 /// Default deterministic operand seed (see `SstiDetector`; keeps seeded canaries reproducible).
 const DEFAULT_SEED: u64 = 0x434D_4431; // "CMD1"
@@ -71,6 +67,8 @@ pub struct CmdiDetector {
     budgets: FamilyBudgets,
     /// Coverage observations for `family_coverage()`.
     obs: Mutex<Obs>,
+    /// The fields this run could not test (refused by a gate, or answered with a cut body).
+    skipped: Mutex<Skipped>,
 }
 
 impl CmdiDetector {
@@ -86,6 +84,7 @@ impl CmdiDetector {
             rng: Mutex::new(ChaCha8Rng::seed_from_u64(seed)),
             budgets: FamilyBudgets::with_defaults(),
             obs: Mutex::new(Obs::default()),
+            skipped: Mutex::new(Skipped::default()),
         }
     }
 
@@ -108,6 +107,30 @@ impl Default for CmdiDetector {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Judge one send: a refusal or a cut body ends this field (counted in `skipped`, never read as an
+/// empty answer); a request error is the caller's error. A send that went out marks the family probed.
+macro_rules! gate_or_return {
+    ($self:expr, $sent:expr) => {{
+        let sent = $sent;
+        let (refused, cut) = match $self.skipped.lock().judge(&sent) {
+            SendVerdict::Refused(_) => (true, false),
+            SendVerdict::Cut(_) => (false, true),
+            SendVerdict::Judged(_) | SendVerdict::Failed(_) => (false, false),
+        };
+        if !refused {
+            $self.obs.lock().probed = true;
+        }
+        if refused || cut {
+            return Ok(Vec::new());
+        }
+        match sent {
+            Ok(r) => r,
+            Err(HarnessError::Request(e)) => return Err(e),
+            Err(_) => unreachable!("a refusal returned above"),
+        }
+    }};
 }
 
 impl Detector for CmdiDetector {
@@ -134,40 +157,26 @@ impl Detector for CmdiDetector {
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<Finding>>> + Send + 'a>> {
         Box::pin(async move {
             let param = param_name(candidate);
-            let triple = format!("{}|{}", candidate.endpoint_template, param);
+            let triple = candidate.dedup_key(&param);
             {
                 let seen = self.seen.lock();
                 if seen.contains(&triple) {
                     return Ok(Vec::new());
                 }
             }
-            {
-                let mut obs = self.obs.lock();
-                obs.probed = true;
-            }
-
             for sep in CMDI_SEPARATORS {
                 // ── Arithmetic canary ─────────────────────────────────────────────
                 if !self.spend() {
                     break;
                 }
-                let id = PROBE_COUNTER.fetch_add(1, Ordering::Relaxed);
                 let (a, b) = self.operands();
                 let product = (u64::from(a) * u64::from(b)).to_string();
-                let m1 = format!("EVOCMDm{id:x}a");
-                let m2 = format!("EVOCMDm{id:x}b");
+                let first = next_marker_counters(2);
+                let m1 = scan_marker("evo", first, scan_nonce());
+                let m2 = scan_marker("evo", first + 1, scan_nonce());
                 let payload = format!("{sep}echo {m1}$(({a}*{b})){m2}");
 
-                let result = match harness.inject(candidate, &payload).await {
-                    Ok(r) => r,
-                    Err(
-                        HarnessError::OutOfScope(_)
-                        | HarnessError::MethodDenied { .. }
-                        | HarnessError::DestructiveUrl(_)
-                        | HarnessError::BudgetExhausted,
-                    ) => return Ok(Vec::new()),
-                    Err(HarnessError::Request(e)) => return Err(e),
-                };
+                let result = gate_or_return!(self, harness.inject(candidate, &payload).await);
 
                 if result.body.contains(&format!("{m1}{product}{m2}")) {
                     return self.emit(candidate, param, payload, result.request, format!(
@@ -180,16 +189,7 @@ impl Detector for CmdiDetector {
                     break;
                 }
                 let id_payload = format!("{sep}id");
-                let id_result = match harness.inject(candidate, &id_payload).await {
-                    Ok(r) => r,
-                    Err(
-                        HarnessError::OutOfScope(_)
-                        | HarnessError::MethodDenied { .. }
-                        | HarnessError::DestructiveUrl(_)
-                        | HarnessError::BudgetExhausted,
-                    ) => return Ok(Vec::new()),
-                    Err(HarnessError::Request(e)) => return Err(e),
-                };
+                let id_result = gate_or_return!(self, harness.inject(candidate, &id_payload).await);
                 // The payload carries no `uid=`, so a match proves the shell ran `id` (not an echo).
                 if UID_RE.is_match(&id_result.body) && !id_payload.contains("uid=") {
                     return self.emit(
@@ -210,17 +210,19 @@ impl Detector for CmdiDetector {
         let obs = self.obs.lock();
         // [RT:m1]: reflected command output is covered; blind cmdi (the common case) needs time-based
         // / OOB confirmation deferred to v8 → the top-line is Degraded, never bare Supported.
+        let skipped = self.skipped.lock();
         let (status, note) = if obs.probed {
             (
-                CapabilityStatus::Degraded,
+                skipped.status(true, CapabilityStatus::Degraded),
                 "reflected command output covered (Firm arithmetic/id canary); blind command injection Unassessed → v8 (needs OOB/time-based)".to_string(),
             )
         } else {
             (
-                CapabilityStatus::NotObserved,
+                skipped.status(false, CapabilityStatus::NotObserved),
                 "no injectable loci observed for reflected command injection".to_string(),
             )
         };
+        let note = skipped.annotate(&note);
         vec![FamilyCoverage::new("cmdi", status, note)]
     }
 }
@@ -235,7 +237,7 @@ impl CmdiDetector {
         request: super::findings::ReproducibleRequest,
         evidence: String,
     ) -> anyhow::Result<Vec<Finding>> {
-        let triple = format!("{}|{}", candidate.endpoint_template, param);
+        let triple = candidate.dedup_key(&param);
         {
             let mut seen = self.seen.lock();
             if !seen.insert(triple) {

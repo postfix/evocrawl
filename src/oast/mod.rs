@@ -129,6 +129,37 @@ pub trait Collaborator: Send + Sync {
         &'a self,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + 'a>>;
 
+    /// How many entries of the answers to `poll` could not be read, or (for a listener) connections and
+    /// packets were turned away or failed, so a callback may have been missed; counted over the
+    /// life of the collaborator (cumulative; a listener's count may fall, when a connection counted
+    /// while it was open ends without being a miss). The drain compares the count before and after
+    /// its own polls and names the difference in the coverage note, so a callback that was delivered but
+    /// not understood is never reported as "nothing observed". Collaborators that decode nothing keep
+    /// the default of 0.
+    fn undecodable(&self) -> usize {
+        0
+    }
+
+    /// What the count of [`Collaborator::undecodable`] counts, for the coverage note ("`N` <this>"): the
+    /// causes that fit this collaborator. The default is the interactsh client's.
+    fn undecodable_cause(&self) -> &str {
+        "entries of the collaborator's answers could not be read and were skipped, so a callback may \
+         have been missed (an older interactsh server, up to v1.2.4, encrypts with another cipher)"
+    }
+
+    /// A limit of this collaborator that every callback family's coverage note names (for example a
+    /// listener without a public address can only see DNS callbacks). `None`: no such limit.
+    fn limits_note(&self) -> Option<&str> {
+        None
+    }
+
+    /// Nothing shows that a callback could arrive at all: the collaborator's DNS port could not be bound
+    /// (so queries come only through a forward) and no query has been received. A family with sent
+    /// probes and no hit is then `Degraded`, not `NotObserved`.
+    fn callbacks_may_be_unreachable(&self) -> bool {
+        false
+    }
+
     /// Honest availability: [`CapabilityStatus::Supported`] when usable, [`CapabilityStatus::Unavailable`]
     /// otherwise. The drain maps an unavailable collaborator to `Unavailable` OOB coverage rows
     /// (`[RT:M5]`), never `PolicyBlocked`, never a silent clean.

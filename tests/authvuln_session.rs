@@ -73,6 +73,10 @@ fn empty_surface(seed: &str) -> AttackSurface {
         declared_invariants: Vec::new(),
         #[cfg(feature = "multistep")]
         declared_flows: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_findings: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_coverage: Default::default(),
     }
 }
 
@@ -173,4 +177,42 @@ async fn no_login_configured_is_unavailable() {
     let findings = run_all(&det, &empty_surface(&base), &harness_for(&server)).await;
     assert!(findings.is_empty());
     assert_eq!(det.family_coverage()[0].status, CapabilityStatus::Unavailable);
+}
+
+/// The scan has no `--scope-host`: a login form whose action is on another host than the login
+/// address is not submitted there, and the family does not report a finding.
+#[tokio::test]
+async fn a_form_action_on_another_host_is_not_sent_the_login() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let other_hits = Arc::new(AtomicUsize::new(0));
+    let listener = tokio::net::TcpListener::bind("127.0.0.2:0").await.unwrap();
+    let other = listener.local_addr().unwrap().port();
+    let hits = other_hits.clone();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            hits.fetch_add(1, Ordering::SeqCst);
+            let mut b = [0u8; 4096];
+            let _ = sock.read(&mut b).await;
+            let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nSet-Cookie: sessionid=FIXED123; Path=/\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await;
+        }
+    });
+    let server = FixtureServer::new().await;
+    server.register_raw(
+        "/login",
+        Arc::new(move |_req| {
+            (
+                200,
+                vec![("Set-Cookie".into(), "sessionid=FIXED123; Path=/".into()), ("Content-Type".into(), "text/html".into())],
+                format!("<form method=post action=\"http://127.0.0.2:{other}/account\"><input name=\"user\"><input name=\"pass\" type=\"password\"></form>"),
+            )
+        }),
+    );
+    let base = server.base_url();
+    let det = SessionFixationDetector::new(Some(form_login(&base)));
+    let findings = run_all(&det, &empty_surface(&base), &harness_for(&server)).await;
+    assert!(findings.is_empty(), "{findings:?}");
+    assert_eq!(other_hits.load(Ordering::SeqCst), 0, "the other host is not requested");
+    assert_ne!(det.family_coverage()[0].status, CapabilityStatus::Supported);
 }

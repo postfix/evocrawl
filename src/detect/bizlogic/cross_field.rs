@@ -22,19 +22,21 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
 
 use parking_lot::Mutex;
 
 use super::coverage::FamilyCoverage;
+use super::op_index::OpIndex;
 use super::probe::{differential_probe, build_candidate, LocusKind, ProbeOutcome, ProbeSpec};
 use super::reserved::FAMILY_CROSS_FIELD;
-use crate::capability::honest_status;
+use crate::capability::{CapabilityStatus, honest_status};
 use crate::detect::Detector;
 use crate::detect::candidate::Candidate;
 use crate::detect::findings::{Confidence, Finding, Severity};
 use crate::detect::harness::Harness;
 use crate::report::AttackSurface;
-use crate::surface::{BodyFieldSchema, DeclaredInvariant, InvariantKind, RestOperation};
+use crate::surface::{BodyFieldSchema, DeclaredInvariant, InvariantKind};
 
 /// Deterministic probe counter (SEC-13 hygiene — self-identifying, no captured secret/PII leak).
 static PROBE_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -358,9 +360,9 @@ fn field_type(schema: Option<&BodyFieldSchema>, field: &str) -> FieldType {
 /// can't be resolved.
 fn build_crossfield_spec(
     inv: &DeclaredInvariant,
-    ops: &[RestOperation],
+    ops: &OpIndex<'_>,
 ) -> Option<ProbeSpec> {
-    let op = find_op(inv, ops)?;
+    let op = ops.find(inv)?;
     if !op.has_request_body {
         return None; // body-absent ⇒ no cross-field skeleton ⇒ Unavailable (BIZLOGIC-07 SC3)
     }
@@ -422,9 +424,10 @@ fn build_crossfield_spec(
             // Build the base body: all fields at their values, with out_field at `valid`.
             let mut body = serde_json::Map::new();
             for (k, v) in &field_vals {
-                body.insert(k.clone(), serde_json::Value::String(v.clone()));
+                body.insert(k.clone(), json_value(field_types[k], v));
             }
-            body.insert(out_field.clone(), serde_json::Value::String(valid.to_string()));
+            let out_type = field_types.get(out_field).copied().unwrap_or(FieldType::Integer);
+            body.insert(out_field.clone(), json_value(out_type, &valid.to_string()));
             let base_body = serde_json::to_string(&serde_json::Value::Object(body)).ok()?;
 
             Some(ProbeSpec {
@@ -459,7 +462,13 @@ fn build_crossfield_spec(
                         // lhs <= rhs ⇒ violation when lhs > rhs. Fix rhs; vary lhs.
                         (lhs_date.to_string(), "2025-01-01".to_string(), "2024-12-31".to_string(), rhs_field.clone(), lhs_date.to_string())
                     }
-                    CmpOp::Eq | CmpOp::Ne => {
+                    CmpOp::Ne => {
+                        // `!=` is broken only by equality, one date. The two breaches are that date
+                        // written two ways: equal to a server that compares dates, distinct to one
+                        // that echoes the text.
+                        ("2024-06-16".to_string(), lhs_date.to_string(), format!("{lhs_date}T00:00:00Z"), lhs_field.clone(), lhs_date.to_string())
+                    }
+                    CmpOp::Eq => {
                         // lhs == rhs ⇒ violation when they differ. Fix lhs; vary rhs.
                         (lhs_date.to_string(), "2023-01-01".to_string(), "2025-03-03".to_string(), lhs_field.clone(), lhs_date.to_string())
                     }
@@ -481,21 +490,18 @@ fn build_crossfield_spec(
                         (10_i128.to_string(), 11.to_string(), 99.to_string(), lhs_field.clone(), lhs_val.to_string())
                     }
                     CmpOp::Ne => {
-                        // lhs != rhs ⇒ violation when they're equal. Fix lhs=10; vary rhs to 10.
-                        (11_i128.to_string(), 10.to_string(), 10.to_string(), lhs_field.clone(), lhs_val.to_string())
+                        // lhs != rhs is broken only by equality, one number. The two breaches are that
+                        // number written two ways ("10", "010"): equal to a server that compares
+                        // numbers, distinct to a response that echoes the text.
+                        (11_i128.to_string(), 10.to_string(), "010".to_string(), lhs_field.clone(), lhs_val.to_string())
                     }
                 }
             };
 
             let mut body = serde_json::Map::new();
-            body.insert(
-                fixed_field.clone(),
-                serde_json::Value::String(fixed_val.clone()),
-            );
-            body.insert(
-                out_field.clone(),
-                serde_json::Value::String(in_bounds.clone()),
-            );
+            let type_of = |f: &String| field_types.get(f).copied().unwrap_or(FieldType::Integer);
+            body.insert(fixed_field.clone(), json_value(type_of(&fixed_field), &fixed_val));
+            body.insert(out_field.clone(), json_value(type_of(out_field), &in_bounds));
             let base_body = serde_json::to_string(&serde_json::Value::Object(body)).ok()?;
 
             Some(ProbeSpec {
@@ -511,39 +517,50 @@ fn build_crossfield_spec(
     }
 }
 
+/// The JSON value of a field of type `ft` holding `text`: a number for an integer or number field when
+/// `text` reads as a JSON number (a server that takes only numbers is then tested; the probe sends the
+/// text form after a refusal), text for everything else (`010`, dates).
+fn json_value(ft: FieldType, text: &str) -> serde_json::Value {
+    match (ft, text.parse::<i64>()) {
+        (FieldType::Integer | FieldType::Number, Ok(n)) if n.to_string() == text => serde_json::Value::from(n),
+        _ => serde_json::Value::String(text.to_string()),
+    }
+}
+
 // ── The detector ──────────────────────────────────────────────────────────────
 
 /// One oracle's observed coverage state.
 #[derive(Default)]
 struct Obs {
+    /// What the probes concluded (for the coverage row).
+    tally: super::probe::Tally,
     has_surface: bool,
     probed: bool,
     fired: bool,
-    policy_blocked: bool,
-    budget_exhausted: bool,
-    /// A relation was sourced but unparseable / body-absent ⇒ the candidate was dropped.
-    /// The family is Unavailable only if NO candidate resolved.
-    unparseable: bool,
 }
 
 /// The cross-field consistency oracle (BIZLOGIC-07).
 pub struct CrossFieldDetector {
-    specs: Mutex<HashMap<String, ProbeSpec>>,
-    budgets: super::budget::FamilyBudgets,
+    specs: Mutex<super::probe::SpecStore<ProbeSpec>>,
+    budgets: OnceLock<super::budget::FamilyBudgets>,
     obs: Mutex<Obs>,
 }
 
 impl CrossFieldDetector {
     pub fn new() -> Self {
         Self {
-            specs: Mutex::new(HashMap::new()),
-            budgets: super::budget::FamilyBudgets::with_defaults(),
+            specs: Mutex::new(Default::default()),
+            budgets: OnceLock::new(),
             obs: Mutex::new(Obs::default()),
         }
     }
 
+    fn budgets(&self) -> &super::budget::FamilyBudgets {
+        self.budgets.get_or_init(super::budget::FamilyBudgets::with_defaults)
+    }
+
     fn spend_probe(&self) -> bool {
-        match self.budgets.probe_budget(FAMILY_CROSS_FIELD) {
+        match self.budgets().probe_budget(FAMILY_CROSS_FIELD) {
             Some(eb) => eb.try_spend_one().is_ok(),
             None => true,
         }
@@ -566,32 +583,52 @@ impl Detector for CrossFieldDetector {
     fn candidates(&self, surface: &AttackSurface) -> Vec<Candidate> {
         let mut cands = Vec::new();
         let mut specs = self.specs.lock();
-        let mut unparseable = false;
+        #[cfg_attr(not(feature = "proto"), allow(unused_mut))]
+        let mut unfilled: Vec<String> = Vec::new();
+        #[cfg_attr(not(feature = "proto"), allow(unused_mut))]
+        let mut no_probe: Vec<String> = Vec::new();
+        #[cfg_attr(not(feature = "proto"), allow(unused_mut))]
+        let mut blocked_money = 0usize;
+        #[cfg(feature = "proto")]
+        let index = OpIndex::new(&surface.rest_operations);
         #[cfg(feature = "proto")]
         for inv in &surface.declared_invariants {
             if !matches!(inv.kind, InvariantKind::CrossField) {
                 continue;
             }
-            match build_crossfield_spec(inv, &surface.rest_operations) {
+            if super::probe::money_blocked(inv, &index) {
+                blocked_money += 1;
+                continue;
+            }
+            match build_crossfield_spec(inv, &index) {
                 Some(spec) => {
-                    let url = join_op_url(inv, &surface.rest_operations);
+                    let url = join_op_url(inv, &index);
                     let Some(url) = url else { continue };
+                    if url.contains('{') {
+                        // An unfilled variable in the address: no concrete resource, nothing is sent.
+                        unfilled.push(format!("{} {}", inv.method.to_uppercase(), inv.path));
+                        continue;
+                    }
                     let candidate = build_candidate(&inv.method, &url, &spec);
                     let key = ProbeSpec::key(&inv.method, &url, &candidate.locus);
                     specs.insert(key, spec);
                     cands.push(candidate);
                 }
                 None => {
-                    unparseable = true;
+                    no_probe.push(format!("{} {}: {}", inv.method.to_uppercase(), inv.path, inv.field));
                 }
             }
         }
         let _ = surface;
         {
             let mut o = self.obs.lock();
-            o.has_surface = !cands.is_empty();
-            o.unparseable = unparseable;
+            o.has_surface = !cands.is_empty() || !unfilled.is_empty() || blocked_money > 0 || !no_probe.is_empty();
+            o.tally.not_sent = unfilled;
+            o.tally.money = blocked_money;
+            o.tally.no_probe = no_probe;
         }
+        // The reserved budget grows with the operations (a long surface is not left untested).
+        let _ = self.budgets.set(super::budget::FamilyBudgets::for_operations(cands.len()));
         cands
     }
 
@@ -603,8 +640,8 @@ impl Detector for CrossFieldDetector {
         Box::pin(async move {
             let key = ProbeSpec::key(&candidate.method, &candidate.url, &candidate.locus);
             let spec = {
-                let specs = self.specs.lock();
-                match specs.get(&key).cloned() {
+                let mut specs = self.specs.lock();
+                match specs.take(&key) {
                     Some(s) => s,
                     None => return Ok(Vec::new()),
                 }
@@ -615,6 +652,7 @@ impl Detector for CrossFieldDetector {
             let me: &'a Self = self;
             let spend = move || me.spend_probe();
             let outcome = differential_probe(harness, candidate, &spec, Box::new(spend)).await;
+            self.obs.lock().tally.record(&outcome);
             match outcome {
                 ProbeOutcome::Violation(b) => {
                     let (breach_a, _breach_b) = *b;
@@ -650,14 +688,19 @@ impl Detector for CrossFieldDetector {
                     }])
                 }
                 ProbeOutcome::PolicyBlocked => {
-                    self.obs.lock().policy_blocked = true;
+                    self.obs.lock().tally.method += 1;
                     Ok(Vec::new())
                 }
                 ProbeOutcome::BudgetExhausted => {
-                    self.obs.lock().budget_exhausted = true;
+                    self.obs.lock().tally.limit += 1;
                     Ok(Vec::new())
                 }
-                ProbeOutcome::Silence => Ok(Vec::new()),
+                ProbeOutcome::Silence
+                | ProbeOutcome::Coerced
+                | ProbeOutcome::Inconclusive
+                | ProbeOutcome::Cut
+                | ProbeOutcome::OutOfScope
+                | ProbeOutcome::AddressBlocked => Ok(Vec::new()),
                 ProbeOutcome::Error(e) => Err(e),
             }
         })
@@ -665,38 +708,31 @@ impl Detector for CrossFieldDetector {
 
     fn family_coverage(&self) -> Vec<FamilyCoverage> {
         let obs = self.obs.lock();
+        let refusal = if obs.fired { None } else { obs.tally.refusal_status() };
         let status = if !obs.has_surface {
             honest_status(true, false, false, false) // Unavailable
-        } else if obs.policy_blocked {
-            honest_status(false, true, false, false) // PolicyBlocked
-        } else if obs.budget_exhausted && !obs.fired {
-            honest_status(false, false, true, false) // Degraded
+        } else if let Some(s) = refusal {
+            s // the refusal table: Degraded, PolicyBlocked or Unassessed
+        } else if !obs.fired && !obs.tally.complete() {
+            CapabilityStatus::Unassessed // some probed candidates could not be tested
         } else {
             honest_status(false, false, false, obs.fired) // Supported | NotObserved
         };
         let note = if !obs.has_surface {
-            if obs.unparseable {
-                "cross-field relation sourced but UNPARSEABLE (unsupported operator or non-integer \
-                 fields) or body-absent — no probe target ⇒ family Unavailable (never a guess)"
-                    .to_string()
-            } else {
-                "no sourced cross-field invariant (no --invariants declaration) — family \
-                 Unavailable"
-                    .to_string()
-            }
-        } else if obs.policy_blocked {
-            "cross-field probe was a mutating op gated off (supply --allow-destructive to confirm)"
-                .to_string()
-        } else if obs.budget_exhausted && !obs.fired {
-            "probe partition exhausted before a violation — remaining candidates Unassessed"
-                .to_string()
+            "no sourced cross-field invariant (no --invariants declaration) — family Unavailable".to_string()
+        } else if refusal.is_some() {
+            format!("not every candidate could be tested: {}", obs.tally.summary())
         } else if obs.fired {
-            "a request body violating the declared cross-field relation was accepted \
-             (acceptance-only Tentative; Firm deferred)"
-                .to_string()
+            obs.tally.annotate(
+                "a request body violating the declared cross-field relation was accepted \
+                 (acceptance-only Tentative; Firm deferred)",
+            )
+        } else if !obs.tally.complete() {
+            format!("not every probed candidate could be tested: {}", obs.tally.summary())
         } else {
-            "probed valid + violating bodies; the endpoint enforced the relation (no violation)"
-                .to_string()
+            obs.tally.no_violation_note(
+                "probed valid + violating bodies; the endpoint enforced the relation (no violation)",
+            )
         };
         vec![FamilyCoverage::new(FAMILY_CROSS_FIELD, status, note)]
     }
@@ -704,8 +740,8 @@ impl Detector for CrossFieldDetector {
 
 // ── Shared helpers ────────────────────────────────────────────────────────────
 
-fn join_op_url(inv: &DeclaredInvariant, ops: &[RestOperation]) -> Option<String> {
-    let op = find_op(inv, ops)?;
+fn join_op_url(inv: &DeclaredInvariant, ops: &OpIndex<'_>) -> Option<String> {
+    let op = ops.find(inv)?;
     Some(format!(
         "{}/{}",
         op.server.trim_end_matches('/'),
@@ -713,14 +749,10 @@ fn join_op_url(inv: &DeclaredInvariant, ops: &[RestOperation]) -> Option<String>
     ))
 }
 
-fn find_op<'o>(inv: &DeclaredInvariant, ops: &'o [RestOperation]) -> Option<&'o RestOperation> {
-    ops.iter()
-        .find(|op| op.method.eq_ignore_ascii_case(&inv.method) && op.path == inv.path)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::surface::RestOperation;
 
     // ── Relation parser unit tests ──
 
@@ -846,6 +878,7 @@ mod tests {
         DeclaredInvariant {
             method: "POST".into(),
             path: "/orders".into(),
+            server: String::new(),
             field: "totalPrice".into(),
             kind: InvariantKind::CrossField,
             source: crate::surface::InvariantSource::Declared,
@@ -857,7 +890,7 @@ mod tests {
     fn build_spec_product_equality() {
         let inv = mk_inv("quantity * unitPrice == totalPrice");
         let ops = vec![mk_op(true, None)];
-        let spec = build_crossfield_spec(&inv, &ops).unwrap();
+        let spec = build_crossfield_spec(&inv, &OpIndex::new(&ops)).unwrap();
         assert_eq!(spec.field, "totalPrice");
         assert_eq!(spec.locus_kind, LocusKind::Body);
         // quantity=2, unitPrice=10 ⇒ valid totalPrice=20.
@@ -871,13 +904,13 @@ mod tests {
     fn build_spec_body_absent_is_none() {
         let inv = mk_inv("quantity * unitPrice == totalPrice");
         let ops = vec![mk_op(false, None)]; // no request body
-        assert!(build_crossfield_spec(&inv, &ops).is_none());
+        assert!(build_crossfield_spec(&inv, &OpIndex::new(&ops)).is_none());
     }
 
     #[test]
     fn build_spec_unparseable_is_none() {
         let inv = mk_inv("a / b == c");
         let ops = vec![mk_op(true, None)];
-        assert!(build_crossfield_spec(&inv, &ops).is_none());
+        assert!(build_crossfield_spec(&inv, &OpIndex::new(&ops)).is_none());
     }
 }

@@ -71,6 +71,15 @@ impl RaceBudgets {
         Self::new(DEFAULT_PER_FAMILY_BURST)
     }
 
+    /// Sized for `operations` candidates that each send `per_operation` requests: the default
+    /// ceiling, or more when the operations need more; but never above `limit` (`--injection-budget`,
+    /// `0` = no limit), so the operator's request limit also bounds the race burst. The partition
+    /// stays separate from the shared budget: a race test takes nothing from other detectors.
+    pub fn for_operations(operations: usize, per_operation: usize, limit: usize) -> Self {
+        let size = DEFAULT_PER_FAMILY_BURST.max(operations.saturating_mul(per_operation));
+        Self::new(if limit > 0 { size.min(limit) } else { size })
+    }
+
     /// The reserved burst partition for `family`, or `None` if the name is not a known race family.
     pub fn for_family(&self, family: &str) -> Option<&RaceFamilyPartition> {
         self.partitions

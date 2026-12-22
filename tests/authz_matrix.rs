@@ -49,6 +49,10 @@ fn surface_from_urls(seed: &str, pages: &[&str]) -> AttackSurface {
         grpcweb_endpoints: Vec::new(),
         #[cfg(feature = "proto")]
         asyncapi_channels: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_findings: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_coverage: Default::default(),
         stopped_reason: StopReason::MaxPages,
         pages: pages
             .iter()
@@ -554,18 +558,22 @@ async fn coverage_status_all_8_rows_with_trials() {
         "all 8 §13.3 rows present (RT:BLOCKER-2): {cov:?}"
     );
     let status = |c: RelationClass| cov.iter().find(|r| r.class == c).unwrap().status;
-    assert_eq!(status(RelationClass::Owner), CoverageStatus::Assessed);
-    assert_eq!(
-        status(RelationClass::PeerSameTenant),
-        CoverageStatus::Assessed
-    );
-    assert_eq!(status(RelationClass::Anonymous), CoverageStatus::Assessed);
-    assert_eq!(status(RelationClass::CrossTenant), CoverageStatus::Assessed); // trialB + ctrlB2
-    assert_eq!(
-        status(RelationClass::LowerRole),
-        CoverageStatus::AssessedControlAbsent
-    ); // no ctrlLow2
-    assert_eq!(status(RelationClass::Revoked), CoverageStatus::Assessed); // operator credential
+    let note = |c: RelationClass| cov.iter().find(|r| r.class == c).unwrap().note.clone();
+    // Changed from `Assessed` / `AssessedControlAbsent`: this detector read nothing, so no row
+    // compared anything (security-v6-44). The note names what was configured (it must not claim an
+    // assessment) and ends with "no object to compare"; a missing control stays named.
+    for (class, label) in [
+        (RelationClass::Owner, "positive control configured"),
+        (RelationClass::PeerSameTenant, "v4 peer differential configured"),
+        (RelationClass::Anonymous, "public guard configured"),
+        (RelationClass::CrossTenant, "trialB + ctrlB2 tenant-noise control configured"), // trialB + ctrlB2
+        (RelationClass::LowerRole, "role noise-control absent"), // no ctrlLow2
+        (RelationClass::Revoked, "operator revoked credential configured"), // operator credential
+    ] {
+        assert_eq!(status(class), CoverageStatus::NotAssessed, "{class:?}");
+        let n = note(class);
+        assert!(n.starts_with(label) && n.ends_with("no object to compare"), "{class:?}: {n}");
+    }
     assert_eq!(
         status(RelationClass::Privileged),
         CoverageStatus::NotAssessedV5

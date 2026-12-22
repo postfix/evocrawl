@@ -114,6 +114,10 @@ fn surface_from_urls(seed: &str, pages: &[&str]) -> AttackSurface {
         grpcweb_endpoints: Vec::new(),
         #[cfg(feature = "proto")]
         asyncapi_channels: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_findings: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_coverage: Default::default(),
         stopped_reason: StopReason::MaxPages,
         pages: pages
             .iter()
@@ -241,7 +245,7 @@ async fn harness_method_gate_rejects_post() {
         url: format!("{}/echo", server.base_url()),
         locus: Locus::FormField {
             field: "username".to_string(),
-            other_fields: vec![],
+            controls: Default::default(),
         },
         endpoint_template: "/echo".to_string(),
     };

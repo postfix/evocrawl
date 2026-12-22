@@ -22,14 +22,13 @@
 use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use parking_lot::Mutex;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
 use super::candidate::{Candidate, CandidateExtractor};
-use super::findings::{Confidence, Finding, Severity};
+use super::findings::{next_marker_counters, scan_marker, scan_nonce, Confidence, Finding, Severity, SendVerdict, Skipped};
 use super::harness::{Harness, HarnessError};
 use super::inject::budget::FamilyBudgets;
 use super::inject::coverage::FamilyCoverage;
@@ -37,9 +36,6 @@ use super::inject::param_name;
 use super::Detector;
 use crate::capability::CapabilityStatus;
 use crate::report::AttackSurface;
-
-/// Probe counter — makes every canary marker grep-unique across concurrent runs (mirrors `xss.rs`).
-static PROBE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 /// Default deterministic operand seed. A fixed seed makes the seeded canaries reproducible across
 /// runs (family tests assert determinism), while the random operands defeat a page that happens to
@@ -86,6 +82,8 @@ pub struct SstiDetector {
     budgets: FamilyBudgets,
     /// Coverage observations for `family_coverage()`.
     obs: Mutex<Obs>,
+    /// The fields this run could not test (refused by a gate, or answered with a cut body).
+    skipped: Mutex<Skipped>,
 }
 
 impl SstiDetector {
@@ -101,6 +99,7 @@ impl SstiDetector {
             rng: Mutex::new(ChaCha8Rng::seed_from_u64(seed)),
             budgets: FamilyBudgets::with_defaults(),
             obs: Mutex::new(Obs::default()),
+            skipped: Mutex::new(Skipped::default()),
         }
     }
 
@@ -124,9 +123,9 @@ impl SstiDetector {
         if !self.spend() {
             return "{{}} engine".to_string();
         }
-        let id = PROBE_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let prefix = format!("EVOSSTIf{id:x}a");
-        let suffix = format!("EVOSSTIf{id:x}b");
+        let first = next_marker_counters(2);
+        let prefix = scan_marker("evo", first, scan_nonce());
+        let suffix = scan_marker("evo", first + 1, scan_nonce());
         let payload = format!("{prefix}{}{suffix}", "{{7*'7'}}");
         let body = match harness.inject(candidate, &payload).await {
             Ok(r) => r.body,
@@ -146,6 +145,30 @@ impl Default for SstiDetector {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Judge one send: a refusal or a cut body ends this field (counted in `skipped`, never read as an
+/// empty answer); a request error is the caller's error. A send that went out marks the family probed.
+macro_rules! gate_or_return {
+    ($self:expr, $sent:expr) => {{
+        let sent = $sent;
+        let (refused, cut) = match $self.skipped.lock().judge(&sent) {
+            SendVerdict::Refused(_) => (true, false),
+            SendVerdict::Cut(_) => (false, true),
+            SendVerdict::Judged(_) | SendVerdict::Failed(_) => (false, false),
+        };
+        if !refused {
+            $self.obs.lock().probed = true;
+        }
+        if refused || cut {
+            return Ok(Vec::new());
+        }
+        match sent {
+            Ok(r) => r,
+            Err(HarnessError::Request(e)) => return Err(e),
+            Err(_) => unreachable!("a refusal returned above"),
+        }
+    }};
 }
 
 impl Detector for SstiDetector {
@@ -172,7 +195,7 @@ impl Detector for SstiDetector {
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<Finding>>> + Send + 'a>> {
         Box::pin(async move {
             let param = param_name(candidate);
-            let triple = format!("{}|{}", candidate.endpoint_template, param);
+            let triple = candidate.dedup_key(&param);
             {
                 let seen = self.seen.lock();
                 if seen.contains(&triple) {
@@ -187,27 +210,18 @@ impl Detector for SstiDetector {
                     break;
                 }
 
-                let id = PROBE_COUNTER.fetch_add(1, Ordering::Relaxed);
                 let (a, b) = self.operands();
                 let product = (u64::from(a) * u64::from(b)).to_string();
-                let prefix = format!("EVOSSTIp{id:x}z");
-                let suffix = format!("EVOSSTIq{id:x}z");
+                let first = next_marker_counters(2);
+                let prefix = scan_marker("evo", first, scan_nonce());
+                let suffix = scan_marker("evo", first + 1, scan_nonce());
                 let expr = pg
                     .expr_tmpl
                     .replace("%A%", &a.to_string())
                     .replace("%B%", &b.to_string());
                 let payload = format!("{prefix}{expr}{suffix}");
 
-                let result = match harness.inject(candidate, &payload).await {
-                    Ok(r) => r,
-                    Err(
-                        HarnessError::OutOfScope(_)
-                        | HarnessError::MethodDenied { .. }
-                        | HarnessError::DestructiveUrl(_)
-                        | HarnessError::BudgetExhausted,
-                    ) => return Ok(Vec::new()),
-                    Err(HarnessError::Request(e)) => return Err(e),
-                };
+                let result = gate_or_return!(self, harness.inject(candidate, &payload).await);
                 let body = &result.body;
 
                 if body.contains(&format!("{prefix}{product}{suffix}")) {
@@ -226,7 +240,6 @@ impl Detector for SstiDetector {
                     {
                         let mut obs = self.obs.lock();
                         obs.fired = true;
-                        obs.probed = true;
                     }
                     let evidence = format!(
                         "ssti: engine={engine} evaluated {a}*{b}={product} (materialized between unique markers, literal payload absent)"
@@ -254,7 +267,6 @@ impl Detector for SstiDetector {
 
             {
                 let mut obs = self.obs.lock();
-                obs.probed = true;
                 if logicless_here {
                     obs.logicless = true;
                 }
@@ -265,6 +277,7 @@ impl Detector for SstiDetector {
 
     fn family_coverage(&self) -> Vec<FamilyCoverage> {
         let obs = self.obs.lock();
+        let skipped = self.skipped.lock();
         let (status, note) = if obs.fired {
             (
                 CapabilityStatus::Supported,
@@ -277,10 +290,16 @@ impl Detector for SstiDetector {
             )
         } else {
             (
-                CapabilityStatus::NotObserved,
-                "probed with arithmetic polyglots; no template evaluation observed".to_string(),
+                skipped.status(obs.probed, CapabilityStatus::NotObserved),
+                if obs.probed {
+                    "probed with arithmetic polyglots; no template evaluation observed"
+                } else {
+                    "no injectable loci observed for template injection"
+                }
+                .to_string(),
             )
         };
+        let note = skipped.annotate(&note);
         vec![FamilyCoverage::new("ssti", status, note)]
     }
 }

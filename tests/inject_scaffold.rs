@@ -107,7 +107,11 @@ async fn proto_synthesis_yields_candidates_and_openapi_pages_reachable() {
             name: "me".to_string(),
             op_type: "query".to_string(),
             endpoint: "http://t.example/graphql".to_string(),
-            args: Vec::new(),
+            args: vec![evocrawl::surface::GraphQlArg {
+                name: "q".to_string(),
+                type_name: "String".to_string(),
+                required: false,
+            }],
             return_type: "User".to_string(),
             recovery: "introspection".to_string(),
             schema_existence: true,
@@ -133,12 +137,22 @@ async fn proto_synthesis_yields_candidates_and_openapi_pages_reachable() {
         declared_invariants: Vec::new(),
         #[cfg(feature = "multistep")]
         declared_flows: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_findings: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_coverage: Default::default(),
     };
 
-    // GraphQL query → one JSON-body candidate targeting a variables slot.
+    // GraphQL query → one JSON-body candidate for its free-text argument, targeting the variable
+    // that the query declares and binds.
     let cands = synthesize_protocol_candidates(&surface);
-    assert_eq!(cands.len(), 1, "one candidate per recovered query op");
+    assert_eq!(cands.len(), 1, "one candidate per free-text argument of a recovered query op");
     assert!(matches!(cands[0].locus, Locus::JsonBody { .. }));
+
+    // A query with no argument has nothing to inject into: no candidate.
+    let args = std::mem::take(&mut surface.graphql_operations[0].args);
+    assert!(synthesize_protocol_candidates(&surface).is_empty(), "no argument, nothing to inject");
+    surface.graphql_operations[0].args = args;
 
     // A mutation must NOT be synthesized (read-safe only).
     surface.graphql_operations[0].op_type = "mutation".to_string();

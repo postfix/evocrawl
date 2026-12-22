@@ -28,7 +28,7 @@ use parking_lot::Mutex;
 use url::Url;
 
 use super::candidate::{Candidate, CandidateExtractor};
-use super::findings::{Confidence, Finding, Severity};
+use super::findings::{Confidence, Finding, SendVerdict, Severity, Skipped};
 use super::harness::{Harness, HarnessError};
 use super::inject::budget::FamilyBudgets;
 use super::inject::coverage::FamilyCoverage;
@@ -69,6 +69,8 @@ pub struct OpenRedirectDetector {
     budgets: FamilyBudgets,
     /// Coverage observations for `family_coverage()`.
     obs: Mutex<Obs>,
+    /// The fields this run could not test (refused by a gate, or answered with a cut body).
+    skipped: Mutex<Skipped>,
 }
 
 impl OpenRedirectDetector {
@@ -78,6 +80,7 @@ impl OpenRedirectDetector {
             seen: Mutex::new(HashSet::new()),
             budgets: FamilyBudgets::with_defaults(),
             obs: Mutex::new(Obs::default()),
+            skipped: Mutex::new(Skipped::default()),
         }
     }
 
@@ -161,7 +164,7 @@ impl OpenRedirectDetector {
         request: super::findings::ReproducibleRequest,
         evidence: String,
     ) -> anyhow::Result<Vec<Finding>> {
-        let triple = format!("{}|{}", candidate.endpoint_template, param);
+        let triple = candidate.dedup_key(&param);
         {
             let mut seen = self.seen.lock();
             if !seen.insert(triple) {
@@ -185,6 +188,32 @@ impl OpenRedirectDetector {
             request,
         }])
     }
+}
+
+/// Judge one send: a refusal or a cut body ends this field (counted in `skipped`, never read as an
+/// empty answer); a request error is the caller's error. Unlike the body readers, a cut body does not
+/// end the field here: the `Location` header arrived whole and is what the oracle reads (the cut is
+/// still counted, since a meta-refresh in the lost body cannot be seen). A send that went out marks the family probed.
+macro_rules! gate_or_return {
+    ($self:expr, $sent:expr) => {{
+        let sent = $sent;
+        let (refused, _cut) = match $self.skipped.lock().judge(&sent) {
+            SendVerdict::Refused(_) => (true, false),
+            SendVerdict::Cut(_) => (false, true),
+            SendVerdict::Judged(_) | SendVerdict::Failed(_) => (false, false),
+        };
+        if !refused {
+            $self.obs.lock().probed = true;
+        }
+        if refused {
+            return Ok(Vec::new());
+        }
+        match sent {
+            Ok(r) => r,
+            Err(HarnessError::Request(e)) => return Err(e),
+            Err(_) => unreachable!("a refusal returned above"),
+        }
+    }};
 }
 
 impl Detector for OpenRedirectDetector {
@@ -211,16 +240,12 @@ impl Detector for OpenRedirectDetector {
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<Finding>>> + Send + 'a>> {
         Box::pin(async move {
             let param = param_name(candidate);
-            let triple = format!("{}|{}", candidate.endpoint_template, param);
+            let triple = candidate.dedup_key(&param);
             {
                 let seen = self.seen.lock();
                 if seen.contains(&triple) {
                     return Ok(Vec::new());
                 }
-            }
-            {
-                let mut obs = self.obs.lock();
-                obs.probed = true;
             }
             let request_url = match Url::parse(&candidate.url) {
                 Ok(u) => u,
@@ -237,16 +262,7 @@ impl Detector for OpenRedirectDetector {
                 let canary = format!("evoredir{id:x}.invalid");
                 let payload = tmpl.replace("%CANARY%", &canary);
 
-                let result = match harness.inject(candidate, &payload).await {
-                    Ok(r) => r,
-                    Err(
-                        HarnessError::OutOfScope(_)
-                        | HarnessError::MethodDenied { .. }
-                        | HarnessError::DestructiveUrl(_)
-                        | HarnessError::BudgetExhausted,
-                    ) => return Ok(Vec::new()),
-                    Err(HarnessError::Request(e)) => return Err(e),
-                };
+                let result = gate_or_return!(self, harness.inject(candidate, &payload).await);
 
                 // ── FIRM: off-origin Location header (server-side 3xx via redirect(none())) ──
                 let location = result
@@ -301,6 +317,7 @@ impl Detector for OpenRedirectDetector {
 
     fn family_coverage(&self) -> Vec<FamilyCoverage> {
         let obs = self.obs.lock();
+        let skipped = self.skipped.lock();
         let (status, note) = if obs.fired {
             (
                 CapabilityStatus::Supported,
@@ -313,10 +330,16 @@ impl Detector for OpenRedirectDetector {
             )
         } else {
             (
-                CapabilityStatus::NotObserved,
-                "probed redirect-target parameters with off-origin canaries; no off-origin redirect observed".to_string(),
+                skipped.status(obs.probed, CapabilityStatus::NotObserved),
+                if obs.probed {
+                    "probed redirect-target parameters with off-origin canaries; no off-origin redirect observed"
+                } else {
+                    "no redirect-target parameter was probed"
+                }
+                .to_string(),
             )
         };
+        let note = skipped.annotate(&note);
         vec![FamilyCoverage::new("open-redirect", status, note)]
     }
 }

@@ -46,8 +46,8 @@ use super::coverage::FamilyCoverage;
 use crate::capability::CapabilityStatus;
 use crate::detect::Detector;
 use crate::detect::candidate::{Candidate, Locus};
-use crate::detect::findings::{Confidence, Finding, ReproducibleRequest, Severity};
-use crate::detect::harness::{Harness, HarnessError, Identity};
+use crate::detect::findings::{Confidence, Finding, ReproducibleRequest, Severity, Skipped};
+use crate::detect::harness::{Harness, HarnessError, HarnessResult, Identity};
 use crate::report::AttackSurface;
 
 /// Bounded weak-HMAC-secret dictionary (JWT-02). Small + high-signal; a miss ⇒ honest `Degraded`.
@@ -142,6 +142,49 @@ struct Obs {
     probed: bool,
     firm: bool,
     degraded: bool,
+    /// Addresses where the forged tokens were really sent and answered.
+    tested: usize,
+    /// Addresses not tested, by reason.
+    skipped: NotTested,
+    /// Requests a gate refused or that failed (the shared count and wording).
+    refusals: Skipped,
+}
+
+/// Why an address was not tested with forged tokens, for the reasons that are no refused request (a
+/// refused request is counted in `Obs::refusals`, with the shared wording).
+#[derive(Default)]
+struct NotTested {
+    /// The owner's real token was not sent because the owner's scope does not cover the address
+    /// (the token belongs to the seed's origin only).
+    owner_scope: usize,
+    /// The owner's own token was not accepted (expired, wrong, or the request failed), so a forged
+    /// one proves nothing.
+    baseline_rejected: usize,
+    /// The address answers without a token: the signature is not what protects it.
+    open: usize,
+    /// The owner's token is not a JWT, so nothing can be forged from it.
+    not_jwt: usize,
+}
+
+impl NotTested {
+    fn total(&self) -> usize {
+        self.owner_scope + self.baseline_rejected + self.open + self.not_jwt
+    }
+
+    fn text(&self) -> String {
+        let mut parts = Vec::new();
+        for (n, why) in [
+            (self.owner_scope, "the owner's token is not valid there"),
+            (self.baseline_rejected, "the owner's own token was not accepted"),
+            (self.open, "the address answers without a token"),
+            (self.not_jwt, "the owner's token is not a JWT"),
+        ] {
+            if n > 0 {
+                parts.push(format!("{n} address(es) not tested: {why}"));
+            }
+        }
+        parts.join("; ")
+    }
 }
 
 /// JWT abuse detector. `baseline` is the raw captured bearer token (in-process only, never emitted).
@@ -170,6 +213,12 @@ impl JwtDetector {
         }
     }
 
+    /// Count a refused or failed request of a replay (the shared count and wording).
+    fn count_error(&self, e: HarnessError) {
+        let e: Result<HarnessResult, HarnessError> = Err(e);
+        let _ = self.obs.lock().refusals.judge(&e);
+    }
+
     fn spend(&self) -> bool {
         match self.budgets.for_family("jwt") {
             Some(eb) => eb.try_spend_one().is_ok(),
@@ -178,17 +227,32 @@ impl JwtDetector {
     }
 
     /// Replay a token as the sole `Authorization` header via the auth-suppressed identity.
+    ///
+    /// `real` marks the owner's own token (the baseline). It goes out only where the owner's
+    /// `AuthScope` allows credentials for the address; elsewhere nothing is sent and the address is
+    /// counted as not tested (`Ok(None)`). A forged token carries no real signature and is sent
+    /// as before.
     async fn replay_token(
         &self,
         harness: &Harness,
         candidate: &Candidate,
         token: &str,
-    ) -> Result<u16, HarnessError> {
+        real: bool,
+    ) -> Result<Option<u16>, HarnessError> {
+        if real {
+            let allowed = Url::parse(&candidate.url)
+                .map(|u| harness.identity.auth_ctx.state_for(&u) != "unauthenticated")
+                .unwrap_or(false);
+            if !allowed {
+                self.obs.lock().skipped.owner_scope += 1;
+                return Ok(None);
+            }
+        }
         let value = format!("Bearer {token}");
         harness
             .inject_as(&self.anon, candidate, &value)
             .await
-            .map(|r| r.status)
+            .map(|r| Some(r.status))
     }
 }
 
@@ -272,34 +336,63 @@ impl Detector for JwtDetector {
             }
 
             // ── (b) per-url zero-crypto 3-way differential (alg:none / unverified-sig) ──
-            let first_time = self.seen_url.lock().insert(candidate.url.clone());
-            if first_time
-                && let Some((header_b64, payload_b64, _sig)) = split_jwt(baseline)
-                && self.spend()
-            {
+            let first_time = self.seen_url.lock().insert(candidate.dedup_key("header:authorization"));
+            // An address that is not tested is counted by its reason (the row says what was tested).
+            let go = first_time
+                && match split_jwt(baseline) {
+                    None => {
+                        self.obs.lock().skipped.not_jwt += 1;
+                        false
+                    }
+                    Some(_) if !self.spend() => {
+                        self.obs.lock().refusals.refusal(&HarnessError::BudgetExhausted);
+                        false
+                    }
+                    Some(_) => true,
+                };
+            if go && let Some((header_b64, payload_b64, _sig)) = split_jwt(baseline) {
                 // no-auth FP guard.
-                let status_noauth = match harness.replay_as(&self.anon, candidate).await {
+                let sent = harness.replay_as(&self.anon, candidate).await;
+                if sent.is_err() {
+                    // a refusal or a failed request: counted, with the shared wording
+                    let _ = self.obs.lock().refusals.judge(&sent);
+                }
+                let status_noauth = match sent {
                     Ok(r) => r.status,
-                    Err(
-                        HarnessError::OutOfScope(_)
-                        | HarnessError::MethodDenied { .. }
-                        | HarnessError::DestructiveUrl(_)
-                        | HarnessError::BudgetExhausted,
-                    ) => return Ok(findings),
                     Err(HarnessError::Request(e)) => return Err(e),
+                    Err(_) => return Ok(findings),
                 };
                 // Only proceed when auth is enforced (public endpoints never fire — the core FP guard).
                 if rejected(status_noauth) {
-                    let status_baseline = self.replay_token(harness, candidate, baseline).await.ok();
+                    let status_baseline = match self.replay_token(harness, candidate, baseline, true).await {
+                        Ok(status) => status,
+                        Err(e) => {
+                            self.count_error(e);
+                            None
+                        }
+                    };
+                    // `None` with no refusal counted: the owner's scope refused (counted in `replay_token`).
+                    if status_baseline.is_some_and(|s| !accepted(s)) {
+                        self.obs.lock().skipped.baseline_rejected += 1;
+                    }
                     if status_baseline.map(accepted).unwrap_or(false) {
+                        // Whether a forged token was really sent and answered, and the first refusal if not.
+                        let mut sent = false;
+                        let mut refusal: Option<HarnessError> = None;
                         // alg:none forgery.
                         let algnone = forge_alg_none(payload_b64);
-                        if self
-                            .replay_token(harness, candidate, &algnone)
-                            .await
-                            .map(accepted)
-                            .unwrap_or(false)
-                        {
+                        let algnone_answer = self.replay_token(harness, candidate, &algnone, false).await;
+                        let algnone_accepted = match algnone_answer {
+                            Ok(status) => {
+                                sent |= status.is_some();
+                                status.is_some_and(accepted)
+                            }
+                            Err(e) => {
+                                refusal.get_or_insert(e);
+                                false
+                            }
+                        };
+                        if algnone_accepted {
                             self.obs.lock().firm = true;
                             findings.push(Finding {
                                 kind: "jwt".to_string(),
@@ -317,12 +410,18 @@ impl Detector for JwtDetector {
                         }
                         // garbage-signature (unverified-sig) forgery.
                         let garbage = forge_garbage_sig(header_b64, payload_b64);
-                        if self
-                            .replay_token(harness, candidate, &garbage)
-                            .await
-                            .map(accepted)
-                            .unwrap_or(false)
-                        {
+                        let garbage_answer = self.replay_token(harness, candidate, &garbage, false).await;
+                        let garbage_accepted = match garbage_answer {
+                            Ok(status) => {
+                                sent |= status.is_some();
+                                status.is_some_and(accepted)
+                            }
+                            Err(e) => {
+                                refusal.get_or_insert(e);
+                                false
+                            }
+                        };
+                        if garbage_accepted {
                             self.obs.lock().firm = true;
                             findings.push(Finding {
                                 kind: "jwt".to_string(),
@@ -338,7 +437,17 @@ impl Detector for JwtDetector {
                                 request: ReproducibleRequest::build("GET", &candidate.url, Vec::new(), None),
                             });
                         }
+                        let mut obs = self.obs.lock();
+                        if sent {
+                            obs.tested += 1;
+                        } else if let Some(e) = refusal {
+                            let e: Result<HarnessResult, HarnessError> = Err(e);
+                            let _ = obs.refusals.judge(&e);
+                        }
                     }
+                } else {
+                    // Public endpoints never fire (the core FP guard); the row says it was not tested.
+                    self.obs.lock().skipped.open += 1;
                 }
             }
 
@@ -409,12 +518,27 @@ impl Detector for JwtDetector {
                 CapabilityStatus::Degraded,
                 "weak-secret dictionary miss and/or an observational alg-confusion surface; no forgery confirmed".to_string(),
             )
+        } else if obs.skipped.total() + obs.refusals.total() > 0 {
+            // The common status table: some tested and some not is Degraded; none tested and every
+            // one refused by a rule is PolicyBlocked; none tested for another reason is Unassessed.
+            let status = if obs.tested > 0 {
+                CapabilityStatus::Degraded
+            } else if obs.skipped.total() == 0 && obs.refusals.status(false, CapabilityStatus::NotObserved) == CapabilityStatus::PolicyBlocked {
+                CapabilityStatus::PolicyBlocked
+            } else {
+                CapabilityStatus::Unassessed
+            };
+            (status, format!("forged tokens were sent to {} address(es)", obs.tested))
         } else {
             (
                 CapabilityStatus::NotObserved,
                 "probed with alg:none / garbage-sig forgeries; signatures verified and no weak secret found".to_string(),
             )
         };
+        // The numbers of untested addresses, by reason, in every row (a finding keeps its status).
+        let reasons = obs.skipped.text();
+        let note = if reasons.is_empty() { note } else { format!("{note}; {reasons}") };
+        let note = obs.refusals.annotate(&note);
         vec![FamilyCoverage::new("jwt", status, note)]
     }
 }

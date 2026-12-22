@@ -15,6 +15,8 @@
 //!   (BUILD-32 determinism) decode+serialize twice ⇒ byte-identical JSON, NDJSON, and SARIF.
 #![cfg(all(feature = "discover", feature = "proto-grpcweb-reflect"))]
 
+mod common;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 
@@ -130,6 +132,10 @@ fn empty_surface() -> AttackSurface {
         declared_invariants: Vec::new(),
         #[cfg(feature = "multistep")]
         declared_flows: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_findings: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_coverage: Default::default(),
     }
 }
 
@@ -167,16 +173,9 @@ fn reflect_output_report() -> ScanReport {
     });
 
     ScanReport {
-        surface,
-        findings: Vec::new(),
-        finding_fidelity: Vec::new(),
-        coverage: Vec::new(),
         adapter_capabilities: adapter_capability_table(),
         discovered_operations: ops,
-        discovery_links: Vec::new(),
-        discovery_coverage: Vec::new(),
-        #[cfg(feature = "proto-grpcweb-mutate")]
-        grpcweb_mutate_status: Vec::new(),
+        ..crate::common::blank_report(surface)
     }
 }
 

@@ -11,7 +11,9 @@ use evocrawl::detect::sarif::to_sarif;
 use evocrawl::protocol::adapter_capability_table;
 use evocrawl::protocol::capability::CapabilityStatus;
 use evocrawl::report::AttackSurface;
-use evocrawl::surface::{GraphQlOperation, GrpcWebEndpoint, RestOperation, WsEndpoint};
+#[cfg(feature = "proto-grpcweb")]
+use evocrawl::surface::GrpcWebEndpoint;
+use evocrawl::surface::{GraphQlOperation, RestOperation, WsEndpoint};
 
 fn surface_with_v6() -> AttackSurface {
     AttackSurface {
@@ -62,6 +64,10 @@ fn surface_with_v6() -> AttackSurface {
         declared_invariants: Vec::new(),
         #[cfg(feature = "multistep")]
         declared_flows: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_findings: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_coverage: Default::default(),
     }
 }
 
@@ -69,6 +75,7 @@ fn report_with_caps() -> ScanReport {
     ScanReport {
         surface: surface_with_v6(),
         findings: vec![],
+        notes: Vec::new(),
         finding_fidelity: vec![],
         coverage: vec![],
         adapter_capabilities: adapter_capability_table(),

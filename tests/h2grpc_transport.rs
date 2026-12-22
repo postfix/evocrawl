@@ -361,6 +361,10 @@ fn empty_surface() -> AttackSurface {
         declared_invariants: Vec::new(),
         #[cfg(feature = "multistep")]
         declared_flows: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_findings: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_coverage: Default::default(),
     }
 }
 
@@ -387,6 +391,7 @@ async fn native_h2_transport_recovers_descriptors_via_v1alpha_fallback() {
         &authority,
         SPIKE_SERVICE,
         loopback_client_config(),
+        &HostRateLimiter::new(0),
     )
     .await
     .expect("the production native-h2 transport round-trips against the reflecting loopback");
@@ -419,6 +424,7 @@ async fn oversized_response_aborts_with_bounded_error_not_oom() {
         &authority,
         SPIKE_SERVICE,
         loopback_client_config(),
+        &HostRateLimiter::new(0),
     )
     .await
     .expect_err("an oversized reflection response must be a bounded error, not a success/OOM");
@@ -441,6 +447,7 @@ async fn slow_loris_response_times_out_instead_of_hanging() {
         &authority,
         SPIKE_SERVICE,
         loopback_client_config(),
+        &HostRateLimiter::new(0),
     )
     .await
     .expect_err("a slow-loris reflection endpoint must time out, not hang");
@@ -461,6 +468,7 @@ async fn reflecting_origin_lifts_covered_endpoint_and_records_native_h2_transpor
         &authority,
         SPIKE_SERVICE,
         loopback_client_config(),
+        &HostRateLimiter::new(0),
     )
     .await
     .unwrap();
@@ -501,6 +509,7 @@ async fn reflection_off_origin_recovers_nothing_and_stays_degraded() {
         &authority,
         SPIKE_SERVICE,
         loopback_client_config(),
+        &HostRateLimiter::new(0),
     )
     .await
     .expect("native h2 answered (connection succeeded) but reflection is off");
@@ -526,6 +535,7 @@ async fn reflection_behind_auth_recovers_nothing_and_stays_degraded() {
         &authority,
         SPIKE_SERVICE,
         loopback_client_config(),
+        &HostRateLimiter::new(0),
     )
     .await
     .expect("native h2 answered but the anonymous client is rejected (UNAUTHENTICATED)");
@@ -547,6 +557,7 @@ async fn unreachable_origin_errors_and_stays_degraded() {
         &authority,
         SPIKE_SERVICE,
         loopback_client_config(),
+        &HostRateLimiter::new(0),
     )
     .await;
     assert!(
@@ -564,6 +575,7 @@ async fn or_merge_preserves_the_grpc_web_text_transport_tag() {
         &authority,
         SPIKE_SERVICE,
         loopback_client_config(),
+        &HostRateLimiter::new(0),
     )
     .await
     .unwrap();
@@ -660,4 +672,118 @@ async fn door_delegates_to_transport_when_gates_pass_and_webpki_rejects_self_sig
     );
     // The budget WAS spent (the gate chain reached gate 4 before delegating).
     assert_eq!(harness.config.budget.load(std::sync::atomic::Ordering::Acquire), 999);
+}
+
+// ── scanopt-v1-9: `--exclude` and the blocked words hold for the service and the reflection path ──
+
+/// A TCP listener that counts the connections it accepts (any protocol): what reaches the target.
+async fn spawn_connection_counter() -> (u16, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let count = Arc::new(AtomicUsize::new(0));
+    let counted = count.clone();
+    tokio::spawn(async move {
+        while let Ok((sock, _)) = listener.accept().await {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            drop(sock);
+        }
+    });
+    (port, count)
+}
+
+fn harness_scoped(seed: &str, excludes: &[&str], blocklist: &[&str]) -> Harness {
+    let seed_url = url::Url::parse(seed).unwrap();
+    let excludes: Vec<String> = excludes.iter().map(|s| s.to_string()).collect();
+    let config = Arc::new(ScanConfig {
+        scope: Scope::new(&seed_url, &[], &[], &excludes),
+        allow_destructive: false,
+        destructive_blocklist: blocklist.iter().map(|s| s.to_string()).collect(),
+        rate_limiter: HostRateLimiter::new(0),
+        budget: Arc::new(AtomicUsize::new(1000)),
+        budget_max: 1000,
+    });
+    Harness { config, identity: Arc::new(Identity::anonymous().unwrap()) }
+}
+
+/// What the door does for `excludes`/`blocklist` against a listener that counts connections:
+/// (the result, the connections that arrived, the budget left).
+async fn door_with(excludes: &[&str], blocklist: &[&str]) -> (Result<(), evocrawl::detect::harness::HarnessError>, usize, usize) {
+    let (port, count) = spawn_connection_counter().await;
+    let origin = format!("https://127.0.0.1:{port}");
+    let harness = harness_scoped(&format!("{origin}/"), excludes, blocklist);
+    let result = harness.inject_h2_reflect(&origin, "pkg.Svc").await.map(|_| ());
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let budget = harness.config.budget.load(std::sync::atomic::Ordering::Acquire);
+    (result, count.load(std::sync::atomic::Ordering::SeqCst), budget)
+}
+
+#[tokio::test]
+async fn an_excluded_service_and_reflection_path_get_no_connection() {
+    use evocrawl::detect::harness::HarnessError;
+    for excludes in [&["pkg.Svc", "grpc.reflection"][..], &["pkg.Svc"], &["grpc.reflection"], &["ServerReflectionInfo"], &["reflection.v1alpha"]] {
+        let (result, connections, budget) = door_with(excludes, &[]).await;
+        assert!(matches!(result, Err(HarnessError::OutOfScope(_))), "{excludes:?}: {result:?}");
+        assert_eq!(connections, 0, "{excludes:?}: no connection");
+        assert_eq!(budget, 1000, "{excludes:?}: a refusal spends no budget");
+    }
+}
+
+/// The host exclude still stops it (the origin was always judged), and a blocked word in the service
+/// name or the reflection path is refused as a destructive address.
+#[tokio::test]
+async fn an_excluded_host_and_a_blocked_word_get_no_connection() {
+    use evocrawl::detect::harness::HarnessError;
+    let (result, connections, _) = door_with(&["127.0.0.1"], &[]).await;
+    assert!(matches!(result, Err(HarnessError::OutOfScope(_))), "{result:?}");
+    assert_eq!(connections, 0);
+    for word in ["Svc", "ServerReflection"] {
+        let (result, connections, budget) = door_with(&[], &[word]).await;
+        assert!(matches!(result, Err(HarnessError::DestructiveUrl(_))), "{word}: {result:?}");
+        assert_eq!((connections, budget), (0, 1000), "{word}");
+    }
+}
+
+/// The control: with nothing excluded the door connects (a connection arrives).
+#[tokio::test]
+async fn without_an_exclude_the_door_connects() {
+    let (result, connections, budget) = door_with(&["unrelated.pattern"], &[]).await;
+    assert!(result.is_err(), "the counter does not speak TLS");
+    assert!(connections >= 1, "a connection arrived");
+    assert_eq!(budget, 999);
+}
+
+/// The `v1` → `v1alpha` fallback is a second connection on the same address: it waits for the rate
+/// limiter as the first one did (the door waits for that one). At 1 request a second, the fallback
+/// is held about a second after the first slot was taken.
+#[tokio::test]
+async fn the_v1alpha_fallback_waits_for_the_rate_limiter() {
+    let port = spawn_reflection_server(FixtureMode::Reflecting).await;
+    let authority = url::Url::parse(&format!("https://127.0.0.1:{port}")).unwrap();
+    let limiter = HostRateLimiter::new(1);
+    // the slot the door takes before it delegates
+    limiter.wait(&evocrawl::scope::authority(&authority).unwrap()).await;
+    let waited_before = limiter.waited();
+    let started = std::time::Instant::now();
+    let resp = evocrawl::transport::h2grpc::reflect_with_config(&authority, SPIKE_SERVICE, loopback_client_config(), &limiter)
+        .await
+        .expect("the fallback still recovers the descriptors");
+    assert!(!resp.file_descriptor_protos.is_empty());
+    assert!(
+        limiter.waited() - waited_before >= std::time::Duration::from_millis(800) && started.elapsed() >= std::time::Duration::from_millis(800),
+        "the fallback connection waited for its slot: waited {:?}, elapsed {:?}",
+        limiter.waited() - waited_before,
+        started.elapsed()
+    );
+}
+
+/// With no fallback (v1 answers) the transport waits for nothing: the door's one slot is the only one.
+#[tokio::test]
+async fn a_first_answer_takes_no_second_slot() {
+    let port = spawn_reflection_server(FixtureMode::AuthGated).await;
+    let authority = url::Url::parse(&format!("https://127.0.0.1:{port}")).unwrap();
+    let limiter = HostRateLimiter::new(1);
+    limiter.wait(&evocrawl::scope::authority(&authority).unwrap()).await;
+    let waited_before = limiter.waited();
+    let _ = evocrawl::transport::h2grpc::reflect_with_config(&authority, SPIKE_SERVICE, loopback_client_config(), &limiter).await;
+    assert_eq!(limiter.waited(), waited_before, "no second slot was taken");
 }

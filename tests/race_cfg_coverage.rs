@@ -53,12 +53,15 @@ const ALWAYS_COMPILED_EDITED: &[&str] = &[
 // ── nm cfg-coverage gate ────────────────────────────────────────────────────────
 
 /// Build the `evocrawl` lib rlib for the given features into `target_subdir` and return its path.
-fn build_rlib(features: &[&str], target_subdir: &str) -> std::path::PathBuf {
+fn build_rlib(features: &[&str], target_subdir: &str) -> Built {
     let cargo = option_env!("CARGO").unwrap_or("cargo");
     let manifest = env!("CARGO_MANIFEST_DIR");
-    let target_dir = std::path::Path::new(manifest)
-        .join("target")
-        .join(target_subdir);
+    let target_dir = scratch_target_dir(target_subdir);
+    // Created before the build so that a failed build or assertion still removes the directory.
+    let built = Built {
+        rlib: target_dir.join("debug/libevocrawl.rlib"),
+        dir: target_dir.clone(),
+    };
 
     let mut args: Vec<String> = vec![
         "build".into(),
@@ -82,9 +85,72 @@ fn build_rlib(features: &[&str], target_subdir: &str) -> std::path::PathBuf {
         "cargo build ({features:?}) failed:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let rlib = target_dir.join("debug/libevocrawl.rlib");
-    assert!(rlib.exists(), "rlib not found at {}", rlib.display());
-    rlib
+    assert!(
+        built.rlib.exists(),
+        "rlib not found at {}",
+        built.rlib.display()
+    );
+    built
+}
+
+/// A built rlib in a private target directory that is removed when dropped (also on a panic).
+/// Derefs to the rlib path, so it passes wherever a `&Path` is expected.
+struct Built {
+    rlib: std::path::PathBuf,
+    dir: std::path::PathBuf,
+}
+
+impl std::ops::Deref for Built {
+    type Target = std::path::Path;
+    fn deref(&self) -> &std::path::Path {
+        &self.rlib
+    }
+}
+
+impl Drop for Built {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// A fresh build directory below the target directory in use (`CARGO_TARGET_DIR` when set), unique
+/// per process and name, so parallel tests, parallel test processes and rlibs left by an earlier
+/// run never meet. Directories of ended processes are removed first.
+fn scratch_target_dir(sub: &str) -> std::path::PathBuf {
+    let base = std::env::var_os("CARGO_TARGET_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target"));
+    let root = base.join("cfg-cov");
+    remove_ended_runs(&root);
+    let dir = root.join(format!("{sub}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+/// Remove the build directories (`<name>-<pid>`) that a run left behind when it was interrupted or
+/// killed: those whose process no longer exists and that have not changed for an hour. A running
+/// process keeps its directories, and so does a process this one cannot see (another process
+/// namespace or container sharing the target directory), whose directory is recent. Nothing is
+/// removed when `root` is a link, because the entries below it are not ours. Needs `/proc` (Linux);
+/// without it nothing is removed.
+fn remove_ended_runs(root: &std::path::Path) {
+    const OLD: std::time::Duration = std::time::Duration::from_secs(3600);
+    let proc = std::path::Path::new("/proc");
+    if !proc.join("self").exists() || std::fs::symlink_metadata(root).is_ok_and(|m| m.file_type().is_symlink()) {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(root) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let pid = name.to_str().and_then(|n| n.rsplit_once('-')).and_then(|(_, pid)| pid.parse::<u32>().ok());
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|age| age >= OLD));
+        if old && pid.is_some_and(|pid| !proc.join(pid.to_string()).exists()) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 /// `nm` symbol dump of an rlib.
@@ -172,6 +238,7 @@ const NON_DEFAULT_CFGS: &[&str] = &[
     "#[cfg(feature=\"proto-h2-reflect\")]",
     "#[cfg(feature=\"proto-grpcweb-import\")]",
     "#[cfg(feature=\"proto-grpcweb-mutate\")]",
+    "#[cfg(feature=\"secretscan\")]",
 ];
 
 /// The race-only gate (part-(1) marker-survival strip).
@@ -267,6 +334,134 @@ fn git_show_head(rel: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// Reviewed changes to always-compiled files that are ON in the default build, as (file, exact
+/// line). The cfg strip cannot remove them, so before the comparison with HEAD each listed
+/// line is removed from its file; nothing else is exempt. A listed line must be present EXACTLY
+/// ONCE in the current file, otherwise the guard fails: a duplicated, edited or missing line is a
+/// change nobody reviewed. Adding an entry is a decision for the user.
+///
+/// `src/main.rs`: static script analysis can parse a large script in a child process of the same
+/// executable (`jsanalyze`: a stack overflow cannot be caught, so a hostile script must not be able
+/// to take the crawl down). `init_process` runs first in `main`: in a child it answers and exits,
+/// otherwise it turns the child process on.
+const REVIEWED_DEFAULT_LINES: &[(&str, &str)] = &[
+    ("src/main.rs", "#[cfg(feature = \"jstier2\")]"),
+    ("src/main.rs", "evocrawl::jsanalyze::init_process();"),
+];
+
+/// The line that the reviewed lines of a file must directly follow, in the listed order. A child
+/// answers only if `init_process` runs before anything else: behind `Cli::parse()` it would stop in
+/// the argument parsing.
+const REVIEWED_ANCHORS: &[(&str, &str)] = &[("src/main.rs", "async fn main() -> Result<()> {")];
+
+/// `lines` (normalised) without the reviewed lines of `rel`. `Err` names a reviewed line that is not
+/// present exactly once, or that does not directly follow the anchor of its file.
+fn without_reviewed(rel: &str, lines: Vec<String>) -> Result<Vec<String>, String> {
+    let reviewed: Vec<&str> = REVIEWED_DEFAULT_LINES
+        .iter()
+        .filter(|(file, _)| *file == rel)
+        .map(|(_, line)| *line)
+        .collect();
+    for want in &reviewed {
+        let found = lines.iter().filter(|l| l.trim() == *want).count();
+        if found != 1 {
+            return Err(format!(
+                "reviewed line `{want}` of {rel} is present {found} times, expected exactly once"
+            ));
+        }
+    }
+    if let Some((_, anchor)) = REVIEWED_ANCHORS.iter().find(|(file, _)| *file == rel) {
+        let at = lines.iter().position(|l| l.trim() == *anchor);
+        let in_place = at.is_some_and(|at| {
+            reviewed
+                .iter()
+                .enumerate()
+                .all(|(i, want)| lines.get(at + 1 + i).is_some_and(|l| l.trim() == *want))
+        });
+        if !in_place {
+            return Err(format!(
+                "the reviewed lines of {rel} do not directly follow `{anchor}`, in order"
+            ));
+        }
+    }
+    Ok(lines
+        .into_iter()
+        .filter(|l| !reviewed.contains(&l.trim()))
+        .collect())
+}
+
+/// FIREABLE CONTROL for the reviewed-lines list: it exempts exactly the listed lines. The baseline
+/// with the reviewed lines added is accepted; with an unlisted line added, with a listed line
+/// twice, with a listed line edited, or with a listed line of another file, it is not.
+#[test]
+fn reviewed_lines_exempt_only_themselves() {
+    let rel = "src/main.rs";
+    let clean = normalize(&git_show_head(rel).expect("HEAD has the file"));
+    let reviewed: Vec<String> = REVIEWED_DEFAULT_LINES
+        .iter()
+        .filter(|(f, _)| *f == rel)
+        .map(|(_, l)| format!("    {l}"))
+        .collect();
+    assert!(
+        !reviewed.is_empty(),
+        "no reviewed lines for {rel}: the control would be vacuous"
+    );
+    let anchor = REVIEWED_ANCHORS
+        .iter()
+        .find(|(f, _)| *f == rel)
+        .map(|(_, a)| *a)
+        .expect("an anchor for the reviewed lines");
+    let anchor_at = clean
+        .iter()
+        .position(|l| l.trim() == anchor)
+        .expect("the baseline has the anchor");
+    // The reviewed lines directly after the anchor, then `extra` at the end.
+    let with = |extra: &[&str]| {
+        let mut v = clean.clone();
+        for (i, l) in reviewed.iter().enumerate() {
+            v.insert(anchor_at + 1 + i, l.clone());
+        }
+        v.extend(extra.iter().map(|l| l.to_string()));
+        v
+    };
+
+    // The reviewed lines alone: accepted.
+    assert_eq!(without_reviewed(rel, with(&[])).unwrap(), clean);
+    // An unlisted line next to them: still a difference.
+    let unlisted = without_reviewed(rel, with(&["    std::process::exit(1);"])).unwrap();
+    assert_ne!(unlisted, clean, "an unlisted line was exempted");
+    // A listed line twice: refused.
+    assert!(without_reviewed(rel, with(&[reviewed[1].as_str()])).is_err());
+    // A listed line edited: the listed text is no longer there, so it is refused.
+    let edited: Vec<String> = with(&[])
+        .into_iter()
+        .map(|l| l.replace("init_process();", "init_process(); std::process::exit(1);"))
+        .collect();
+    assert!(without_reviewed(rel, edited).is_err());
+    // The reviewed lines moved behind the argument parsing (a child would stop there): refused.
+    let mut moved = clean.clone();
+    let at = moved
+        .iter()
+        .position(|l| l.contains("Cli::parse()"))
+        .expect("main parses its arguments");
+    for (i, l) in reviewed.iter().enumerate() {
+        moved.insert(at + 1 + i, l.clone());
+    }
+    assert!(
+        without_reviewed(rel, moved).is_err(),
+        "the call was moved behind Cli::parse() and still accepted"
+    );
+    // Another line between the anchor and the reviewed lines, or the lines swapped: refused.
+    let mut gap = with(&[]);
+    gap.insert(anchor_at + 1, "    let early = 1;".to_string());
+    assert!(without_reviewed(rel, gap).is_err());
+    let mut swapped = with(&[]);
+    swapped.swap(anchor_at + 1, anchor_at + 2);
+    assert!(without_reviewed(rel, swapped).is_err());
+    // A listed line of main.rs is no exemption for another file.
+    assert_ne!(without_reviewed("src/cli.rs", with(&[])).unwrap(), clean);
+}
+
 #[test]
 fn no_always_compiled_source_diff_under_race_cfg() {
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -295,8 +490,10 @@ fn no_always_compiled_source_diff_under_race_cfg() {
         // (2) MEANINGFUL vs v13 HEAD: stripping race regions from both current and HEAD yields the
         //     same NON-race source — so no non-`#[cfg]` line changed. (Blank-line-insensitive.)
         if let Some(head) = git_show_head(rel) {
+            let current_lines = without_reviewed(rel, normalize(&current))
+                .unwrap_or_else(|e| panic!("always-compiled file {rel}: {e}"));
             assert_eq!(
-                normalize(&current),
+                current_lines,
                 normalize(&head),
                 "always-compiled file {rel}: a NON-race line changed vs v13 HEAD (after stripping \
                  every #[cfg(feature=\"race\")] region) — the default binary is not byte-unchanged"

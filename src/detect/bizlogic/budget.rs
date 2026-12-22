@@ -40,6 +40,14 @@ pub const DEFAULT_PER_FAMILY_WITNESSES: usize = 64;
 ///
 /// Distinctive name so the nm cfg-coverage gate can match a bizlogic-only symbol (authvuln also has a
 /// `FamilyBudgets`; the per-family record name is unique to bizlogic).
+/// The most probes one candidate sends: the baseline as a number (refused), the baseline as text, the
+/// second baseline, two breaches, and one whole negative number when the second breach, a fraction, is
+/// refused by a field of whole numbers. Six, counted from the probe sequence in `probe.rs`.
+pub const PROBES_PER_CANDIDATE: usize = 6;
+
+/// The most readbacks one candidate sends (one before the write, one after).
+pub const WITNESSES_PER_CANDIDATE: usize = 2;
+
 pub struct FamilyPartition {
     probes: EnumBudget,
     witnesses: EnumBudget,
@@ -89,6 +97,16 @@ impl FamilyBudgets {
     /// Build with the [`DEFAULT_PER_FAMILY_PROBES`] / [`DEFAULT_PER_FAMILY_WITNESSES`] sized defaults.
     pub fn with_defaults() -> Self {
         Self::new(DEFAULT_PER_FAMILY_PROBES, DEFAULT_PER_FAMILY_WITNESSES)
+    }
+
+    /// Sized for `operations` candidates: the default ceilings, or more when the operations need
+    /// more (a candidate sends up to [`PROBES_PER_CANDIDATE`] probes and [`WITNESSES_PER_CANDIDATE`]
+    /// readbacks), so that a long surface is not left untested by the default alone.
+    pub fn for_operations(operations: usize) -> Self {
+        Self::new(
+            DEFAULT_PER_FAMILY_PROBES.max(operations.saturating_mul(PROBES_PER_CANDIDATE)),
+            DEFAULT_PER_FAMILY_WITNESSES.max(operations.saturating_mul(WITNESSES_PER_CANDIDATE)),
+        )
     }
 
     /// The reserved partition pair (probes + witnesses) for `family`, or `None` if the name is not a
