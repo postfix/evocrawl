@@ -480,6 +480,16 @@ async fn storms(delay_ms: u64, k: usize, runs: usize) -> Vec<(usize, usize)> {
         let cand = origin_candidate(&base);
         let budget = evocrawl::detect::harness::EnumBudget::new(1000);
         let _ = harness.rapid_reset_burst(&cand, 2, false, &budget).await;
+        // The front parses on its own task: the HEADERS of the warming burst may not be counted yet,
+        // and would then be counted into the storm. Both are completed requests, so wait for them.
+        let waited = std::time::Instant::now();
+        while frames.snap().0 < 2 {
+            assert!(
+                waited.elapsed() < std::time::Duration::from_secs(30),
+                "warming not counted"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
         out.push(phase(&frames, harness.rapid_reset_burst(&cand, k, true, &budget)).await);
     }
     out
@@ -491,7 +501,9 @@ async fn storms(delay_ms: u64, k: usize, runs: usize) -> Vec<(usize, usize)> {
 /// every one of them is followed by a RST_STREAM.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_storm_opens_every_stream_and_resets_each_one() {
-    for (i, frames) in storms(150, 5, 8).await.into_iter().enumerate() {
+    // The origin answers after 500 ms, longer than the window of the storm can ever be (at most
+    // 250 ms, it grows with the load of the host): a stream is dropped before its answer.
+    for (i, frames) in storms(500, 5, 8).await.into_iter().enumerate() {
         assert_eq!(frames, (5, 5), "run {i}: (HEADERS, RST_STREAM)");
     }
 }
@@ -502,5 +514,27 @@ async fn a_storm_opens_every_stream_and_resets_each_one() {
 async fn a_storm_opens_every_stream_against_a_fast_origin() {
     for (i, frames) in storms(0, 5, 8).await.into_iter().enumerate() {
         assert_eq!(frames.0, 5, "run {i}: HEADERS (RST_STREAM {})", frames.1);
+    }
+}
+
+/// A runtime that is stalled when the storm starts (a task that blocks its thread for 40 ms, queued
+/// first) is a host that is slow to write the streams. The window of the storm follows that lag, so
+/// every stream still reaches the server before it is dropped. (A fixed 2 ms window had expired
+/// before the first stream was written.) A stall that starts after the lag was measured is not
+/// covered.
+#[tokio::test(flavor = "current_thread")]
+async fn a_storm_on_a_stalled_runtime_still_opens_every_stream() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    for run in 0..4 {
+        let (port, frames) = spawn_counting_h2c_after(0).await;
+        let base = format!("http://127.0.0.1:{port}");
+        let harness = h2c_harness(&base, 0);
+        let cand = origin_candidate(&base);
+        let budget = evocrawl::detect::harness::EnumBudget::new(1000);
+        let _ = harness.rapid_reset_burst(&cand, 2, false, &budget).await;
+        let hog = tokio::spawn(async { std::thread::sleep(std::time::Duration::from_millis(40)) });
+        let (headers, _) = phase(&frames, harness.rapid_reset_burst(&cand, 5, true, &budget)).await;
+        hog.await.unwrap();
+        assert_eq!(headers, 5, "run {run}: HEADERS");
     }
 }

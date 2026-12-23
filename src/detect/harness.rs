@@ -442,9 +442,49 @@ fn try_spend(budget: &AtomicUsize, budget_max: usize) -> Result<(), HarnessError
     Ok(())
 }
 
-/// How long each stream of the reset storm may take to reach the server before it is dropped.
+/// The least time that each stream of the reset storm gets to reach the server before it is dropped
+/// (the window on a host that is not busy). Nothing in reqwest, hyper or h2 says when a stream's
+/// HEADERS are written (hyper hands the request to a connection task that writes it later), so the
+/// storm can only give each stream a time. See [`storm_open_window`].
 #[cfg(feature = "h2probe")]
-const RAPID_RESET_STREAM_OPEN: std::time::Duration = std::time::Duration::from_millis(2);
+const RAPID_RESET_STREAM_OPEN_MIN: std::time::Duration = std::time::Duration::from_millis(2);
+/// The most that the window may grow to, however busy the host is: a connection that never opens a
+/// stream must not hold the storm for long. Far above the lag of a loaded host (a lag of 12 ms
+/// already gives 240 ms).
+#[cfg(feature = "h2probe")]
+const RAPID_RESET_STREAM_OPEN_MAX: std::time::Duration = std::time::Duration::from_millis(250);
+/// The window is this many times the measured lag. A stream reaches the server after a few
+/// scheduling steps (the send future, the pool, the connection task that writes the HEADERS), each
+/// of which a busy host may delay by about the measured lag; 20 allows those steps about five times
+/// the delay measured just before.
+#[cfg(feature = "h2probe")]
+const RAPID_RESET_LAG_FACTOR: u32 = 20;
+/// Sleeps of 1 ms timed before a storm; the worst one is the lag.
+#[cfg(feature = "h2probe")]
+const RAPID_RESET_LAG_SAMPLES: usize = 3;
+
+/// The window for each stream of the storm: [`RAPID_RESET_LAG_FACTOR`] times the `lag` of the
+/// runtime, between [`RAPID_RESET_STREAM_OPEN_MIN`] and [`RAPID_RESET_STREAM_OPEN_MAX`].
+#[cfg(feature = "h2probe")]
+fn storm_open_window(lag: std::time::Duration) -> std::time::Duration {
+    lag.saturating_mul(RAPID_RESET_LAG_FACTOR)
+        .clamp(RAPID_RESET_STREAM_OPEN_MIN, RAPID_RESET_STREAM_OPEN_MAX)
+}
+
+/// How late the runtime this runs on wakes a task: the worst of [`RAPID_RESET_LAG_SAMPLES`] sleeps
+/// of 1 ms, by how much each ended after its time. A busy host delays the tasks of a runtime (the
+/// ones that send the streams too) by about this much.
+#[cfg(feature = "h2probe")]
+async fn runtime_lag() -> std::time::Duration {
+    const TICK: std::time::Duration = std::time::Duration::from_millis(1);
+    let mut worst = std::time::Duration::ZERO;
+    for _ in 0..RAPID_RESET_LAG_SAMPLES {
+        let started = std::time::Instant::now();
+        tokio::time::sleep(TICK).await;
+        worst = worst.max(started.elapsed().saturating_sub(TICK));
+    }
+    worst
+}
 
 /// Non-idempotent HTTP methods gated by the destructive filter.
 const DESTRUCTIVE_METHODS: &[&str] = &["POST", "PUT", "PATCH", "DELETE"];
@@ -1797,7 +1837,8 @@ impl Harness {
     ///
     /// Two modes:
     /// - `cancel = true` (the RESET STORM): each of the `k` concurrent sends runs for at most
-    ///   [`RAPID_RESET_STREAM_OPEN`] (2 ms), long enough for the h2 stream to reach the server, then is
+    ///   [`storm_open_window`] (at least 2 ms, more on a busy host: 20 times the lag of the runtime
+    ///   measured just before, at most 250 ms), long enough for the h2 stream to reach the server, then is
     ///   ABANDONED: the timeout drops the in-flight send future. A future-drop cancels the in-flight
     ///   h2 request, which reqwest/h2 surfaces on the wire as `RST_STREAM`. No response is measured
     ///   (the storm IS the perturbation). Returns an empty vec.
@@ -1832,9 +1873,12 @@ impl Harness {
             // server (a single poll returns `Pending` before the HEADERS are written, so most
             // streams never opened), then dropped (future-drop ⇒ RST_STREAM). No response is awaited
             // beyond that moment. No raw frame control — the drop IS the cancel primitive.
+            // The window follows the load of the host (measured right before): a fixed 2 ms left
+            // streams on a busy host unwritten when they were dropped, a weaker storm than asked.
+            let window = storm_open_window(runtime_lag().await);
             let storm = (0..k).map(|_| async move {
                 let send = self.inject_as_gated(&self.identity, candidate, "", true, Some(budget));
-                let _ = tokio::time::timeout(RAPID_RESET_STREAM_OPEN, send).await;
+                let _ = tokio::time::timeout(window, send).await;
             });
             futures::future::join_all(storm).await;
             return Vec::new();
@@ -2627,5 +2671,41 @@ mod retain_headers_tests {
             "retain_headers set must be EXACTLY the expected set for this build (authvuln={})",
             cfg!(feature = "authvuln")
         );
+    }
+}
+
+#[cfg(feature = "h2probe")]
+#[cfg(test)]
+mod storm_window_tests {
+    use super::{runtime_lag, storm_open_window};
+    use std::time::Duration;
+
+    /// The window for a stream to reach the server is 20 times the lag of the runtime, never below
+    /// 2 ms and never above 250 ms.
+    #[test]
+    fn the_storm_window_follows_the_lag_between_its_bounds() {
+        let ms = Duration::from_millis;
+        assert_eq!(storm_open_window(Duration::ZERO), ms(2));
+        assert_eq!(storm_open_window(ms(1)), ms(20));
+        assert_eq!(storm_open_window(ms(3)), ms(60));
+        assert_eq!(storm_open_window(ms(12)), ms(240));
+        assert_eq!(storm_open_window(ms(13)), ms(250));
+        assert_eq!(storm_open_window(Duration::MAX), ms(250));
+    }
+
+    /// A runtime that is stalled (here: a task that blocks its thread for 30 ms, queued before the
+    /// measurement) shows as lag: a sleep of 1 ms ends 30 ms late, and the measurement says so.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_stalled_runtime_shows_as_lag() {
+        let hog = tokio::spawn(async { std::thread::sleep(Duration::from_millis(30)) });
+        let lag = runtime_lag().await;
+        hog.await.unwrap();
+        assert!(lag >= Duration::from_millis(25), "{lag:?}");
+    }
+
+    /// A runtime that is not stalled shows little: far below the cap that the window may reach.
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_idle_runtime_shows_little_lag() {
+        assert!(runtime_lag().await < Duration::from_millis(100));
     }
 }
