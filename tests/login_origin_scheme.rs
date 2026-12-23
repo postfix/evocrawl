@@ -227,16 +227,16 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuf {
     }
 }
 
-/// Log of the refusal of a login whose form posts to `http://{host}/do` (refused before any request
-/// is made, so the host need not exist), and the text that the guard records for the caller.
+/// Log of the refusal of a login whose form posts to `action` (refused before any request is made,
+/// so the host need not exist), and the text that the guard records for the caller.
 ///
 /// The tests of this binary reach the same callsite from other threads with no subscriber, and a
 /// callsite that was registered then may stay "never": the log of an attempt is then empty, and the
 /// attempt is repeated (the refusal itself is checked on every attempt).
-async fn refusal_log(host: &str) -> (String, String) {
+async fn refusal_log(action: &str) -> (String, String) {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let (port, _) = server("127.0.0.1", {
-        let page = form_page(&format!("http://{host}/do"));
+        let page = form_page(action);
         move |_| page.clone()
     })
     .await;
@@ -260,7 +260,7 @@ async fn refusal_log(host: &str) -> (String, String) {
 
 #[tokio::test]
 async fn the_refusal_names_an_ordinary_host_and_the_flag_that_allows_it() {
-    let (log, recorded) = refusal_log("app.other.test").await;
+    let (log, recorded) = refusal_log("http://app.other.test/do").await;
     for text in [&log, &recorded] {
         assert!(text.contains("app.other.test") && text.contains("--scope-host"), "{text}");
     }
@@ -271,9 +271,21 @@ async fn the_refusal_names_an_ordinary_host_and_the_flag_that_allows_it() {
 #[cfg(feature = "secretscan")]
 #[tokio::test]
 async fn the_refusal_withholds_a_host_that_holds_a_marker() {
-    let (log, recorded) = refusal_log("AKIAABCDEFGHIJKLMNOP.other.test").await;
+    let (log, recorded) = refusal_log("http://AKIAABCDEFGHIJKLMNOP.other.test/do").await;
     for text in [&log, &recorded] {
         assert!(!text.to_ascii_lowercase().contains("akiaabcdefghijklmnop"), "the host was logged: {text}");
         assert!(text.contains("--scope-host"), "{text}");
+    }
+}
+
+/// The host of an address that is not http(s) is whatever follows the scheme, and the url crate keeps
+/// its case: a token written there is not a host that `--scope-host` could name, so no refusal
+/// shows it, with or without `secretscan`.
+#[tokio::test]
+async fn the_refusal_of_a_non_http_address_names_no_host() {
+    let (log, recorded) = refusal_log("x-a://GHP_abcdefghijklmnopqrstuvwxyz0123456789/do").await;
+    for text in [&log, &recorded] {
+        assert!(!text.to_ascii_lowercase().contains("ghp_abcdefghijklmnop"), "the token was logged: {text}");
+        assert!(text.contains("non-http"), "{text}");
     }
 }

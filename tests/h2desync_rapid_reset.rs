@@ -295,6 +295,12 @@ async fn spawn_counting_h2c_after(delay_ms: u64) -> (u16, Arc<Frames>) {
 /// A harness whose client speaks h2 over cleartext (prior knowledge), so the bursts are h2 streams on
 /// one connection as they are over TLS with ALPN.
 fn h2c_harness(base: &str, per_sec: u32) -> Harness {
+    // The product's window is 2 ms on an idle host, scaled up with the lag measured before the
+    // storm; a stall after that measurement may leave a stream unwritten, which the storm does not
+    // promise to prevent. These tests assert that every stream is opened, so they raise the floor
+    // above any plausible scheduling delay (and below the slow origin's 500 ms answer). The scaling
+    // itself is covered by the `storm_window` unit tests in `src/detect/harness.rs`.
+    evocrawl::detect::harness::set_storm_window_floor(std::time::Duration::from_millis(200));
     let seed = Url::parse(base).unwrap();
     let config = Arc::new(ScanConfig {
         scope: Scope::new(&seed, &[], &[], &[]),

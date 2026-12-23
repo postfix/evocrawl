@@ -133,21 +133,27 @@ impl LoginGuard {
         self.refusal.lock().ok().and_then(|r| r.clone())
     }
 
-    /// Refuse `url`: record and log the warning that names its host.
+    /// Refuse `url`: record and log the warning. For an http(s) address it names the host, so that the
+    /// operator can see which host to add with `--scope-host`; with `secretscan` a host label that
+    /// holds a marker (a key id) is not named. Any other scheme has no host to name: what follows
+    /// its `//` is opaque text of the target (the url crate keeps its case, and it can be a token),
+    /// and `--scope-host` cannot allow it, so the warning only says that the address is not http.
     fn refuse(&self, url: &Url) {
-        // With `secretscan` a host label that holds a marker (a key id) is not logged; any other host
-        // is named, so that the operator can see which host to add with `--scope-host`.
-        #[cfg(feature = "secretscan")]
-        let host = if crate::secretscan::host_holds_marker(url.as_str()) {
-            crate::secretscan::REDACTED_LOCATION
+        let message = if matches!(url.scheme(), "http" | "https") {
+            #[cfg(feature = "secretscan")]
+            let host = if crate::secretscan::host_holds_marker(url.as_str()) {
+                crate::secretscan::REDACTED_LOCATION
+            } else {
+                url.host_str().unwrap_or("(none)")
+            };
+            #[cfg(not(feature = "secretscan"))]
+            let host = url.host_str().unwrap_or("(none)");
+            format!(
+                "the login did not send the user name and password to host {host}: it is not the origin (scheme, host and port) of --form-login-url; add the host with --scope-host to allow it"
+            )
         } else {
-            url.host_str().unwrap_or("(none)")
+            "the login did not send the user name and password to a non-http address: the login goes only to http and https addresses".to_string()
         };
-        #[cfg(not(feature = "secretscan"))]
-        let host = url.host_str().unwrap_or("(none)");
-        let message = format!(
-            "the login did not send the user name and password to host {host}: it is not the origin (scheme, host and port) of --form-login-url; add the host with --scope-host to allow it"
-        );
         tracing::warn!("{message}");
         if let Ok(mut r) = self.refusal.lock() {
             *r = Some(message);

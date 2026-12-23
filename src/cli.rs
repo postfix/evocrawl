@@ -152,8 +152,9 @@ pub enum Command {
 
         // --- form login (AUTH-01) ---
         /// Form-login page URL — enables form login (AUTH-01). The user name and password are sent
-        /// only to this host (http or https) and to hosts named with --scope-host, for the form's
-        /// action and every redirect; any other host is refused with a warning and the login fails.
+        /// only to the origin of this address (scheme, host and port; an http login may also go to
+        /// https on the same host) and to hosts named with --scope-host, for the form's action and
+        /// every redirect; any other address is refused with a warning and the login fails.
         #[arg(long = "form-login-url")]
         form_login_url: Option<String>,
 
@@ -517,7 +518,9 @@ pub enum Command {
         /// Form-login page URL — enables the session-fixation oracle (SESSFIX-01). Without it the
         /// family reports `Unavailable` (honest). The oracle performs ONE non-destructive login on an
         /// isolated jar and diffs the session cookie pre/post-auth (never leaks the value, SEC-02).
-        /// The user name and password go only to the host of this address (this scan has no --scope-host).
+        /// The user name and password go only to the origin of this address (scheme, host and port;
+        /// an http login may also go to https on the same host). This scan has no --scope-host, so
+        /// the origin cannot be widened.
         #[cfg(feature = "authvuln")]
         #[arg(long = "form-login-url")]
         form_login_url: Option<String>,

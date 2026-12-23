@@ -459,21 +459,46 @@ const RAPID_RESET_STREAM_OPEN_MAX: std::time::Duration = std::time::Duration::fr
 /// the delay measured just before.
 #[cfg(feature = "h2probe")]
 const RAPID_RESET_LAG_FACTOR: u32 = 20;
-/// Sleeps of 1 ms timed before a storm; the worst one is the lag.
+/// Sleeps of 1 ms timed before a storm (15 to 25 ms in all); the worst one is the lag. The timer's
+/// own overshoot is discounted ([`timer_lag`]), so the window is only 2 ms on an idle host and a
+/// busy host must show its load in one of these: 3 samples missed it in 2 of 15 runs at load 130.
 #[cfg(feature = "h2probe")]
-const RAPID_RESET_LAG_SAMPLES: usize = 3;
+const RAPID_RESET_LAG_SAMPLES: usize = 12;
 
 /// The window for each stream of the storm: [`RAPID_RESET_LAG_FACTOR`] times the `lag` of the
-/// runtime, between [`RAPID_RESET_STREAM_OPEN_MIN`] and [`RAPID_RESET_STREAM_OPEN_MAX`].
+/// runtime, between `floor` (production: [`RAPID_RESET_STREAM_OPEN_MIN`]) and
+/// [`RAPID_RESET_STREAM_OPEN_MAX`]; a `floor` above the maximum gives the maximum.
 #[cfg(feature = "h2probe")]
-fn storm_open_window(lag: std::time::Duration) -> std::time::Duration {
+fn storm_open_window(lag: std::time::Duration, floor: std::time::Duration) -> std::time::Duration {
     lag.saturating_mul(RAPID_RESET_LAG_FACTOR)
-        .clamp(RAPID_RESET_STREAM_OPEN_MIN, RAPID_RESET_STREAM_OPEN_MAX)
+        .clamp(floor.min(RAPID_RESET_STREAM_OPEN_MAX), RAPID_RESET_STREAM_OPEN_MAX)
+}
+
+/// The floor of the storm window in milliseconds; production keeps [`RAPID_RESET_STREAM_OPEN_MIN`].
+#[cfg(feature = "h2probe")]
+static STORM_WINDOW_FLOOR_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(RAPID_RESET_STREAM_OPEN_MIN.as_millis() as u64);
+
+/// Test seam: raise the floor of the storm window for this process, so that a scheduling stall on
+/// a busy host cannot drop a stream of an integration test (a stall after the lag was measured is
+/// outside what the storm guarantees). The scaling with the lag is covered by the `storm_window`
+/// unit tests. Nothing in the product calls this.
+#[doc(hidden)]
+#[cfg(feature = "h2probe")]
+pub fn set_storm_window_floor(floor: std::time::Duration) {
+    STORM_WINDOW_FLOOR_MS.store(floor.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(feature = "h2probe")]
+fn storm_window_floor() -> std::time::Duration {
+    let ms = STORM_WINDOW_FLOOR_MS.load(std::sync::atomic::Ordering::Relaxed);
+    std::time::Duration::from_millis(ms)
 }
 
 /// How late the runtime this runs on wakes a task: the worst of [`RAPID_RESET_LAG_SAMPLES`] sleeps
-/// of 1 ms, by how much each ended after its time. A busy host delays the tasks of a runtime (the
-/// ones that send the streams too) by about this much.
+/// of 1 ms, by how much each ended after its time, less the up to 2 ms that the timer itself adds
+/// on an idle host (see [`timer_lag`]), so an idle host shows no lag. A busy host delays the tasks
+/// of a runtime (the ones that send the streams too) by about this much.
 #[cfg(feature = "h2probe")]
 async fn runtime_lag() -> std::time::Duration {
     const TICK: std::time::Duration = std::time::Duration::from_millis(1);
@@ -481,9 +506,20 @@ async fn runtime_lag() -> std::time::Duration {
     for _ in 0..RAPID_RESET_LAG_SAMPLES {
         let started = std::time::Instant::now();
         tokio::time::sleep(TICK).await;
-        worst = worst.max(started.elapsed().saturating_sub(TICK));
+        worst = worst.max(timer_lag(started.elapsed(), TICK));
     }
     worst
+}
+
+/// How late a sleep of `tick` that took `elapsed` ended, less what the timer does on an idle host.
+/// tokio rounds a deadline up to the end of a millisecond (`deadline_to_tick` adds 999,999 ns) and
+/// wakes up to about a millisecond after that, so a sleep that starts just after a tick ends up to
+/// 2 ms (twice the timer's resolution, here 2 x `tick`) late with nothing else running. That
+/// overshoot is not lag: counted as lag, the 2 ms window would be 20 ms on an idle host. Lateness
+/// beyond it is lag in full.
+#[cfg(feature = "h2probe")]
+fn timer_lag(elapsed: std::time::Duration, tick: std::time::Duration) -> std::time::Duration {
+    elapsed.saturating_sub(tick.saturating_mul(3))
 }
 
 /// Non-idempotent HTTP methods gated by the destructive filter.
@@ -1875,7 +1911,7 @@ impl Harness {
             // beyond that moment. No raw frame control — the drop IS the cancel primitive.
             // The window follows the load of the host (measured right before): a fixed 2 ms left
             // streams on a busy host unwritten when they were dropped, a weaker storm than asked.
-            let window = storm_open_window(runtime_lag().await);
+            let window = storm_open_window(runtime_lag().await, storm_window_floor());
             let storm = (0..k).map(|_| async move {
                 let send = self.inject_as_gated(&self.identity, candidate, "", true, Some(budget));
                 let _ = tokio::time::timeout(window, send).await;
@@ -2677,7 +2713,7 @@ mod retain_headers_tests {
 #[cfg(feature = "h2probe")]
 #[cfg(test)]
 mod storm_window_tests {
-    use super::{runtime_lag, storm_open_window};
+    use super::{runtime_lag, storm_open_window, timer_lag, RAPID_RESET_STREAM_OPEN_MIN};
     use std::time::Duration;
 
     /// The window for a stream to reach the server is 20 times the lag of the runtime, never below
@@ -2685,12 +2721,24 @@ mod storm_window_tests {
     #[test]
     fn the_storm_window_follows_the_lag_between_its_bounds() {
         let ms = Duration::from_millis;
-        assert_eq!(storm_open_window(Duration::ZERO), ms(2));
-        assert_eq!(storm_open_window(ms(1)), ms(20));
-        assert_eq!(storm_open_window(ms(3)), ms(60));
-        assert_eq!(storm_open_window(ms(12)), ms(240));
-        assert_eq!(storm_open_window(ms(13)), ms(250));
-        assert_eq!(storm_open_window(Duration::MAX), ms(250));
+        assert_eq!(storm_open_window(Duration::ZERO, RAPID_RESET_STREAM_OPEN_MIN), ms(2));
+        assert_eq!(storm_open_window(ms(1), RAPID_RESET_STREAM_OPEN_MIN), ms(20));
+        assert_eq!(storm_open_window(ms(3), RAPID_RESET_STREAM_OPEN_MIN), ms(60));
+        assert_eq!(storm_open_window(ms(12), RAPID_RESET_STREAM_OPEN_MIN), ms(240));
+        assert_eq!(storm_open_window(ms(13), RAPID_RESET_STREAM_OPEN_MIN), ms(250));
+        assert_eq!(storm_open_window(Duration::MAX, RAPID_RESET_STREAM_OPEN_MIN), ms(250));
+    }
+
+    /// A test may raise the floor (the integration tests do, so that a scheduling stall on a busy
+    /// CI host cannot drop a stream): the window is then at least the floor, still scaled by the
+    /// lag above it and capped at 250 ms.
+    #[test]
+    fn a_raised_floor_lifts_the_window_and_the_lag_still_scales_above_it() {
+        let ms = Duration::from_millis;
+        assert_eq!(storm_open_window(Duration::ZERO, ms(200)), ms(200));
+        assert_eq!(storm_open_window(ms(11), ms(200)), ms(220));
+        assert_eq!(storm_open_window(ms(13), ms(200)), ms(250));
+        assert_eq!(storm_open_window(Duration::ZERO, Duration::from_secs(5)), ms(250));
     }
 
     /// A runtime that is stalled (here: a task that blocks its thread for 30 ms, queued before the
@@ -2701,6 +2749,24 @@ mod storm_window_tests {
         let lag = runtime_lag().await;
         hog.await.unwrap();
         assert!(lag >= Duration::from_millis(25), "{lag:?}");
+    }
+
+    /// The timer rounds a deadline up to the end of a millisecond and wakes up to about a
+    /// millisecond late (tokio `time/source.rs`: `deadline_to_tick` adds 999,999 ns), so a 1 ms
+    /// sleep ends 1 to 2 ms late on an idle host. That is not lag: the window stays at its 2 ms.
+    #[test]
+    fn the_timers_own_rounding_is_not_lag() {
+        let tick = Duration::from_millis(1);
+        for idle in [1000, 1069, 1083, 1500, 1999, 2000] {
+            let lag = timer_lag(Duration::from_micros(tick.as_micros() as u64 + idle), tick);
+            assert_eq!(lag, Duration::ZERO, "idle overshoot of {idle} us");
+            let min = RAPID_RESET_STREAM_OPEN_MIN;
+            assert_eq!(storm_open_window(lag, min), min);
+        }
+        // Lateness beyond the rounding is lag, in full: a loaded host keeps its 20 times.
+        let lag = timer_lag(Duration::from_millis(1 + 2 + 10), tick);
+        assert_eq!(lag, Duration::from_millis(10));
+        assert_eq!(storm_open_window(lag, RAPID_RESET_STREAM_OPEN_MIN), Duration::from_millis(200));
     }
 
     /// A runtime that is not stalled shows little: far below the cap that the window may reach.
