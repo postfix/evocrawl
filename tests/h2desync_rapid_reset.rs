@@ -524,10 +524,12 @@ async fn a_storm_opens_every_stream_against_a_fast_origin() {
 }
 
 /// A runtime that is stalled when the storm starts (a task that blocks its thread for 40 ms, queued
-/// first) is a host that is slow to write the streams. The window of the storm follows that lag, so
-/// every stream still reaches the server before it is dropped. (A fixed 2 ms window had expired
-/// before the first stream was written.) A stall that starts after the lag was measured is not
-/// covered.
+/// first) is a host that is slow to write the streams. Here the 200 ms floor that `h2c_harness`
+/// sets (`set_storm_window_floor`) keeps the window open until every stream reaches the server; it
+/// is the floor, not the scaling of the window with the lag, that makes this test pass. (A fixed
+/// 2 ms window had expired before the first stream was written.) The scaling with the lag is
+/// covered by the `storm_window` unit tests in `src/detect/harness.rs`. A stall that starts after
+/// the lag was measured is not covered.
 #[tokio::test(flavor = "current_thread")]
 async fn a_storm_on_a_stalled_runtime_still_opens_every_stream() {
     let _ = rustls::crypto::ring::default_provider().install_default();
