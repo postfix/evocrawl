@@ -175,7 +175,7 @@ fn surface_json(base: &str) -> String {
 /// `scan` as a child process, as the operator runs it: a new process has a new counter and a new
 /// nonce. Returns the kinds of the findings.
 async fn scan_child(base: &str, names: &str) -> Vec<String> {
-    let dir = std::path::PathBuf::from(std::env::var("TMPDIR").unwrap());
+    let dir = std::env::temp_dir();
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let tag = format!("{}_{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
     let surface = dir.join(format!("scan_marks_{tag}.json"));
@@ -417,7 +417,7 @@ fn marks() -> Vec<(&'static str, Mark)> {
 
 /// The names of the detectors of this build, as `--scan` lists them in its error.
 async fn available_names() -> Vec<String> {
-    let dir = std::path::PathBuf::from(std::env::var("TMPDIR").unwrap());
+    let dir = std::env::temp_dir();
     let surface = dir.join(format!("scan_marks_names_{}.json", std::process::id()));
     std::fs::write(&surface, surface_json("http://127.0.0.1:1")).unwrap();
     let bin = env!("CARGO_BIN_EXE_evocrawl").to_string();

@@ -355,7 +355,7 @@ fn timing_surface(base: &str) -> String {
 
 #[cfg(feature = "oast")]
 async fn scan_time_based(base: &str, args: &[&str]) -> serde_json::Value {
-    let dir = std::path::PathBuf::from(std::env::var("TMPDIR").unwrap());
+    let dir = std::env::temp_dir();
     let tag = format!(
         "{}_{}",
         std::process::id(),
@@ -469,7 +469,7 @@ async fn scan_session_fixation(base: &str, args: &[&str]) -> serde_json::Value {
 
 #[cfg(feature = "authvuln")]
 async fn scan_session_fixation_at(base: &str, login_path: &str, args: &[&str]) -> serde_json::Value {
-    let dir = std::path::PathBuf::from(std::env::var("TMPDIR").unwrap());
+    let dir = std::env::temp_dir();
     let tag = format!(
         "{}_{}",
         std::process::id(),
@@ -556,7 +556,7 @@ async fn run_cli(
     surface_text: String,
     args: &[&str],
 ) -> (std::process::ExitStatus, Option<serde_json::Value>, String) {
-    let dir = std::path::PathBuf::from(std::env::var("TMPDIR").unwrap());
+    let dir = std::env::temp_dir();
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let tag = format!(
         "{}_{}",
@@ -1108,7 +1108,7 @@ fn store_descriptor_set() -> Vec<u8> {
 async fn the_grpcweb_mutation_runs_after_the_other_detectors() {
     let (server, hits) = recording_server().await;
     let base = server.base_url();
-    let dir = std::path::PathBuf::from(std::env::var("TMPDIR").unwrap());
+    let dir = std::env::temp_dir();
     let fds = dir.join(format!("scan_options_fds_{}.pb", std::process::id()));
     std::fs::write(&fds, store_descriptor_set()).unwrap();
     let mut v: serde_json::Value = serde_json::from_str(&surface_json(&base)).unwrap();

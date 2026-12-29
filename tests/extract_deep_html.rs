@@ -1063,10 +1063,20 @@ fn a_form_before_a_frameset_is_still_reported() {
 fn many_different_tag_names_stay_linear() {
     // html-v2-8: ten MiB of different unclosed names took 23 s: the names that the guard kept
     // alive stayed in the global name table.
-    // 1 600 000 names: without the fix the time grows faster than the size (13 s of CPU time
-    // against 91 s), so a larger page separates the two better than a small one.
-    let hostile: String = (0..1_600_000).map(|i| format!("<tagname{i}>")).collect();
-    check_cpu("different tag names", secs(56), &hostile);
+    // Two sizes are compared, not one with a number of seconds: a slow machine then changes both
+    // times alike. Three times the names take three times as long; with the defect (13 s against
+    // 91 s at 1 600 000 names) they take more than six times as long. The larger page stays far
+    // from the CPU limit of one parse (30 s), also on a machine that is three times slower.
+    let page_of = |n: usize| page(&(0..n).map(|i| format!("<tagname{i}>")).collect::<String>());
+    let timed = |n: usize| {
+        let html = page_of(n);
+        let (took, p) = extract_once(&html);
+        verify("different tag names", &html, &p);
+        eprintln!("cpu {n} different tag names: {took:?}");
+        took
+    };
+    let (small, large) = (timed(300_000), timed(900_000));
+    assert!(large < small * 9 / 2, "three times the names: {large:?} against {small:?}");
 }
 
 #[test]

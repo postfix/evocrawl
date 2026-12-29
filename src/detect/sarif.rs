@@ -189,7 +189,7 @@ pub fn to_sarif(report: &ScanReport) -> Value {
     let mut seen: Vec<&str> = Vec::new();
     let mut rules: Vec<Value> = Vec::new();
     for f in &report.findings {
-        if seen.iter().any(|k| *k == f.kind.as_str()) {
+        if seen.contains(&f.kind.as_str()) {
             continue;
         }
         seen.push(f.kind.as_str());

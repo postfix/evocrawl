@@ -147,11 +147,10 @@ These are load-bearing across every milestone; breaking one is a release blocker
   `find_sinks matched=0` when the LSP is degraded; when that happens the **source-scan tests**
   (`review03_send_monopoly_no_direct_reqwest_in_detect`,
   `evo_send_monopoly_no_direct_reqwest_in_evo`) are the load-bearing enforcement.
-- **`src/detect/sarif.rs` and the other always-compiled files cannot be edited in a working tree.**
-  `v18_cfg_coverage::no_always_compiled_source_diff_under_v18_cfg` diffs them against `git show
-  HEAD:<file>`, so *any* uncommitted change fails it — including adding an `#[allow]`. This is why a
-  known `manual_contains` clippy warning at `sarif.rs:171` is left unfixed. The guard's baseline
-  expired when v18 was committed; see F-1 in `docs/plans/README.md`.
+- **`src/detect/sarif.rs` and the other always-compiled files need two commits for a change.**
+  `v18_cfg_coverage::no_always_compiled_source_diff_under_v18_cfg` compares them with the commit named
+  in `tests/guard_baseline.txt`, so a change to them fails it until the change is committed and a second
+  commit writes the new id into that file.
 - **The default test gate is not self-contained.** It shells out to a live SMTC daemon and is
   unbounded in time on a cold index; a daemon timeout is indistinguishable from a real
   security-invariant failure at the exit code.

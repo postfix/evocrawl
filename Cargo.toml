@@ -332,12 +332,8 @@ proto-h2-reflect = ["proto-grpcweb-reflect", "dep:h2", "dep:bytes", "dep:tokio-r
 # so it is a valid sub-feature stub; adds NO new dep here (protox et al. land ONLY if P102 ships it).
 proto-grpcweb-import-text = ["proto-grpcweb-import"]
 
-# Lints. `manual_contains` is allowed because of src/detect/sarif.rs: its `seen.iter().any(..)` line
-# trips it, and `tests/v18_cfg_coverage.rs` compares that file line by line with a pinned pre-v18
-# baseline, so the line must stay as it is. The lint is about style and speed on a short list. Lint
-# levels do not change generated code.
+# Lint levels do not change generated code.
 [lints.clippy]
-manual_contains = "allow"
 # `..Default::default()` fills the fields that other features add (`RecoveredOperation` and similar);
 # in a build without those features the literal names every field and the update has no effect.
 needless_update = "allow"

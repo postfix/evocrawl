@@ -195,14 +195,11 @@ Every guarantee reports exactly one of three outcomes — `PASS`, `FAIL`, or `SK
 and a group exits non-zero only if something genuinely failed. A `SKIPPED` guarantee is always
 printed, so a promise nobody is checking stays visible instead of quietly absent.
 
-**Two guarantees are currently SKIPPED, by design and out loud:**
+**One guarantee is currently SKIPPED, by design and out loud:**
 
 - `rustfmt` — `cargo fmt --check` fails with roughly 1394 diffs across ~170 files. Reformatting
   rewrites 3 of the 6 files `tests/v18_cfg_coverage.rs` diffs against `HEAD`, so it is blocked behind
   that guard's repair. See `docs/plans/README.md` (F-1).
-- `clippy::manual_contains` — one known instance at `src/detect/sarif.rs:171`. That file is on the
-  guard's always-compiled list, so *any* edit to it fails the guard, including adding an `#[allow]`.
-  The lint is allowed at the invocation and the exception is printed on every run.
 
 The real-Chrome sidecar acceptance tests stay out of CI by design; run them with
 `scripts/real-chrome-tests.sh`.

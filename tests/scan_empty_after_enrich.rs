@@ -48,7 +48,7 @@ fn surface_json(base: &str) -> String {
 
 /// A private directory under `TMPDIR` for the files of one test.
 fn dir(name: &str) -> std::path::PathBuf {
-    let d = std::path::PathBuf::from(std::env::var("TMPDIR").unwrap()).join(format!("scan_empty_after_enrich_{}_{name}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("scan_empty_after_enrich_{}_{name}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
     d
 }
