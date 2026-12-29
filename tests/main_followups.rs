@@ -28,6 +28,12 @@ fn surface(base: &str, more_pages: Vec<String>) -> AttackSurface {
         secret_findings: Vec::new(),
         #[cfg(feature = "secretscan")]
         secret_coverage: Default::default(),
+        #[cfg(feature = "secretscan")]
+        secret_scanned_bodies: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_scripts: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_incomplete: false,
         stopped_reason: StopReason::MaxPages,
         pages: std::iter::once(format!("{base}/page")).chain(more_pages).map(|url| evocrawl::report::PageEntry { url, status: 200, auth_state: "anonymous".into() }).collect(),
         forms: vec![],

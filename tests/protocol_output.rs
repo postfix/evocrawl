@@ -68,6 +68,12 @@ fn surface_with_v6() -> AttackSurface {
         secret_findings: Vec::new(),
         #[cfg(feature = "secretscan")]
         secret_coverage: Default::default(),
+        #[cfg(feature = "secretscan")]
+        secret_scanned_bodies: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_scripts: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_incomplete: false,
     }
 }
 
@@ -89,6 +95,8 @@ fn report_with_caps() -> ScanReport {
         discovery_coverage: vec![],
         #[cfg(feature = "proto-grpcweb-mutate")]
         grpcweb_mutate_status: vec![],
+        #[cfg(feature = "secretscan")]
+        secret_coverage: Vec::new(),
     }
 }
 

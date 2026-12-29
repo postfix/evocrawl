@@ -11,6 +11,8 @@
 //! except those that cut the probe by time (its limit is 2 s and the answer never ends or is slower).
 #![cfg(feature = "persist")]
 
+mod common;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -359,6 +361,7 @@ async fn three_runs(mode: Probe, tag: &str) {
         .with_ansi(false)
         .with_max_level(tracing::Level::WARN)
         .finish();
+    common::init_tracing();
     let guard = tracing::subscriber::set_default(sub);
     let timeout = matches!(mode, Probe::Cut | Probe::Silent).then(|| Duration::from_secs(2));
     let before = site.snapshot();
@@ -550,6 +553,7 @@ async fn resume_with_an_unknown_revision_and_another_key_keeps_the_file_and_name
     b.next_probe(Probe::Status(503));
     let log = LogBuf::default();
     let sub = tracing_subscriber::fmt().with_writer(log.clone()).with_ansi(false).with_max_level(tracing::Level::WARN).finish();
+    common::init_tracing();
     let guard = tracing::subscriber::set_default(sub);
     b.run(&file, true, 100, None).await;
     drop(guard);
@@ -622,6 +626,7 @@ async fn warned_with(
 ) -> (CrawlReport, String) {
     let log = LogBuf::default();
     let sub = tracing_subscriber::fmt().with_writer(log.clone()).with_ansi(false).with_max_level(tracing::Level::WARN).finish();
+    common::init_tracing();
     let guard = tracing::subscriber::set_default(sub);
     let report = site.run_with(file, resume, max_pages, None, tweak).await;
     drop(guard);
@@ -862,6 +867,7 @@ fn flat(i: usize) -> String {
 fn capture() -> (LogBuf, tracing::subscriber::DefaultGuard) {
     let log = LogBuf::default();
     let sub = tracing_subscriber::fmt().with_writer(log.clone()).with_ansi(false).with_max_level(tracing::Level::WARN).finish();
+    common::init_tracing();
     let guard = tracing::subscriber::set_default(sub);
     (log, guard)
 }

@@ -138,6 +138,9 @@ pub struct Discovered {
     pub endpoints: Vec<DiscoveredEndpoint>,
     /// Inline scripts queued by Tier 1 for Tier 2 (scratch).
     pub scripts: Vec<JsChunk>,
+    /// Credentials in the string literals of the scripts Tier 2 read (SECRET-06).
+    #[cfg(feature = "secretscan")]
+    pub secret_literals: crate::secretscan::LiteralScan,
     /// Recovered WebSocket endpoints (P37, WS-01). A dedicated `proto`-gated channel: `ws://`/`wss://`
     /// endpoints are NOT valid `record_discovered` links (the http-only `normalize` drops them), so
     /// they ride here instead of polluting `endpoints`/the frontier. Folded into
@@ -522,6 +525,8 @@ impl Tier for HtmlTier {
             acc.push_form(form);
         }
         acc.add_left_out(pe.left_out);
+        #[cfg(feature = "secretscan")]
+        acc.secret_literals.add(pe.secret_data, resp.url.as_str());
 
         let mut script_bytes = 0usize;
         for (i, body) in pe.scripts.into_iter().enumerate() {

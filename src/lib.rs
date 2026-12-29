@@ -51,8 +51,9 @@ pub mod protocol;
 /// §9.3 honest capability registry (`CapabilityStatus` 7-status lattice + `AdapterCapability`),
 /// relocated here from `protocol::capability` (v7.0, INJ-03/[RT:M2]) so it compiles under EITHER the
 /// v6 `proto` adapters OR the v7 `inject` oracle suite. Gated `any(proto, inject)` — absent from the
-/// default single-static-musl build (byte-unchanged). `protocol` re-exports it unchanged.
-#[cfg(any(feature = "proto", feature = "inject"))]
+/// default single-static-musl build (byte-unchanged). `protocol` re-exports it unchanged. The passive
+/// secret scan (`secretscan`) also uses it for its coverage table.
+#[cfg(any(feature = "proto", feature = "inject", feature = "secretscan"))]
 pub mod capability;
 
 /// v8.0 OAST (out-of-band application security testing) foundation: the object-safe `Collaborator`

@@ -27,6 +27,12 @@ fn empty_surface(seed: &str) -> AttackSurface {
         secret_findings: Vec::new(),
         #[cfg(feature = "secretscan")]
         secret_coverage: Default::default(),
+        #[cfg(feature = "secretscan")]
+        secret_scanned_bodies: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_scripts: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_incomplete: false,
         stopped_reason: StopReason::Completed,
         pages: vec![],
         forms: vec![],
@@ -86,6 +92,8 @@ fn report_with(findings: Vec<Finding>) -> ScanReport {
         discovery_coverage: Vec::new(),
         #[cfg(feature = "proto-grpcweb-mutate")]
         grpcweb_mutate_status: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_coverage: Vec::new(),
     }
 }
 
@@ -233,6 +241,12 @@ fn sarif_cli_smoke() {
         secret_findings: Vec::new(),
         #[cfg(feature = "secretscan")]
         secret_coverage: Default::default(),
+        #[cfg(feature = "secretscan")]
+        secret_scanned_bodies: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_scripts: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_incomplete: false,
         stopped_reason: StopReason::Completed,
         pages: vec![],
         forms: vec![],
@@ -313,6 +327,8 @@ fn report_with_taint(findings: Vec<Finding>, taint: Vec<TaintFlowRecord>) -> Sca
         discovery_coverage: Vec::new(),
         #[cfg(feature = "proto-grpcweb-mutate")]
         grpcweb_mutate_status: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_coverage: Vec::new(),
     }
 }
 

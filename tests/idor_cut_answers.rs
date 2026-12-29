@@ -9,6 +9,8 @@
 //! client that has to time out gets a short limit (2 s), and
 //! the server holds a stalled body for 30 s.
 
+mod common;
+
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
@@ -596,6 +598,7 @@ fn capture_log() -> (Arc<std::sync::Mutex<Vec<u8>>>, tracing::subscriber::Defaul
     }
     let buffer = Arc::new(std::sync::Mutex::new(Vec::new()));
     let subscriber = tracing_subscriber::fmt().with_writer(Sink(buffer.clone())).with_ansi(false).finish();
+    common::init_tracing();
     (buffer, tracing::subscriber::set_default(subscriber))
 }
 

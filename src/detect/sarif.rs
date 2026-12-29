@@ -254,6 +254,13 @@ pub fn to_sarif(report: &ScanReport) -> Value {
             json!(report.surface.secret_coverage),
         );
     }
+    #[cfg(feature = "secretscan")]
+    if !report.secret_coverage.is_empty() {
+        props.insert(
+            "evocrawl/secret_coverage_table".to_string(),
+            json!(report.secret_coverage),
+        );
+    }
     #[cfg(feature = "inject")]
     if !report.family_coverage.is_empty() {
         props.insert(

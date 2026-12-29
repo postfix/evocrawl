@@ -11,6 +11,7 @@ This module reports HTTP/2 discovery and protocol comparison evidence.
 ## Invariants
 
 - HTTP/2 discovery reports `DiscoveryOnly` when HTTP/2 is observed and `NotObserved` otherwise. A comparison reports `DiscoveryOnly` for clear divergence, `Degraded` when the comparison is inconclusive or a leg is missing, and `NotObserved` when both legs complete without divergence. [coverage.rs:hidden_h2_status] [coverage.rs:downgrade_status]
+- With a rate limit on, the rapid-reset detector sends no burst and reports `Unassessed`. [rapid_reset.rs:run] [rapid_reset.rs:family_coverage]
 
 ## Side Effects
 

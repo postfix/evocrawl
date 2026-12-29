@@ -435,10 +435,12 @@ async fn aggregate_loss_redacts_unretained_match_locations() {
     let pages = (0..20).map(|i| format!("<a href='/page{i:02}'>page</a>")).collect::<String>();
     let index = format!("{pages}<a href='/unretained-match'>last</a>");
     server.register("/", Arc::new(move |_| (200, "text/html".into(), index.clone())));
-    let body = Arc::new(format!("<script>{}</script>", format!("{PLANTED} ").repeat(200)));
+    // each page plants its own 200 distinct tokens (page 0 also plants PLANTED), so cross-URL merge
+    // cannot collapse them: together they exceed the aggregate bound and the last page loses its match
     for i in 0..20 {
-        let body = body.clone();
-        server.register(&format!("/page{i:02}"), Arc::new(move |_| (200, "text/html".into(), (*body).clone())));
+        let tokens: String = (0..200).map(|j| format!("ghp_{:05}abcdefghijklmnopqrstuvwxyzABCDE ", i * 1000 + j)).collect();
+        let body = format!("<script>{}{tokens}</script>", if i == 0 { format!("{PLANTED} ") } else { String::new() });
+        server.register(&format!("/page{i:02}"), Arc::new(move |_| (200, "text/html".into(), body.clone())));
     }
     server.register("/unretained-match", Arc::new(|_| (200, "text/html".into(), format!("<script>{REJECTED}</script>"))));
 

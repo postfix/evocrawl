@@ -54,6 +54,9 @@ pub struct PageExtract {
     /// Links, forms and script addresses left out because the page reached its limit for
     /// addresses ([`crate::normalize::MAX_ADDRESS_BYTES`]).
     pub left_out: usize,
+    /// Credentials of the data scripts, and what of the page's scripts no walk reads.
+    #[cfg(feature = "secretscan")]
+    pub(crate) secret_data: crate::secretscan::LiteralScan,
 }
 
 /// Open elements (see [`Guard`]) from which start tags are left out of the parse. Browsers stop at
@@ -1307,10 +1310,16 @@ pub(crate) fn page_for_log(page: &Url) -> String {
 
 /// Parse `html` once and harvest links, forms, inline/linked scripts, and escalation markers.
 pub fn extract_page(html: &str, base: &Url) -> PageExtract {
+    #[cfg(not(feature = "secretscan"))]
     let doc = parse_page(html, base);
+    #[cfg(feature = "secretscan")]
+    let (doc, complete) = parse_page_checked(html, base, &[]);
+    // what a cut parse left out holds scripts that no walk reads
+    #[cfg(feature = "secretscan")]
+    let mut secret_data = crate::secretscan::LiteralScan { incomplete: !complete, ..Default::default() };
     // One limit for the addresses of all three (see `AddressBudget`).
     let mut budget = AddressBudget::default();
-    let (scripts, script_srcs) = scripts_in(&doc, base, &mut budget);
+    let (scripts, script_srcs) = scripts_in(&doc, base, &mut budget, #[cfg(feature = "secretscan")] &mut secret_data);
     let links = links_in(&doc, base, &mut budget);
     let forms = forms_in(&doc, base, &mut budget);
     PageExtract {
@@ -1320,6 +1329,8 @@ pub fn extract_page(html: &str, base: &Url) -> PageExtract {
         script_srcs,
         markers: markers_from_doc(&doc),
         left_out: budget.left_out(),
+        #[cfg(feature = "secretscan")]
+        secret_data,
     }
 }
 
@@ -1360,6 +1371,13 @@ fn links_in(doc: &Html, base: &Url, budget: &mut AddressBudget) -> Vec<Normalize
 
 pub(crate) fn forms_from_doc(doc: &Html, base: &Url) -> Vec<Form> {
     forms_in(doc, base, &mut AddressBudget::default())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The elements that [`forms_in`] looked at above inputs on this thread: its cost, which a
+    /// test counts instead of timing it.
+    static ANCESTOR_STEPS: Cell<usize> = const { Cell::new(0) };
 }
 
 fn forms_in(doc: &Html, base: &Url, budget: &mut AddressBudget) -> Vec<Form> {
@@ -1434,6 +1452,8 @@ fn forms_in(doc: &Html, base: &Url, budget: &mut AddressBudget) -> Vec<Form> {
         let mut chain = Vec::new();
         let mut found = None;
         for a in node.ancestors() {
+            #[cfg(test)]
+            ANCESTOR_STEPS.set(ANCESTOR_STEPS.get() + 1);
             if let Some(&form) = index.get(&a.id()) {
                 found = Some(form);
                 break;
@@ -1475,6 +1495,7 @@ fn scripts_in(
     doc: &Html,
     base: &Url,
     budget: &mut AddressBudget,
+    #[cfg(feature = "secretscan")] data: &mut crate::secretscan::LiteralScan,
 ) -> (Vec<String>, Vec<Normalized>) {
     let sel = Selector::parse("script").expect("static selector");
     let mut inline: Vec<String> = Vec::new();
@@ -1500,6 +1521,12 @@ fn scripts_in(
             continue;
         }
         if is_data {
+            // the script walk does not get it, so its text is read for credentials here
+            #[cfg(feature = "secretscan")]
+            {
+                let text: String = el.children().filter_map(|c| c.value().as_text().map(|t| &**t)).collect();
+                data.add_data_script(ty.contains("json"), &text, base.as_str());
+            }
             continue;
         }
         // The text of this script alone: scripts nest inside `<svg>`, and the markup of the inner
@@ -1535,6 +1562,36 @@ fn markers_from_doc(doc: &Html) -> HtmlMarkers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "secretscan")]
+    fn secrets_of(html: &str) -> crate::secretscan::LiteralScan {
+        extract_page(html, &Url::parse("https://fixture.invalid/page").unwrap()).secret_data
+    }
+
+    #[cfg(feature = "secretscan")]
+    #[test]
+    fn many_data_scripts_stay_within_one_pages_budget() {
+        let html: String = (0..1000)
+            .map(|n| {
+                let token = ["ghp", "_", "Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op", &format!("{n:06}")].concat();
+                format!(r#"<script type="application/json">{{"k":"{token}"}}</script>"#)
+            })
+            .collect();
+        let found = secrets_of(&html);
+        let base = "https://fixture.invalid/page";
+        let cost: usize = found.hits.iter().map(|h| crate::secretscan::cost_of(&h.provider, base, h.value.expose().len())).sum();
+        assert!(!found.hits.is_empty() && found.hits.len() < 1000);
+        assert!(cost <= crate::secretscan::WORKER_BUDGET);
+        assert!(found.partial && found.scripts == 0);
+    }
+
+    #[cfg(feature = "secretscan")]
+    #[test]
+    fn a_page_whose_parse_is_cut_is_noted() {
+        let html = format!("{}<script>var a = 1;</script>", "<div>".repeat(MAX_NESTING * 3));
+        assert!(secrets_of(&html).incomplete);
+        assert!(!secrets_of("<div><script>var a = 1;</script></div>").incomplete);
+    }
 
     /// A guard with nothing in it, for the rules that look at bytes only.
     fn guard_for(html: &str) -> Guard<'_> {
@@ -2093,38 +2150,31 @@ mod tests {
         }
     }
 
-    /// The text that `tracing` events of `f` write, retried because a callsite that another test
-    /// thread registers at the same moment can stay disabled for the process.
-    /// The inputs of a form are assigned in time that grows with their number, not with their
+    /// The inputs of a form are assigned with work that grows with their number, not with their
     /// number times their depth (7-11): the same 60,000 inputs, once at depth 1 and once under 95
-    /// open elements. Only the assignment is timed (best of three).
+    /// open elements. The work is counted as the ancestor steps of `forms_in`, so the load of the
+    /// machine cannot change the result.
     #[test]
     fn the_inputs_of_a_form_cost_no_more_for_being_deep() {
         let base = Url::parse("http://ex.com/").unwrap();
         let inputs = "<input name=a>".repeat(60_000);
         let shallow = format!("<form>{inputs}</form>");
         let deep = format!("<form>{}{inputs}", "<div>".repeat(95));
-        let time = |html: &str| {
+        let steps = |html: &str| {
             let doc = parse_page(html, &base);
+            ANCESTOR_STEPS.set(0);
             let forms = forms_from_doc(&doc, &base);
             assert_eq!(forms.len(), 1);
             assert_eq!(forms[0].inputs.len(), 60_000);
-            (0..3)
-                .map(|_| {
-                    let started = std::time::Instant::now();
-                    let _ = forms_from_doc(&doc, &base);
-                    started.elapsed()
-                })
-                .min()
-                .unwrap()
+            ANCESTOR_STEPS.get()
         };
-        let (shallow, deep) = (time(&shallow), time(&deep));
-        assert!(
-            deep < shallow * 4 + Duration::from_millis(20),
-            "{deep:?} against {shallow:?}"
-        );
+        // At depth 1 the form is the first step of each input. Under the 95 elements the first
+        // input walks up to the form in 96 steps, and every later one stops at its parent.
+        assert_eq!((steps(&shallow), steps(&deep)), (60_000, 96 + 59_999));
     }
 
+    /// The text that `tracing` events of `f` write, retried because a callsite that another test
+    /// thread registers at the same moment can stay disabled for the process.
     fn capture_log(f: impl Fn()) -> String {
         use std::io::Write;
         use std::sync::{Arc, Mutex};

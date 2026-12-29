@@ -82,6 +82,12 @@ fn empty_surface() -> AttackSurface {
         secret_findings: Vec::new(),
         #[cfg(feature = "secretscan")]
         secret_coverage: Default::default(),
+        #[cfg(feature = "secretscan")]
+        secret_scanned_bodies: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_scripts: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_incomplete: false,
     }
 }
 
@@ -283,6 +289,12 @@ fn chain_surface(base: &str, sink_class: &str) -> AttackSurface {
         secret_findings: Vec::new(),
         #[cfg(feature = "secretscan")]
         secret_coverage: Default::default(),
+        #[cfg(feature = "secretscan")]
+        secret_scanned_bodies: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_scripts: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_incomplete: false,
     }
 }
 

@@ -2,7 +2,7 @@
 //! adapters (v6.0) AND the v7.0 injection oracle suite (INJ-03).
 //!
 //! **Relocated (v7.0, INJ-03/[RT:M2]):** this module lived at `src/protocol/capability.rs` (wholly
-//! `proto`-gated). It is now `src/capability.rs`, gated `#[cfg(any(feature="proto",feature="inject"))]`,
+//! `proto`-gated). It is now `src/capability.rs`, gated `#[cfg(any(feature="proto",feature="inject",feature="secretscan"))]`,
 //! so the §9.3 `CapabilityStatus` 7-status lattice compiles in an `inject`-only build and the seven
 //! injection families can reuse it verbatim as their honest per-family status. `protocol` re-exports
 //! it unchanged (`pub use crate::capability;`), so `protocol::{CapabilityStatus,AdapterCapability}`
@@ -164,8 +164,8 @@ impl<'de> serde::Deserialize<'de> for AdapterCapability {
 ///
 /// Never returns a status omitted from the table; never a false-clean. (Body lifted verbatim from the
 /// former `authvuln::coverage::honest_status`; the authvuln cfg-coverage `honest_status` marker stays
-/// valid because this whole module is `#[cfg(any(feature="proto",feature="inject"))]`-gated at
-/// `lib.rs:55-56`, so the DEFAULT build does NOT compile it and the symbol is absent there.)
+/// valid because this whole module is `#[cfg(any(feature="proto",feature="inject",feature="secretscan"))]`-gated at
+/// `lib.rs:55-57`, so the DEFAULT build does NOT compile it and the symbol is absent there.)
 pub fn honest_status(
     precondition_absent: bool,
     destructive_gated_off: bool,

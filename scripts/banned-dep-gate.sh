@@ -459,6 +459,27 @@ reflect_synthetic_control() {
 }
 reflect_synthetic_control
 
+# v21.0 (BUILD-39): the `secretscan` feature adds NO dependency. Its graph carries no banned class
+# and no `*-sys`/TLS crate, and its crate-name delta over the default graph is EMPTY (the scan is
+# hand-written on regex/serde_json/oxc, which the default graph already holds), so a silent declared
+# crate fails here. The hash of the default graph itself is a separate byte gate.
+echo "== v21.0 secretscan graph (${TARGET}, -e no-dev, --features secretscan) =="
+SECRET_HITS="$(banned_hits --features secretscan)"
+if [ -n "$SECRET_HITS" ]; then
+  echo "FAIL: banned dependency class in the --features secretscan graph:"
+  printf '  %s\n' $SECRET_HITS
+  exit 1
+fi
+SS_DEF_TMP="$(mktemp)"
+_names > "$SS_DEF_TMP"
+SECRET_EXT="$(_names --features secretscan | grep -Fxv -f "$SS_DEF_TMP" | tr '\n' ' ' | sed 's/ *$//')"
+rm -f "$SS_DEF_TMP"
+if [ -n "$SECRET_EXT" ]; then
+  echo "FAIL: the --features secretscan graph adds '$SECRET_EXT' over the default graph (BUILD-39: no new crate)."
+  exit 1
+fi
+echo "  OK: --features secretscan graph carries no banned class and adds no crate over the default graph."
+
 # Always run the synthetic firing control inline so a routine gate run PROVES the detector still
 # fires on a bad TLS/*-sys adapter wiring (RT:M-A) — not only under the explicit control flag.
 synthetic_control

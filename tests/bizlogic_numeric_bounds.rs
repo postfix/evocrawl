@@ -105,6 +105,12 @@ fn surface_with_get(base: &str, path: &str) -> AttackSurface {
         secret_findings: Vec::new(),
         #[cfg(feature = "secretscan")]
         secret_coverage: Default::default(),
+        #[cfg(feature = "secretscan")]
+        secret_scanned_bodies: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_scripts: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_incomplete: false,
     }
 }
 
@@ -295,6 +301,12 @@ async fn budget_exhaustion_caps_at_degraded() {
         secret_findings: Vec::new(),
         #[cfg(feature = "secretscan")]
         secret_coverage: Default::default(),
+        #[cfg(feature = "secretscan")]
+        secret_scanned_bodies: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_scripts: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_incomplete: false,
     };
     let det = NumericBoundsDetector::new();
     let findings = run_all(&det, &surface, &harness_for(&server)).await;

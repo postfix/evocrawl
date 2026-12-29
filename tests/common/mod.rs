@@ -16,6 +16,20 @@ use parking_lot::Mutex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+/// Installs, once per test binary, a global subscriber that discards everything. `tracing` caches for
+/// each callsite whether a subscriber wants it; while a single subscriber is registered, that cache
+/// is filled from the subscriber of the thread that first reaches the callsite. A test thread with no
+/// subscriber then stores "never", and a test that captures the warning on another thread through
+/// `set_default`/`with_default` sees an empty log. With a global subscriber registered, the cache is
+/// filled from every subscriber, the scoped ones included. Call it before every scoped capture.
+pub fn init_tracing() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let sub = tracing_subscriber::fmt().with_writer(std::io::sink).with_max_level(tracing::Level::WARN).finish();
+        let _ = tracing::subscriber::set_global_default(sub);
+    });
+}
+
 // ── Public types ──────────────────────────────────────────────────────────────
 
 /// Parsed HTTP/1.1 request (minimal — enough for injection tests).
@@ -495,6 +509,12 @@ pub fn blank_surface(seed: impl Into<String>) -> evocrawl::report::AttackSurface
         secret_findings: Vec::new(),
         #[cfg(feature = "secretscan")]
         secret_coverage: Default::default(),
+        #[cfg(feature = "secretscan")]
+        secret_scanned_bodies: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_scripts: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_incomplete: false,
     }
 }
 
@@ -519,6 +539,8 @@ pub fn blank_report(surface: evocrawl::report::AttackSurface) -> evocrawl::detec
         discovery_coverage: Vec::new(),
         #[cfg(feature = "proto-grpcweb-mutate")]
         grpcweb_mutate_status: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_coverage: Vec::new(),
     }
 }
 

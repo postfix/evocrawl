@@ -82,6 +82,7 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Sink {
 }
 
 fn capture() -> (Sink, tracing::subscriber::DefaultGuard) {
+    common::init_tracing();
     let sink = Sink::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(sink.clone())
@@ -685,6 +686,37 @@ async fn a_failed_login_by_get_does_not_put_the_password_in_the_error_of_the_ses
 
 fn warnings_of(sink: &Sink) -> Vec<String> {
     log_of(sink).lines().filter(|l| l.contains("WARN")).map(str::to_string).collect()
+}
+
+/// The warnings reach `capture` even when another thread with no subscriber of its own, as a test of
+/// this binary without `capture`, reaches their callsites first while the capture lives. The order is
+/// forced in a child process that runs this test alone, so that no callsite was reached before.
+#[test]
+fn a_warning_reaches_capture_when_a_thread_without_a_subscriber_reaches_its_callsite_first() {
+    const CHILD: &str = "CRAWLER_INPUTS_CALLSITE_CHILD";
+    const NAME: &str = "a_warning_reaches_capture_when_a_thread_without_a_subscriber_reaches_its_callsite_first";
+    // two rules of each kind and a limit of one: the warning of each limit once per call
+    const BODY: &[u8] = b"User-agent: *\nDisallow: /a*\nDisallow: /b*\nDisallow: /c$\nDisallow: /d$\n";
+    if std::env::var_os(CHILD).is_some() {
+        let (sink, guard) = capture();
+        std::thread::spawn(|| evocrawl::robots::limit_wildcard_rules(BODY, 1, 1).len())
+            .join()
+            .unwrap();
+        evocrawl::robots::limit_wildcard_rules(BODY, 1, 1);
+        drop(guard);
+        let warnings = warnings_of(&sink);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings[0].contains("`*`") && warnings[1].contains("`$`"), "{warnings:?}");
+        return;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", NAME, "--test-threads=1"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("1 passed"), "the child ran the test: {text}");
 }
 
 /// crawler-v1-1: every rule of a group is dropped and the group still ends: the agent lines of the next

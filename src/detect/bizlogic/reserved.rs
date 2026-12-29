@@ -167,6 +167,12 @@ mod tests {
             secret_findings: Vec::new(),
             #[cfg(feature = "secretscan")]
             secret_coverage: Default::default(),
+            #[cfg(feature = "secretscan")]
+            secret_scanned_bodies: 0,
+            #[cfg(feature = "secretscan")]
+            secret_literal_scripts: 0,
+            #[cfg(feature = "secretscan")]
+            secret_literal_incomplete: false,
         };
         assert!(d.candidates(&surface).is_empty());
     }

@@ -8,6 +8,8 @@
 //!   cargo test --features proto-openapi --test openapi_recursive_schema
 #![cfg(feature = "proto-openapi")]
 
+mod common;
+
 use evocrawl::protocol::openapi::{OpenApiAdapter, MAX_BODY_SCHEMA_NODES};
 use evocrawl::surface::BodyFieldSchema;
 use serde_json::{json, Value};
@@ -578,6 +580,7 @@ fn enum_of(n: usize) -> Value {
 fn logged(f: impl FnOnce()) -> String {
     let sink = Sink::default();
     let subscriber = tracing_subscriber::fmt().with_writer(sink.clone()).with_ansi(false).finish();
+    common::init_tracing();
     tracing::subscriber::with_default(subscriber, f);
     let bytes = sink.0.lock().unwrap().clone();
     String::from_utf8(bytes).unwrap()
@@ -750,6 +753,7 @@ guarded_test!(a_cut_is_logged_and_a_complete_body_is_not, {
         json!({ "schemas": { "N0": wide(6000) } }),
         json!([]),
     );
+    common::init_tracing();
     tracing::subscriber::with_default(subscriber, || {
         OpenApiAdapter::import_spec(&whole).unwrap();
         assert!(sink.0.lock().unwrap().is_empty(), "nothing is logged for a complete body");

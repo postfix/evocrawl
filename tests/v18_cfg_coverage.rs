@@ -413,6 +413,10 @@ const NON_DEFAULT_CFGS: &[&str] = &[
     // single-static-musl binary, so the byte-unchanged-default source-diff guard must strip
     // that region too — same precedent as `discover` (P107) and `dom-xss`/`sidecar` (P118).
     "#[cfg(feature=\"secretscan\")]",
+    // The capability module is shared by the protocol adapters, the injection families and the
+    // secret scan: its gate in src/lib.rs names all three. Both forms are off by default.
+    "#[cfg(any(feature=\"proto\",feature=\"inject\"))]",
+    "#[cfg(any(feature=\"proto\",feature=\"inject\",feature=\"secretscan\"))]",
 ];
 
 /// The v18-only gate (part-(1) marker-survival strip) — same three forms.

@@ -71,8 +71,10 @@ use crate::state::ControlState;
 /// Version `3` adds [`Checkpoint::identity_hash`]; a version `2` checkpoint starts again once. The
 /// fields `deferred`, `in_flight` and `tries` were added to version `3` with defaults (an older reader
 /// of version `3` ignores them and takes an in-flight entry for a queued one, which it is), so the
-/// version is not raised for them; the identity key of this version also holds `--deployment-id`, so
-/// a checkpoint of the same version with another key starts again through the key mismatch.
+/// version is not raised for them, nor for [`Checkpoint::secret`] of a `secretscan` build (a version
+/// of its own would make a plain `persist` build drop every checkpoint); the identity key of this
+/// version also holds `--deployment-id`, so a checkpoint of the same version with another key starts
+/// again through the key mismatch.
 pub const SCHEMA_VERSION: u32 = 3;
 
 /// Default checkpoint interval in crawled pages (design fork): checkpoint every ~50 fetched URLs, on
@@ -92,6 +94,21 @@ const TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("evocrawl_check
 const KEY: &str = "state";
 
 // ── Persisted state ─────────────────────────────────────────────────────────────
+
+/// What the secret scan of the earlier runs of a crawl must tell a resumed run: three flags and the
+/// authorities that serve the site. No credential, no hash and no count.
+#[cfg(feature = "secretscan")]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SecretCarry {
+    /// An earlier run found a credential.
+    pub found: bool,
+    /// The secret scan of an earlier run was partial.
+    pub partial: bool,
+    /// Some script got no full-script harvest.
+    pub literal_incomplete: bool,
+    /// The authorities of the seed and of its redirect chain.
+    pub first_party: Vec<String>,
+}
 
 /// The full durable checkpoint (PERSIST-01): everything needed to resume a crawl/evo run.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -123,6 +140,10 @@ pub struct Checkpoint {
     pub control_states: Vec<ControlState>,
     /// The evo engine snapshot (present only under `--evo`).
     pub evo: Option<EvoSnapshot>,
+    /// The state of the secret scan; `None` when the writer was a build without `secretscan`.
+    #[cfg(feature = "secretscan")]
+    #[serde(default)]
+    pub secret: Option<SecretCarry>,
 }
 
 /// Frontier checkpoint: the ordered queue, the seq counter, the scored-mode flag, and visited keys.
@@ -455,6 +476,10 @@ pub struct ResumeState {
     pub control_states: Vec<ControlState>,
     /// Evo engine snapshot to restore (present only for `--evo` checkpoints).
     pub evo: Option<EvoSnapshot>,
+    /// The state of the secret scan of the earlier runs. A checkpoint that records none reads as a
+    /// partial scan.
+    #[cfg(feature = "secretscan")]
+    pub secret: SecretCarry,
 }
 
 /// Drives checkpoint/resume across the crawl loop. Holds the (optional) store — `None` means
@@ -477,6 +502,10 @@ pub struct CheckpointDriver {
     /// The restore count of each address that was restored before and has not finished (stored as
     /// `tries` of its entry).
     attempts: HashMap<String, u32>,
+    /// The state of the secret scan of this crawl, earlier runs included; stored with each
+    /// checkpoint.
+    #[cfg(feature = "secretscan")]
+    secret: SecretCarry,
 }
 
 impl CheckpointDriver {
@@ -608,6 +637,8 @@ impl CheckpointDriver {
             requeue_seed,
             deferred: Vec::new(),
             attempts: HashMap::new(),
+            #[cfg(feature = "secretscan")]
+            secret: Default::default(),
         }
     }
 
@@ -719,7 +750,14 @@ impl CheckpointDriver {
             queue.extend(w.into_item());
         }
         let deferred = ck.frontier.deferred.into_iter().filter_map(QueueItemWire::into_item).collect();
+        // kept, so that a checkpoint written before the crawl records its own state still holds it
+        #[cfg(feature = "secretscan")]
+        {
+            self.secret = ck.secret.unwrap_or_else(|| SecretCarry { partial: true, literal_incomplete: true, ..Default::default() });
+        }
         Some(ResumeState {
+            #[cfg(feature = "secretscan")]
+            secret: self.secret.clone(),
             queue,
             deferred,
             needs_save: needs_save || !abandoned.is_empty(),
@@ -738,6 +776,16 @@ impl CheckpointDriver {
     /// checkpoint from now on.
     pub fn set_deferred(&mut self, deferred: Vec<QueueItem>) {
         self.deferred = deferred;
+    }
+
+    /// Take over the state of the secret scan as the report holds it now; the next checkpoint
+    /// carries it.
+    #[cfg(feature = "secretscan")]
+    pub fn record_secret(&mut self, now: SecretCarry) {
+        self.secret.found |= now.found;
+        self.secret.partial |= now.partial;
+        self.secret.literal_incomplete |= now.literal_incomplete;
+        self.secret.first_party = now.first_party;
     }
 
     /// Record the most recent completed evo engine snapshot (generation boundary capture). The next
@@ -816,6 +864,8 @@ impl CheckpointDriver {
             evo_seen,
             control_states,
             evo: self.latest_evo.clone(),
+            #[cfg(feature = "secretscan")]
+            secret: Some(self.secret.clone()),
         };
         if let Err(e) = store.save(&ckpt) {
             // A failed write leaves the prior committed checkpoint intact (crash-safe) — warn only.

@@ -47,6 +47,12 @@ fn empty_surface(seed: &str) -> AttackSurface {
         secret_findings: Vec::new(),
         #[cfg(feature = "secretscan")]
         secret_coverage: Default::default(),
+        #[cfg(feature = "secretscan")]
+        secret_scanned_bodies: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_scripts: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_incomplete: false,
     }
 }
 
@@ -507,6 +513,7 @@ async fn log_of_enrich(spec: &str) -> (String, usize) {
     let mut surface = empty_surface(&server.base_url());
     let sink = Sink::default();
     let subscriber = tracing_subscriber::fmt().with_writer(sink.clone()).with_ansi(false).finish();
+    common::init_tracing();
     let guard = tracing::subscriber::set_default(subscriber);
     OpenApiAdapter::enrich_surface(&mut surface, Some(spec), &harness, false).await;
     drop(guard);

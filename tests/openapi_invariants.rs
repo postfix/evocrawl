@@ -224,6 +224,12 @@ mod target_cannot_steer_a_declared_rule {
             secret_findings: Vec::new(),
             #[cfg(feature = "secretscan")]
             secret_coverage: Default::default(),
+            #[cfg(feature = "secretscan")]
+            secret_scanned_bodies: 0,
+            #[cfg(feature = "secretscan")]
+            secret_literal_scripts: 0,
+            #[cfg(feature = "secretscan")]
+            secret_literal_incomplete: false,
         }
     }
 

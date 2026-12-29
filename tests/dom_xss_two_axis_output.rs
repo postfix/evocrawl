@@ -61,6 +61,12 @@ fn empty_surface() -> AttackSurface {
         secret_findings: Vec::new(),
         #[cfg(feature = "secretscan")]
         secret_coverage: Default::default(),
+        #[cfg(feature = "secretscan")]
+        secret_scanned_bodies: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_scripts: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_incomplete: false,
     }
 }
 
@@ -85,6 +91,8 @@ fn scan_report(evo: EvoProvenance) -> ScanReport {
         discovery_coverage: Vec::new(),
         #[cfg(feature = "proto-grpcweb-mutate")]
         grpcweb_mutate_status: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_coverage: Vec::new(),
     }
 }
 

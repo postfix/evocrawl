@@ -1,0 +1,9 @@
+# Secret exposure detection migration
+
+Light Factory v3 adopted in event 4. The source is the unlogged Software Factory plan at `docs/plans/secret-exposure-detection`. Gates 1–3 were approved 2026-09-07 and Gate 4 was approved 2026-09-09. The [predecessor status](evidence/00-status.md) records those decisions, the approved credential output, and four local test or lint results for legacy slice 1.
+
+The [immutable manifest](_work/migrations/f5196f18c269bc119173ce54a8ecc394a60a33659209f92e873d663735cbd1ac.json) binds the spec, design and copied provenance. The [original source inventory](_work/migrations/source-inventory-71fd0ffbbe64048bab67ab765a53225e763360a3b6246d38dc2754189356fbb4.json) binds original plan digests and the repository dirty snapshot at HEAD `11f0e49fb1d44e062f7b5e520e01ee9ddc27995a`. The source has no legacy event log.
+
+Slice 1 is a delivered historical outcome. Its tests and original security review obligation remain evidence and acceptance inputs for the tracer phase. The source marks the slice complete and records no continuing source repair or unresolved finding assigned to it. Slices 2–7 are unfinished and map to provider classification, body capture and availability, syntax and location, and entropy and release phases. The interrogation and the later approved architecture and design dispositions are preserved in the evidence directory. No continued repair scope, current verification result, or used-attempt count could be imported from those freeform records. The next action is the current design review in planning.
+
+No registered linked worktree, attributable live source writer, or running legacy runner was found. Historical host visibility remains incomplete. The [operational observation](operational/host-observation.txt) records the basis for adoption.

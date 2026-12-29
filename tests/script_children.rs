@@ -9,6 +9,8 @@
 //! The children are a stub that never answers (`sleep`), so the test does not depend on how fast a
 //! real child is. Time is only used as a generous upper bound on a wait that must not last.
 
+mod common;
+
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -102,6 +104,7 @@ fn run_logged(tags: &[&str]) -> (evocrawl::ladder::LadderOutcome, String, Durati
         .with_ansi(false)
         .with_max_level(tracing::Level::WARN)
         .finish();
+    common::init_tracing();
     let began = Instant::now();
     let out = tracing::subscriber::with_default(sub, || {
         Ladder::new(LadderConfig::default()).run(&page(tags))

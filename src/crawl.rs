@@ -313,6 +313,30 @@ pub struct CrawlReport {
     #[cfg(feature = "secretscan")]
     #[serde(skip_serializing_if = "crate::secretscan::Coverage::is_complete")]
     pub secret_coverage: crate::secretscan::Coverage,
+    /// Where the aggregate admission of this crawl stopped (a keyed fingerprint, no value); never
+    /// serialized, so it exists only while the crawl runs.
+    #[cfg(feature = "secretscan")]
+    #[serde(skip)]
+    pub(crate) secret_admission: crate::secretscan::AdmissionCut,
+    /// The authorities that serve the site itself (SECRET-08): the seed's, and those its own
+    /// redirect chain reached.
+    #[cfg(feature = "secretscan")]
+    #[serde(skip)]
+    pub(crate) secret_first_party: Vec<String>,
+    /// How many captured bodies the provider pass ran over completely (OUT-23): what lets a later
+    /// `scan` tell a completed scan without findings from a surface that recorded none.
+    #[cfg(feature = "secretscan")]
+    #[serde(default, skip_serializing_if = "crate::secretscan::is_zero")]
+    pub secret_scanned_bodies: u64,
+    /// Scripts whose string literals the syntax walk read during the crawl (SECRET-06): what lets a
+    /// later `scan` tell `script-literals` supported from unavailable.
+    #[cfg(feature = "secretscan")]
+    #[serde(default, skip_serializing_if = "crate::secretscan::is_zero")]
+    pub secret_literal_scripts: u64,
+    /// Some script got no full-script harvest; limits the literal coverage rows only.
+    #[cfg(feature = "secretscan")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secret_literal_incomplete: bool,
     /// The black-box target revision pinned at the seed fetch (REVISION-02). Default (empty) when
     /// the seed could not be observed; serialized as part of the report.
     pub target_revision: TargetRevision,
@@ -470,6 +494,16 @@ impl CrawlReport {
             secret_findings: Vec::new(),
             #[cfg(feature = "secretscan")]
             secret_coverage: Default::default(),
+            #[cfg(feature = "secretscan")]
+            secret_admission: Default::default(),
+            #[cfg(feature = "secretscan")]
+            secret_first_party: Url::parse(seed).ok().and_then(|seed| authority(&seed)).into_iter().collect(),
+            #[cfg(feature = "secretscan")]
+            secret_scanned_bodies: 0,
+            #[cfg(feature = "secretscan")]
+            secret_literal_scripts: 0,
+            #[cfg(feature = "secretscan")]
+            secret_literal_incomplete: false,
             #[cfg(feature = "proto")]
             ws_endpoints: Vec::new(),
             #[cfg(feature = "discover")]
@@ -492,6 +526,12 @@ impl CrawlReport {
             secret_findings: self.secret_findings.clone(),
             #[cfg(feature = "secretscan")]
             secret_coverage: self.secret_coverage,
+            #[cfg(feature = "secretscan")]
+            secret_scanned_bodies: self.secret_scanned_bodies,
+            #[cfg(feature = "secretscan")]
+            secret_literal_scripts: self.secret_literal_scripts,
+            #[cfg(feature = "secretscan")]
+            secret_literal_incomplete: self.secret_literal_incomplete,
             #[cfg(feature = "proto")]
             ws_endpoints: self.ws_endpoints.clone(),
             #[cfg(feature = "discover")]
@@ -546,6 +586,9 @@ struct WorkerCtx {
     auth: Arc<AuthContext>,
     relogin: Arc<ReloginGuard>,
     ladder: Arc<Ladder>,
+    /// Complete scans of bundles already seen in this crawl (BUILD-40).
+    #[cfg(feature = "secretscan")]
+    secret_reuse: Arc<crate::secretscan::ReuseCache>,
 }
 
 /// The output of one worker fetch attempt.
@@ -563,7 +606,7 @@ enum WorkerOutput {
         #[cfg(feature = "proto")]
         ws: Vec<WsEndpoint>,
         #[cfg(feature = "secretscan")]
-        secret_findings: (Vec<crate::secretscan::SecretFinding>, bool),
+        secret_findings: crate::secretscan::BodyScan,
     },
     SkippedRobots {
         url: Url,
@@ -584,6 +627,13 @@ enum WorkerOutput {
     Error {
         url: Url,
         error: String,
+    },
+    /// `then`, the result of a page that was requested again after a re-login, with the scans of the
+    /// answers that were dropped for it.
+    #[cfg(feature = "secretscan")]
+    Relogged {
+        earlier: Vec<crate::secretscan::BodyScan>,
+        then: Box<WorkerOutput>,
     },
 }
 
@@ -1700,6 +1750,8 @@ async fn crawl_core(
         if let Some(snap) = restored.evo {
             driver.record_evo(snap);
         }
+        #[cfg(feature = "secretscan")]
+        restore_secret(restored.secret, &mut report);
         tracing::info!(
             queued = frontier.pending_len(),
             visited = frontier.visited_count(),
@@ -1744,6 +1796,8 @@ async fn crawl_core(
         auth,
         relogin: Arc::clone(&relogin),
         ladder,
+        #[cfg(feature = "secretscan")]
+        secret_reuse: Arc::new(crate::secretscan::ReuseCache::new()),
     };
 
     loop {
@@ -1763,6 +1817,9 @@ async fn crawl_core(
             let tracked = checkpoint.is_some().then(|| item.clone());
             let _task = join_set.spawn(async move {
                 let _permit = permit;
+                // the same request, which also keeps the scans of answers that a re-login drops
+                #[cfg(feature = "secretscan")]
+                use fetch_keeping_scans as fetch_one;
                 fetch_one(ctx, item).await
             });
             #[cfg(feature = "persist")]
@@ -1855,6 +1912,8 @@ async fn crawl_core(
                 // its result is taken over now: a checkpoint no longer lists the page as in flight
                 #[cfg(feature = "persist")]
                 in_flight.retain(|(id, _)| *id != _id);
+                #[cfg(feature = "secretscan")]
+                let out = take_earlier(out, &mut report);
                 // Evo: a fetched page with forms spawns a per-page ESM task (SECOND JoinSet). Peek
                 // the forms + url + depth off the output BEFORE `absorb` consumes it.
                 if let Some(evo) = &evo_ctx
@@ -1882,6 +1941,8 @@ async fn crawl_core(
                 #[cfg(feature = "persist")]
                 if let Some(driver) = checkpoint.as_mut() {
                     let listed: Vec<&QueueItem> = in_flight.iter().map(|(_, q)| q).collect();
+                    #[cfg(feature = "secretscan")]
+                    driver.record_secret(secret_carry(&report));
                     driver.on_page(&frontier, &listed, &evo_seen, &control_states);
                 }
             }
@@ -1946,6 +2007,8 @@ async fn crawl_core(
     if let Some(driver) = checkpoint.as_mut() {
         // after a stop by signal, the pages still in flight are written at the front of the queue
         let listed: Vec<&QueueItem> = in_flight.iter().map(|(_, q)| q).collect();
+        #[cfg(feature = "secretscan")]
+        driver.record_secret(secret_carry(&report));
         driver.checkpoint_now(&frontier, &listed, &evo_seen, &control_states);
     }
 
@@ -1956,6 +2019,43 @@ async fn crawl_core(
     report.auth_gave_up = gave_up;
 
     Ok(report)
+}
+
+/// The state of the secret scan that a checkpoint keeps for a resumed run.
+#[cfg(all(feature = "persist", feature = "secretscan"))]
+fn secret_carry(report: &CrawlReport) -> crate::persist::SecretCarry {
+    crate::persist::SecretCarry {
+        found: !report.secret_findings.is_empty(),
+        partial: report.secret_coverage.is_partial(),
+        literal_incomplete: report.secret_literal_incomplete,
+        first_party: report.secret_first_party.clone(),
+    }
+}
+
+/// Take over the state of the earlier runs. Their credentials are not in this report, so no address
+/// that can hold one is written: coverage is partial, which withholds every ordinary address.
+#[cfg(all(feature = "persist", feature = "secretscan"))]
+fn restore_secret(earlier: crate::persist::SecretCarry, report: &mut CrawlReport) {
+    if earlier.found || earlier.partial {
+        report.secret_coverage = crate::secretscan::Coverage::Partial;
+    }
+    report.secret_literal_incomplete |= earlier.literal_incomplete;
+    for own in earlier.first_party {
+        if !report.secret_first_party.contains(&own) {
+            report.secret_first_party.push(own);
+        }
+    }
+    if earlier.found {
+        tracing::warn!(
+            "an earlier run of this crawl found credentials: they are only in the report of that run, \
+             and this report withholds its addresses"
+        );
+    } else if earlier.partial {
+        tracing::warn!(
+            "the earlier secret scan of this crawl was partial or is not recorded: this report \
+             withholds its addresses"
+        );
+    }
 }
 
 /// Absorb one worker result into the report + frontier.
@@ -1989,15 +2089,7 @@ fn absorb(
                 auth_state: auth_state.to_string(),
             });
             #[cfg(feature = "secretscan")]
-            {
-                let (findings, worker_partial) = secret_findings;
-                let aggregate_partial = crate::secretscan::admit_findings(
-                    &mut report.secret_findings, findings, 512 * 1024,
-                );
-                if worker_partial || aggregate_partial {
-                    report.secret_coverage = crate::secretscan::Coverage::Partial;
-                }
-            }
+            absorb_scan(report, secret_findings);
             // What the frontier and the report keep for this page is compared with what it sent
             // (see [`Multiplied`]): each entry is charged with the bytes it is stored in, which is
             // its address again for a set that dedups it.
@@ -2058,6 +2150,15 @@ fn absorb(
             );
         }
         WorkerOutput::InScopeRedirect { to, depth, hops, received } => {
+            // A redirect keeps the depth of its entry, and every other address is deeper than the
+            // seed: at depth 0 this is a step of the seed's own chain.
+            #[cfg(feature = "secretscan")]
+            if depth == 0
+                && let Some(own) = authority(&to)
+                && !report.secret_first_party.contains(&own)
+            {
+                report.secret_first_party.push(own);
+            }
             if let Some(n) = normalize(&to, to.as_str()) {
                 let mut share = PageShare::new(received);
                 let mut charge = |total: &mut Multiplied, bytes| share.admit(total, bytes);
@@ -2074,7 +2175,45 @@ fn absorb(
         WorkerOutput::Error { url, error } => {
             report.errors.push((url.to_string(), error));
         }
+        #[cfg(feature = "secretscan")]
+        out @ WorkerOutput::Relogged { .. } => {
+            let then = take_earlier(out, report);
+            absorb(then, frontier, report, opts, scope);
+        }
     }
+}
+
+/// Merge the secret scan of one body into the report.
+#[cfg(feature = "secretscan")]
+fn absorb_scan(report: &mut CrawlReport, scan: crate::secretscan::BodyScan) {
+    let crate::secretscan::BodyScan { findings, partial: worker_partial, scanned, literal_scripts, literal_incomplete } = scan;
+    report.secret_literal_incomplete |= literal_incomplete;
+    report.secret_literal_scripts = report.secret_literal_scripts.saturating_add(literal_scripts);
+    if scanned {
+        report.secret_scanned_bodies = report.secret_scanned_bodies.saturating_add(1);
+    }
+    let first_party = Some(report.secret_first_party.as_slice()).filter(|list| !list.is_empty());
+    let aggregate_partial = crate::secretscan::admit_findings(
+        &mut report.secret_findings, findings, 512 * 1024, first_party, &mut report.secret_admission,
+    );
+    if worker_partial || aggregate_partial {
+        report.secret_coverage = crate::secretscan::Coverage::Partial;
+    }
+}
+
+/// Merge the scans of the answers that a re-login dropped, and hand back the result of the request
+/// that replaced them. The address counts once among the scanned bodies: with that result when it
+/// was scanned.
+#[cfg(feature = "secretscan")]
+fn take_earlier(out: WorkerOutput, report: &mut CrawlReport) -> WorkerOutput {
+    let WorkerOutput::Relogged { earlier, then } = out else { return out };
+    let mut counted = matches!(&*then, WorkerOutput::Fetched { secret_findings, .. } if secret_findings.scanned);
+    for mut scan in earlier {
+        scan.scanned &= !counted;
+        counted |= scan.scanned;
+        absorb_scan(report, scan);
+    }
+    *then
 }
 
 /// What [`enqueue_charged`] did with an entry. Only the restore of a checkpoint reads it.
@@ -2188,7 +2327,8 @@ async fn handle_reauth(ctx: &WorkerCtx, seen_gen: u64, local_retries: &mut usize
 /// marker in the URL/body) triggers a **bounded** re-authentication via the shared re-login guard
 /// (AUTH-06): on success the request is re-issued once with the fresh session; once the guard's
 /// attempt bound is exhausted it gives up and the page is returned as-is — never an infinite loop.
-async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
+// `earlier` receives the scans of the answers that a re-login drops (at most one per retry).
+async fn fetch_one(ctx: WorkerCtx, item: QueueItem, #[cfg(feature = "secretscan")] earlier: &mut Vec<crate::secretscan::BodyScan>) -> WorkerOutput {
     let url = item.url;
 
     if !ctx.robots.allowed(&url).await {
@@ -2258,7 +2398,7 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
                     ws: Vec::new(),
                     auth_state,
                     #[cfg(feature = "secretscan")]
-                    secret_findings: (Vec::new(), false),
+                    secret_findings: Default::default(),
                 };
             };
             let target = match url.join(&loc) {
@@ -2296,6 +2436,13 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
             .to_ascii_lowercase();
+        // the crawler decompresses nothing: the scan cannot read such a body
+        #[cfg(feature = "secretscan")]
+        let compressed = resp
+            .headers()
+            .get_all(reqwest::header::CONTENT_ENCODING)
+            .iter()
+            .any(|v| crate::secretscan::is_compression(v.as_bytes()));
         let is_html = content_type.is_empty()
             || content_type.contains("text/html")
             || content_type.contains("application/xhtml");
@@ -2307,7 +2454,8 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
             || url.path().ends_with(".cjs");
 
         // The ladder handles HTML (Tier 1/3) and JavaScript (Tier 2) responses; other content types
-        // (images, JSON data, …) carry no navigable surface and are recorded as terminal fetches.
+        // (images, config text, …) carry no navigable surface and are recorded as terminal fetches. A
+        // 2xx `application/json` response matches `is_js` and so takes the ladder path too.
         if status.is_success() && (is_html || is_js) {
             // SEC-EXHAUSTION: reject oversized bodies before they allocate.
             if resp
@@ -2326,7 +2474,7 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
                     ws: Vec::new(),
                     auth_state,
                     #[cfg(feature = "secretscan")]
-                    secret_findings: (Vec::new(), true),
+                    secret_findings: crate::secretscan::BodyScan::rejected(),
                 };
             }
             // Read in pieces up to the limit (never the whole answer first): what is above the limit
@@ -2354,23 +2502,47 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
                         ws: Vec::new(),
                         auth_state,
                         #[cfg(feature = "secretscan")]
-                        secret_findings: (Vec::new(), true),
+                        secret_findings: crate::secretscan::BodyScan::rejected(),
                     };
                 }
             };
             let received = bytes.len();
-            let body = String::from_utf8_lossy(&bytes).into_owned();
 
-            // SECRET-01: scan the body while it is live in the worker, then let it be discarded on
-            // the closure's return exactly as before — no body is retained. Slice 1 scans HTML for
-            // inline-script credentials; JSON/config capture is slice 3.
+            // SECRET-01: scan the body while it is live in the worker, off the async executor, then
+            // let it be discarded on the closure's return exactly as before: no body is retained.
+            // HTML is scanned as inline script, a 2xx JSON response (it reaches this ladder path
+            // because `is_js` matches `application/json`) as `api_json`, and other JavaScript as an
+            // external bundle; config and error bodies take the capture branch below. The buffer moves
+            // into the blocking task and back, so the ladder below sees it as before.
             #[cfg(feature = "secretscan")]
-            let secret_findings = crate::secretscan::scan_body_bounded(
-                &body,
-                url.as_str(),
-                crate::secretscan::SourceKind::InlineScript,
-                crate::secretscan::WORKER_BUDGET,
-            );
+            let (bytes, secret_findings, secret_kind) = {
+                let kind = crate::secretscan::body_kind(is_html, is_js, &content_type, url.path())
+                    .unwrap_or(crate::secretscan::SourceKind::InlineScript);
+                let scanned_url = url.to_string();
+                let reuse = Arc::clone(&ctx.secret_reuse);
+                let labelled = content_type.clone();
+                let (bytes, scan) = tokio::task::spawn_blocking(move || {
+                    // a panicking scan reads as a rejected body, and the buffer still goes back to the ladder
+                    let scan = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        crate::secretscan::scan_reusing(&reuse, &bytes, &scanned_url, kind)
+                    }))
+                    .unwrap_or_else(|_| crate::secretscan::BodyScan::rejected());
+                    let mut scan = scan;
+                    scan.mark_unreadable(compressed, &labelled, &bytes);
+                    (bytes, scan)
+                })
+                .await
+                // only a cancelled task loses the buffer: nothing was scanned, and the ladder gets no body
+                .unwrap_or_else(|_| (Vec::new(), crate::secretscan::BodyScan::rejected()));
+                (bytes, scan, kind)
+            };
+            // the ladder sends back what its script walk read (SECRET-06)
+            #[cfg(feature = "secretscan")]
+            let (literal_tx, literal_rx) = std::sync::mpsc::channel();
+
+            // The text copy is made after the scan, so the JSON walk's scratch is freed first and a
+            // worker never holds the body, the walk's scratch and a decoded copy at once.
+            let body = String::from_utf8_lossy(&bytes).into_owned();
 
             // AUTH-06: a login/logout marker in a returned HTML page also signals auth loss.
             if is_html
@@ -2380,6 +2552,13 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
                     handle_reauth(&ctx, seen_gen, &mut local_retries).await
             {
                 seen_gen = g;
+                // the answer is dropped, not what was found in it; no walk reads its scripts
+                #[cfg(feature = "secretscan")]
+                {
+                    let mut dropped = secret_findings;
+                    dropped.literal_incomplete |= crate::secretscan::unwalked_scripts(&bytes, secret_kind);
+                    earlier.push(dropped);
+                }
                 continue;
             }
 
@@ -2394,6 +2573,8 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
             #[cfg(feature = "proto")]
             let (links, forms, endpoints, ws) = tokio::task::spawn_blocking(move || {
                 let out = ladder.run(&rctx);
+                #[cfg(feature = "secretscan")]
+                let _ = literal_tx.send(out.discovered.secret_literals);
                 (
                     out.discovered.links,
                     out.discovered.forms,
@@ -2406,6 +2587,8 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
             #[cfg(not(feature = "proto"))]
             let (links, forms, endpoints) = tokio::task::spawn_blocking(move || {
                 let out = ladder.run(&rctx);
+                #[cfg(feature = "secretscan")]
+                let _ = literal_tx.send(out.discovered.secret_literals);
                 (
                     out.discovered.links,
                     out.discovered.forms,
@@ -2414,6 +2597,9 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
             })
             .await
             .unwrap_or_default();
+            // a ladder that panicked or was cancelled sent nothing: the merge reads that as partial
+            #[cfg(feature = "secretscan")]
+            let secret_findings = crate::secretscan::merge_literals(secret_findings, literal_rx.try_recv().ok(), url.as_str(), secret_kind);
             return WorkerOutput::Fetched {
                 url,
                 status: status.as_u16(),
@@ -2430,6 +2616,17 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
             };
         }
 
+        // SECRET-01: a JSON, config or terminal non-2xx body is read for credentials only (no ladder,
+        // no login marker, no links): the page stays as without the feature. A 2xx body that is none
+        // of these classes is not read; a non-2xx body of any class is, as config text if need be.
+        #[cfg(feature = "secretscan")]
+        let secret_findings = {
+            let kind = crate::secretscan::body_kind(is_html, is_js, &content_type, url.path());
+            match kind.or_else(|| (!status.is_success()).then_some(crate::secretscan::SourceKind::ConfigBody)) {
+                Some(kind) => capture_scan(resp, &url, kind, compressed, &content_type).await,
+                None => Default::default(),
+            }
+        };
         return WorkerOutput::Fetched {
             url,
             status: status.as_u16(),
@@ -2442,9 +2639,45 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
             ws: Vec::new(),
             auth_state,
             #[cfg(feature = "secretscan")]
-            secret_findings: (Vec::new(), false),
+            secret_findings,
         };
     }
+}
+
+/// [`fetch_one`], keeping the scans of the answers that a re-login dropped.
+#[cfg(feature = "secretscan")]
+async fn fetch_keeping_scans(ctx: WorkerCtx, item: QueueItem) -> WorkerOutput {
+    let mut earlier = Vec::new();
+    let then = fetch_one(ctx, item, &mut earlier).await;
+    if earlier.is_empty() { then } else { WorkerOutput::Relogged { earlier, then: Box::new(then) } }
+}
+
+/// Read the body of `resp` under `MAX_BODY_BYTES` and scan it for credentials off the async executor.
+/// An advertised or actual overflow, or a broken transfer, is a rejected body: nothing is scanned. The
+/// body moves into the blocking closure and is dropped when it returns; nothing of it, the URL or an
+/// error reaches a log line or an error string.
+#[cfg(feature = "secretscan")]
+async fn capture_scan(
+    mut resp: reqwest::Response,
+    url: &Url,
+    kind: crate::secretscan::SourceKind,
+    compressed: bool,
+    content_type: &str,
+) -> crate::secretscan::BodyScan {
+    let Ok(bytes) = crate::crawl::read_body_capped(&mut resp, MAX_BODY_BYTES).await else {
+        return crate::secretscan::BodyScan::rejected();
+    };
+    let url = url.to_string();
+    let content_type = content_type.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let mut scan = crate::secretscan::scan_captured(&bytes, &url, kind);
+        // no script analysis runs for a body read here
+        scan.literal_incomplete |= crate::secretscan::unwalked_scripts(&bytes, kind);
+        scan.mark_unreadable(compressed, &content_type, &bytes);
+        scan
+    })
+        .await
+        .unwrap_or_else(|_| crate::secretscan::BodyScan::rejected())
 }
 
 #[cfg(test)]
@@ -2464,7 +2697,7 @@ mod tests {
             #[cfg(feature = "proto")]
             ws: Vec::new(),
             #[cfg(feature = "secretscan")]
-            secret_findings: (Vec::new(), false),
+            secret_findings: Default::default(),
         }
     }
 
@@ -2527,7 +2760,7 @@ mod tests {
                     #[cfg(feature = "proto")]
                     ws: Vec::new(),
                     #[cfg(feature = "secretscan")]
-                    secret_findings: (Vec::new(), false),
+                    secret_findings: Default::default(),
                 }
             }
             _ => unreachable!(),
@@ -2593,7 +2826,7 @@ mod tests {
             #[cfg(feature = "proto")]
             ws: Vec::new(),
             #[cfg(feature = "secretscan")]
-            secret_findings: (Vec::new(), false),
+            secret_findings: Default::default(),
         }
     }
 
@@ -2739,7 +2972,7 @@ mod tests {
             #[cfg(feature = "proto")]
             ws: Vec::new(),
             #[cfg(feature = "secretscan")]
-            secret_findings: (Vec::new(), false),
+            secret_findings: Default::default(),
         };
         absorb(page(0), &mut frontier, &mut report, &opts, &scope);
         let once = (2 * ep.url.len() + 3 + 1) + 2 * (off.fetch_url.as_str().len())

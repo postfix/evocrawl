@@ -98,12 +98,24 @@ const SPECS: &[Spec] = &[
     Spec { class: Class::Anthropic, label: "anthropic", pattern: r"sk-ant-(?:api|admin)[0-9]{2}-[A-Za-z0-9_-]{80,}", boundary: false, trail: never, restart: None },
 ];
 
+/// The provider labels of the coverage table, in the order of the provider table of the design: the
+/// `SPECS` labels, plus `gcp` and `private-key`, which have their own scanners.
+pub(crate) const PROVIDER_LABELS: [&str; 15] = [
+    "github", "npm", "gitlab", "aws", "gcp", "openai", "private-key", "jwt", "google", "stripe", "slack", "twilio", "sendgrid", "azure",
+    "anthropic",
+];
+
 /// The two extra signatures that are not table rows, in `SET` after the table.
 const GCP_MARKER: &str = r#""type"[ \t\r\n]*:[ \t\r\n]*"service_account""#;
 const PEM_BEGIN: &str = r"-----BEGIN ((?:[A-Z0-9]+ )*)PRIVATE KEY-----";
 const PEM_END: &str = r"-----END ((?:[A-Z0-9]+ )*)PRIVATE KEY-----";
 /// Largest object or PEM block examined; a bigger one stops the search and sets the partial flag.
 const SPAN_CAP: usize = 64 * 1024;
+/// Most candidates one provider's scanner collects in one `scan` call. The candidate vector, its sort
+/// buffer and the later admission work stay bounded whatever the body holds; the budget admits only
+/// a few hundred findings anyway (`WORKER_BUDGET` is 32 KiB). A scanner that reaches it stops
+/// collecting and the scan reports partial.
+pub(crate) const MAX_CANDIDATES_PER_PROVIDER: usize = 4096;
 
 static REGEXES: LazyLock<Vec<Regex>> =
     LazyLock::new(|| SPECS.iter().map(|s| Regex::new(s.pattern).expect("provider pattern")).collect());
@@ -327,11 +339,21 @@ fn scan_pem(body: &[u8], out: &mut Vec<Candidate>, partial: &mut bool) {
         }
         if end.end() - start > SPAN_CAP {
             *partial = true;
-        } else {
+        } else if has_room(out, 1, partial) {
             let firm = pem_ok(&body[start..end.end()]);
             out.push(candidate(start, end.end(), "private-key", firm, Severity::High, clean_base64));
+        } else {
+            return;
         }
     }
+}
+
+/// Whether `out` (one scanner's candidates) can take `more` more; when it cannot, the partial flag is
+/// set and the scanner stops collecting.
+fn has_room(out: &[Candidate], more: usize, partial: &mut bool) -> bool {
+    let room = out.len() + more <= MAX_CANDIDATES_PER_PROVIDER;
+    *partial |= !room;
+    room
 }
 
 fn candidate(start: usize, end: usize, provider: &'static str, firm: bool, severity: Severity, token: bool) -> Candidate {
@@ -477,6 +499,8 @@ fn scan_gcp(body: &[u8], out: &mut Vec<Candidate>, partial: &mut bool) {
                     if open.marked && open.key > 0 {
                         if i + 1 - open.start > SPAN_CAP {
                             *partial = true;
+                        } else if !has_room(out, 2, partial) {
+                            return;
                         } else {
                             // the raw own string must be the key the parser returns: a duplicate member
                             // (`"private\u005fkey"`) makes the parser take another key, which this one then is not
@@ -554,7 +578,7 @@ fn boundary_ok(body: &[u8], start: usize) -> bool {
         || hex_escape(b"%", 2)
 }
 
-fn scan_spec(spec: &Spec, re: &Regex, body: &[u8], out: &mut Vec<Candidate>) {
+fn scan_spec(spec: &Spec, re: &Regex, body: &[u8], out: &mut Vec<Candidate>, partial: &mut bool) {
     let mut pos = 0;
     while pos <= body.len() {
         let Some(m) = re.find_at(body, pos) else { break };
@@ -574,6 +598,9 @@ fn scan_spec(spec: &Spec, re: &Regex, body: &[u8], out: &mut Vec<Candidate>) {
             None
         };
         if let Some((firm, severity)) = found {
+            if !has_room(out, 1, partial) {
+                return;
+            }
             out.push(candidate(start, end, spec.label, firm, severity, true));
         }
         pos = match (found, spec.restart) {
@@ -586,11 +613,14 @@ fn scan_spec(spec: &Spec, re: &Regex, body: &[u8], out: &mut Vec<Candidate>) {
 /// OpenAI keys: each run of `sk-` token characters holding the infix is read once. A strict form
 /// ending the run (tested on its last `OPENAI_STRICT_MAX` bytes) is Firm; anything before it that
 /// still holds the infix is a Tentative span, and a run with no strict form is one Tentative span.
-fn scan_openai(re: &Regex, body: &[u8], out: &mut Vec<Candidate>) {
+fn scan_openai(re: &Regex, body: &[u8], out: &mut Vec<Candidate>, partial: &mut bool) {
     for run in re.find_iter(body) {
         let tail = run.end() - run.len().min(OPENAI_STRICT_MAX);
         let strict = OPENAI_STRICT.find(&body[tail..run.end()]).map(|m| tail + m.start());
         let start = strict.unwrap_or(run.start());
+        if !has_room(out, 2, partial) {
+            return;
+        }
         let before_has_infix = body[run.start()..start].windows(OPENAI_INFIX.len()).any(|w| w == OPENAI_INFIX);
         if before_has_infix {
             out.push(candidate(run.start(), start, "openai", false, Severity::High, true));
@@ -604,13 +634,16 @@ fn scan_openai(re: &Regex, body: &[u8], out: &mut Vec<Candidate>) {
 /// header). A Firm token is reported and the search resumes after it. Otherwise a Tentative token
 /// is reported from the first candidate start, unless that lies inside the previous Tentative one,
 /// and the search resumes just after the first dot: each segment is read at most three times.
-fn scan_jwt(re: &Regex, body: &[u8], out: &mut Vec<Candidate>) {
+fn scan_jwt(re: &Regex, body: &[u8], out: &mut Vec<Candidate>, partial: &mut bool) {
     let (mut pos, mut shape_end) = (0, 0);
     while let Some(m) = re.find_at(body, pos) {
         let dot = m.start() + m.as_bytes().iter().position(|&b| b == b'.').expect("shape has a dot");
         let mut starts = (m.start()..dot - 2).filter(|&i| body[i..].starts_with(b"eyJ") && boundary_ok(body, i));
         let first = starts.next();
         let last = starts.next_back().or(first);
+        if !has_room(out, 1, partial) {
+            return;
+        }
         if let Some(start) = last.into_iter().chain(first).find(|&start| jwt_ok(&body[start..dot])) {
             out.push(candidate(start, m.end(), "jwt", true, Severity::Medium, true));
             pos = m.end();
@@ -660,22 +693,27 @@ fn resolve_overlaps(mut candidates: Vec<Candidate>) -> Vec<Candidate> {
 
 pub(crate) fn scan(body: &[u8]) -> Scan {
     let matched = SET.matches(body);
-    let mut candidates = Vec::new();
+    let (mut candidates, mut partial) = (Vec::new(), false);
+    // each provider's scanner collects into its own vector, so the cap is per provider
+    let mut collect = |run: &dyn Fn(&mut Vec<Candidate>, &mut bool)| {
+        let mut own = Vec::new();
+        run(&mut own, &mut partial);
+        candidates.append(&mut own);
+    };
     for (index, spec) in SPECS.iter().enumerate() {
         if matched.matched(index) {
-            match spec.class {
-                Class::Openai => scan_openai(&REGEXES[index], body, &mut candidates),
-                Class::Jwt => scan_jwt(&REGEXES[index], body, &mut candidates),
-                _ => scan_spec(spec, &REGEXES[index], body, &mut candidates),
-            }
+            collect(&|out, partial| match spec.class {
+                Class::Openai => scan_openai(&REGEXES[index], body, out, partial),
+                Class::Jwt => scan_jwt(&REGEXES[index], body, out, partial),
+                _ => scan_spec(spec, &REGEXES[index], body, out, partial),
+            });
         }
     }
-    let mut partial = false;
     if matched.matched(SPECS.len()) {
-        scan_gcp(body, &mut candidates, &mut partial);
+        collect(&|out, partial| scan_gcp(body, out, partial));
     }
     if matched.matched(SPECS.len() + 1) {
-        scan_pem(body, &mut candidates, &mut partial);
+        collect(&|out, partial| scan_pem(body, out, partial));
     }
     Scan { candidates: resolve_overlaps(candidates), partial }
 }
@@ -697,6 +735,42 @@ mod tests {
         let small = "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----";
         let scan = scan_pem_only(small.as_bytes());
         assert!(!scan.partial && scan.candidates.len() == 1);
+    }
+
+    #[test]
+    fn a_scanner_stops_at_the_candidate_cap_and_sets_the_partial_flag() {
+        // a minimal JWT shape every 8 bytes: far more Tentative candidates than the cap
+        let dense = "eyJ.a.b,".repeat(MAX_CANDIDATES_PER_PROVIDER * 3);
+        let capped = scan(dense.as_bytes());
+        assert_eq!(capped.candidates.len(), MAX_CANDIDATES_PER_PROVIDER, "one scanner's candidates stop at the cap");
+        assert!(capped.partial);
+        // a body under the cap is not cut short
+        let few = "eyJ.a.b,".repeat(10);
+        let whole = scan(few.as_bytes());
+        assert_eq!(whole.candidates.len(), 10);
+        assert!(!whole.partial);
+    }
+
+    #[test]
+    fn every_kind_of_scanner_obeys_the_candidate_cap() {
+        let units = [
+            r#"{"type":"service_account","private_key":"x"}"#.to_owned(),
+            "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n".to_owned(),
+            format!("ghp_{} ", "a".repeat(36)),
+        ];
+        for unit in units {
+            let found = scan(unit.repeat(MAX_CANDIDATES_PER_PROVIDER * 2).as_bytes());
+            assert!(found.partial && !found.candidates.is_empty() && found.candidates.len() <= MAX_CANDIDATES_PER_PROVIDER, "{unit}");
+        }
+    }
+
+    #[test]
+    fn the_coverage_labels_are_every_provider_exactly_once() {
+        let mut expected: Vec<&str> = SPECS.iter().map(|s| s.label).chain(["gcp", "private-key"]).collect();
+        let mut labels = PROVIDER_LABELS.to_vec();
+        expected.sort_unstable();
+        labels.sort_unstable();
+        assert_eq!(labels, expected);
     }
 
     fn scan_pem_only(body: &[u8]) -> Scan {

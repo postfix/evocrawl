@@ -5,6 +5,8 @@
 //! The tests count bytes and results, never seconds. A page whose own address is 60,000 bytes long
 //! reaches the limit with a few thousand short references, so the real limit is used.
 
+mod common;
+
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
@@ -61,6 +63,7 @@ fn run_unbounded(base: &str, content_type: &str, body: String) -> (LadderOutcome
         content_type: content_type.to_string(),
         body,
     };
+    common::init_tracing();
     let out =
         tracing::subscriber::with_default(sub, || Ladder::new(LadderConfig::default()).run(&ctx));
     let text = String::from_utf8_lossy(&buf.0.lock().unwrap()).into_owned();

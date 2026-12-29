@@ -1,0 +1,375 @@
+{
+  "schema_version": 1,
+  "source_identity": {
+    "format": "software-factory",
+    "path": "docs/plans/secret-exposure-detection",
+    "revision": "11f0e49fb1d44e062f7b5e520e01ee9ddc27995a"
+  },
+  "source_inventory": {
+    "sha256": "71fd0ffbbe64048bab67ab765a53225e763360a3b6246d38dc2754189356fbb4",
+    "files": {
+      "00-status.md": "f9ae6c27d64d7c3ea72a416cd97eb7e1ba30f972fa7b492483b59455920649df",
+      "01-product.md": "f45f49fe89e2b9d6cf2781e65566124c5b193ce31e86fd9ff16c01f0f35f27f1",
+      "02-architecture.md": "29f3d753da8368448ebd1b09baff52f21aa077eb073e086f25fa8bdc3a114cb4",
+      "03-program-design.md": "813e4e88648fd67a0ac773361065fcc601380ee2bca4742e34481f4e19df229c",
+      "04-slices.md": "2178032f259a03585a1f1681e23f85badc608c8af22f1fbdc3db09ac6d926bcc"
+    },
+    "head": "11f0e49fb1d44e062f7b5e520e01ee9ddc27995a",
+    "dirty": {
+      ".planning/REQUIREMENTS.md": "099bc05b3e1919d87018f8675c5faefe6b3547a60f27e789db51af52cbb4431f",
+      ".smtc/memories/architect-milestone-state.md": "80fbc086024eeae42900fd81650a92aa024c7d56939d2e8039eaf97d1a016d03",
+      ".smtc/memories/architect-v16-close.md": "d35ca8d3d928990381f12746009edc38fc25033844a2f073eef062f86aef577f",
+      ".smtc/memories/architect-v20-close.md": "78101f1d8bc4548614ac911531f6305c13989d293cacb98cd9e98f776fab5daa",
+      "2026-12-18_DRIFT_REPORT.md": "0e30a85fa5cf1dfdcab6607797f8bcf43243c03801a40233fe9708b6777eb561",
+      "Cargo.toml": "17fef7f3638ba33c419982cfcef13c9bda9bdc2ae737f0fc49f252586fbf3d51",
+      "README.md": "d7a8196be9c32d4e5d4a30715f5df9752e44ca351712d7e9599253569a4d4e33",
+      "crawl/README.md": "611dffad792019d4cb8e39b6f7eccd07897d70ef3b0f4e24a0f4633200ddc99b",
+      "crawl/attack-js/README.md": "c38dfc17f062c8c82e6bcae1d23184483e66e010a11cebb0cbd1e91ab2dbcfa7",
+      "crawl/js/README.md": "95f794614bb9aaa32144968a3c917fd928f423eaa0b005754ad7f9871ffad31a",
+      "docs/plans/secret-exposure-detection/00-status.md": "f9ae6c27d64d7c3ea72a416cd97eb7e1ba30f972fa7b492483b59455920649df",
+      "docs/plans/secret-exposure-detection/01-product.md": "f45f49fe89e2b9d6cf2781e65566124c5b193ce31e86fd9ff16c01f0f35f27f1",
+      "docs/plans/secret-exposure-detection/02-architecture.md": "29f3d753da8368448ebd1b09baff52f21aa077eb073e086f25fa8bdc3a114cb4",
+      "docs/plans/secret-exposure-detection/03-program-design.md": "813e4e88648fd67a0ac773361065fcc601380ee2bca4742e34481f4e19df229c",
+      "docs/plans/secret-exposure-detection/04-slices.md": "2178032f259a03585a1f1681e23f85badc608c8af22f1fbdc3db09ac6d926bcc",
+      "inputs_detection/README.md": "30e87522b0533237c109d49cf72b68aa143ef354151092fe0259121e4e9f4870",
+      "proto/README.md": "9ddcafd3d4aff7ce411c7f21cc6a9d1c0d5f770e20fa7c45bd58564b389b63f2",
+      "proto/src/README.md": "a66ee9303806f667c269afc89cfda1f71d0e894f278d0b60644e697b1d2b1d5f",
+      "replay/README.md": "dc09c3cbcfc4c82e8a26761de0629f1ae389696913b85832a2b4c9ab70249bc1",
+      "scripts/README.md": "79f08f36b3400272a6238019f4d835e881b313cf573cb93376941ddf21475c21",
+      "sidecar/README.md": "8df1caeec8837ba5fb6fcf17d00a308eea7579d9dbb0a108c6c00f2c3e8a91c7",
+      "sidecar/src/README.md": "0c070fdfe09cfc57756276b361525a5af5fc2db87d39c0c8c816bf93aa5a9caa",
+      "src/README.md": "d330838f969f9fa5cb44571f8f94a73beea720b494533534bdc729517104ea6a",
+      "src/crawl.rs": "f6765ca84e4ce8985d7cdac19e1535e68738cafa9694667044f98d977d05c8aa",
+      "src/detect/README.md": "c69c5cbe1ba1247b767621cfb5199739a85f8a70217beaa18ceb2d1e5d3cd1aa",
+      "src/detect/authvuln/README.md": "478af792cf6bcdd784c089c11509667f6ef9674b0375cd7e6599fc18b484bd0b",
+      "src/detect/bizlogic/README.md": "be63b9dee210c2899e53836908f317d05a7fe2360bb8af65c326f97eb61099b1",
+      "src/detect/bizlogic/reserved.rs": "55d73ba63f97e00b96fd7fe2bda1e5932a7c7f8b2e2087d09e374c3dbb59d123",
+      "src/detect/findings.rs": "65390cbba6397a67d1dd50471df264af292c1e7484974d73518beb11cd8fac61",
+      "src/detect/h2desync/README.md": "6ddda814b5bf4c1092d6f36456a7e92be175b801d8d63977e5f39d8ed36bc245",
+      "src/detect/inject/README.md": "26dc0d25e1b54fb877a54dbc6de08e238977987102f31a39c528284c1128b4d2",
+      "src/detect/mod.rs": "7d41ca62c883fda2487f086d81430821ebb9b8494b32781574a6ba770791e03a",
+      "src/detect/multistep/README.md": "9b12023d6fcb54d520f85a1deec5f0b1fbea8a97e140af688f06f22249948d51",
+      "src/detect/race/README.md": "9f013cba276e9dd884b885c281bd4edbcb1b9735311b756d1d30e3a748522239",
+      "src/evo/README.md": "7760b903d15c5a6ffc1f41dd3f7d5cb71016898491207d17c47e941e31176000",
+      "src/lib.rs": "a53aa8559e9cdd82f8c1432585b4539c1602c364496393caf981a33f4af072b1",
+      "src/oast/README.md": "c5e7f9b2383a5e3ab66f4dae22c33bbf08322d5c5cfe4a28f53077445fab86c3",
+      "src/protocol/README.md": "3c7fe7bd55f0a0dfb7c2bc17945f7a066943720dcba358ff86bdc8e635729d78",
+      "src/report.rs": "909190191a6d842019c965828e0332ac1b33fcd1dbaec099f2c9a40da8589239",
+      "src/secretscan/README.md": "80880e5b21beb94fddcbbe1c16ac1467409ee901128ed9ba4cf7c79bf315bd48",
+      "src/secretscan/mod.rs": "df65c51ff6dd7a880afded69a3af4b4cc45fe1ab78e54693783cae0045950280",
+      "src/transport/README.md": "ed2eea8667a48a2045e9cfedfe43ee66f5ee5b7d4e3c1e2a7d2527031467ca4a",
+      "tests/authz_matrix.rs": "9908443db80c6fa0e6fa9e9c79a1ca1258a683aca87ebe2e295e9ba0b5f77f15",
+      "tests/bola_integration.rs": "f01557dce874f835ad67834c1255d5100e3be81f6a2f013883676aa86696fa0c",
+      "tests/detect_integration.rs": "44083f415412821951f3cd48a8819597426f1bc123d9e41d0e633fedfc5d11f4",
+      "tests/evo_value_gate.rs": "004f6f661dcdebfb70e35abbadb8ea862af83f82cd65807c79e1eab7e1e07987",
+      "tests/h2probe_cfg_coverage.rs": "20caf65e9a45526d02661fe350c7ebf0a2821bfc536aaa4034789ee76448efcb",
+      "tests/idor_cli.rs": "5b74032495a47254d324bb80754f236158712bb2e6af252f9c18b8cc2c0d838f",
+      "tests/idor_integration.rs": "e19564b92955de73070c7d866a311e91880bca0a123c7f581d7166938caf8721",
+      "tests/output_coverage.rs": "50a22776fc93bedb256ad4776d1571642b414f7e245f0f9d2a801fccb0304b9f",
+      "tests/race_cfg_coverage.rs": "913e4909b49bf1ec8ede25c3f96bc67a7629cee17c9b92ec0780391863c8f42b",
+      "tests/sarif_export.rs": "6e3c424bdcf99cb050c1c98a96342a03ba541d9872228bcddd119491ad1c1aa6",
+      "tests/secretscan_tracer.rs": "c3d023dc37393546accd3cfc17f59bc0f55f034d05d5daaaef3fabad0e207537",
+      "tests/v18_cfg_coverage.rs": "ace72174061415336c59dfbbb799edbf302389caf710982b4b81a5f56d3781d4",
+      "tests/xss_integration.rs": "d4b754671769077af775ee40f1587f724794b1cf220225721e5e007c9ac50357",
+      "utils-evo/README.md": "ae34572ea33cea3c38f0f98536e1dd86da884bc7b2d729f1667fe5c59f110a31"
+    },
+    "worktrees": [
+      "/home/john/go/src/github.com/postfix/evocrawl"
+    ]
+  },
+  "destination_version": 3,
+  "artifacts": [
+    {
+      "path": "evidence/00-status.md",
+      "sha256": "f9ae6c27d64d7c3ea72a416cd97eb7e1ba30f972fa7b492483b59455920649df"
+    },
+    {
+      "path": "evidence/01-product.md",
+      "sha256": "f45f49fe89e2b9d6cf2781e65566124c5b193ce31e86fd9ff16c01f0f35f27f1"
+    },
+    {
+      "path": "evidence/02-architecture.md",
+      "sha256": "29f3d753da8368448ebd1b09baff52f21aa077eb073e086f25fa8bdc3a114cb4"
+    },
+    {
+      "path": "evidence/03-program-design.md",
+      "sha256": "813e4e88648fd67a0ac773361065fcc601380ee2bca4742e34481f4e19df229c"
+    },
+    {
+      "path": "evidence/04-slices.md",
+      "sha256": "2178032f259a03585a1f1681e23f85badc608c8af22f1fbdc3db09ac6d926bcc"
+    },
+    {
+      "path": "evidence/requirements-excerpt.md",
+      "sha256": "0db0d0d57adfb53359725fb6313deb1633c7821f0035f6722aba3f6cede17839"
+    },
+    {
+      "path": "evidence/REQUIREMENTS-INTERROGATION-v21.md",
+      "sha256": "69175a75e79a7140329997a93b13984eaaba1ff5c56215e3ca2442f8e21a6592"
+    },
+    {
+      "path": "01-spec.md",
+      "sha256": "34b67923e3885468ca1bfa8d6714f0eabd30509912296af439fb42af9d90621c"
+    },
+    {
+      "path": "02-design.md",
+      "sha256": "4b2f71db22386417314bb234b7779dde44bfe9ad1bdff41425a09e46ea306893"
+    }
+  ],
+  "commitment_mappings": [
+    {
+      "source_id": "SECRET-01",
+      "source_location": ".planning/REQUIREMENTS.md#SECRET-01",
+      "source_evidence_sha": "813e4e88648fd67a0ac773361065fcc601380ee2bca4742e34481f4e19df229c",
+      "destination_ids": [
+        "SECRET-01"
+      ],
+      "applicability": "equivalent",
+      "gap": null
+    },
+    {
+      "source_id": "SECRET-02",
+      "source_location": ".planning/REQUIREMENTS.md#SECRET-02",
+      "source_evidence_sha": "f45f49fe89e2b9d6cf2781e65566124c5b193ce31e86fd9ff16c01f0f35f27f1",
+      "destination_ids": [
+        "SECRET-02"
+      ],
+      "applicability": "equivalent",
+      "gap": null
+    },
+    {
+      "source_id": "SECRET-03",
+      "source_location": ".planning/REQUIREMENTS.md#SECRET-03",
+      "source_evidence_sha": "813e4e88648fd67a0ac773361065fcc601380ee2bca4742e34481f4e19df229c",
+      "destination_ids": [
+        "SECRET-03"
+      ],
+      "applicability": "equivalent",
+      "gap": null
+    },
+    {
+      "source_id": "SECRET-04",
+      "source_location": ".planning/REQUIREMENTS.md#SECRET-04",
+      "source_evidence_sha": "813e4e88648fd67a0ac773361065fcc601380ee2bca4742e34481f4e19df229c",
+      "destination_ids": [
+        "SECRET-04"
+      ],
+      "applicability": "equivalent",
+      "gap": null
+    },
+    {
+      "source_id": "SECRET-05",
+      "source_location": ".planning/REQUIREMENTS.md#SECRET-05",
+      "source_evidence_sha": "813e4e88648fd67a0ac773361065fcc601380ee2bca4742e34481f4e19df229c",
+      "destination_ids": [
+        "SECRET-05"
+      ],
+      "applicability": "equivalent",
+      "gap": null
+    },
+    {
+      "source_id": "SECRET-06",
+      "source_location": ".planning/REQUIREMENTS.md#SECRET-06",
+      "source_evidence_sha": "813e4e88648fd67a0ac773361065fcc601380ee2bca4742e34481f4e19df229c",
+      "destination_ids": [
+        "SECRET-06"
+      ],
+      "applicability": "equivalent",
+      "gap": null
+    },
+    {
+      "source_id": "SECRET-07",
+      "source_location": ".planning/REQUIREMENTS.md#SECRET-07",
+      "source_evidence_sha": "813e4e88648fd67a0ac773361065fcc601380ee2bca4742e34481f4e19df229c",
+      "destination_ids": [
+        "SECRET-07"
+      ],
+      "applicability": "equivalent",
+      "gap": null
+    },
+    {
+      "source_id": "SECRET-08",
+      "source_location": ".planning/REQUIREMENTS.md#SECRET-08",
+      "source_evidence_sha": "813e4e88648fd67a0ac773361065fcc601380ee2bca4742e34481f4e19df229c",
+      "destination_ids": [
+        "SECRET-08"
+      ],
+      "applicability": "equivalent",
+      "gap": null
+    },
+    {
+      "source_id": "SECRET-09",
+      "source_location": ".planning/REQUIREMENTS.md#SECRET-09",
+      "source_evidence_sha": "813e4e88648fd67a0ac773361065fcc601380ee2bca4742e34481f4e19df229c",
+      "destination_ids": [
+        "SECRET-09"
+      ],
+      "applicability": "equivalent",
+      "gap": null
+    },
+    {
+      "source_id": "OUT-23",
+      "source_location": ".planning/REQUIREMENTS.md#OUT-23",
+      "source_evidence_sha": "813e4e88648fd67a0ac773361065fcc601380ee2bca4742e34481f4e19df229c",
+      "destination_ids": [
+        "OUT-23"
+      ],
+      "applicability": "equivalent",
+      "gap": null
+    },
+    {
+      "source_id": "SEC-22",
+      "source_location": ".planning/REQUIREMENTS.md#SEC-22",
+      "source_evidence_sha": "813e4e88648fd67a0ac773361065fcc601380ee2bca4742e34481f4e19df229c",
+      "destination_ids": [
+        "SEC-22"
+      ],
+      "applicability": "equivalent",
+      "gap": null
+    },
+    {
+      "source_id": "BUILD-39",
+      "source_location": ".planning/REQUIREMENTS.md#BUILD-39",
+      "source_evidence_sha": "813e4e88648fd67a0ac773361065fcc601380ee2bca4742e34481f4e19df229c",
+      "destination_ids": [
+        "BUILD-39"
+      ],
+      "applicability": "equivalent",
+      "gap": null
+    },
+    {
+      "source_id": "BUILD-40",
+      "source_location": ".planning/REQUIREMENTS.md#BUILD-40",
+      "source_evidence_sha": "813e4e88648fd67a0ac773361065fcc601380ee2bca4742e34481f4e19df229c",
+      "destination_ids": [
+        "BUILD-40"
+      ],
+      "applicability": "equivalent",
+      "gap": null
+    }
+  ],
+  "scope_mappings": [],
+  "unresolved_obligations": [
+    {
+      "source_identity": "docs/plans/secret-exposure-detection",
+      "source_location": "04-slices.md#slice-2",
+      "source_scope_id": null,
+      "destination_owner": "providers",
+      "gap": null,
+      "evidence_paths": [
+        "evidence/04-slices.md"
+      ],
+      "finding": null
+    },
+    {
+      "source_identity": "docs/plans/secret-exposure-detection",
+      "source_location": "04-slices.md#slice-3",
+      "source_scope_id": null,
+      "destination_owner": "body-coverage",
+      "gap": null,
+      "evidence_paths": [
+        "evidence/04-slices.md"
+      ],
+      "finding": null
+    },
+    {
+      "source_identity": "docs/plans/secret-exposure-detection",
+      "source_location": "04-slices.md#slice-4",
+      "source_scope_id": null,
+      "destination_owner": "body-coverage",
+      "gap": null,
+      "evidence_paths": [
+        "evidence/04-slices.md"
+      ],
+      "finding": null
+    },
+    {
+      "source_identity": "docs/plans/secret-exposure-detection",
+      "source_location": "04-slices.md#slice-5",
+      "source_scope_id": null,
+      "destination_owner": "location",
+      "gap": null,
+      "evidence_paths": [
+        "evidence/04-slices.md"
+      ],
+      "finding": null
+    },
+    {
+      "source_identity": "docs/plans/secret-exposure-detection",
+      "source_location": "04-slices.md#slice-6",
+      "source_scope_id": null,
+      "destination_owner": "location",
+      "gap": null,
+      "evidence_paths": [
+        "evidence/04-slices.md"
+      ],
+      "finding": null
+    },
+    {
+      "source_identity": "docs/plans/secret-exposure-detection",
+      "source_location": "04-slices.md#slice-7",
+      "source_scope_id": null,
+      "destination_owner": "entropy-release",
+      "gap": null,
+      "evidence_paths": [
+        "evidence/04-slices.md"
+      ],
+      "finding": null
+    },
+    {
+      "source_identity": "docs/plans/secret-exposure-detection",
+      "source_location": ".planning/REQUIREMENTS.md#SECRET-09",
+      "source_scope_id": null,
+      "destination_owner": "entropy-release",
+      "gap": null,
+      "evidence_paths": [
+        "evidence/requirements-excerpt.md"
+      ],
+      "finding": null
+    },
+    {
+      "source_identity": "docs/plans/secret-exposure-detection",
+      "source_location": ".planning/REQUIREMENTS.md#OUT-23",
+      "source_scope_id": null,
+      "destination_owner": "entropy-release",
+      "gap": null,
+      "evidence_paths": [
+        "evidence/requirements-excerpt.md"
+      ],
+      "finding": null
+    },
+    {
+      "source_identity": "docs/plans/secret-exposure-detection",
+      "source_location": ".planning/REQUIREMENTS.md#SEC-22",
+      "source_scope_id": null,
+      "destination_owner": "entropy-release",
+      "gap": null,
+      "evidence_paths": [
+        "evidence/requirements-excerpt.md"
+      ],
+      "finding": null
+    },
+    {
+      "source_identity": "docs/plans/secret-exposure-detection",
+      "source_location": ".planning/REQUIREMENTS.md#BUILD-39",
+      "source_scope_id": null,
+      "destination_owner": "entropy-release",
+      "gap": null,
+      "evidence_paths": [
+        "evidence/requirements-excerpt.md"
+      ],
+      "finding": null
+    },
+    {
+      "source_identity": "docs/plans/secret-exposure-detection",
+      "source_location": ".planning/REQUIREMENTS.md#BUILD-40",
+      "source_scope_id": null,
+      "destination_owner": "entropy-release",
+      "gap": null,
+      "evidence_paths": [
+        "evidence/requirements-excerpt.md"
+      ],
+      "finding": null
+    }
+  ]
+}

@@ -166,16 +166,32 @@ fn analyze_source(src: &str, base: &Url, acc: &mut Discovered, used: &mut Used) 
     // hostile script.
     let regex_only = parsed.is_none() && (tokens > MAX_TOKENS || skipped.is_some());
     let Some(parsed) = parsed else {
+        // a script that no literal walk read leaves the harvest partial
+        #[cfg(feature = "secretscan")]
+        let before = acc.secret_literals.scripts;
         degraded_scan(src, base, acc, regex_only);
+        #[cfg(feature = "secretscan")]
+        if acc.secret_literals.scripts == before {
+            acc.secret_literals.incomplete = true;
+        }
         return has_route_table(src);
     };
 
     if parsed.panicked {
         // Unrecoverable parse → degrade instead of dropping the chunk: a URL sweep (regex) plus,
         // under `jstier2_ts`, an error-tolerant tree-sitter CST scan.
+        #[cfg(feature = "secretscan")]
+        let before = acc.secret_literals.scripts;
         degraded_scan(src, base, acc, false);
+        #[cfg(feature = "secretscan")]
+        if acc.secret_literals.scripts == before {
+            acc.secret_literals.incomplete = true;
+        }
         return has_route_table(src);
     }
+
+    #[cfg(feature = "secretscan")]
+    add_literals(acc, base, parsed.secret);
 
     for hit in &parsed.hits {
         record_discovered(
@@ -202,7 +218,17 @@ fn analyze_source(src: &str, base: &Url, acc: &mut Discovered, used: &mut Used) 
     // A partial parse (diagnostics but no panic) may have skipped a broken region — supplement with
     // the regex sweep so we do not lose URLs from the unparsed part. Dedup collapses the overlap.
     if parsed.has_diagnostics {
+        // the recovered tree may have skipped a broken region: partial unless a CST walk read it all
+        #[cfg(feature = "secretscan")]
+        let before = acc.secret_literals.scripts;
         degraded_scan(src, base, acc, false);
+        #[cfg(feature = "secretscan")]
+        if acc.secret_literals.scripts == before {
+            acc.secret_literals.incomplete = true;
+        } else {
+            // the CST walk read the script that `add_literals` above already counted
+            acc.secret_literals.scripts = before;
+        }
     }
 
     has_route_table(src)
@@ -294,6 +320,10 @@ struct Parsed {
     hits: Vec<Hit>,
     #[cfg(feature = "proto-ws")]
     ws_hits: Vec<(String, String)>,
+    /// Credentials in the string literals of the script. A child that predates the field sends none.
+    #[cfg(feature = "secretscan")]
+    #[serde(default)]
+    secret: crate::secretscan::LiteralScan,
 }
 
 /// Parse and walk `src` (the recursive part). Must only run on a stack sized for its token count.
@@ -306,12 +336,23 @@ fn parse_script(src: &str) -> Parsed {
     if !ret.panicked {
         visitor.visit_program(&ret.program);
     }
+    // a sibling walk over the same tree: the literals of the script (no second parse)
+    #[cfg(feature = "secretscan")]
+    let secret = {
+        let mut literals = LiteralVisitor::default();
+        if !ret.panicked {
+            literals.visit_program(&ret.program);
+        }
+        literals.scan
+    };
     Parsed {
         panicked: ret.panicked,
         has_diagnostics: !ret.diagnostics.is_empty(),
         hits: visitor.hits,
         #[cfg(feature = "proto-ws")]
         ws_hits: visitor.ws_hits,
+        #[cfg(feature = "secretscan")]
+        secret,
     }
 }
 
@@ -1068,6 +1109,107 @@ impl<'a> Visit<'a> for UrlVisitor {
     }
 }
 
+/// Reads the string literals of a script for credentials (SECRET-06), with the name of the target a
+/// literal is directly assigned to: a variable, an assignment target or an object property.
+#[cfg(feature = "secretscan")]
+struct LiteralVisitor {
+    scan: crate::secretscan::LiteralScan,
+    /// What the script may still hold; the document's budget is applied again by the caller.
+    room: usize,
+    /// The literal (by span start) that is the direct right-hand side of a named target.
+    named: Option<(u32, crate::secretscan::entropy::NameClass)>,
+}
+
+#[cfg(feature = "secretscan")]
+impl Default for LiteralVisitor {
+    fn default() -> Self {
+        Self { scan: Default::default(), room: crate::secretscan::WORKER_BUDGET, named: None }
+    }
+}
+
+#[cfg(feature = "secretscan")]
+impl LiteralVisitor {
+    /// Name the literal `value` is assigned to, if it is a literal.
+    fn assigned(&mut self, name: &str, value: &Expression) {
+        let start = match value {
+            Expression::StringLiteral(s) => s.span.start,
+            // a template without a `${}` slot is a plain string
+            Expression::TemplateLiteral(t) if t.expressions.is_empty() => t.span.start,
+            _ => return,
+        };
+        self.named = Some((start, crate::secretscan::entropy::name_class(name)));
+    }
+
+    fn read(&mut self, start: u32, text: &str) {
+        let name = self.named.take_if(|(s, _)| *s == start).map(|(_, class)| class);
+        crate::secretscan::scan_literal(text, name, &mut self.room, &mut self.scan);
+    }
+}
+
+#[cfg(feature = "secretscan")]
+impl<'a> Visit<'a> for LiteralVisitor {
+    fn visit_variable_declarator(&mut self, it: &oxc_ast::ast::VariableDeclarator<'a>) {
+        if let (oxc_ast::ast::BindingPattern::BindingIdentifier(id), Some(init)) = (&it.id, &it.init) {
+            self.assigned(id.name.as_str(), init);
+        }
+        walk::walk_variable_declarator(self, it);
+    }
+
+    fn visit_assignment_expression(&mut self, it: &oxc_ast::ast::AssignmentExpression<'a>) {
+        use oxc_ast::ast::AssignmentTarget;
+        let name = match &it.left {
+            AssignmentTarget::AssignmentTargetIdentifier(id) => Some(id.name.as_str()),
+            AssignmentTarget::StaticMemberExpression(m) => Some(m.property.name.as_str()),
+            // `cfg["apiKey"]`: a constant string names the member, a variable does not
+            AssignmentTarget::ComputedMemberExpression(m) => m.static_property_name().map(|n| n.as_str()),
+            AssignmentTarget::PrivateFieldExpression(m) => Some(m.field.name.as_str()),
+            _ => None,
+        };
+        if let Some(name) = name {
+            self.assigned(name, &it.right);
+        }
+        walk::walk_assignment_expression(self, it);
+    }
+
+    /// A class field: public, static or private (`#name`).
+    fn visit_property_definition(&mut self, it: &oxc_ast::ast::PropertyDefinition<'a>) {
+        let private = it.key.private_name();
+        let name = it.key.static_name().or_else(|| private.map(|n| n.as_str().into()));
+        if let (Some(name), Some(value)) = (name, &it.value) {
+            self.assigned(&name, value);
+        }
+        walk::walk_property_definition(self, it);
+    }
+
+    fn visit_object_property(&mut self, it: &oxc_ast::ast::ObjectProperty<'a>) {
+        if let Some(name) = it.key.static_name() {
+            self.assigned(&name, &it.value);
+        }
+        walk::walk_object_property(self, it);
+    }
+
+    fn visit_string_literal(&mut self, it: &StringLiteral<'a>) {
+        self.read(it.span.start, it.value.as_str());
+    }
+
+    fn visit_template_literal(&mut self, it: &TemplateLiteral<'a>) {
+        for quasi in &it.quasis {
+            if let Some(cooked) = &quasi.value.cooked {
+                self.read(it.span.start, cooked.as_str());
+            }
+        }
+        walk::walk_template_literal(self, it);
+    }
+}
+
+/// Add the literals of one script to the document's (see `LiteralScan::add`; the script's budget was
+/// only the bound of what a child may send back).
+#[cfg(feature = "secretscan")]
+fn add_literals(acc: &mut Discovered, base: &Url, script: crate::secretscan::LiteralScan) {
+    acc.secret_literals.scripts += 1;
+    acc.secret_literals.add(script, base.as_str());
+}
+
 /// Does `s` look like a WebSocket URL (`ws://`/`wss://`, no embedded whitespace)?
 #[cfg(feature = "proto-ws")]
 fn is_ws_url(s: &str) -> bool {
@@ -1205,6 +1347,167 @@ fn treesitter_fallback(src: &str, base: &Url, acc: &mut Discovered) {
         }
         record_discovered(acc, base, url, "GET", "jstier2:treesitter");
     }
+    #[cfg(feature = "secretscan")]
+    add_literals(acc, base, ts_literals(tree.root_node(), bytes));
+}
+
+/// The credentials in the string and template literals of a CST (the mirror of [`LiteralVisitor`]).
+/// A string, or a template without a slot, takes the name of what it is assigned to; the fixed pieces
+/// of a template with slots are read one by one, unnamed. Escapes are decoded first.
+#[cfg(all(feature = "secretscan", feature = "jstier2_ts"))]
+fn ts_literals(root: tree_sitter::Node, bytes: &[u8]) -> crate::secretscan::LiteralScan {
+    let mut scan = crate::secretscan::LiteralScan::default();
+    let mut room = crate::secretscan::WORKER_BUDGET;
+    let mut pending = vec![root];
+    while let Some(node) = pending.pop() {
+        if matches!(node.kind(), "string" | "template_string") {
+            let pieces = ts_pieces(node, bytes);
+            let name = (pieces.len() == 1).then(|| ts_target_name(node, bytes)).flatten();
+            let class = name.map(|n| crate::secretscan::entropy::name_class(&n));
+            for piece in pieces {
+                crate::secretscan::scan_literal(&ts_decode(piece), class, &mut room, &mut scan);
+            }
+        }
+        let mut cursor = node.walk();
+        let children: Vec<_> = node.children(&mut cursor).collect();
+        pending.extend(children.into_iter().rev());
+    }
+    scan
+}
+
+/// The fixed text of a `string` or `template_string` node, between its quotes, as written: one piece,
+/// or the pieces around the `${}` slots of a template.
+#[cfg(all(feature = "secretscan", feature = "jstier2_ts"))]
+fn ts_pieces<'a>(node: tree_sitter::Node, bytes: &'a [u8]) -> Vec<&'a str> {
+    let range = node.byte_range();
+    let Some(&[quote, ref rest @ ..]) = bytes.get(range.clone()) else {
+        return Vec::new();
+    };
+    // a node from error recovery may lack its closing quote
+    let end = range.end - usize::from(rest.last() == Some(&quote));
+    let mut from = range.start + 1;
+    let mut cuts = Vec::new();
+    let mut cursor = node.walk();
+    for slot in node.children(&mut cursor).filter(|c| c.kind() == "template_substitution") {
+        cuts.push(from..slot.start_byte());
+        from = slot.end_byte();
+    }
+    cuts.push(from..end);
+    cuts.into_iter().filter_map(|cut| std::str::from_utf8(bytes.get(cut)?).ok()).collect()
+}
+
+/// The value of a node that is a constant string: a string, or a template without a slot.
+#[cfg(all(feature = "secretscan", feature = "jstier2_ts"))]
+fn ts_constant(node: tree_sitter::Node, bytes: &[u8]) -> Option<String> {
+    if !matches!(node.kind(), "string" | "template_string") {
+        return None;
+    }
+    match ts_pieces(node, bytes)[..] {
+        [piece] => Some(ts_decode(piece).into_owned()),
+        _ => None,
+    }
+}
+
+/// The text of a JavaScript string with its escapes decoded. A malformed escape stays as written, so
+/// nothing after it is lost. Linear in `text`.
+#[cfg(all(feature = "secretscan", feature = "jstier2_ts"))]
+fn ts_decode(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('\\') {
+        return text.into();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((plain, escape)) = rest.split_once('\\') {
+        out.push_str(plain);
+        rest = match ts_escape(escape) {
+            Some((c, len)) => {
+                out.extend(c);
+                &escape[len..]
+            }
+            None => {
+                out.push('\\');
+                escape
+            }
+        };
+    }
+    out.push_str(rest);
+    out.into()
+}
+
+/// The escape at the start of `text` (after its backslash): the character it stands for (none for a
+/// line continuation) and the bytes it takes. `None` when it is malformed.
+#[cfg(all(feature = "secretscan", feature = "jstier2_ts"))]
+fn ts_escape(text: &str) -> Option<(Option<char>, usize)> {
+    let first = text.chars().next()?;
+    let hex = |digits: &str| {
+        let all = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_hexdigit());
+        all.then(|| u32::from_str_radix(digits, 16).ok()).flatten()
+    };
+    let (code, len) = match first {
+        'n' => (u32::from('\n'), 1),
+        'r' => (u32::from('\r'), 1),
+        't' => (u32::from('\t'), 1),
+        'b' => (0x8, 1),
+        'v' => (0xB, 1),
+        'f' => (0xC, 1),
+        '0' => (0, 1),
+        '\r' if text[1..].starts_with('\n') => return Some((None, 2)),
+        '\n' | '\r' | '\u{2028}' | '\u{2029}' => return Some((None, first.len_utf8())),
+        'x' => (hex(text.get(1..3)?)?, 3),
+        'u' if text[1..].starts_with('{') => {
+            // only the digits are looked at, so that many unclosed `\u{` stay linear
+            let digits = text[2..].bytes().take_while(u8::is_ascii_hexdigit).count();
+            text[2 + digits..].starts_with('}').then_some(())?;
+            (hex(&text[2..2 + digits])?, digits + 3)
+        }
+        'u' => {
+            let high = hex(text.get(1..5)?)?;
+            let low = text.get(5..7).filter(|&next| next == "\\u").and_then(|_| hex(text.get(7..11)?));
+            match low {
+                Some(low) if (0xD800..0xDC00).contains(&high) && (0xDC00..0xE000).contains(&low) => {
+                    (0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00), 11)
+                }
+                _ => (high, 5),
+            }
+        }
+        other => (u32::from(other), other.len_utf8()),
+    };
+    Some((Some(char::from_u32(code)?), len))
+}
+
+/// The name that the string node `node` is directly assigned to, if it is: a variable, an assignment
+/// target (also a private member or a constant bracket key), an object property or a class field.
+#[cfg(all(feature = "secretscan", feature = "jstier2_ts"))]
+fn ts_target_name(node: tree_sitter::Node, bytes: &[u8]) -> Option<String> {
+    let parent = node.parent()?;
+    let is = |field: &str| parent.child_by_field_name(field).is_some_and(|n| n.id() == node.id());
+    let key = match parent.kind() {
+        "variable_declarator" if is("value") => parent.child_by_field_name("name")?,
+        "assignment_expression" if is("right") => {
+            let left = parent.child_by_field_name("left")?;
+            match left.kind() {
+                "member_expression" => left.child_by_field_name("property")?,
+                "subscript_expression" => return ts_constant(left.child_by_field_name("index")?, bytes),
+                _ => left,
+            }
+        }
+        "pair" if is("value") => {
+            let key = parent.child_by_field_name("key")?;
+            if key.kind() == "computed_property_name" {
+                return ts_constant(key.named_child(0)?, bytes);
+            }
+            key
+        }
+        "field_definition" if is("value") => {
+            let property = parent.child_by_field_name("property")?;
+            if property.kind() == "computed_property_name" {
+                return ts_constant(property.named_child(0)?, bytes);
+            }
+            property
+        }
+        _ => return None,
+    };
+    ts_constant(key, bytes).or_else(|| Some(key.utf8_text(bytes).ok()?.trim_start_matches('#').to_owned()))
 }
 
 /// Text of a `string`/`template_string` CST node with the surrounding quotes/backticks trimmed.
@@ -1389,6 +1692,260 @@ mod tests {
         assert_eq!(post.source, "jstier2:treesitter");
         // POST-only endpoint is surface-only — NOT enqueued as a spurious GET link.
         assert!(!acc.links.iter().any(|l| l.key.contains("/api/orders")));
+    }
+
+    // ----- script string literals (SECRET-06) -----
+
+    #[cfg(feature = "secretscan")]
+    mod literals {
+        use super::*;
+        use crate::secretscan::{LiteralScan, SourceContext};
+
+        fn tok(n: u32) -> String {
+            ["ghp", "_", "Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op", &format!("{n:06}")].concat()
+        }
+
+        const HIGH: &str = "Zq8Lm2Vx9Rt4Yk7Pn3Wd6Hs1Bc5Fg0Ja";
+
+        fn harvest(src: &str) -> LiteralScan {
+            let mut acc = analyze(src);
+            std::mem::take(&mut acc.secret_literals)
+        }
+
+        fn found(scan: &LiteralScan) -> Vec<(String, String, SourceContext)> {
+            scan.hits.iter().map(|h| (h.provider.clone(), h.value.expose().to_owned(), h.context)).collect()
+        }
+
+        #[test]
+        fn string_regex_and_escaped_literals_are_harvested_with_their_context() {
+            let (a, b, c, d) = (tok(1), tok(2), tok(3), tok(4));
+            let escaped_c = c.replacen('p', "\\u0070", 1);
+            let src = format!("foo(\"{a}\"); var re = /{b}/; bar(\"{escaped_c}\"); const apiKey = \"{d}\";");
+            let scan = harvest(&src);
+            assert_eq!(found(&scan), [
+                ("github".to_owned(), a, SourceContext::Literal),
+                ("github".to_owned(), c, SourceContext::Literal),
+                ("github".to_owned(), d, SourceContext::NamedValue),
+            ]);
+            assert_eq!((scan.scripts, scan.partial), (1, false));
+        }
+
+        #[test]
+        fn template_quasis_and_short_literals() {
+            let a = tok(1);
+            let scan = harvest(&format!("x(`prefix ${{y}} {a} tail`); z('ghp_short');"));
+            assert_eq!(found(&scan), [("github".to_owned(), a, SourceContext::Literal)]);
+        }
+
+        #[test]
+        fn a_named_literal_with_a_high_entropy_value_is_an_entropy_hit_and_an_unnamed_one_is_not() {
+            let src = format!(
+                "const clientSecret = '{HIGH}'; const title = '{HIGH}'; foo('{HIGH}'); var o = {{ password: '{HIGH}x' }}; w.authToken = '{HIGH}y'; const csrfToken = '{HIGH}z';"
+            );
+            let scan = harvest(&src);
+            let hits: Vec<(&str, &str, SourceContext)> = scan.hits.iter().map(|h| (h.provider.as_str(), h.value.expose(), h.context)).collect();
+            assert_eq!(hits, [
+                ("entropy", HIGH, SourceContext::NamedValue),
+                ("entropy", &format!("{HIGH}x")[..], SourceContext::NamedValue),
+                ("entropy", &format!("{HIGH}y")[..], SourceContext::NamedValue),
+            ]);
+            assert!(scan.hits.iter().all(|h| h.confidence == crate::detect::findings::Confidence::Tentative && h.severity == crate::detect::findings::Severity::Medium));
+            // a named literal that holds a provider token is the provider's, not an entropy hit
+            let scan = harvest(&format!("const apiToken = '{}';", tok(5)));
+            assert_eq!(found(&scan), [("github".to_owned(), tok(5), SourceContext::NamedValue)]);
+        }
+
+        /// Class fields, constant bracket keys and private members, each holding its own value.
+        fn member_targets() -> (String, Vec<(String, String, SourceContext)>) {
+            let src = format!(
+                "class C {{ apiKey = '{HIGH}a'; static authToken = `{HIGH}b`; #password = '{HIGH}c'; 'client-secret' = '{HIGH}d'; ['access_token'] = '{HIGH}e'; m() {{ this.#password = '{HIGH}f'; this.cfg['apiSecret'] = `{HIGH}g`; }} }} cfg['apiKey'] = '{HIGH}h';"
+            );
+            let expected = "abcdefgh".chars().map(|c| ("entropy".to_owned(), format!("{HIGH}{c}"), SourceContext::NamedValue)).collect();
+            (src, expected)
+        }
+
+        /// Values that no credential name is given to: a variable or computed key, an element index.
+        fn unnamed_targets() -> String {
+            format!(
+                "cfg[apiKey] = '{HIGH}a'; tokens[0] = '{HIGH}b'; secrets[name + 'Token'] = '{HIGH}c'; authMap[`k${{n}}`] = '{HIGH}d'; class C {{ [apiKey] = '{HIGH}e'; title = '{HIGH}f'; #label = '{HIGH}g'; m() {{ this.#label = '{HIGH}h'; o['title'] = '{HIGH}i'; }} }}"
+            )
+        }
+
+        #[test]
+        fn a_class_field_a_constant_bracket_key_and_a_private_member_name_their_literal() {
+            let (src, expected) = member_targets();
+            assert!(found(&harvest(&src)) == expected, "every member target is named");
+            assert_eq!(harvest(&unnamed_targets()).hits.len(), 0);
+        }
+
+        #[cfg(feature = "jstier2_ts")]
+        #[test]
+        fn the_cst_walk_names_member_targets_like_the_syntax_tree_walk() {
+            let (src, expected) = member_targets();
+            assert!(found(&cst(&src)) == expected, "every member target is named");
+            assert_eq!(cst(&unnamed_targets()).hits.len(), 0);
+        }
+
+        #[cfg(feature = "jstier2_ts")]
+        #[test]
+        fn the_cst_walk_names_a_template_without_slots_and_scans_the_pieces_of_one_with_slots() {
+            let named = cst(&format!("const apiKey = `{HIGH}`;"));
+            assert!(found(&named) == [("entropy".to_owned(), HIGH.to_owned(), SourceContext::NamedValue)], "a template is named like a string");
+            // with slots: each fixed piece on its own, unnamed; the text around a slot is not joined
+            let (a, b, c) = (tok(1), tok(2), tok(3));
+            let (head, tail) = c.split_at(20);
+            let src = format!("const apiKey = `{HIGH}${{x}} {a} ${{'{b}'}}${{y}}{HIGH}`; f(`{head}${{x}}{tail}`);");
+            let scan = cst(&src);
+            let literal = |v: String| ("github".to_owned(), v, SourceContext::Literal);
+            assert!(found(&scan) == [literal(a), literal(b)], "the tokens of the pieces and of the slot only");
+            assert!(found(&scan) == found(&harvest(&src)), "as the syntax tree walk");
+        }
+
+        #[cfg(feature = "jstier2_ts")]
+        #[test]
+        fn the_cst_walk_decodes_escapes_before_scanning() {
+            let (a, b, c, d) = (tok(1), tok(2), tok(3), tok(4));
+            let src = format!(
+                "f('{}'); f(\"{}\"); f(`{}`); f(`pre ${{x}} {}`);",
+                a.replacen('g', "\\u0067", 1),
+                b.replacen('h', "\\u{68}", 1),
+                c.replacen('p', "\\x70", 1),
+                d.replacen('_', "\\u{00005F}", 1),
+            );
+            let literal = |v: &String| ("github".to_owned(), v.clone(), SourceContext::Literal);
+            let scan = cst(&src);
+            assert!(found(&scan) == [literal(&a), literal(&b), literal(&c), literal(&d)], "every escaped token is found decoded");
+            assert!(found(&scan) == found(&harvest(&src)), "as the syntax tree walk");
+            // a named value written with escapes, and a line continuation inside it
+            let scan = cst(&format!("const apiKey = '\\x5a{}\\\n{}';", &HIGH[1..10], &HIGH[10..]));
+            assert!(found(&scan) == [("entropy".to_owned(), HIGH.to_owned(), SourceContext::NamedValue)], "decoded and named");
+        }
+
+        #[cfg(feature = "jstier2_ts")]
+        #[test]
+        fn a_malformed_escape_neither_panics_nor_loses_the_rest_of_the_literal() {
+            let a = tok(1);
+            // the decoder keeps every byte of an escape it cannot read
+            for bad in ["\\u ", "\\uZZZZ ", "\\u{ ", "\\u{} ", "\\x ", "\\xZ ", "\\u{110000} ", "\\u{FFFFFFFFFFFF} ", "\\uD800 "] {
+                assert!(ts_decode(&format!("{bad}{a}{bad}")) == format!("{bad}{a}{bad}"), "kept as written: {bad:?}");
+            }
+            for cut in ["\\", "\\u", "\\u{", "\\x4", "\\u{41"] {
+                assert_eq!(ts_decode(cut), cut);
+            }
+            assert_eq!(ts_decode("\\uD800\\u0041 \\uD83D\\uDE00 \\\u{e9} \\q"), "\\uD800A \u{1F600} \u{e9} q");
+            // the walk: the literals the parser can still read keep the rest; the others do not panic
+            for bad in ["\\uD800 ", "\\uD800\\u0041 ", "\\u{110000} ", "\\u{FFFFFFFFFFFF} "] {
+                for quote in ['\'', '`'] {
+                    let scan = cst(&format!("f({quote}{bad}{a}{bad}{quote});"));
+                    assert!(scan.hits.iter().any(|h| h.value.expose() == a), "kept the rest after {bad:?} in {quote}");
+                }
+            }
+            for bad in ["\\u ", "\\uZZZZ ", "\\x ", "\\u{ "] {
+                cst(&format!("f('{bad}{a}'); g(`{bad}{a}"));
+            }
+        }
+
+        /// The CST walk alone over `src`.
+        #[cfg(feature = "jstier2_ts")]
+        fn cst(src: &str) -> LiteralScan {
+            let mut parser = tree_sitter::Parser::new();
+            parser.set_language(&tree_sitter_javascript::LANGUAGE.into()).unwrap();
+            let tree = parser.parse(src, None).unwrap();
+            ts_literals(tree.root_node(), src.as_bytes())
+        }
+
+        #[test]
+        fn a_credential_repeated_in_one_document_is_one_hit() {
+            let a = tok(1);
+            assert_eq!(harvest(&format!("f('{a}'); g('{a}'); h(`{a}`);")).hits.len(), 1);
+        }
+
+        #[test]
+        fn hits_share_one_document_budget_and_overflow_is_partial() {
+            let calls: String = (0..400).map(|n| format!("f('{}');", tok(n))).collect();
+            let scan = harvest(&calls);
+            assert!(scan.partial);
+            let base = base();
+            let spent: usize = scan.hits.iter().map(|h| crate::secretscan::cost_of(&h.provider, base.as_str(), h.value.expose().len())).sum();
+            assert!(spent <= crate::secretscan::WORKER_BUDGET && !scan.hits.is_empty());
+        }
+
+        #[cfg(not(feature = "jstier2_ts"))]
+        #[test]
+        fn a_script_with_a_syntax_error_is_partial_without_the_error_tolerant_walk() {
+            let scan = harvest(&format!("f('{}'); var = = ;", tok(1)));
+            assert!(scan.incomplete && !scan.partial);
+        }
+
+        #[cfg(feature = "jstier2_ts")]
+        #[test]
+        fn the_error_tolerant_walk_reads_the_literals_of_a_script_oxc_cannot_parse() {
+            let (a, d) = (tok(1), tok(4));
+            let scan = harvest(&format!("function( {{ f('{a}') ;;; <<< garbage ; const apiKey = '{d}';"));
+            let seen = found(&scan);
+            assert!(seen.contains(&("github".to_owned(), a, SourceContext::Literal)), "{}", seen.len());
+            assert!(seen.iter().any(|(_, v, _)| *v == d), "a literal after the error is read too");
+            assert_eq!((scan.scripts, scan.incomplete), (1, false));
+            // a script with a syntax error that oxc recovers from is covered by the CST walk as well
+            let scan = harvest(&format!("f('{}'); var = = ;", tok(2)));
+            assert_eq!((scan.hits.len(), scan.partial), (1, false));
+        }
+
+        #[cfg(feature = "jstier2_ts")]
+        #[test]
+        fn a_script_that_both_walks_read_counts_as_one_script() {
+            let src = format!("return; f('{}');", tok(1));
+            let parsed = parse_script(&src);
+            assert!(parsed.has_diagnostics && !parsed.panicked, "both walks read this script");
+            let scan = harvest(&src);
+            assert_eq!((scan.hits.len(), scan.scripts, scan.incomplete), (1, 1, false));
+        }
+
+        #[cfg(feature = "jstier2_ts")]
+        #[test]
+        fn a_computed_object_key_names_its_value_only_when_it_is_a_constant_string() {
+            for (key, hits) in [("[tokenId]", 0), ("[apiKey]", 0), ("[\"apiKey\"]", 1), ("[`apiKey`]", 1), ("[\"tokenId\"]", 0)] {
+                let src = format!("var o = {{{key}: '{HIGH}'}};");
+                assert_eq!(cst(&src).hits.len(), hits, "CST walk: {key}");
+                assert_eq!(harvest(&src).hits.len(), hits, "syntax tree walk: {key}");
+            }
+        }
+
+        #[cfg(feature = "jstier2_ts")]
+        #[test]
+        fn the_cst_walk_names_the_target_of_a_literal_like_the_syntax_tree_walk() {
+            let src = format!(
+                "const apiKey = '{}'; w.authToken = '{HIGH}'; o = {{ password: '{HIGH}x', 'client-secret': '{HIGH}y' }}; f('{}'); const title = '{HIGH}z';",
+                tok(1), tok(2)
+            );
+            let mut parser = tree_sitter::Parser::new();
+            parser.set_language(&tree_sitter_javascript::LANGUAGE.into()).unwrap();
+            let tree = parser.parse(&src, None).unwrap();
+            let scan = ts_literals(tree.root_node(), src.as_bytes());
+            let oxc = harvest(&src);
+            assert_eq!(found(&scan), found(&oxc));
+            assert_eq!(scan.hits.len(), 5);
+        }
+
+        #[test]
+        fn a_script_above_the_token_limit_is_not_harvested_and_is_partial() {
+            let filler = "var a=1;".repeat(MAX_TOKENS);
+            let scan = harvest(&format!("f('{}');{filler}", tok(1)));
+            assert!(scan.hits.is_empty() && scan.incomplete && !scan.partial);
+            assert_eq!(scan.scripts, 0);
+        }
+
+        #[test]
+        fn the_harvest_crosses_the_child_process_boundary() {
+            let parsed = parse_script(&format!("f('{}');", tok(1)));
+            let back: Parsed = serde_json::from_str(&serde_json::to_string(&parsed).unwrap()).unwrap();
+            assert_eq!(found(&back.secret), found(&parsed.secret));
+            assert_eq!(back.secret.hits.len(), 1);
+            // a child that predates the field sends none: the default is an empty harvest
+            let mut value = serde_json::to_value(&parsed).unwrap();
+            value.as_object_mut().unwrap().remove("secret");
+            assert!(serde_json::from_value::<Parsed>(value).unwrap().secret.hits.is_empty());
+        }
     }
 
     // ----- token count / stack sizing -----

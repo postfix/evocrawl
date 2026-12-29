@@ -11,6 +11,8 @@
 //!
 //! Offline and deterministic: no server, only strings.
 
+mod common;
+
 use std::time::{Duration, Instant};
 
 use evocrawl::extract::{MAX_TAG_ATTRS, extract_forms, extract_links, extract_page, parse_page};
@@ -1417,6 +1419,7 @@ fn parse_logged(html: &str) -> (scraper::Html, bool, String) {
         .with_ansi(false)
         .with_max_level(tracing::Level::WARN)
         .finish();
+    common::init_tracing();
     let (doc, ok) = tracing::subscriber::with_default(sub, || {
         evocrawl::extract::parse_page_checked(html, &base(), &[])
     });

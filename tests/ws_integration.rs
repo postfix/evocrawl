@@ -153,6 +153,12 @@ fn sc1a_discover_from_surface_dedups_and_ignores_http() {
         secret_findings: Vec::new(),
         #[cfg(feature = "secretscan")]
         secret_coverage: Default::default(),
+        #[cfg(feature = "secretscan")]
+        secret_scanned_bodies: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_scripts: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_incomplete: false,
     };
 
     let recovered = WsAdapter::discover_from_surface(&surface);

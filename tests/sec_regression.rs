@@ -429,6 +429,31 @@ fn review03_send_monopoly_no_direct_reqwest_in_detect() {
         control.extend(c);
     }
 
+    // SEC-22: the credential scanner analyzes bytes it was handed and sends nothing, so no file under
+    // `src/secretscan/**` may reach an HTTP client. It has no sanctioned sender.
+    let secretscan_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/secretscan");
+    let mut secretscan_files: Vec<std::path::PathBuf> = Vec::new();
+    collect_rs_files(&secretscan_dir, &mut secretscan_files);
+    for required in ["mod.rs", "json.rs", "providers.rs", "entropy.rs"] {
+        assert!(
+            secretscan_files.contains(&secretscan_dir.join(required)),
+            "send-monopoly scan must cover src/secretscan/{required} (found: {secretscan_files:?})"
+        );
+    }
+    let mut secretscan_control: Vec<String> = Vec::new();
+    for path in &secretscan_files {
+        let (r, c) = scan_detect_file(path, false);
+        real.extend(r);
+        secretscan_control.extend(c);
+    }
+    // the scan is not vacuous: it sees the send of `_secretscan_bypass_direct_send`
+    assert!(
+        !secretscan_control.is_empty(),
+        "send-monopoly negative control missing: `_secretscan_bypass_direct_send` not found under \
+         src/secretscan/**"
+    );
+    control.extend(secretscan_control);
+
     // Sanity: the negative-control function must exist so this test can fire.
     assert!(
         !control.is_empty(),

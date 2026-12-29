@@ -4,6 +4,8 @@
 //! The parse count is read from the one warning that a cut parse logs: a page nested deeper than
 //! the limit logs it once per parse.
 
+mod common;
+
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
@@ -39,6 +41,7 @@ fn cut_parse_warnings(f: impl FnOnce()) -> usize {
         .with_ansi(false)
         .with_max_level(tracing::Level::WARN)
         .finish();
+    common::init_tracing();
     tracing::subscriber::with_default(sub, f);
     let text = String::from_utf8_lossy(&buf.0.lock().unwrap()).into_owned();
     text.lines().filter(|l| l.contains("WARN")).count()

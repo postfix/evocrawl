@@ -251,6 +251,8 @@ async fn evo_resume_byte_identical_decision_log() {
             evo_seen: Vec::new(),
             control_states: Vec::new(),
             evo: Some(snap),
+            #[cfg(feature = "secretscan")]
+            secret: None,
         })
         .unwrap();
     let loaded = store.load().expect("checkpoint round-trips").evo.unwrap();
@@ -347,6 +349,8 @@ fn config_hash_mismatch_fails_open() {
             evo_seen: Vec::new(),
             control_states: Vec::new(),
             evo: None,
+            #[cfg(feature = "secretscan")]
+            secret: None,
         })
         .unwrap();
     drop(store);
@@ -402,6 +406,8 @@ fn stale_schema_pre_upload_fails_open() {
             evo_seen: Vec::new(),
             control_states: Vec::new(),
             evo: None,
+            #[cfg(feature = "secretscan")]
+            secret: None,
         })
         .unwrap();
     drop(store);
@@ -441,6 +447,8 @@ fn checkpoint_overwrite_is_atomic_last_wins() {
         evo_seen: Vec::new(),
         control_states: Vec::new(),
         evo: None,
+        #[cfg(feature = "secretscan")]
+        secret: None,
     };
     let mut store = RedbStore::open(&path).unwrap();
     store.save(&mk(vec!["http://x.example/a".into()])).unwrap();
@@ -489,6 +497,8 @@ fn control_state_index_survives_checkpoint_roundtrip() {
             evo_seen: Vec::new(),
             control_states: states.clone(),
             evo: None,
+            #[cfg(feature = "secretscan")]
+            secret: None,
         })
         .unwrap();
     drop(store);
@@ -546,6 +556,8 @@ fn schema_v1_checkpoint_fails_open() {
             evo_seen: Vec::new(),
             control_states: Vec::new(),
             evo: None,
+            #[cfg(feature = "secretscan")]
+            secret: None,
         })
         .unwrap();
     drop(store);
@@ -595,6 +607,8 @@ fn stamped(path: &std::path::Path, config: u64, identity: u64, known: bool) {
             evo_seen: Vec::new(),
             control_states: Vec::new(),
             evo: None,
+            #[cfg(feature = "secretscan")]
+            secret: None,
         })
         .unwrap();
 }
@@ -731,21 +745,8 @@ fn warnings_of(log: &LogBuf) -> String {
     String::from_utf8_lossy(&log.0.lock().unwrap()).into_owned()
 }
 
-/// A global subscriber that discards everything, installed once before any scoped one. `tracing`
-/// caches whether a callsite is enabled; while a single subscriber exists, a callsite first reached
-/// by a thread without a subscriber is cached as "never", and a test thread that captures its
-/// warnings later sees nothing. With the global subscriber present, every callsite is registered
-/// against all subscribers, scoped ones included, whichever thread reaches it first.
-fn init_tracing() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        let sub = tracing_subscriber::fmt().with_writer(std::io::sink).with_max_level(tracing::Level::WARN).finish();
-        let _ = tracing::subscriber::set_global_default(sub);
-    });
-}
-
 fn capture() -> (LogBuf, tracing::subscriber::DefaultGuard) {
-    init_tracing();
+    common::init_tracing();
     let log = LogBuf::default();
     let sub = tracing_subscriber::fmt().with_writer(log.clone()).with_ansi(false).with_max_level(tracing::Level::WARN).finish();
     (log, tracing::subscriber::set_default(sub))
@@ -790,7 +791,7 @@ fn two_runs_that_start_on_one_damaged_file_do_not_delete_each_others_database() 
         let len = std::fs::metadata(&path).unwrap().len();
         std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(len / 2).unwrap();
         let barrier = Arc::new(Barrier::new(2));
-        init_tracing();
+        common::init_tracing();
         let log = LogBuf::default();
         let handles: Vec<_> = [111u64, 222]
             .into_iter()
@@ -839,6 +840,8 @@ fn damage_to_any_page_of_the_file_neither_panics_nor_loses_the_store() {
                 evo_seen: Vec::new(),
                 control_states: Vec::new(),
                 evo: None,
+                #[cfg(feature = "secretscan")]
+                secret: None,
             })
             .unwrap();
     }

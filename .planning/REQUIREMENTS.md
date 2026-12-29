@@ -31,7 +31,7 @@ at scan time ⇒ a silent, always-`NotObserved` false clean**. Therefore secrets
 pass**, exactly mirroring the shipped v19 precedent (`main.rs:361` — undoc-discovery "runs during CRAWL, not
 the static-surface Scan pass"): each response body is scanned **while it is live in the crawl worker**, then
 **discarded** — no content is retained on `AttackSurface`, accumulated in memory, or written to disk. Only
-**redacted findings** persist (serde-visible) into the crawl output. A standalone `Command::Scan` on a
+**finding records** persist (serde-visible) into the crawl output. A standalone `Command::Scan` on a
 reloaded (body-less) surface reports secretscan **`Unavailable`** — never a false NotObserved/clean. *(This
 reshape also dissolves the aggregate-retention OOM hazard ✎I-MAJOR-3: bodies are scanned and dropped
 per-worker, never pooled.)*
@@ -45,18 +45,13 @@ Azure) caps at **Tentative**. The **entropy** heuristic is **Tentative/Degraded,
 ("is this key live?") is always **`NotObserved`** — active provider-API validation is a LOCKED anti-feature
 (new egress). `NotObserved` ≠ `NotPresent` everywhere.
 
-**SEC-02 is NEVER-CARRY, not scrub-after (✎I-MAJOR-1/5):** the primary mechanism is that a captured secret
-VALUE is **never placed into any finding field, log, or output** — evidence is constructed from our-side
-facts only (provider class, `source_kind`, serving URL, match offset). The redactor (`race/redact.rs`) is
-**defense-in-depth**, not the guarantee (a keyword scrubber cannot catch a novel entropy blob). The
-cross-location dedup **fingerprint is a one-way `ring`/`sha2` SHA-256 digest** (NOT the FNV-1a in
-`sarif.rs:49`, which is non-cryptographic and brute-forceable given masked ends + length); secrets shorter
-than a safe threshold are **fully masked** (no partial emitted). The firing negative control asserts the
-secret bytes are absent across **JSON, NDJSON, and SARIF** (the real SARIF vector is the `result_for`
-message string, `sarif.rs:92` — there is no SARIF `snippet`).
+**Credential output (product decision, 2026-09-07).** Crawl-surface JSON and NDJSON findings carry the
+credential value for operator triage. Scan findings carry it in JSON and NDJSON evidence and in the
+SARIF result message. These reports are sensitive artifacts. Request snapshots, logs, and debug output
+exclude the matched value. The planned cross-location dedup key remains a SHA-256 digest.
 
 **Feature carrier:** an off-by-default **`secretscan = []`** dep-free umbrella gates the entire
-`src/detect/secretscan/**` tree, the in-crawl pass + its worker hooks, the redacted-findings carrier, the
+`src/secretscan/**` tree, the in-crawl pass + its worker hooks, the findings carrier, the
 `ScanReport.secret_coverage`/coverage render, and the oxc literal-harvest arm. `default = ["jstier2"]` is
 unchanged. **`.rodata` TRAP (✎I stress-axis-4 PASS, load-bearing):** the provider-signature corpus +
 entropy/allowlist tables MUST be `#[cfg(feature="secretscan")] static` (never a default-path `const`) — a
@@ -76,22 +71,16 @@ nm cfg-coverage while changing the default binary (v20 DOMSINK-01↔BUILD-37 res
   `crawl.rs:1707`, ✎I-MAJOR-2/MINOR-4). Each body (external JS bundle, inline `<script>`, JSON/config,
   scoped others) is scanned **in-worker and then DISCARDED** — NO content is retained on `AttackSurface`,
   pooled across workers, or written to disk (SEC-02 + no self-OOM, ✎I-BLOCKER-1/MAJOR-3). The pass emits
-  **redacted** findings persisted serde-visible into the crawl output; a standalone `Command::Scan` on a
+  findings persisted into crawl-surface JSON and NDJSON; a standalone `Command::Scan` on a
   reloaded body-less surface (`main.rs:372-374`) reports secretscan **`Unavailable`** (never a false
   NotObserved). Integration shape (crawl-phase pass à la `run_esm` vs a Detector invoked in-crawl + its
   enable toggle) is a plan-phase decision; the invariant here is: in-crawl, live-body, discard-after,
-  redacted-findings-only, reloaded-scan-`Unavailable`. Default build (no `secretscan`) is byte-unchanged.
-- [ ] **SECRET-02**: A **SEC-02 NEVER-CARRY redaction + fingerprint spine** lands with the first phase that
-  emits any secret finding (v14 MA-5 precedent — not deferred). The secret VALUE is never placed into
-  `Finding.evidence`/`payload`/`request.body`/any log or output — evidence is built from our-side facts only
-  (`Finding.payload=""`, `request.body=None`). A `Secret`-style redacted-`Debug` newtype prevents
-  `Debug`/`Display` spill; a `redact_secret(matched) -> fingerprint` emits **provider-class + length +
-  masked ends + a one-way SHA-256 digest** (`ring`/`sha2`, default graph — NOT FNV-1a; ✎I-MAJOR-1), with
-  secrets below a safe-length threshold **fully masked**. `race/redact.rs` is reused/extended as
-  defense-in-depth (not the guarantee, ✎I-MAJOR-5). A **mandatory FIRING negative control** per provider
-  class: a body with a real-shaped secret FIRES a finding, then the serialized **JSON, NDJSON, and SARIF**
-  (message string, `sarif.rs:92`) are each asserted to contain the fingerprint but **NOT** the secret bytes
-  (never a "no finding" tautology).
+  findings-only, reloaded-scan-`Unavailable`. Default build (no `secretscan`) is byte-unchanged.
+- [ ] **SECRET-02** — Credential values appear verbatim in crawl-surface finding records (JSON and
+  NDJSON) and scan finding evidence (JSON, NDJSON, and the SARIF result message). Request snapshots,
+  logs, and debug output exclude the matched value. For each provider class, a synthetic credential
+  must trigger a finding. Tests assert that the value appears in the expected report fields and is
+  absent from the request snapshot and debug output.
 
 ### Provider-signature oracle
 
@@ -113,7 +102,7 @@ nm cfg-coverage while changing the default binary (v20 DOMSINK-01↔BUILD-37 res
   extracted via the oxc AST) and filtered by a shipped **benign-shape allowlist** (UUID v4, git SHA-1/256,
   CDN asset-hash shapes) + a **placeholder/stopword/known-example corpus** (AWS `AKIAIOSFODNN7EXAMPLE`,
   `EXAMPLE`, `your-api-key-here`, `<...>`, `changeme`, `dummy`). Entropy hits are **Tentative/Degraded,
-  never Firm** (entropy ≠ secrecy), and — like every class — **never-carry** (SECRET-02 governs a novel blob).
+  never Firm** (entropy ≠ secrecy). SECRET-02 governs where an entropy finding can carry the matched value.
 
 ### Content sources
 
@@ -152,9 +141,9 @@ nm cfg-coverage while changing the default binary (v20 DOMSINK-01↔BUILD-37 res
   **`Degraded`** (structural ceiling); **validity = `NotObserved`** (never attempted — active validation is
   an anti-feature); a class whose precondition is absent (e.g. `jstier2` off ⇒ no JS-literal source, or a
   reloaded body-less `scan`) = **`Unavailable`**. `NotObserved` ≠ `NotPresent`; every status renders.
-- [ ] **SEC-22**: **Safety & honesty spine** — SEC-02 NEVER-CARRY is a HARD gate (SECRET-02 firing controls
-  per class assert value-absence across JSON/NDJSON/SARIF); the send-monopoly holds **by construction**
-  (`src/detect/secretscan/**` + the in-crawl pass have zero egress tokens; `sec_regression` review03 scan
+- [ ] **SEC-22**: **Safety & honesty spine** — SECRET-02 firing controls per class verify report placement
+  and request and debug redaction. The send-monopoly holds **by construction**
+  (`src/secretscan/**` + the in-crawl pass have zero egress tokens; `sec_regression` review03 scan
   passes; a `_secretscan_bypass_direct_send` firing control ships under `test-bypass` for non-vacuity); a
   **curated FP-fixture acceptance** (minified bundle, base64 image, UUID, git SHA, AWS example key, docs
   snippet) yields **ZERO** findings; a **non-false-clean test** proves a reloaded body-less `scan` reports
@@ -226,4 +215,5 @@ nm cfg-coverage while changing the default binary (v20 DOMSINK-01↔BUILD-37 res
 *Requirements (interrogation-folded) for v21.0 (Secret / credential exposure detection) — 13 requirements
 across detection foundation, provider oracle, content sources, recon, and output/safety/build.
 Passive/read-only (FORK 0), IN-CRAWL pass (v19 precedent — ✎I-BLOCKER-1); zero new egress; zero new
-default-graph crate; Firm ⟺ self-check; SEC-02 never-carry with a SHA-256 fingerprint. Phases number from 119.*
+default-graph crate. Firm requires a structural self-check. SECRET-02 defines credential output and redaction.
+Phases number from 119.*

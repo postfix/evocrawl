@@ -443,6 +443,12 @@ fn surface_with_form_and_invariants(
         secret_findings: Vec::new(),
         #[cfg(feature = "secretscan")]
         secret_coverage: Default::default(),
+        #[cfg(feature = "secretscan")]
+        secret_scanned_bodies: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_scripts: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_incomplete: false,
     }
 }
 
@@ -514,6 +520,12 @@ async fn a_post_form_and_a_put_form_with_one_action_are_both_raced() {
         secret_findings: Vec::new(),
         #[cfg(feature = "secretscan")]
         secret_coverage: Default::default(),
+        #[cfg(feature = "secretscan")]
+        secret_scanned_bodies: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_scripts: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_incomplete: false,
     };
     let det = RaceDuplicateResourceDetector::new(RaceKnobs::default(), identities(8));
     let harness = harness_for(&base, true);
@@ -796,6 +808,12 @@ async fn the_default_budget_grows_with_the_number_of_forms() {
         secret_findings: Vec::new(),
         #[cfg(feature = "secretscan")]
         secret_coverage: Default::default(),
+        #[cfg(feature = "secretscan")]
+        secret_scanned_bodies: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_scripts: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_incomplete: false,
     };
     let det = RaceDuplicateResourceDetector::new(RaceKnobs::default(), identities(8));
     let cands = det.candidates(&surface);
@@ -852,6 +870,12 @@ async fn the_injection_budget_limits_the_race_burst() {
             secret_findings: Vec::new(),
             #[cfg(feature = "secretscan")]
             secret_coverage: Default::default(),
+            #[cfg(feature = "secretscan")]
+            secret_scanned_bodies: 0,
+            #[cfg(feature = "secretscan")]
+            secret_literal_scripts: 0,
+            #[cfg(feature = "secretscan")]
+            secret_literal_incomplete: false,
         };
         let det = RaceDuplicateResourceDetector::new(RaceKnobs::default(), identities(8));
         let mut h = harness_for(&base, true);

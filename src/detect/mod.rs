@@ -306,6 +306,13 @@ pub struct ScanReport {
     #[cfg(feature = "proto-grpcweb-mutate")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grpcweb_mutate_status: Vec<crate::detect::grpcweb_mutate::GrpcWebMutateStatus>,
+    /// The OUT-23 coverage table of the passive secret scan: one row per provider class, then
+    /// `script-literals`, `entropy` and `validity`. The Rust field is `secret_coverage`; its JSON key
+    /// is `secret_coverage_table` because the flattened surface already carries the scalar
+    /// `secret_coverage`. Omitted when empty.
+    #[cfg(feature = "secretscan")]
+    #[serde(rename = "secret_coverage_table", default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_coverage: Vec<crate::capability::AdapterCapability>,
 }
 
 impl ScanReport {
@@ -384,6 +391,14 @@ impl ScanReport {
         }
         for note in &self.notes {
             writeln!(w, "{}", serde_json::json!({"kind": "note", "note": note}))?;
+        }
+        #[cfg(feature = "secretscan")]
+        for row in &self.secret_coverage {
+            let mut v = serde_json::to_value(row)?;
+            if let serde_json::Value::Object(m) = &mut v {
+                m.insert("kind".to_string(), serde_json::Value::String("secret_coverage".to_string()));
+            }
+            writeln!(w, "{}", serde_json::to_string(&v)?)?;
         }
         #[cfg(feature = "proto")]
         for cap in &self.adapter_capabilities {
@@ -474,15 +489,37 @@ fn secret_finding_to_finding(sf: &crate::secretscan::SecretFinding, secrets: &cr
         crate::secretscan::SourceKind::ApiJson => "API JSON body",
         crate::secretscan::SourceKind::ConfigBody => "config body",
     };
+    // The complete set is the primary location and the secondary ones (SECRET-08). With more than
+    // one, the payload counts them and the last line of the evidence is the array of the secondary
+    // locations (compact JSON holds no raw newline).
+    let more = sf.locations.len();
+    let (payload, evidence) = if more == 0 {
+        (format!("{} credential in {}", sf.provider, source), sf.value.expose().to_string())
+    } else {
+        let set = serde_json::to_string(&sf.locations).unwrap_or_else(|_| "[]".to_owned());
+        (
+            format!("{} credential in {} and {} more location{}", sf.provider, source, more, if more == 1 { "" } else { "s" }),
+            format!("{}\nalso served at: {}", sf.value.expose(), set),
+        )
+    };
+    // a credential that only third-party bundles serve is one step less severe
+    let only_third_party_bundles = sf.all_locations().iter().all(|l| l.third_party && l.source_kind == crate::secretscan::SourceKind::ExternalBundle);
+    use crate::detect::findings::Severity;
+    let severity = match sf.severity {
+        Severity::Critical if only_third_party_bundles => Severity::High,
+        Severity::High if only_third_party_bundles => Severity::Medium,
+        Severity::Medium if only_third_party_bundles => Severity::Low,
+        other => other,
+    };
     Finding {
         kind: "secret: exposed".to_string(),
-        severity: sf.severity,
+        severity,
         confidence: sf.confidence,
         cwe: Some(798),
         endpoint,
         param: sf.provider.clone(),
-        payload: format!("{} credential in {}", sf.provider, source),
-        evidence: sf.value.expose().to_string(),
+        payload,
+        evidence,
         request: ReproducibleRequest {
             method: "GET".to_string(),
             url: origin.clone(),
@@ -500,10 +537,14 @@ fn secret_finding_to_finding(sf: &crate::secretscan::SecretFinding, secrets: &cr
 fn secret_findings_by_severity(surface: &AttackSurface) -> Vec<Finding> {
     // one matcher for all findings
     let secrets = crate::secretscan::Secrets::new(&surface.secret_findings, surface.secret_coverage.is_partial());
-    let mut findings: Vec<Finding> =
-        surface.secret_findings.iter().map(|sf| secret_finding_to_finding(sf, &secrets)).collect();
-    findings.sort_by_key(|finding| finding.severity as u8);
-    findings
+    let mut findings: Vec<(Finding, u8)> = surface
+        .secret_findings
+        .iter()
+        .map(|sf| (secret_finding_to_finding(sf, &secrets), sf.context.rank()))
+        .collect();
+    // stable: severity, then the better context of the primary location
+    findings.sort_by_key(|(finding, rank)| (finding.severity as u8, std::cmp::Reverse(*rank)));
+    findings.into_iter().map(|(finding, _)| finding).collect()
 }
 
 #[cfg(feature = "secretscan")]
@@ -548,6 +589,8 @@ impl ScanReport {
             discovery_coverage,
             #[cfg(feature = "proto-grpcweb-mutate")]
             grpcweb_mutate_status,
+            // fixed labels and constant notes
+            secret_coverage: _,
         } = self;
         for note in notes {
             redact_field(note);
@@ -694,6 +737,7 @@ pub fn render_passive_surface(mut surface: AttackSurface) -> ScanReport {
     surface.secret_coverage = surface.secret_coverage.unavailable();
     surface.redact_secret_locations();
     let findings = secret_findings_by_severity(&surface);
+    let table = crate::secretscan::secret_coverage(surface.secret_scanned_bodies, surface.secret_literal_scripts, surface.secret_literal_incomplete, surface.secret_coverage.is_partial());
     ScanReport {
         surface,
         findings,
@@ -712,6 +756,7 @@ pub fn render_passive_surface(mut surface: AttackSurface) -> ScanReport {
         discovery_coverage: Vec::new(),
         #[cfg(feature = "proto-grpcweb-mutate")]
         grpcweb_mutate_status: Vec::new(),
+        secret_coverage: table,
     }
 }
 
@@ -821,6 +866,9 @@ pub async fn run_scan(
         fc
     };
 
+    #[cfg(feature = "secretscan")]
+    let secret_table = crate::secretscan::secret_coverage(surface.secret_scanned_bodies, surface.secret_literal_scripts, surface.secret_literal_incomplete, surface.secret_coverage.is_partial());
+
     Ok(ScanReport {
         surface,
         findings,
@@ -839,5 +887,7 @@ pub async fn run_scan(
         discovery_coverage: Vec::new(),
         #[cfg(feature = "proto-grpcweb-mutate")]
         grpcweb_mutate_status: Vec::new(),
+        #[cfg(feature = "secretscan")]
+        secret_coverage: secret_table,
     })
 }

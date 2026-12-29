@@ -69,6 +69,12 @@ fn surface(seed: &str, pages: &[(&str, &str)]) -> AttackSurface {
         secret_findings: Vec::new(),
         #[cfg(feature = "secretscan")]
         secret_coverage: Default::default(),
+        #[cfg(feature = "secretscan")]
+        secret_scanned_bodies: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_scripts: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_incomplete: false,
     }
 }
 
@@ -253,6 +259,7 @@ mod cut_description {
     async fn log_of<F: std::future::Future<Output = ()>>(f: F) -> String {
         let sink = Sink::default();
         let subscriber = tracing_subscriber::fmt().with_writer(sink.clone()).with_ansi(false).finish();
+        crate::common::init_tracing();
         let guard = tracing::subscriber::set_default(subscriber);
         f.await;
         drop(guard);

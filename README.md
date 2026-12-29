@@ -42,7 +42,10 @@ cheap HTML parsing up to a bounded QuickJS logic engine only when a page justifi
   - HTTP **Basic** & **Digest**
   - **Bearer** token / **API-key** header injection
   - **Session import** — Netscape `cookies.txt`, JSON cookie export, or a headers file
-  - **Form login** — captures hidden CSRF fields, POSTs credentials, reuses session cookies
+  - **Form login** — captures hidden CSRF fields, POSTs credentials, reuses session cookies. The user
+    name and password go only to the origin of `--form-login-url` (an http login may move to https on
+    the same host, on port 443 or its own port) and to `--scope-host` hosts; any other address is
+    refused with a warning and the login fails
   - **OAuth2** — authorization-code + PKCE, and client-credentials
   - **Auth-aware re-login** — detects auth loss and re-authenticates with **bounded** retries + backoff
 - **Attack-surface extraction** — every form (method/action/typed inputs) and a normalized
@@ -70,6 +73,10 @@ cheap HTML parsing up to a bounded QuickJS logic engine only when a page justifi
   Acceptance-only ⇒ Tentative/Degraded (Firm deferred); read-safe; OFF by default (byte-unchanged;
   feature-composition only, zero new crate). See
   [Typed-invariant business-logic families](#typed-invariant-business-logic-families-v11-bizlogic).
+- **Exposed credential scan (v21, opt-in `secretscan` feature)** — looks for exposed credentials in the
+  response bodies that the crawl reads. It is passive (it sends no requests) and OFF by default. The
+  report holds the credential values, so treat it as sensitive. See
+  [Exposed credential scan](#exposed-credential-scan-v21-secretscan).
 - **Analysis ladder (Tiers 1–4)** — see [The analysis ladder](#the-analysis-ladder).
 - **Structured output** — a machine-readable JSON (or NDJSON) surface report plus a terminal
   summary; scan findings additionally export as **SARIF 2.1.0** for code-scanning tools.
@@ -171,7 +178,7 @@ Selected `crawl` options (run `evocrawl crawl --help` for the full list):
 | Re-login | `--relogin-max-attempts`, `--relogin-backoff-ms`, `--relogin-marker` |
 | Evolutionary (ESM) | `--evo`, `--evo-seed`, `--evo-generations`, `--evo-seq-len`, `--evo-submit-forms`, `--evo-max-requests` — see [Evolutionary crawling](#evolutionary-crawling---evo) |
 | Tier-5 sidecar | `--sidecar`, `--sidecar-bin` (opt-in real-Chrome browser worker; requires `--evo`) — see [Tier-5 browser sidecar](#tier-5-browser-sidecar---sidecar) |
-| Resumable frontier | `--persist <file>`, `--resume <file>` (redb checkpoint/resume; requires the `persist` build) — see [Resumable crawls](#resumable-crawls---persist--resume) |
+| Resumable frontier | `--persist <file>`, `--resume <file>` (redb checkpoint/resume; requires the `persist` build) — see [Resumable crawls](#resumable-crawls---persist----resume) |
 | Target revision (v5) | `--deployment-id <id>` (pin the target `TargetRevision`; also `EVOCRAWL_DEPLOYMENT_ID`; drift-aware on `--resume`) — see [State-aware authorization](#state-aware-relational-authorization-v5) |
 | Undocumented discovery (v19) | `--undoc-discovery`, `--undoc-probe-budget <C>` (GA-driven undocumented-op guessing during the evolutionary pass; requires `--evo` + the `discover` build; OFF by default) — see [GA-driven undocumented-operation discovery](#ga-driven-undocumented-operation-discovery-v19-discover----undoc-discovery) |
 
@@ -197,15 +204,18 @@ requests unless you explicitly allow them.
 The scan writes a `ScanReport` (the original surface + a `findings[]` array). Each finding carries a
 `kind` (`xss`/`idor`), `severity`, `confidence`, an optional `cwe`, the injectable `endpoint`/`param`,
 the triggering `payload`, an `evidence` snippet, and a fully **credential-redacted** reproducible
-request (method, URL, headers, `curl`). Diagnostics go to **stderr**, so machine output on stdout
+request (method, URL, headers, `curl`, and the `body` as sent: values of form fields are shown). When a
+detector could not test something, the report lists it under `notes` (NDJSON `kind:"note"`, SARIF
+`invocations[].toolExecutionNotifications`). Diagnostics go to **stderr**, so machine output on stdout
 stays clean for `| jq`.
 
 ### `scan` options
 
 | Area | Flags |
 |---|---|
-| Detectors | `--scan <csv>` — which detectors to run (e.g. `xss,idor`); default: all registered |
-| Safety | `--allow-destructive` (permit POST/PUT/PATCH/DELETE injection), `--injection-budget <n>` (max injection requests, `0` = unlimited; default `500`) |
+| Detectors | `--scan <csv>` — which detectors to run (e.g. `xss,idor`); default: all registered. An unknown name is reported on stderr; a list with no known name is an error |
+| Safety | `--allow-destructive` (permit POST/PUT/PATCH/DELETE injection), `--injection-budget <n>` (max injection requests, `0` = unlimited; default `500`). The IDOR object-access test, each race family and the two gRPC-Web tests count up to the limit on their own, so the total can be higher; the gRPC-Web tests stop at 128, also with `0`. With `--allow-destructive` the scan prints its marker prefix (`evo` plus 4 characters) on stderr |
+| Politeness / scope | `--rate <n>`, `--no-rate-limit`, `--include <pattern>`, `--exclude <pattern>`, `--destructive <token>`. The values of the crawl are not taken over: without these flags `scan` has no rate limit, no patterns and the default blocked words |
 | Race (v14, `race`) | `--race-k <n>` (concurrent burst width, hard cap 30; default 8), `--race-rounds <n>` (floor 2; default 3), `--race-margin <n>` (over-limit margin; default 1); the burst is inherently destructive ⇒ requires `--allow-destructive` |
 | Output | `--format json\|ndjson\|sarif`, `-o/--output <file>` (stdout if omitted) |
 | Owner identity | `--auth-basic`, `--auth-digest`, `--auth-bearer`, `--api-key`, `--cookies`, `--cookies-json`, `--headers-file` |
@@ -237,7 +247,8 @@ through the harness's reserved budget partition.
 **SARIF.** `--format sarif` emits a SARIF 2.1.0 log: one `run` whose `tool.driver.rules` are deduped
 by finding kind, one `result` per finding with `ruleId`, a `level` (`error`/`warning`/`note` from
 severity), a `security-severity` string, `cwe`, `confidence`, and a stable `partialFingerprints`
-hash (`kind|endpoint|param`) so CI de-dupes across re-runs. Cross-object BOLA rides the **`idor`**
+hash (`kind|method|endpoint|param`; an IDOR finding whose checks could not all be made has its own
+hash) so CI de-dupes across re-runs. Cross-object BOLA rides the **`idor`**
 rule (CWE-639) with the reader/owner-evidence/leaked-id triple in the result message. DOM-taint flows
 surface as a **distinct `xss: taint` rule** (CWE-79, `warning`, `fidelity: dom-taint-marker`) — one
 result per source→sink flow, tiered Firm/Tentative, and explicitly labelled *black-box
@@ -274,11 +285,13 @@ state in `evidence`.
 **8-row coverage table** — in JSON (`coverage` array), NDJSON (`kind:"coverage"` per row), and SARIF
 (`runs[0].properties["evocrawl/coverage"]`). `Privileged`+`Delegated` = `v5_not_assessed`; a
 non-exercised **applicable** relation = `capability_unavailable` (reported, never silently omitted).
-Coverage is skip-if-empty, so xss-only / no-relation output stays byte-identical to v4.
+The other statuses are `assessed`, `assessed_control_absent`, `assessed_in_part` and `not_assessed`.
+Coverage is left out when it is empty (for example with `--scan xss`).
 
 **Target-revision pinning.** `crawl --deployment-id <id>` (or `EVOCRAWL_DEPLOYMENT_ID`) pins the
 target to a `TargetRevision` stamped on the surface; on `--resume` a drifted revision re-investigates
-from the seed via the shipped fail-open path (persist `SCHEMA_VERSION` bumped 1→2). All signals are
+from the seed via the shipped fail-open path (persist `SCHEMA_VERSION` is 3; a checkpoint of another
+version is not resumed). All signals are
 **black-box** — operator-supplied credentials + `--deployment-id` are configuration, never target
 instrumentation.
 
@@ -295,7 +308,7 @@ Each oracle registers a `--scan`-selectable detector `name()` and emits a findin
 | `--scan` name | Finding `kind` | CWE | Oracle (what confirms it) |
 |---|---|---|---|
 | `ssti` | `ssti` | CWE-1336 | arithmetic materialization (seeded `{{a*b}}` renders to the product, never the literal); logicless engine → `unavailable` |
-| `cmdi` | `cmdi` | CWE-78 | reflected command **output** shape (seeded `uid=…` canary), never the echoed payload; ships **`degraded`** (blind → v8) |
+| `cmdi` | `cmdi` | CWE-78 | reflected command **output** shape (the result of seeded shell arithmetic, or the `uid=… gid=…` output of `id`), never the echoed payload; ships **`degraded`** (blind → v8) |
 | `open-redirect` | `open-redirect` | CWE-601 | off-origin `Location`/meta-refresh target (server-side); JS-nav → `discovery_only`; same-origin never fires |
 | `path-traversal` | `path-traversal` | CWE-22 | line-anchored known-file signature (`^root:.*:0:0:`, `win.ini`, `/proc/self/environ`) absent from baseline |
 | `sqli` | `sqli` | CWE-89 | differential DBMS error-fingerprint (not a payload substring) **or** boolean differential; time-based → v8 |
@@ -309,8 +322,9 @@ SARIF rule is auto-derived from `kind` + CWE (`helpUri` → the CWE definition).
 **Honest per-family coverage (OUT-10).** Every applicable family reports a §9.3 `CapabilityStatus`
 row in a per-family coverage table rendered in **every** format (JSON `family_coverage`, NDJSON
 `kind:"family_coverage"`, SARIF `runs[0].properties["evocrawl/family_coverage"]`). A never-fired-but-
-applicable family is present as `not_observed` (never silently omitted, never "clean"); an
-off-by-degradation family reports `degraded`. Without `proto`, the JSON-body/REST/GraphQL/WS injection
+applicable family is present as `not_observed` (never silently omitted, never "clean"), or as
+`degraded`, `policy_blocked` or `unassessed` when requests were refused, cut or failed; the note gives
+the count and the reasons. An off-by-degradation family reports `degraded`. Without `proto`, the JSON-body/REST/GraphQL/WS injection
 planes render `unavailable` (feature absent) — present in the table, never `not_observed`, never
 dropped. **Read-safe & in-band only:** no destructive/mutating payloads (writes stay
 destructive-gated), no blind/out-of-band variants in-band — SSRF, OOB XXE, RFI, and time-based
@@ -340,8 +354,8 @@ polled after the scan and correlated by exact token).
 | `rfi` | `rfi` | CWE-98 | minted remote include in an include/template param → target fetch | yes |
 
 OOB confidence is set **at correlation time**: a full HTTP callback ⇒ `Firm`, a DNS-only lookup ⇒
-`Tentative`; a DNS lookup followed by the HTTP request for the same token is raised to `Firm`. The
-self-hosted listener can only report an HTTP callback (and so `Firm`) when it has a public address,
+`Tentative` for `ssrf`, `xxe-oob` and `rfi`, and `Firm` for `sqli-blind-oob` and `cmdi-blind-oob`; a DNS lookup followed by the HTTP request for the same token is raised to `Firm`. The
+self-hosted listener needs a public address to get HTTP callbacks from planted addresses,
 see below. All probes are **read-safe** — destructive OOB (`INTO OUTFILE`,
 `xp_cmdshell`, webshell RFI, XXE file-exfil) and advanced SSRF (cloud-metadata / gopher / rebinding)
 are out of scope. `xxe-oob` is an XML **POST**, so it is method-gated: it fires only under
@@ -364,10 +378,10 @@ cargo build -p evocrawl --release --features oast
 "$EVOCRAWL" scan surface.json --scan sqli-blind-time,cmdi-blind-time -o findings.json
 ```
 
-**Self-hosted listener (`--oast-listen`).** The value is `<zone>=<public IPv4>` or just `<zone>`
-(`--help` does not spell out the form). An invalid value (an address that is not IPv4, an empty or
-malformed zone) is an error at the start: the listener does not start and the OOB families report
-`unavailable`.
+**Self-hosted listener (`--oast-listen`).** The value is `<zone>=<public IPv4>` or just `<zone>`.
+An invalid value (an address that is not IPv4, an empty or malformed zone) ends the scan with an error
+before the first test request. When the listener cannot start for another reason, a warning is logged
+and the OOB families report `unavailable`.
 
 - **With the address** (`oast.mydomain.tld=203.0.113.10`) the listener answers every `A` query inside
   the zone with that address, so a target that resolves a planted `http://<token>.oast.mydomain.tld/`
@@ -391,7 +405,7 @@ malformed zone) is an error at the start: the listener does not start and the OO
   possibly missed callbacks, so the result is `unavailable` rather than `not_observed`; the counter is
   host wide, so another program's overflows make the result more cautious, never less.
 - **Without the address** (`oast.mydomain.tld`) no `A` record is returned, so a target never connects
-  and **only DNS callbacks are possible**: a hit is at most `Tentative`, and an HTTP-only callback
+  and **only DNS callbacks are possible**: a hit of `ssrf`, `xxe-oob` or `rfi` is at most `Tentative`, and an HTTP-only callback
   (a target that fetches an address it resolves elsewhere) is not seen. The coverage note of each
   OOB family says so and names the form with the address. The ports are 53 and 80 as with the address, so a delegated zone given without it still receives its DNS queries.
 - The listener is capture-only: it never fetches, forwards or proxies, makes no outbound request, and
@@ -400,7 +414,9 @@ malformed zone) is an error at the start: the listener does not start and the OO
 
 **Honest coverage.** Every OOB family always appears in the per-family `family_coverage` table (all
 three formats). With no reachable collaborator ⇒ `unavailable`; probes planted but no callback in the
-poll window ⇒ `not_observed`; a correlated hit ⇒ `supported`; a policy-disabled probe (e.g. `xxe-oob`
+poll window ⇒ `not_observed` (`unavailable` when no poll worked or callbacks may have been missed,
+`degraded` when some inputs were not probed or no callback may be able to arrive, `unassessed` when nothing
+was sent because of a budget or a failed request); a correlated hit ⇒ `supported`; a policy-disabled probe (e.g. `xxe-oob`
 without `--allow-destructive`) ⇒ `policy_blocked` — never a silent omission, never a false clean.
 
 > **Scope / consent / Rules of Engagement.** An out-of-band probe *by definition* makes the target
@@ -426,8 +442,8 @@ byte-unchanged. Build with `--features authvuln`.
 | `csrf` | `csrf` | CWE-352 | a state-changing form lacking an anti-CSRF token **and** a non-SameSite session cookie ⇒ Firm; SameSite(Lax/Strict)-defended ⇒ Degraded; active replay is destructive ⇒ PolicyBlocked |
 | `session-fixation` | `session-fixation` | CWE-384 | the session id is NOT rotated across login (pre/post-auth cookie diff, reusing the shipped form login); no auth flow ⇒ Unavailable |
 | `oauth` | `oauth-redirect` / `oauth-flow` | CWE-601 / CWE-1275 | an off-origin `redirect_uri` is honored (redirects off, grant never completed) ⇒ Firm; implicit-flow / missing-`state` / absent-PKCE ⇒ Degraded (observational) |
-| `jwt` | `jwt` / `jwt-alg-confusion` | CWE-347 | `alg:none` or an unverified signature is accepted while a garbage-sig control is rejected (FP-guarded by a no-auth probe) ⇒ Firm; a weak HMAC secret (offline dictionary via `ring::hmac`) ⇒ Firm; an RS→HS confusion surface (RS baseline + reachable JWKS) ⇒ Degraded |
-| `mass-assignment` | `mass-assignment` | CWE-915 | an extra protected field (role / isAdmin / owner_id / …) that PERSISTS across a readback ⇒ Firm (**effective**, not merely accepted); reflection-only ⇒ Degraded; the write is destructive-gated (PolicyBlocked without `--allow-destructive`) |
+| `jwt` | `jwt` / `jwt-alg-confusion` | CWE-347 | an `alg:none` token or a token with a corrupted signature is accepted, while a request without a token is rejected and the real token is accepted ⇒ Firm; a weak HMAC secret (offline dictionary via `ring::hmac`) ⇒ Firm; an RS→HS confusion surface (RS baseline + reachable JWKS) ⇒ Degraded |
+| `mass-assignment` | `mass-assignment` | CWE-915 | an extra protected field (role / isAdmin / owner_id / …) that PERSISTS across a readback ⇒ Firm (**effective**, not merely accepted), or Tentative when the API description lists the field as writable; reflection-only ⇒ Degraded; the write is destructive-gated (PolicyBlocked without `--allow-destructive`) |
 
 `--scan` narrows the set (e.g. `--scan cors,csrf`); with no `--scan`, compiling `authvuln` runs all six
 alongside XSS/IDOR (and any inject/oast families built in). Every finding rides the same JSON/NDJSON/SARIF
@@ -498,13 +514,13 @@ Mutation/message-fuzzing stays `policy_blocked` in every adapter.
 
 The **v17 reflection feature** extends the v10 gRPC-Web adapter with **read-safe server-reflection
 schema recovery** for **grpc-go-class** targets, behind the off-by-default `proto-grpcweb-reflect`
-cargo feature. It is the only feature that adds new crates — the pure-Rust `prost` / `prost-reflect`
+cargo feature. It adds new crates — the pure-Rust `prost` / `prost-reflect`
 family (`prost`/`prost-reflect`/`prost-types`/`prost-derive`/`itertools`/`either`) — and they enter
 **only that graph**: never the default graph, never `proto-grpcweb`, never `discover` (a dedicated
 reflect banned-dep clause permits bare `prost` while still banning `prost-build`/`protoc`/`tonic`; the
 `PROTOBUF_BANNED` clause keeps `prost` out of the plain `discover` graph). The default
-single-static-musl binary stays **byte-unchanged** (nm cfg-coverage gate + the pinned default
-`-e no-dev` sha).
+single-static-musl binary stays **byte-unchanged** (nm cfg-coverage gate + the pinned hash of the
+default package set).
 
 - **Recovery, read-safe.** When a discovered `/pkg.Service/Method` endpoint is fronted by a
   permissively-reflecting grpc-go-class server, EvoCrawl drives server reflection through the **one
@@ -531,8 +547,7 @@ single-static-musl binary stays **byte-unchanged** (nm cfg-coverage gate + the p
 
 The **v18 milestone finishes the gRPC story** with three legs on top of v17 reflection, each behind
 its own off-by-default cargo feature and each earning ONLY what its code proves. The default
-single-static-musl binary stays **byte-unchanged** (`cargo tree -e no-dev` sha256 `a7753795…`;
-`Cargo.lock` default-graph diff empty) — everything new is gated OFF, **zero new crate in the DEFAULT
+single-static-musl binary stays **byte-unchanged** (the default package set is pinned by hash in `tests/*_cfg_coverage.rs`) — everything new is gated OFF, **zero new crate in the DEFAULT
 graph** (nm cfg-coverage gate + per-graph banned-dep membership pins).
 
 - **Leg 2 — descriptor import (`proto-grpcweb-import`).** `--grpc-descriptor <PATH.pb>` (repeatable)
@@ -545,12 +560,12 @@ graph** (nm cfg-coverage gate + per-graph banned-dep membership pins).
   a clean pure-Rust parser exists (`protox`, +4 crates); FDS import satisfies the floor.)
 - **Leg 3 — protobuf-body mutation family (`proto-grpcweb-mutate`).** Turns the honest
   `mutate = PolicyBlocked` §9.3 row into a REAL **destructive-gated** detection family. A
-  ChaCha-seeded, bounded, replayable strategy engine realizes mutations by TWO paths — TYPED
+  ChaCha-seeded, bounded strategy engine (each scan has its own random marker) realizes mutations by TWO paths — TYPED
   (`DynamicMessage` → `try_set_field` → `encode_to_vec`, `SetFieldError` handled, never `.unwrap`) and
   RAW-WIRE (type-confusion / truncation) — and every send rides the **existing** reserved-budget
   destructive door `Harness::inject_proto_metered` (same `Locus::ProtoBody`, same 5-gate chain with
   the destructive gate ENFORCED). Four oracles with firing negative controls: **SQLi** (CWE-89) +
-  **SSTI** (CWE-1336) via a product/differential + reflection-exclusion + a benign control ⇒ **Firm**;
+  **SSTI** (CWE-1336) via a product/differential + reflection-exclusion + a benign control ⇒ **Firm** (SQLi is Tentative when the baseline request was not answered OK);
   **mass-assignment** (CWE-915) via a decoded typed witness vs a without-field control ⇒ Firm |
   Tentative; **robustness** (CWE-20) via a boundary/enum/omission/oversized differential ⇒ **Tentative
   ceiling** (a status code is a symptom, never Firm). Adds **zero crate** over the reflect+discover
@@ -589,7 +604,8 @@ in JSON, NDJSON (`kind:"adapter_capability"`), and SARIF 2.1.0
 their honest ceilings (`import = Degraded`, `mutate = PolicyBlocked`); the LIFTS ride distinct RUNTIME
 axes — per-endpoint `schema_coverage` + `reflect_transport`
 (`evocrawl/grpcweb_runtime_status`) and the per-endpoint mutation verdict
-(`evocrawl/grpcweb_mutate_status`: `supported` / `not_observed` / `degraded` / `policy_blocked`). The
+(`evocrawl/grpcweb_mutate_status`: `supported` / `not_observed` / `degraded` / `policy_blocked` / `unassessed`; a `note` says what was not
+tested, and rows of the BOLA/IDOR test carry `check: "grpcweb-bola"`). The
 v18 mutation finding classes + CWEs (`grpcweb-mutate-sqli` 89, `-ssti` 1336, `-mass-assignment` 915,
 `-robustness` 20) round-trip in all three formats; never a false clean, never a silent omission.
 
@@ -617,7 +633,7 @@ byte-unchanged (nm cfg-coverage gate). Build with `--features bizlogic`.
 | `--scan` name | Finding `kind` | CWE | Oracle (what confirms it) |
 |---|---|---|---|
 | `numeric-bounds` | `numeric-bounds-violation` | CWE-1284 | an out-of-bounds value (`> max` / `< min`) is ACCEPTED (2xx) while the in-bounds baseline behaves — a DISTINCT second breach also accepted + produces a DISTINCT response (sentinel-asymmetry ⇒ the field is effective, not coerced/clamped). Acceptance-only ⇒ Tentative |
-| `non-negative` | `non-negative-violation` | CWE-681 | a NEGATIVE value (`-1` / `-0.01`, exact-decimal via the hand-rolled `dec` module — never f64) is ACCEPTED on a declared/spec-derived non-negative field while the `0` baseline behaves. GET ⇒ Tentative; POST + observe-readback persistence ⇒ Degraded |
+| `non-negative` | `non-negative-violation` | CWE-681 | a NEGATIVE value (`-1` and a second negative value chosen per scan, such as `-47.13`, exact-decimal via the hand-rolled `dec` module — never f64) is ACCEPTED on a declared/spec-derived non-negative field while the `0` baseline behaves. GET ⇒ Tentative; POST + observe-readback persistence ⇒ Degraded |
 | `enum-role` | `enum-or-role-violation` | CWE-20 | (enum) an out-of-enum value ACCEPTED while the in-enum baseline behaves; (role-gated) a field gated to roles accepted when set by an UNAUTHORIZED identity (the v5 identity differential — single-identity ⇒ Degraded). Tentative |
 | `cross-field` | `cross-field-violation` | CWE-20 | a declared inter-field relation (`quantity * unitPrice == totalPrice`, `endDate >= startDate`) VIOLATED — a request body with the output field set to an invalid value ACCEPTED while the valid baseline behaves (solver-free declaration-driven typed-AST eval, i128-exact). Tentative |
 
@@ -631,8 +647,8 @@ never omitted, never "clean".
 
 **Sourcing honesty (Declared | SpecDerived ONLY).** Probe targets come exclusively from
 user-declared invariants (`--invariants <path>`, a JSON file keyed by endpoint) or spec-derived
-constraints (OpenAPI `minimum`/`maximum`/`exclusiveMinimum`/`exclusiveMaximum`/`multipleOf`/`enum`/
-`required`/`pattern`; SOAP/WSDL XSD `xs:restriction` facets via the XXE-safe `quick-xml` reader).
+constraints (OpenAPI `minimum`/`maximum`/`exclusiveMinimum`/`exclusiveMaximum`/`enum`, with `multipleOf` used
+together with a bound; SOAP/WSDL XSD `xs:restriction` facets via the XXE-safe `quick-xml` reader).
 **Trace-inferred / Daikon-style invariants are an explicit anti-feature** — a type-level guard makes
 them non-constructible as probe targets (a black-box crawler cannot gather normal-behavior traces
 without an unacceptably large FP rate). When neither a declaration nor a recoverable spec exists, the
@@ -644,13 +660,14 @@ family reports honest `unavailable`, never a false clean.
 default ships **acceptance-only** (Tentative / Degraded); Firm findings need the destructive-gated
 persistence readback (`--allow-destructive`), deferred to v11.x.
 
-**Money-moving endpoints stay `policy_blocked`.** `/checkout`/`/payment`/`/transfer`/`/refund` and
-write-confirming probe classes targeting a `SpecDerived` non-negative invariant stay
-`policy_blocked` unless the user **declares** the invariant (declaration = opt-in consent); blocked
-classes appear in the coverage rows (never silently omitted).
+**Money-moving endpoints stay `policy_blocked`.** A POST/PUT/PATCH/DELETE to
+`/checkout`/`/payment`/`/transfer`/`/refund` is not probed for a `SpecDerived` invariant unless the user
+**declares** the invariant (declaration = opt-in consent). `mass-assignment` follows the same rule.
+Blocked classes appear in the coverage rows (never silently omitted).
 
-**Determinism + value hygiene.** Probe sentinels are deterministic self-identifying boundary markers
-(fixed exact values + an `AtomicUsize` counter — never RNG-derived, never captured secrets/PII).
+**Determinism + value hygiene.** Numeric-bounds and cross-field probes use fixed values.
+Non-negative and enum/role probes also use a random value chosen once per scan, so data that an earlier
+scan stored is not taken for this one. Probe values are never captured secrets/PII.
 No captured token/secret/PII value leaks into findings/logs (SEC-02). The per-family budget lives in
 a separate `bizlogic::FamilyBudgets` (the v7/v9 budget lists are untouched); witness readbacks are
 rate-limited through a reserved per-family partition.
@@ -715,11 +732,13 @@ available.
 **State-changing / mutating-source probes stay `policy_blocked`.** Login-replay, privileged-step
 confirmation, and chain plant at a mutating source (POST/PUT/PATCH/DELETE) are method-gated and stay
 `policy_blocked` without `--allow-destructive` (blocked classes appear in the coverage rows, never
-silently omitted). GET/read-only chain sources fire regardless.
+silently omitted). GET/read-only chain sources fire regardless. When only some steps were refused, the
+family is `degraded` and the note counts what was not tested; a chain whose sink could not be read or
+whose plant request failed is `unassessed`.
 
-**State-pollution + credential hygiene.** Chain sentinels and workflow probe markers are deterministic
-self-identifying boundary markers: `TaintGen::next_marker(family)` (seeded `ChaCha8Rng`) + `AtomicUsize`
-per-detector counter, run-scoped and unguessable. The `TaintChainRegistry` records a pending probe and
+**State-pollution + credential hygiene.** Chain sentinels and workflow probe markers carry a
+random value chosen once per scan plus a counter. Chain sentinels come from
+`TaintGen::next_marker(family)`; workflow markers start with `evo`. The `TaintChainRegistry` records a pending probe and
 `take()`s it on correlation, so a stale prior-run marker never matches and no marker is double-counted.
 One-baseline-account discipline; idempotent self-identifying probes. No captured token/secret/PII value
 leaks into findings/logs (SEC-02). The per-family budget lives in a separate `multistep::FamilyBudgets`
@@ -804,8 +823,10 @@ through the same one gated `Harness` (scope → method → destructive → budge
 `Harness::race_burst` drives **K concurrent** borrows of `&self` through the EXISTING private
 `inject_as_gated` 7-gate chain via `join_all` — **no new egress door, no new send-class** (the
 concurrent sibling of v12's `replay_flow`) — metered by a **reserved `RaceBudgets`** partition that
-never draws from the shared detect budget. The default single-static-musl binary stays byte-unchanged
-(nm cfg-coverage gate + `cargo tree -e no-dev` sha256 `a7753795…`). Build with `--features race`.
+never draws from the shared detect budget. Each family may send 256 requests, or more when there are
+more addresses, but never more than `--injection-budget` (`0` = no limit); an address whose requests no
+longer fit is not started. The default single-static-musl binary stays byte-unchanged
+(nm cfg-coverage gate; the default package set is pinned by hash in `tests/*_cfg_coverage.rs`). Build with `--features race`.
 
 | `--scan` name | Finding `kind` | CWE | Oracle (what confirms it) |
 |---|---|---|---|
@@ -830,9 +851,10 @@ below.)* v14 ships a
 reliable only for **coarse (multi-ms) single-endpoint** limit-overrun / TOCTOU races. Tight/sub-ms,
 multi-endpoint (CWE-841), and deferred/background races are **honestly Degraded/Unavailable**, never
 a false clean. The actual distinct-connection count is **non-observable** (reqwest exposes no
-connection-reuse introspection), so `degraded` is keyed on the OBSERVABLE proxies only — `< K`
+connection-reuse introspection), so `degraded` is reported for what can be observed — `< K`
 supplied identities (a shared-identity burst risks a per-session-serialization false-negative) and/or
-a non-trivial `--rate-limit` spacing the burst.
+a `--rate` limit spacing the burst, or only part of the addresses could be tested. A failed send or a
+408, 429 or 5xx answer counts as no answer, not as a rejection.
 
 **Operator knobs (RACE-06).** `--race-k <n>` (burst width; default 8, hard cap 30), `--race-rounds
 <n>` (default 3, floor 2 — a single anomalous batch is never Firm), `--race-margin <n>` (over-limit
@@ -903,7 +925,7 @@ composition.
   (AsyncAPI YAML — never `serde_yaml`/`serde_yml`), and **`base64`** (gRPC-Web frames; already in the
   default graph) — all three already shipped + banned-dep-class-clean + musl-clean since v10. So
   v13's "zero new crate in **any** graph" no longer holds; what DOES hold is **zero new crate
-  DECLARATION**, a **byte-unchanged default binary** (`cargo tree -e no-dev` sha256 `a7753795…`), an
+  DECLARATION**, a **byte-unchanged default binary** (the default package set is pinned by hash in `tests/*_cfg_coverage.rs`), an
   extended-`discover`-graph that is banned-dep-class-clean (incl. NO protobuf class), and a
   **positive discover-graph membership gate** pinning the extension to exactly those vetted crates
   (a silent 4th crate fails the gate).
@@ -916,20 +938,22 @@ parameters, widened HTTP methods, and undocumented GraphQL query fields/argument
 **OpenAPI/REST + GraphQL** planes. It REUSES the shipped evolutionary engine (a new
 quarantined candidate/gene-source + a `w_novel_ops` fitness dimension + a false-positive-guarded
 oracle steering the EXISTING populations); it is **not** a second search engine. Everything is
-`#[cfg(feature="discover")]`-gated and adds **zero new `[dependencies]`** (the DEFAULT `cargo tree -e
-no-dev` sha `a7753795…` is unchanged; nm cfg-coverage proves no discover-only symbol leaks into the
+`#[cfg(feature="discover")]`-gated and adds **zero new `[dependencies]`** (the default package set is pinned by hash in `tests/*_cfg_coverage.rs`; nm cfg-coverage proves no discover-only symbol leaks into the
 default rlib).
 
 **Opt-in, off by default (consent / rules-of-engagement).** Undocumented guessing is aggressive by
 nature, so it never fires implicitly: it activates ONLY behind the runtime flag **`--undoc-discovery`**
 (OFF even within a `discover` build — a `discover` crawl without the flag is behaviourally identical to
-v15/v18). **`--undoc-probe-budget`** sizes the per-scan candidate cap `C`. All probing is **black-box &
+v15/v18). **`--undoc-probe-budget`** sets the candidate cap `C` for each page (default 64). All probing is **black-box &
 read-safe** (GET / read-classified GraphQL query POST only); a discovered **mutating** op stays
 `PolicyBlocked` without `--allow-destructive`, and GraphQL **mutation/subscription** discovery is
 `PolicyBlocked` **by construction**. Every probe rides the **reserved scan-scoped `DiscoveryBudget`**
 through the ONE existing gated send chokepoint (scope→method→destructive→budget→rate; scope/SSRF
 dual-checked at the door and the frontier) — no new egress, no new send-class, no new door — so the
 shared detect budget is never touched. Use only against targets you are authorized to test.
+
+The `crawl` command currently registers only the OpenAPI/REST adapter, so the GraphQL rows below describe
+library support that `crawl` does not reach yet.
 
 **Honest-only labels — a discovered op is a GUESS until a differential witness confirms it.** A guessed
 candidate is minted **quarantined**: it earns zero reward, credits no coverage, and never becomes
@@ -965,7 +989,7 @@ crawl's evolutionary pass (**not** the static-surface `scan`); the confirmed sur
 The **v16 h2 suite** adds real HTTP/2 transport and a **safe, read-only h2 detection family**
 (`h2desync`) behind ONE off-by-default cargo feature, `h2probe = ["inject","reqwest/http2"]`. It is
 the first milestone to add a new crate — **`h2`** — but ONLY in the `h2probe` graph; the default
-`cargo tree -e no-dev` graph is **byte-unchanged** (sha256 `a7753795…`), proven by the `nm`
+dependency package set is unchanged (pinned by hash in `tests/*_cfg_coverage.rs`), proven by the `nm`
 cfg-coverage gate (2/2) + the no-always-compiled-source-diff guard. `h2` enters via reqwest's
 pure-Rust `http2` passthrough; the ring TLS provider is kept and **no `aws-lc`** is pulled (a
 dedicated h2probe banned-dep clause permits `h2` but bans `aws-lc*`/`native-tls`/OpenSSL/`*-sys`/
@@ -1006,10 +1030,33 @@ pinning the graph delta to exactly `{fnv, h2, tokio-util}`).
   surface is absent when `h2probe` is not compiled (default output byte-identical).
 - **Safety (SEC-18).** The whole `src/detect/h2desync/**` tree lives inside the `detect::`
   send-monopoly scope: the recursive `sec_regression.rs` scan covers it path-aware, and the
-  `_h2desync_bypass_direct_send` / `_h2_bypass_direct_send` / burst-body controls FIRE under
-  `--features h2probe,test-bypass`. Tunnelling + rapid-reset are hard `--allow-destructive` gated
-  (`policy_blocked` otherwise); no captured secret/cookie/token reaches any h2 finding; every probe
+  `_h2desync_bypass_direct_send` / burst-body controls FIRE under
+  `--features h2probe,test-bypass`. Rapid-reset is hard `--allow-destructive` gated
+  (`policy_blocked` otherwise), and with `--rate` set it sends nothing and is `unassessed`; tunnelling is
+  never sent (`unavailable`); no captured secret/cookie/token reaches any h2 finding; every probe
   passes the per-request gate (an out-of-scope / blocklisted URL is fully denied, origin-scoped).
+
+## Exposed credential scan (v21, `secretscan`)
+
+The opt-in `secretscan` feature looks for exposed credentials in the response bodies that the crawl reads.
+It is not in the default build, adds no crate and sends no requests of its own. Build with
+`--features secretscan`; there is no extra flag.
+
+- **What is read.** HTML, JavaScript, JSON and config text, and every final answer that is not 2xx, up to
+  10 MiB each. A body is scanned during the crawl and then dropped; it is not stored.
+- **What is reported.** 15 provider classes, credentials in script string literals, and an entropy rule for
+  values assigned to a credential-like name. A provider finding is Firm only when the provider's own format
+  check passes. An entropy finding is always Tentative, never Firm. Whether a credential still works is never tested.
+- **Output.** The surface report carries `secret_findings` (NDJSON `kind:"secret_finding"`), one record per
+  credential with every place that served it. `scan` turns them into `secret: exposed` findings (CWE-798)
+  in all three formats and adds an 18-row coverage table (JSON `secret_coverage_table`, NDJSON
+  `kind:"secret_coverage"`, SARIF `runs[0].properties["evocrawl/secret_coverage_table"]`).
+
+> **The reports hold the credential values in full**, so that you can revoke them. Store and share the
+> surface report and the scan report as sensitive files. The values are not written to the log. A
+> `--persist` checkpoint can hold a credential that is part of a page address; treat it the same way.
+
+See [`src/secretscan/README.md`](src/secretscan/README.md) for the exact rules and limits.
 
 ## The analysis ladder
 
@@ -1027,6 +1074,12 @@ client routes) — a plain HTML page never pays for JS parsing. Each tier is ind
 
 Tier 4 is a *logic sandbox*, not a renderer: network/navigation calls are instrumented to **record**
 (not perform) requests, which then flow through the crawler's normal scope/robots/rate/dedup path.
+
+The analysis of a page is bounded. Tier 2 parses a script above 4,000 tokens in a child process of the
+same binary (at most 4 at once, 30 s and 1 GiB each); when that fails, a regex sweep reads the script.
+The HTML parses of one page share 30 s of CPU time, and one page may add at most 128 MiB of addresses;
+a warning gives the number of entries left out.
+
 Tier 5 (full render + taint) is intentionally deferred to v2 — it would break the single-binary build.
 
 ## Evolutionary crawling (`--evo`)
@@ -1126,7 +1179,7 @@ explicit allowlist, never a raw crate-count diff). Two CI gates enforce this and
 fireable by a negative control: `scripts/isolation-gate.sh` (browser) and
 `scripts/banned-dep-gate.sh` (the banned-dep-**class** gate — its `--negative-control` proves the
 gate FIRES when redb is grafted onto the default graph via `--features persist`). The
-**musl static-link + `ldd` + reproducible-artifact** leg runs in **CI** (where the x86_64-linux-musl
+**musl static-link + `ldd`** leg runs in **CI** (where the x86_64-linux-musl
 toolchain is present); `cargo test` exercises the class gate + its negative control on any host.
 
 ### Deep DOM-XSS (v20, `--features dom-xss` / `--sidecar`)
@@ -1179,12 +1232,15 @@ oast         = ["inject"]    # v8 OAST suite (blind time + OOB SQLi/cmdi/SSRF/XX
 oast-interactsh = […]        # + external interactsh/Burp collaborator client (rsa/aes/ctr — gated OFF the default graph)
 oast-listener   = []         # + self-hosted capture-only DNS/HTTP listener — OFF; ZERO new default-graph crate
 authvuln     = ["inject","proto","dep:base64","dep:cookie","dep:sha2","dep:ring"]  # v9 auth/session families — OFF; ZERO new crate in any graph
+proto-graphql  = ["proto"]                       # v6 GraphQL adapter — OFF; ZERO new crate
+proto-openapi  = ["proto","dep:oas3","dep:yaml_serde"]  # v6 OpenAPI adapter — OFF; adds oas3 (yaml_serde is already in its graph)
+proto-ws       = ["proto","dep:reqwest-websocket"]  # v6 WebSocket adapter — OFF; adds reqwest-websocket
 proto-soap     = ["proto","dep:quick-xml"]       # v10 SOAP/WSDL adapter — OFF; adds quick-xml (pure Rust, XXE-safe)
 proto-grpcweb  = ["proto","dep:base64"]          # v10 gRPC-Web adapter — OFF; ZERO new crate (hand-rolled codec)
 proto-asyncapi = ["proto","proto-ws","dep:serde_norway"]  # v10 AsyncAPI adapter — OFF; adds serde_norway (never serde_yaml)
 bizlogic     = ["inject","proto","proto-openapi","proto-soap"]  # v11 typed-invariant bizlogic families — OFF; feature-composition only, ZERO new crate
 multistep    = ["bizlogic","authvuln"]  # v12 multi-step business-logic families — OFF; feature-composition only, ZERO new dep
-discover     = ["proto-openapi","proto-graphql","proto-ws"]  # v13 evolutionary API/schema operation discovery — OFF; feature-composition only, ZERO new crate
+discover     = ["proto-openapi","proto-graphql","proto-ws","proto-soap","proto-asyncapi","proto-grpcweb"]  # v13/v15 evolutionary API/schema operation discovery — OFF; feature-composition only, no new crate declaration
 race         = ["inject"]  # v14 race / TOCTOU business-logic detection — OFF; feature-composition only, ZERO new crate
 h2probe      = ["inject","reqwest/http2"]  # v16 HTTP/2 transport + safe h2 detection (h2desync) — OFF; adds `h2` in the h2probe graph ONLY, default byte-unchanged
 proto-grpcweb-reflect = ["proto-grpcweb","dep:prost","dep:prost-reflect"]  # v17 read-safe gRPC-Web server-reflection schema recovery — OFF; prost/prost-reflect enter ONLY this graph
@@ -1192,6 +1248,7 @@ proto-grpcweb-import  = ["proto-grpcweb-reflect","discover"]  # v18 Leg 2 local 
 proto-grpcweb-mutate  = ["proto-grpcweb-reflect","discover"]  # v18 Leg 3 destructive-gated protobuf-body mutation family — OFF; ZERO new crate over reflect+discover
 proto-h2-reflect      = ["proto-grpcweb-reflect","dep:h2","dep:bytes","dep:tokio-rustls"]  # v18 Leg 1 native-HTTP/2 reflection (second physical egress, gated door) — OFF; bytes/tokio-rustls already resolve in the default graph, so the disclosed delta is 9 crates {either,fnv,h2,itertools,prost,prost-derive,prost-reflect,prost-types,tokio-util}, default byte-unchanged
 dom-xss      = []  # v20 deep client-side DOM-XSS carriers (w_dom fitness, broadened sinks/sources, gadget families, higher-fidelity taint, two-axis §9.3) — OFF; dep-free, ZERO new crate, default byte-unchanged
+secretscan   = []  # v21 passive exposed credential scan of crawled bodies — OFF; ZERO new crate; the report holds the credential values
 sidecar      = []  # opt-in real-Chrome test partition (real-Chrome E2Es are #[cfg(feature="sidecar")]+#[ignore]) — OFF; adds NO dependency (the SidecarExecutor always compiles)
 ```
 
@@ -1213,7 +1270,7 @@ JSON-body/REST/GraphQL/WS planes) to run the seven injection oracles. See
 crates**, so the default musl binary stays byte-unchanged. The interactsh collaborator's crypto
 (`rsa`/`aes`/`ctr`) enters ONLY under `--features oast-interactsh` and never touches the default
 dependency graph; `oast-listener` adds no new crate. See
-[OAST & blind/out-of-band injection](#oast--blind-out-of-band-injection-v8-oast).
+[OAST & blind/out-of-band injection](#oast--blindout-of-band-injection-v8-oast).
 
 `authvuln` (the v9 auth/session families) is also **off by default** and adds **zero new crate in any
 graph** — it activates already-resolved optional crates (`base64`/`cookie`/`sha2`/`ring`, all pulled by
@@ -1242,7 +1299,7 @@ byte-unchanged (nm cfg-coverage gate). It hosts the four typed-invariant oracles
 `h2probe` (the v16 HTTP/2 transport + safe h2-detection suite) is also **off by default**. Unlike the
 composition-only features above it DOES add a crate — **`h2`** (via reqwest's pure-Rust `http2`
 passthrough) — but ONLY in the `h2probe` graph; the default musl binary and its `-e no-dev` graph are
-**byte-unchanged** (sha256 `a7753795…`, nm cfg-coverage 2/2), and **no `aws-lc`** is ever pulled. It
+**byte-unchanged** (the default package set is pinned by hash in `tests/*_cfg_coverage.rs`, nm cfg-coverage 2/2), and **no `aws-lc`** is ever pulled. It
 hosts the `h2desync` family under `src/detect/h2desync/`, inside the existing `detect::` send-monopoly
 scope, with honest detection ceilings (hidden-h2 `discovery_only`, downgrade `discovery_only`/`degraded`,
 tunnelling `unavailable`, rapid-reset `degraded`, malformed suite `unavailable`). See
@@ -1252,7 +1309,8 @@ tunnelling `unavailable`, rapid-reset `degraded`, malformed suite `unavailable`)
 
 Long crawls can checkpoint their state — the frontier, the dedup sets, and the evo engine snapshot
 (config / generation / population / ChaCha position) — to an on-disk **redb** file, so an
-interrupted run resumes without re-fetching already-crawled surface. This is an **opt-in `persist`
+interrupted run resumes without re-fetching already-crawled surface (pages that were in flight when the
+run stopped are requested again, at most twice). This is an **opt-in `persist`
 build** (redb is off by default; the default binary neither links redb nor compiles the module):
 
 ```sh
@@ -1261,14 +1319,25 @@ cargo build -p evocrawl --release --features persist    # build with the redb fr
 # Checkpoint as we go (fresh crawl, writing state to run.redb):
 "$EVOCRAWL" crawl https://app.example.com/ --persist run.redb -o surface.json
 
-# Resume from the last checkpoint (already-crawled surface is not re-fetched):
-"$EVOCRAWL" crawl https://app.example.com/ --resume run.redb -o surface.json
+# Resume from the last checkpoint (already-crawled surface is not re-fetched). Write to another file:
+# the second report holds only the pages of the second run.
+"$EVOCRAWL" crawl https://app.example.com/ --resume run.redb -o surface-2.json
 ```
 
 | Flag | Meaning |
 |---|---|
-| `--persist <file>` | Checkpoint frontier + dedup + evo state to this redb file as the crawl proceeds. |
-| `--resume <file>` | Resume from the last checkpoint at this redb file. **Fails open** — a corrupt or config-mismatched database yields a fresh crawl + a warning, never a panic. |
+| `--persist <file>` | Checkpoint frontier + dedup + evo state to this redb file as the crawl proceeds. Starts a new checkpoint: an earlier one in the file is replaced, never resumed. |
+| `--resume <file>` | Resume from the last checkpoint at this redb file. **Fails open** — a checkpoint that is damaged, in an old format or of another crawl (other seed, options or target revision) is not resumed: the crawl warns, starts fresh and replaces it. When the start page cannot be read, a checkpoint of the same crawl is resumed; one of another crawl is kept, and the crawl runs without storing. |
+
+With both flags, a file that another run holds, that is not a redb database or that cannot be opened for
+another reason is left as it is; the crawl warns and runs without storing.
+
+**With `secretscan`:** credentials that an earlier run found are only in the report of that run. The
+checkpoint stores no found credential, only that something was found. When an earlier run found a
+credential, or its secret scan was partial or is not recorded, the resumed crawl warns, reports partial
+secret coverage and withholds its page addresses and seed; a later `scan` of that report sends no request.
+A page address can itself hold a credential, and the checkpoint stores addresses as they are, so store the
+checkpoint file as a sensitive file too.
 
 ## Testing
 
@@ -1280,6 +1349,7 @@ external calls. XSS/IDOR detection, the CLI identity wiring, and SARIF export ar
 cargo test                          # default feature set
 cargo test --features jstier4_qjs   # + Tier-4 QuickJS bound tests
 cargo test --features jstier2_ts    # + tree-sitter CST fallback test
+cargo test --features secretscan    # + exposed credential scan tests
 ```
 
 ## Documentation

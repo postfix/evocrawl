@@ -8,6 +8,8 @@
 //! action, the redirects of the login client and the session-fixation gate all call); the port
 //! cases run through a real crawl login.
 
+mod common;
+
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -230,9 +232,8 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuf {
 /// Log of the refusal of a login whose form posts to `action` (refused before any request is made,
 /// so the host need not exist), and the text that the guard records for the caller.
 ///
-/// The tests of this binary reach the same callsite from other threads with no subscriber, and a
-/// callsite that was registered then may stay "never": the log of an attempt is then empty, and the
-/// attempt is repeated (the refusal itself is checked on every attempt).
+/// The log is never empty: `common::init_tracing` keeps a callsite that another test reached first
+/// from being cached as "never".
 async fn refusal_log(action: &str) -> (String, String) {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let (port, _) = server("127.0.0.1", {
@@ -240,22 +241,18 @@ async fn refusal_log(action: &str) -> (String, String) {
         move |_| page.clone()
     })
     .await;
-    for _ in 0..50 {
-        let log = LogBuf::default();
-        let sub = tracing_subscriber::fmt().with_writer(log.clone()).with_ansi(false).finish();
-        let _scope = tracing::subscriber::set_default(sub);
-        tracing::callsite::rebuild_interest_cache();
-        let login = login(port);
-        let guard = LoginGuard::new(&login.login_url, &[]);
-        let client = reqwest::Client::builder().use_preconfigured_tls(evocrawl::fetch::rustls_config().unwrap()).build().unwrap();
-        let ok = evocrawl::login::submit_guarded(&login, &client, &guard).await.unwrap_or(true);
-        assert!(!ok, "the login counts as failed");
-        let text = String::from_utf8_lossy(&log.0.lock().unwrap()).into_owned();
-        if !text.is_empty() {
-            return (text, guard.refusal().expect("the refusal is recorded"));
-        }
-    }
-    panic!("the refusal was never logged");
+    common::init_tracing();
+    let log = LogBuf::default();
+    let sub = tracing_subscriber::fmt().with_writer(log.clone()).with_ansi(false).finish();
+    let _scope = tracing::subscriber::set_default(sub);
+    let login = login(port);
+    let guard = LoginGuard::new(&login.login_url, &[]);
+    let client = reqwest::Client::builder().use_preconfigured_tls(evocrawl::fetch::rustls_config().unwrap()).build().unwrap();
+    let ok = evocrawl::login::submit_guarded(&login, &client, &guard).await.unwrap_or(true);
+    assert!(!ok, "the login counts as failed");
+    let text = String::from_utf8_lossy(&log.0.lock().unwrap()).into_owned();
+    assert!(!text.is_empty(), "the refusal was never logged");
+    (text, guard.refusal().expect("the refusal is recorded"))
 }
 
 #[tokio::test]

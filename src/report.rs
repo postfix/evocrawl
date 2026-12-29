@@ -354,6 +354,20 @@ pub struct AttackSurface {
     #[cfg(feature = "secretscan")]
     #[serde(default, skip_serializing_if = "crate::secretscan::Coverage::is_complete")]
     pub secret_coverage: crate::secretscan::Coverage,
+    /// Captured bodies the provider pass ran over completely during the crawl (OUT-23). A surface
+    /// saved without the key loads with 0; a reader of a build without `secretscan` ignores it.
+    #[cfg(feature = "secretscan")]
+    #[serde(default, skip_serializing_if = "crate::secretscan::is_zero")]
+    pub secret_scanned_bodies: u64,
+    /// Scripts whose string literals the syntax walk read (SECRET-06). A surface saved without the
+    /// key loads with 0.
+    #[cfg(feature = "secretscan")]
+    #[serde(default, skip_serializing_if = "crate::secretscan::is_zero")]
+    pub secret_literal_scripts: u64,
+    /// Some script got no full-script harvest; limits the literal coverage rows only.
+    #[cfg(feature = "secretscan")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secret_literal_incomplete: bool,
     /// Recovered GraphQL operations (P36, GRAPHQL-01..03). Gated on `proto` + `skip_serializing_if`
     /// exactly like `rest_operations` (byte-unchanged default; omitted when empty). Owned-String
     /// records keep `AttackSurface: Eq`.
@@ -637,6 +651,11 @@ impl AttackSurface {
             secret_findings,
             // an enum
             secret_coverage: _,
+            // a count
+            secret_scanned_bodies: _,
+            // a count
+            secret_literal_scripts: _,
+            secret_literal_incomplete: _,
             #[cfg(feature = "proto")]
             graphql_operations,
             #[cfg(feature = "proto")]
@@ -744,10 +763,18 @@ impl AttackSurface {
                 steps.iter_mut().for_each(redact);
             }
         }
-        // a finding keeps its exact location unless that holds another finding's value or key text
+        // a finding keeps each exact location unless that holds another finding's value or key text
+        // (or, on a partial surface, a run that could be a dropped one); the primary location and
+        // every secondary one are judged on their own
         for finding in secret_findings {
+            let withheld: Vec<bool> = finding.locations.iter().map(|location| secrets.location(finding, &location.url)).collect();
             if secrets.finding(finding) {
                 finding.url = crate::secretscan::REDACTED_LOCATION.to_owned();
+            }
+            for (location, withheld) in finding.locations.iter_mut().zip(withheld) {
+                if withheld {
+                    location.url = crate::secretscan::REDACTED_LOCATION.to_owned();
+                }
             }
         }
     }
@@ -837,6 +864,12 @@ impl AttackSurface {
             secret_findings: report.secret_findings,
             #[cfg(feature = "secretscan")]
             secret_coverage: report.secret_coverage,
+            #[cfg(feature = "secretscan")]
+            secret_scanned_bodies: report.secret_scanned_bodies,
+            #[cfg(feature = "secretscan")]
+            secret_literal_scripts: report.secret_literal_scripts,
+            #[cfg(feature = "secretscan")]
+            secret_literal_incomplete: report.secret_literal_incomplete,
         };
         #[cfg(feature = "secretscan")]
         surface.redact_secret_locations();
@@ -894,6 +927,15 @@ impl AttackSurface {
             let mut meta = meta;
             if !self.secret_coverage.is_complete() {
                 meta["secret_coverage"] = serde_json::to_value(self.secret_coverage)?;
+            }
+            if self.secret_scanned_bodies != 0 {
+                meta["secret_scanned_bodies"] = self.secret_scanned_bodies.into();
+            }
+            if self.secret_literal_scripts != 0 {
+                meta["secret_literal_scripts"] = self.secret_literal_scripts.into();
+            }
+            if self.secret_literal_incomplete {
+                meta["secret_literal_incomplete"] = true.into();
             }
             meta
         };
@@ -1079,6 +1121,12 @@ mod tests {
             secret_findings: Vec::new(),
             #[cfg(feature = "secretscan")]
             secret_coverage: Default::default(),
+            #[cfg(feature = "secretscan")]
+            secret_scanned_bodies: 0,
+            #[cfg(feature = "secretscan")]
+            secret_literal_scripts: 0,
+            #[cfg(feature = "secretscan")]
+            secret_literal_incomplete: false,
             stopped_reason: StopReason::Completed,
             pages: vec![
                 PageEntry {

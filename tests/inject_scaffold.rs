@@ -141,6 +141,12 @@ async fn proto_synthesis_yields_candidates_and_openapi_pages_reachable() {
         secret_findings: Vec::new(),
         #[cfg(feature = "secretscan")]
         secret_coverage: Default::default(),
+        #[cfg(feature = "secretscan")]
+        secret_scanned_bodies: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_scripts: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_incomplete: false,
     };
 
     // GraphQL query → one JSON-body candidate for its free-text argument, targeting the variable

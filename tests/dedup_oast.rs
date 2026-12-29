@@ -253,6 +253,7 @@ fn capture_log() -> (Arc<std::sync::Mutex<Vec<u8>>>, tracing::subscriber::Defaul
     }
     let buffer = Arc::new(std::sync::Mutex::new(Vec::new()));
     let subscriber = tracing_subscriber::fmt().with_writer(Sink(buffer.clone())).with_ansi(false).finish();
+    common::init_tracing();
     (buffer, tracing::subscriber::set_default(subscriber))
 }
 
@@ -278,6 +279,12 @@ fn surface_with_post_form(base: &str, path: &str) -> evocrawl::report::AttackSur
         secret_findings: Vec::new(),
         #[cfg(feature = "secretscan")]
         secret_coverage: Default::default(),
+        #[cfg(feature = "secretscan")]
+        secret_scanned_bodies: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_scripts: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_incomplete: false,
         stopped_reason: evocrawl::crawl::StopReason::MaxPages,
         pages: vec![],
         forms: vec![],

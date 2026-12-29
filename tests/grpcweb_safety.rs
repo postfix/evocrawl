@@ -111,6 +111,12 @@ fn adapter_for(pool: DescriptorPool, base: &str, method: &str) -> (GrpcWebAdapte
         secret_findings: Vec::new(),
         #[cfg(feature = "secretscan")]
         secret_coverage: Default::default(),
+        #[cfg(feature = "secretscan")]
+        secret_scanned_bodies: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_scripts: 0,
+        #[cfg(feature = "secretscan")]
+        secret_literal_incomplete: false,
     };
     GrpcWebAdapter::enrich_surface(&mut surface);
     (adapter, surface)
