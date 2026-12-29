@@ -13,6 +13,7 @@ use url::Url;
 use evocrawl::detect::harness::{Identity, ScanConfig};
 use evocrawl::detect::xss::XssDetector;
 use evocrawl::ratelimit::HostRateLimiter;
+use evocrawl::report::PageEntry;
 use evocrawl::scope::Scope;
 use evocrawl::surface::{Form, Input, PageForm};
 
@@ -32,6 +33,8 @@ async fn scan_xss(allow_destructive: bool) -> evocrawl::detect::ScanReport {
     );
     let base = server.base_url();
     let mut surface = blank_surface(base.clone());
+    // the stored pass needs a page to read; without one it says so in a note
+    surface.pages.push(PageEntry { url: format!("{base}/"), status: 200, auth_state: "unauthenticated".into() });
     surface.forms.push(PageForm {
         url: format!("{base}/").into(),
         form: Form {

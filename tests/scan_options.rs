@@ -250,8 +250,11 @@ async fn no_rate_limit_wins_over_rate() {
     assert!(total < Duration::from_millis(2500), "{total:?}");
 }
 
-/// What `scan --scan xss` sent before it had these options (captured on the baseline build): one
-/// request for each field, in this order, none to `/logout` (a default blocked word).
+/// What `scan --scan xss` sends with no option: the requests it sent before it had these options
+/// (captured on the baseline build), one for each field in this order, then one plant of the stored
+/// pass for each field in the same order, then the stored pass's read of the two page addresses
+/// (planted GET query fields, so they are read with their recorded value). None goes to `/logout`
+/// (a default blocked word).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn without_an_option_scan_sends_the_requests_it_sent_before_in_the_same_order() {
     let (server, hits) = recording_server().await;
@@ -262,25 +265,29 @@ async fn without_an_option_scan_sends_the_requests_it_sent_before_in_the_same_or
         .iter()
         .map(|h| format!("{} {}?{}", h.method, h.path, h.query))
         .collect();
-    // same six requests in the same order; the values carry the characters of the scan
-    // (`scan_marker`), whose width this test does not assume
+    // the same six requests in the same order, again for the stored pass, then its two page reads; the
+    // probe values carry the characters of the scan (`scan_marker`), whose width this test does not
+    // assume
     let paths: Vec<&str> = sent.iter().map(|s| s.split('=').next().unwrap()).collect();
-    assert_eq!(
-        paths,
-        [
-            "GET /items?name",
-            "GET /admin/items?name",
-            "GET /shop/search?q",
-            "GET /blog/search?q",
-            "GET /admin/search?q",
-            "GET /pay/search?q",
-        ]
-    );
+    let fields = [
+        "GET /items?name",
+        "GET /admin/items?name",
+        "GET /shop/search?q",
+        "GET /blog/search?q",
+        "GET /admin/search?q",
+        "GET /pay/search?q",
+    ];
+    let pages = ["GET /items?name", "GET /admin/items?name"];
+    assert_eq!(paths, [fields.as_slice(), &fields, &pages].concat());
     let values: Vec<&str> = sent.iter().map(|s| s.split('=').nth(1).unwrap()).collect();
-    assert!(values.iter().all(|v| v.starts_with("evo")), "{values:?}");
+    let (probes, reads) = values.split_at(2 * fields.len());
+    assert_eq!(reads, ["a", "a"], "a page is read with its recorded value");
+    let (canaries, plants) = probes.split_at(fields.len());
+    assert!(canaries.iter().all(|v| v.starts_with("evo")), "{values:?}");
+    assert!(plants.iter().all(|v| v.starts_with("%3Cimg") && v.contains("data-evo%3Devo")), "{values:?}");
     assert_eq!(
-        values.iter().collect::<std::collections::HashSet<_>>().len(),
-        values.len(),
+        probes.iter().collect::<std::collections::HashSet<_>>().len(),
+        probes.len(),
         "{values:?}"
     );
 }
@@ -293,7 +300,7 @@ async fn without_an_option_scan_has_no_rate_limit() {
     assert_ok(status, &output);
     let hits = hits.lock().clone();
     let total = hits.last().unwrap().at.duration_since(hits[0].at);
-    // six requests at the default crawl rate of 4 a second would need 1.25 s; a limit that the
+    // fourteen requests at the default crawl rate of 4 a second would need 3.25 s; a limit that the
     // default did not have would show here (a loose bound: nothing about speed, only about spacing)
     assert!(total < Duration::from_millis(1200), "{total:?}");
 }
@@ -601,13 +608,16 @@ async fn scan_with_stderr(base: &str, args: &[&str]) -> (serde_json::Value, Stri
     (report.expect("a report"), stderr)
 }
 
-/// With `--allow-destructive` the scan says at the start which marker prefix it uses, so that an
-/// operator can find what it left behind. Without the option it says nothing of the kind.
+/// A scan that can plant or inject says at the start which marker prefix it uses, so that an operator
+/// can find what it left behind, with or without `--allow-destructive`. A scan with no detector that
+/// sends markers says nothing of the kind.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn allow_destructive_prints_the_marker_prefix_of_the_scan() {
     let (server, _) = recording_server().await;
-    let (_, quiet) = scan_with_stderr(&server.base_url(), &["--scan", "xss"]).await;
-    assert!(!quiet.contains("marker prefix"), "{quiet}");
+    let (_, quiet) = scan_with_stderr(&server.base_url(), &["--scan", "idor"]).await;
+    assert!(!quiet.contains("marks what it writes"), "{quiet}");
+    let (_, plants) = scan_with_stderr(&server.base_url(), &["--scan", "xss"]).await;
+    assert_eq!(plants.lines().filter(|l| l.contains("marks what it writes with the characters")).count(), 1, "{plants}");
     let (_, stderr) = scan_with_stderr(
         &server.base_url(),
         &["--scan", "xss", "--allow-destructive"],
@@ -615,16 +625,12 @@ async fn allow_destructive_prints_the_marker_prefix_of_the_scan() {
     .await;
     let line = stderr
         .lines()
-        .find(|l| l.contains("marker prefix"))
+        .find(|l| l.contains("marks what it writes with the characters"))
         .unwrap_or_else(|| panic!("no marker line in: {stderr}"));
-    let prefix = line
-        .split("marker prefix ")
-        .nth(1)
-        .unwrap()
-        .split_whitespace()
-        .next()
-        .unwrap()
-        .trim_end_matches('.');
+    assert!(line.ends_with("; markup it stores on the website is not removed."), "{line}");
+    let shown = line.split("with the characters ").nth(1).unwrap().split_whitespace().next().unwrap();
+    let prefix = line.split("(usually ").nth(1).unwrap().split(')').next().unwrap();
+    assert_eq!(prefix, format!("evo{shown}"), "{line}");
     // the contract: "evo", then the 4 lower-case base-36 characters of the scan (its tag)
     let tag = prefix
         .strip_prefix("evo")

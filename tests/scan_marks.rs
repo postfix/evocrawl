@@ -284,7 +284,8 @@ async fn run_detectors_in_process(app: &Arc<App>, base: &str) -> Vec<evocrawl::d
 }
 
 /// Every request of xss, ssti, cmdi and host-injection carries the characters of the scan, in its
-/// address, body or a header value; the only exception is the bare `id` probe (see `is_bare_id`).
+/// address, body or a header value; the exceptions are the bare `id` probe (see `is_bare_id`) and the
+/// stored pass of xss reading the page address of the surface as it was recorded (`is_page_read`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn every_write_of_the_four_detectors_carries_the_characters_of_the_scan() {
     let (server, app) = app_server().await;
@@ -298,10 +299,17 @@ async fn every_write_of_the_four_detectors_carries_the_characters_of_the_scan() 
     assert!(seen.len() > 10);
     let bad: Vec<String> = seen
         .iter()
-        .filter(|s| !is_bare_id(s) && !s.text().contains(&chars))
+        .filter(|s| !is_bare_id(s) && !is_page_read(s) && !s.text().contains(&chars))
         .map(|s| format!("{} {}?{} {:?}", s.method, s.path, s.query, s.body))
         .collect();
     assert!(bad.is_empty(), "requests without the characters `{chars}` of this scan: {bad:#?}");
+    // (host-injection sends the same address with a marked header)
+    assert_eq!(seen.iter().filter(|s| is_page_read(s) && !s.text().contains(&chars)).count(), 1, "the page is read once");
+}
+
+/// The read of the one page address of `surface_json`, unchanged: it writes nothing of the scan's.
+fn is_page_read(s: &Seen) -> bool {
+    s.method == "GET" && s.path == "/item" && s.query == "name=a" && s.body.is_empty()
 }
 
 /// The marker of the stored pass of xss, too.
@@ -460,6 +468,10 @@ async fn every_detector_of_this_build_is_classified() {
         .filter_map(|(n, m)| matches!(m, Mark::NotYet(_)).then_some(*n))
         .collect();
     assert!(!not_yet.is_empty());
+    // the start line of `scan` (src/main.rs) is printed for exactly the detectors that carry them
+    let carries: std::collections::BTreeSet<&str> =
+        table.iter().filter_map(|(n, m)| matches!(m, Mark::Carries).then_some(*n)).collect();
+    assert_eq!(carries, evocrawl::detect::findings::MARKING_DETECTORS.iter().copied().collect());
     // every exemption and every open item names its reason
     for (name, m) in &table {
         if let Mark::Cannot(why) | Mark::NotYet(why) = m {

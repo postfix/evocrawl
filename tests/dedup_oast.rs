@@ -297,6 +297,8 @@ fn surface_with_post_form(base: &str, path: &str) -> evocrawl::report::AttackSur
         #[cfg(feature = "multistep")]
         declared_flows: Vec::new(),
     };
+    // the stored pass of xss needs a page to read; without one it says so in a note
+    surface.pages = vec![evocrawl::report::PageEntry { url: format!("{base}/"), status: 200, auth_state: "unauthenticated".into() }];
     surface.forms.push(PageForm {
         url: format!("{base}/").into(),
         form: Form {

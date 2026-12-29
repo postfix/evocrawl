@@ -573,11 +573,15 @@ async fn main() -> Result<()> {
                 build_relation_attrs(role.as_deref(), tenant.as_deref(), lifecycle.as_deref())?,
             )?;
 
-            if *allow_destructive {
+            // `xss`, `ssti` and others also write by GET, without --allow-destructive.
+            let plants = scan.as_deref().is_none_or(|list| {
+                list.split(',').any(|n| detect::findings::MARKING_DETECTORS.contains(&n.trim()))
+            });
+            if *allow_destructive || plants {
                 // One line at the start, so that an operator can recognize what a scan wrote.
+                let tag = detect::findings::scan_tag();
                 eprintln!(
-                    "evocrawl: --allow-destructive: this scan marks what it writes with the marker prefix evo{}.",
-                    detect::findings::scan_tag()
+                    "evocrawl: this scan marks what it writes with the characters {tag} (usually evo{tag}); markup it stores on the website is not removed."
                 );
             }
             // 3b. OpenAPI recovery enrichment (P35, proto-openapi): import the operator spec + recover

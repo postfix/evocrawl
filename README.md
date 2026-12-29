@@ -209,12 +209,48 @@ detector could not test something, the report lists it under `notes` (NDJSON `ki
 `invocations[].toolExecutionNotifications`). Diagnostics go to **stderr**, so machine output on stdout
 stays clean for `| jq`.
 
+### Stored XSS
+
+After the detectors have tried their fields, the `xss` detector runs a second pass for values that the
+website keeps and shows later. It writes a marker element (`<img src=x data-evo=…>`) into every field,
+then reads each page of the surface once and reports a marker that is a live element there. A form with
+two or more text fields, or with one text field after which another field of the same address is written
+(a named submit button is enough), also gets one write that carries a separate marker in every text field at once, for
+a form that keeps one record. The finding is of kind `xss`, and its evidence starts with `stored xss` and
+names the address written and the page read. It is Firm only when the answer is one that a browser
+shows as markup (HTML, XML or no content type, and not a redirect), for reflected XSS too; a marker in a
+JSON, text or 3xx answer is Tentative.
+
+- **It plants markup on the scanned website, and does not remove it.** GET fields are planted in every
+  scan that runs `xss`; fields sent by POST, PUT, PATCH or DELETE only with `--allow-destructive`. The
+  marker carries the scan's marker prefix (`evo` plus 4 characters). Scan only a website whose content
+  you may change. A scan that runs `xss` or another detector that marks what it writes names the 4 characters
+  on stderr at the start.
+- Every page of the surface is read. A page address whose own query or path value was planted is read
+  last, because reading it sends the recorded value again, which can overwrite the marker.
+- A surface with no page address gets no plant, and `notes` says how many fields were not tested.
+- Its requests (writes and page reads) count against `--injection-budget`. It runs after the other
+  detectors, except `mass-assignment` and `enum-role`: these can change the scan's own account, so the
+  pass runs before them and leaves them half of what remains. With a limit, half of its share (rounded
+  up), at most the number of pages, is kept for reading; with fewer than 2 requests it sends nothing.
+  `notes` says how many fields were not planted, how many forms were not planted as a whole and how
+  many pages were not read. A page that answers 3xx, 401, 403, 429 or 5xx is searched but counts as not
+  read.
+- **Known limits.** Forms with the same address and field names are planted as a whole once, with the
+  hidden values of the first one. A value shown inside an attribute, a script string, `<textarea>` or `<title>` is not
+  proven by this payload. A page that exists only after the write is not known. A form that rejects the
+  write (a required field that the crawl recorded empty, an expired token) is not planted. A value that a
+  JSON body, or one of several query fields of one record, keeps can be overwritten by a later plant; so
+  can an e-mail, URL, telephone or password field of a one-record form, which the write of all fields
+  leaves at its recorded value. When several forms write one record, a later write can replace the marker of
+  an earlier one.
+
 ### `scan` options
 
 | Area | Flags |
 |---|---|
 | Detectors | `--scan <csv>` — which detectors to run (e.g. `xss,idor`); default: all registered. An unknown name is reported on stderr; a list with no known name is an error |
-| Safety | `--allow-destructive` (permit POST/PUT/PATCH/DELETE injection), `--injection-budget <n>` (max injection requests, `0` = unlimited; default `500`). The IDOR object-access test, each race family and the two gRPC-Web tests count up to the limit on their own, so the total can be higher; the gRPC-Web tests stop at 128, also with `0`. With `--allow-destructive` the scan prints its marker prefix (`evo` plus 4 characters) on stderr |
+| Safety | `--allow-destructive` (permit POST/PUT/PATCH/DELETE injection), `--injection-budget <n>` (max injection requests, `0` = unlimited; default `500`; the page reads of the [stored-XSS pass](#stored-xss) count too). The IDOR object-access test, each race family and the two gRPC-Web tests count up to the limit on their own, so the total can be higher; the gRPC-Web tests stop at 128, also with `0`. With `--allow-destructive`, or with a detector that marks what it writes (`xss` among them), the scan names on stderr the 4 characters that its markers carry (usually as `evo` plus these 4) |
 | Politeness / scope | `--rate <n>`, `--no-rate-limit`, `--include <pattern>`, `--exclude <pattern>`, `--destructive <token>`. The values of the crawl are not taken over: without these flags `scan` has no rate limit, no patterns and the default blocked words |
 | Race (v14, `race`) | `--race-k <n>` (concurrent burst width, hard cap 30; default 8), `--race-rounds <n>` (floor 2; default 3), `--race-margin <n>` (over-limit margin; default 1); the burst is inherently destructive ⇒ requires `--allow-destructive` |
 | Output | `--format json\|ndjson\|sarif`, `-o/--output <file>` (stdout if omitted) |
@@ -247,8 +283,8 @@ through the harness's reserved budget partition.
 **SARIF.** `--format sarif` emits a SARIF 2.1.0 log: one `run` whose `tool.driver.rules` are deduped
 by finding kind, one `result` per finding with `ruleId`, a `level` (`error`/`warning`/`note` from
 severity), a `security-severity` string, `cwe`, `confidence`, and a stable `partialFingerprints`
-hash (`kind|method|endpoint|param`; an IDOR finding whose checks could not all be made has its own
-hash) so CI de-dupes across re-runs. Cross-object BOLA rides the **`idor`**
+hash (`kind|method|endpoint|param`; an IDOR finding whose checks could not all be made and a stored-XSS
+finding each have their own hash) so CI de-dupes across re-runs. Cross-object BOLA rides the **`idor`**
 rule (CWE-639) with the reader/owner-evidence/leaked-id triple in the result message. DOM-taint flows
 surface as a **distinct `xss: taint` rule** (CWE-79, `warning`, `fidelity: dom-taint-marker`) — one
 result per source→sink flow, tiered Firm/Tentative, and explicitly labelled *black-box

@@ -105,6 +105,11 @@ impl Detector for EnumRoleDetector {
         FAMILY_ENUM_ROLE
     }
 
+    /// An accepted probe can raise the role of the scan's own account.
+    fn may_change_account(&self) -> bool {
+        true
+    }
+
     /// One candidate per sourced `EnumOrRole` invariant that matches a recovered REST op
     /// with a resolvable field locus. Discriminates enum-allowlist (`allowed`) vs
     /// role-gated (`roles`) by the constraint key.

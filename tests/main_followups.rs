@@ -89,7 +89,8 @@ async fn the_start_line_of_allow_destructive_shows_the_scan_tag_and_nothing_more
     let server = common::FixtureServer::new().await;
     let base = server.base_url();
     let (stderr, _) = scan("tag", &surface(&base, vec![]), &["--scan", "xss", "--allow-destructive"]).await;
-    let line = stderr.lines().find(|l| l.contains("marker prefix")).unwrap_or_else(|| panic!("no start line: {stderr}"));
-    let prefix = line.rsplit("marker prefix ").next().unwrap().trim_end_matches('.');
-    assert!(prefix.len() == 7 && prefix.starts_with("evo") && prefix[3..].chars().all(|c| c.is_ascii_digit() || c.is_ascii_lowercase()), "{line}");
+    let line = stderr.lines().find(|l| l.contains("marks what it writes")).unwrap_or_else(|| panic!("no start line: {stderr}"));
+    let tag = line.split("with the characters ").nth(1).unwrap().split_whitespace().next().unwrap();
+    assert!(tag.len() == 4 && tag.chars().all(|c| c.is_ascii_digit() || c.is_ascii_lowercase()), "{line}");
+    assert_eq!(line, format!("evocrawl: this scan marks what it writes with the characters {tag} (usually evo{tag}); markup it stores on the website is not removed."));
 }

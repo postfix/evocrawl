@@ -167,6 +167,13 @@ pub fn scan_tag() -> String {
     base36(scan_nonce(), 4)
 }
 
+/// The detectors whose writes carry the characters of the scan (`scan_tag`): `scan` names those
+/// characters on stderr when one of them is selected. The table of tests/scan_marks.rs must agree.
+pub const MARKING_DETECTORS: [&str; 10] = [
+    "xss", "ssti", "cmdi", "host-injection", "mass-assignment", "workflow-bypass", "race-limit-overrun",
+    "race-duplicate-resource", "enum-role", "grpcweb-mutate",
+];
+
 const NONCE_RANGE: u64 = 36 * 36 * 36 * 36;
 
 /// `n` in base 36 (digits, then lower-case letters), left-padded with `0` to `width` characters.

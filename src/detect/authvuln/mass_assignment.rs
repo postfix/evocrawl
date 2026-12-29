@@ -157,6 +157,11 @@ impl Detector for MassAssignmentDetector {
         "mass-assignment"
     }
 
+    /// An accepted probe can raise the role of the scan's own account.
+    fn may_change_account(&self) -> bool {
+        true
+    }
+
     /// One `Locus::JsonBody{base:"{}", path:[field]}` candidate per (mutating JSON REST op × protected
     /// field). Templated paths (unfilled `{…}`) are skipped (no concrete resource to write).
     fn candidates(&self, surface: &AttackSurface) -> Vec<Candidate> {

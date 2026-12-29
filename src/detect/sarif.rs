@@ -62,11 +62,23 @@ fn is_capped_idor(f: &Finding) -> bool {
     f.kind == "idor" && (f.evidence.contains("check not made") || f.evidence.contains("control gave no usable answer"))
 }
 
-/// Fingerprint a finding by `kind|method|endpoint|param`; a capped idor finding has its own (`|capped`), so
-/// code scanning keeps it apart from the checked finding of the same endpoint.
+/// Is this a stored-XSS finding (the evidence of the stored pass of `xss.rs` starts so)?
+fn is_stored_xss(f: &Finding) -> bool {
+    f.kind == "xss" && f.evidence.starts_with("stored xss")
+}
+
+/// Fingerprint a finding by `kind|method|endpoint|param`; a capped idor finding (`|capped`) and a
+/// stored-XSS finding (`|stored`) have their own, so code scanning keeps each apart from the checked
+/// or reflected finding of the same endpoint.
 fn fingerprint(f: &Finding) -> String {
-    let capped = if is_capped_idor(f) { "|capped" } else { "" };
-    fnv1a(&format!("{}|{}|{}|{}{capped}", f.kind, f.request.method, f.endpoint, f.param))
+    let variant = if is_capped_idor(f) {
+        "|capped"
+    } else if is_stored_xss(f) {
+        "|stored"
+    } else {
+        ""
+    };
+    fnv1a(&format!("{}|{}|{}|{}{variant}", f.kind, f.request.method, f.endpoint, f.param))
 }
 
 /// Build one SARIF `reportingDescriptor` (rule) from a representative finding of its kind.

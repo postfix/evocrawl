@@ -156,9 +156,31 @@ pub trait Detector: Send + Sync {
         harness: &'a Harness,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<Finding>>> + Send + 'a>>;
 
+    /// A pass over the whole surface, run once, when the candidates of every registered detector are
+    /// done, so that what it writes to the target cannot disturb another detector. A detector that
+    /// [may change the account](Detector::may_change_account) is the exception: the passes run before
+    /// the first of them. It sends through the harness, like [`Detector::run`], and may spend at most
+    /// `allowance` requests of the shared budget (`None`: no limit). The default does nothing.
+    fn after_candidates<'a>(
+        &'a self,
+        _surface: &'a AttackSurface,
+        _harness: &'a Harness,
+        _allowance: Option<usize>,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<Finding>>> + Send + 'a>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// Can the work of this detector change the account that the scan uses (its role, for one)? Then
+    /// no [`Detector::after_candidates`] pass runs after it, and the passes before it leave it half of
+    /// the remaining budget. Register such a detector last.
+    fn may_change_account(&self) -> bool {
+        false
+    }
+
     /// The fields this detector could not test (a gate refused the request, the answer was cut, the
     /// request failed), as one line with the count and the reasons; `None` when it tested every
-    /// field. `run_scan` logs it as a warning after the detector's last candidate, so a default
+    /// field. `run_scan` logs it as a warning when the detector has done its candidates and its
+    /// [`Detector::after_candidates`] pass, so a default
     /// build (which has no family-coverage table) never reads "nothing found" as "all tested". The
     /// text holds counts and fixed reasons only, no target text.
     fn untested(&self) -> Option<String> {
@@ -766,11 +788,43 @@ struct WithheldCandidate {
     url: &'static str,
 }
 
+/// Run the [`Detector::after_candidates`] pass of every detector, in registration order. With
+/// `changer_waits` (a detector that may change the account still has to run) a pass may spend half of
+/// what is left of the budget, otherwise all of it.
+async fn after_candidates_passes(
+    registry: &DetectorRegistry,
+    surface: &AttackSurface,
+    harness: &Harness,
+    changer_waits: bool,
+) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for detector in &registry.detectors {
+        let allowance = (harness.config.budget_max > 0).then(|| {
+            let left = harness.config.budget.load(std::sync::atomic::Ordering::Acquire);
+            if changer_waits { left / 2 } else { left }
+        });
+        match detector.after_candidates(surface, harness, allowance).await {
+            Ok(mut detector_findings) => findings.append(&mut detector_findings),
+            Err(e) => {
+                // the error text is target text: with secretscan on, a fixed marker instead
+                #[cfg(feature = "secretscan")]
+                let _ = &e;
+                #[cfg(feature = "secretscan")]
+                let e = "[target text withheld]";
+                tracing::warn!(detector = detector.name(), error = %e, "detector error after the candidates");
+            }
+        }
+    }
+    findings
+}
+
 // ── run_scan ──────────────────────────────────────────────────────────────────
 
 /// Run all registered detectors against the frozen surface (ENGINE-04a: no re-crawl).
 ///
 /// Each detector receives the candidates it requested, one at a time, through the shared harness.
+/// Each also runs its [`Detector::after_candidates`] pass: when the candidates of all of them are done,
+/// or before the first detector that [may change the account](Detector::may_change_account).
 /// All harness gates (scope, method, destructive, budget, rate) are enforced on every inject.
 pub async fn run_scan(
     surface: AttackSurface,
@@ -793,7 +847,13 @@ pub async fn run_scan(
     #[cfg(feature = "secretscan")]
     findings.extend(secret_findings_by_severity(&surface));
 
-    for detector in &registry.detectors {
+    // The passes over the whole surface run after the candidates of all detectors, but before the
+    // first detector that may change the account.
+    let first_changer = registry.detectors.iter().position(|d| d.may_change_account());
+    for (index, detector) in registry.detectors.iter().enumerate() {
+        if first_changer == Some(index) {
+            findings.append(&mut after_candidates_passes(&registry, &surface, &harness, true).await);
+        }
         let candidates = detector.candidates(&surface);
         for candidate in &candidates {
             #[cfg(feature = "secretscan")]
@@ -821,6 +881,14 @@ pub async fn run_scan(
                 }
             }
         }
+    }
+
+    if first_changer.is_none() {
+        findings.append(&mut after_candidates_passes(&registry, &surface, &harness, false).await);
+    }
+
+    // Read when a detector has done both parts, in registration order.
+    for detector in &registry.detectors {
         if let Some(note) = detector.untested() {
             tracing::warn!(detector = detector.name(), "{note}");
             notes.push(note);
