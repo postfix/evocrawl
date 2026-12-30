@@ -319,6 +319,11 @@ pub struct GraphQlArg {
     pub required: bool,
 }
 
+/// Tag in [`GraphQlOperation::recovery`] of a field whose guessed argument `crawl` confirmed: a query
+/// without a selection returned the value of the argument, so the field takes no selection.
+#[cfg(feature = "proto")]
+pub const GRAPHQL_ARG_CONFIRMED: &str = "undoc-graphql-arg";
+
 /// A recovered GraphQL operation (P36, GRAPHQL-01..03). Recovered via introspection OR the §9.5
 /// fallback ladder; exercised (queries only) through the P34 JSON door. Owned `String`/`Vec` only
 /// (RT:B1) so `AttackSurface` keeps `derive(Eq)`.

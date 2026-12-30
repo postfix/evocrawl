@@ -838,7 +838,7 @@ finding kinds/CWEs**.
 >   false `Confirmed` and never silently dropped (§9.3 absence-is-a-status).
 > - **Destructive-gate + idempotency-FP (DISCOVER-07):** confirmation probes against non-idempotent
 >   ops (POST/PUT/PATCH/DELETE, mutations, WS sends) are `PolicyBlocked` unless
->   `--allow-destructive`; only read-only idempotent ops (GET/HEAD/OPTIONS) use the K=3
+>   `crawl --evo-submit-forms`; only read-only idempotent ops (GET/HEAD/OPTIONS) use the K=3
 >   discriminator safely — so repeated trials never manufacture a false `Confirmed`/`EffectLink`.
 > - **State-pollution isolation:** each discovery sequence runs on a fresh run-scoped cookie jar
 >   (no cross-sequence contamination); schema-diff sentinels are run-scoped unguessable tokens.
@@ -847,7 +847,7 @@ finding kinds/CWEs**.
 >   with no `TraceInferred` variant makes a trace-inferred probe target non-constructible.
 > - No captured token/secret/PII value reaches findings/logs (the discriminator token is transient
 >   — minted, sent, checked, discarded). Only scan systems you are explicitly authorized to test; a
->   defined RoE is mandatory before enabling `--allow-destructive`.
+>   defined RoE is mandatory before enabling `--evo-submit-forms`.
 
 ## Race / TOCTOU business-logic detection (v14, `race`)
 
@@ -980,23 +980,37 @@ default rlib).
 **Opt-in, off by default (consent / rules-of-engagement).** Undocumented guessing is aggressive by
 nature, so it never fires implicitly: it activates ONLY behind the runtime flag **`--undoc-discovery`**
 (OFF even within a `discover` build — a `discover` crawl without the flag is behaviourally identical to
-v15/v18). **`--undoc-probe-budget`** sets the candidate cap `C` for each page (default 64). All probing is **black-box &
+v15/v18). **`--undoc-probe-budget`** sets the candidate cap `C` for each page with a form (default 64);
+GraphQL field candidates have the same cap on their own. The reserved discovery budget
+(`--evo-max-requests`), shared by all pages, bounds the total; with the default `0` there is no limit. All
+probing is **black-box &
 read-safe** (GET / read-classified GraphQL query POST only); a discovered **mutating** op stays
-`PolicyBlocked` without `--allow-destructive`, and GraphQL **mutation/subscription** discovery is
+`PolicyBlocked` without `crawl --evo-submit-forms`, and GraphQL **mutation/subscription** discovery is
 `PolicyBlocked` **by construction**. Every probe rides the **reserved scan-scoped `DiscoveryBudget`**
 through the ONE existing gated send chokepoint (scope→method→destructive→budget→rate; scope/SSRF
 dual-checked at the door and the frontier) — no new egress, no new send-class, no new door — so the
 shared detect budget is never touched. Use only against targets you are authorized to test.
 
-The `crawl` command currently registers only the OpenAPI/REST adapter, so the GraphQL rows below describe
-library support that `crawl` does not reach yet.
+**What `crawl` sends for GraphQL.** The candidate addresses of a page with a form are the page itself and
+the addresses its scripts name that are inside the scope, hold no blocked word, and were not seen only with
+`PUT`, `PATCH` or `DELETE`. Without `--evo-submit-forms` the path must contain `graphql`; with it, `/query`
+is enough. Up to 3 of them are asked `query { __typename }` in order, and fields are guessed at the first
+that answers as GraphQL. These `POST` requests are sent without `--evo-submit-forms`: each holds a query and
+no mutation. An answer counts only when it is a JSON object with `data` or a non-empty `errors` list and its
+status is not 401, 403, 408, 429 or 5xx. A field is confirmed when 2 of at most 3 guesses are accepted while
+an unknown control field is refused; `operation_reachable` is true only when such a guess ran without an
+error. The argument `filter` is confirmed in the same way: 2 guesses return its value inside `data` while the
+same value under an unknown argument name is refused as unknown. An argument that only an error text shows is
+not listed. Each address and field is probed once per crawl, for at most 1,000 addresses. A name check that
+gets no answer, 408, 429 or 5xx decides nothing and another page may repeat it, 3 times in all. A confirmed
+field is listed by name under `graphql_operations`.
 
 **Honest-only labels — a discovered op is a GUESS until a differential witness confirms it.** A guessed
 candidate is minted **quarantined**: it earns zero reward, credits no coverage, and never becomes
 surface or a finding until a calibrated oracle confirms it. A confirmed op folds back tagged
 `DiscoveryProvenance::Guessed` (a provenance VALUE — **zero new lattice variant**) + the reserved
 `guessed` evidence-string, deduped so a guessed op never collides with a spec op under the
-`(method,path)` dedup. An unconfirmed candidate is retained honestly `Unconfirmed` → `NotObserved`
+dedup by method and full address. An unconfirmed candidate is retained honestly `Unconfirmed` → `NotObserved`
 (**never** `NotPresent`, never a false clean).
 
 **Explicit per-family ceiling (OUT-21) — rendered in `evocrawl/discovery_coverage` across JSON /

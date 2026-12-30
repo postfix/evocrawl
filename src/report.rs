@@ -847,7 +847,17 @@ impl AttackSurface {
                 }
             },
             #[cfg(feature = "proto")]
-            graphql_operations: Vec::new(),
+            graphql_operations: {
+                // the fields the crawl's undocumented discovery confirmed
+                #[cfg(feature = "discover")]
+                {
+                    report.graphql_operations
+                }
+                #[cfg(not(feature = "discover"))]
+                {
+                    Vec::new()
+                }
+            },
             #[cfg(feature = "proto")]
             ws_endpoints: report.ws_endpoints,
             #[cfg(feature = "proto")]

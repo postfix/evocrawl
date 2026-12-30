@@ -346,6 +346,17 @@ fn the_selection_follows_the_return_type() {
     assert_eq!(ends, [false, false, false, false, false, true, true, true], "the five built-in scalars get no selection; an object, a list of objects and an unknown type get __typename");
 }
 
+/// `crawl` confirms a guessed argument only when a query without a selection returned its value, so the
+/// field takes none: a server refuses the whole query when a scalar has a selection.
+#[test]
+fn a_field_whose_argument_the_crawl_confirmed_gets_no_selection() {
+    let mut confirmed = op("adminUsers", "http://t.example/graphql", vec![arg("filter", "String")], "");
+    confirmed.recovery = "guessed+undoc-graphql-field+undoc-graphql-arg".into();
+    let cands = synthesize_protocol_candidates(&surface_of("http://t.example", vec![confirmed]));
+    assert_eq!(cands.len(), 1);
+    assert_eq!(query_of(&cands[0]).0, "query($p10_adminUsers_filter: String) { adminUsers(filter: $p10_adminUsers_filter) }");
+}
+
 #[test]
 fn operations_without_a_text_argument_give_no_candidate_and_are_counted() {
     let s = surface_of(
@@ -493,6 +504,17 @@ fn the_graphql_row_counts_what_was_sent_and_what_was_not() {
     let row = graphql_row(&partly);
     assert_eq!(row.status, CapabilityStatus::Degraded, "{row:?}");
     assert!(row.note.contains("1 operation(s) NOT sent: f (required argument `e` of type `Color!` cannot be filled"), "{}", row.note);
+}
+
+/// A field that `crawl` guessed has arguments that are not known; the row says so.
+#[test]
+fn the_graphql_row_does_not_claim_that_a_guessed_field_has_no_argument() {
+    let ep = "http://t.example/graphql";
+    let mut guessed = op("secrets", ep, vec![], "");
+    guessed.recovery = "guessed+undoc-graphql-field".to_string();
+    let row = graphql_row(&surface_of("http://t.example", vec![guessed, op("me", ep, vec![], "T")]));
+    assert!(row.note.contains("1 operation(s) have no free-text argument"), "{}", row.note);
+    assert!(row.note.contains("1 guessed operation(s) have arguments that are not known"), "{}", row.note);
 }
 
 // ── graphql-read-door: a query is a read, so it needs no --allow-destructive ─────────────────────

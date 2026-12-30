@@ -295,3 +295,57 @@ impl WithServer for RestOperation {
         self
     }
 }
+
+/// The same path on a second host is its own operation: deduplication is by method, origin and path.
+#[test]
+fn recovers_the_same_path_on_two_hosts_as_two_ops() {
+    let page = |url: &str| PageEntry { url: url.to_string(), status: 200, auth_state: "unauthenticated".to_string() };
+    let mut surface = surface_with(vec![
+        page("https://a.example.com/users"),
+        page("https://b.example.com/users"),
+        page("https://a.example.com/users?again=1"),
+    ]);
+    surface.discovered_endpoints = ["https://c.example.com/users", "http://a.example.com/users", "https://a.example.com:8443/users"]
+        .map(|url| evocrawl::surface::DiscoveredEndpoint { url: url.to_string(), method: "GET".to_string(), source: "js".to_string() })
+        .to_vec();
+    let ops = OpenApiAdapter::recover_from_surface(&surface);
+    let servers: Vec<&str> = ops.iter().map(|op| op.server.as_str()).collect();
+    assert_eq!(
+        servers,
+        [
+            "https://a.example.com",
+            "https://b.example.com",
+            "https://c.example.com",
+            "http://a.example.com",
+            "https://a.example.com:8443"
+        ]
+    );
+}
+
+/// Hosts are chosen by the target. A described operation is handed to a bounded number of them, the
+/// fetched ones first; the others stay operations of their own without the description.
+#[test]
+fn a_description_is_taken_over_by_a_bounded_number_of_hosts() {
+    let spec = OpenApiAdapter::import_spec(SPEC_JSON).expect("spec");
+    let mut surface = surface_with(vec![PageEntry {
+        url: "https://zz-seen.example.net/users".to_string(),
+        status: 200,
+        auth_state: "unauthenticated".to_string(),
+    }]);
+    surface.discovered_endpoints = (0..40)
+        .map(|n| evocrawl::surface::DiscoveredEndpoint {
+            url: format!("https://h{n:02}.example.net/users"),
+            method: "GET".to_string(),
+            source: "js".to_string(),
+        })
+        .collect();
+    let ops = OpenApiAdapter::fuse(spec, OpenApiAdapter::recover_from_surface(&surface));
+    let took: Vec<&str> = ops
+        .iter()
+        .filter(|op| op.provenance.iter().any(|p| p == "openapi-spec-other-host"))
+        .map(|op| op.server.as_str())
+        .collect();
+    assert_eq!(took.len(), 8, "{took:?}");
+    assert!(took.contains(&"https://zz-seen.example.net"), "the fetched page comes first: {took:?}");
+    assert_eq!(ops.iter().filter(|op| op.method == "GET" && op.path == "/users").count(), 42, "no operation is dropped");
+}

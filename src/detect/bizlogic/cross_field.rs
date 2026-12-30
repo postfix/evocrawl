@@ -590,7 +590,9 @@ impl Detector for CrossFieldDetector {
         #[cfg_attr(not(feature = "proto"), allow(unused_mut))]
         let mut blocked_money = 0usize;
         #[cfg(feature = "proto")]
-        let index = OpIndex::new(&surface.rest_operations);
+        let index = OpIndex::new(&surface.rest_operations, &surface.seed);
+        #[cfg(feature = "proto")]
+        let soap = super::probe::soap_operation_names(surface);
         #[cfg(feature = "proto")]
         for inv in &surface.declared_invariants {
             if !matches!(inv.kind, InvariantKind::CrossField) {
@@ -615,7 +617,7 @@ impl Detector for CrossFieldDetector {
                     cands.push(candidate);
                 }
                 None => {
-                    no_probe.push(format!("{} {}: {}", inv.method.to_uppercase(), inv.path, inv.field));
+                    no_probe.push(super::probe::unprobed_rule(inv, &soap));
                 }
             }
         }
@@ -890,7 +892,7 @@ mod tests {
     fn build_spec_product_equality() {
         let inv = mk_inv("quantity * unitPrice == totalPrice");
         let ops = vec![mk_op(true, None)];
-        let spec = build_crossfield_spec(&inv, &OpIndex::new(&ops)).unwrap();
+        let spec = build_crossfield_spec(&inv, &OpIndex::new(&ops, "")).unwrap();
         assert_eq!(spec.field, "totalPrice");
         assert_eq!(spec.locus_kind, LocusKind::Body);
         // quantity=2, unitPrice=10 ⇒ valid totalPrice=20.
@@ -904,13 +906,13 @@ mod tests {
     fn build_spec_body_absent_is_none() {
         let inv = mk_inv("quantity * unitPrice == totalPrice");
         let ops = vec![mk_op(false, None)]; // no request body
-        assert!(build_crossfield_spec(&inv, &OpIndex::new(&ops)).is_none());
+        assert!(build_crossfield_spec(&inv, &OpIndex::new(&ops, "")).is_none());
     }
 
     #[test]
     fn build_spec_unparseable_is_none() {
         let inv = mk_inv("a / b == c");
         let ops = vec![mk_op(true, None)];
-        assert!(build_crossfield_spec(&inv, &OpIndex::new(&ops)).is_none());
+        assert!(build_crossfield_spec(&inv, &OpIndex::new(&ops, "")).is_none());
     }
 }

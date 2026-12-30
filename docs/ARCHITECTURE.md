@@ -489,7 +489,7 @@ default graph.
   collaborator and correlates by exact token — deferred confirmation, `run_scan` byte-identical).
 - **Families** — `sqli-blind-time` (89), `cmdi-blind-time` (78), `sqli-blind-oob` (89),
   `cmdi-blind-oob` (78), `ssrf` (918), `xxe-oob` (611), `rfi` (98). OOB confidence set at correlation
-  (`ConfidenceRule::ByProtocol`: HTTP⇒Firm, DNS-only⇒Tentative). Read-safe corpus only.
+  (`ssrf`, `xxe-oob` and `rfi` use `ConfidenceRule::ByProtocol`: HTTP⇒Firm, DNS-only⇒Tentative; `sqli-blind-oob` and `cmdi-blind-oob` are Firm by a fixed rule). Read-safe corpus only.
 - **Collaborator (`src/oast/`)** — `Collaborator` trait + `InteractshClient` (origin-locked outbound
   polling; the ONE audited send-monopoly carve-out — its own `reqwest` is confined to `interactsh.rs`)
   + `LocalCollaborator` (opt-in capture-only DNS/HTTP listener) + `MockCollaborator` (net-free tests).
@@ -741,7 +741,7 @@ crate** — it activates already-shipped `proto-*` + the evo graph). Every v13 l
 always-compiled file is wholly `#[cfg(feature="discover")]`-gated, so the default single-static-musl
 binary compiles/links NONE of it — proven locally by the `nm` cfg-coverage gate
 (`tests/discover_cfg_coverage.rs`) + `cargo tree -e no-dev` (the default graph is byte-identical to
-v12; sha256 `a7753795…`). The discovery tree lives inside the `src/evo/**` send-monopoly scope.
+v12; package-set sha256 pinned in `tests/*_cfg_coverage.rs`). The discovery tree lives inside the `src/evo/**` send-monopoly scope.
 
 - **Substrate (`evo/gene.rs`, `evo/execute.rs`, `evo/discover.rs`; P74)** — a new submit-class gene
   `Action::Invoke` (`ElementRef` = `"op:<adapter>:<op-id>"`, `value` = serialized bindings) realized
@@ -760,7 +760,7 @@ v12; sha256 `a7753795…`). The discovery tree lives inside the `src/evo/**` sen
   with a ≥2-of-3 identical unguessable-token echo decision rule (ghost-op prevention; single
   observation never confirms). The reserved `DiscoveryBudget` partition wraps the metered Harness
   door so per-probe spend NEVER draws from the shared detect budget (RT-13). Non-idempotent
-  confirmation probes are `PolicyBlocked` (DISCOVER-07 idempotency-FP) unless `--allow-destructive`.
+  confirmation probes are `PolicyBlocked` (DISCOVER-07 idempotency-FP) unless `crawl --evo-submit-forms`.
 - **Op-level loop closure (`evo/discover.rs::ObservedOpRevealMap`, `evo/mod.rs::Engine::run`; P77)** —
   a confirmed `EffectLink` becomes an identifier-scoped reveal edge; the cfg-gated op-level
   dependency-ordered pass emits consumer `Invoke` genes whose bindings flow from the producer's
@@ -797,7 +797,7 @@ file is wholly `#[cfg(feature="race")]`-gated, so the default single-static-musl
 compiles/links NONE of it — proven locally by the `nm` cfg-coverage gate
 (`tests/race_cfg_coverage.rs`, default rlib carries no `race_burst`/`RaceLimitOverrunDetector`/
 `RaceDuplicateResourceDetector`/`RaceContract`/`RaceBudgets` symbol) + the no-always-compiled-source-diff
-guard + `cargo tree -e no-dev` (default graph byte-identical to v13; sha256 `a7753795…`;
+guard + `cargo tree -e no-dev` (default graph byte-identical to v13; package-set sha256 pinned in `tests/*_cfg_coverage.rs`;
 `Cargo.lock` diff empty). The whole `src/detect/race/**` tree lives inside the `detect::`
 send-monopoly scope; the concurrent burst primitive itself lives in `detect/harness.rs`.
 
@@ -863,7 +863,7 @@ structurally 0 for the production adapters). v15 makes the loop real, brings the
 composition. `discover` is extended to all six families
 (`["proto-openapi","proto-graphql","proto-ws","proto-soap","proto-asyncapi","proto-grpcweb"]`); every
 v15 line is `#[cfg(feature="discover")]`-gated, so the default single-static-musl binary stays
-byte-unchanged (nm cfg-coverage 2/2 + `cargo tree -e no-dev` sha256 `a7753795…`).
+byte-unchanged (nm cfg-coverage 2/2 + `cargo tree -e no-dev` package-set sha256 pinned in `tests/*_cfg_coverage.rs`).
 
 - **Runtime realize + dispatch (`evo/execute.rs`, `evo/discover.rs`; P84-85)** — `DefaultExecutor`
   realizes an `Action::Invoke` gene through the real gated door → `adapter.synthesize` →
@@ -909,7 +909,7 @@ off-by-default feature — `h2probe = ["inject","reqwest/http2"]`. Every v16 lin
 always-compiled file is wholly `#[cfg(feature="h2probe")]`-gated, so the default single-static-musl
 binary compiles/links NONE of it — proven locally by the `nm` cfg-coverage gate
 (`tests/h2probe_cfg_coverage.rs`, 2/2) + the no-always-compiled-source-diff guard + `cargo tree
--e no-dev` (default graph byte-identical to v15; sha256 `a7753795…`). **Honesty distinction (stated,
+-e no-dev` (default graph byte-identical to v15; package-set sha256 pinned in `tests/*_cfg_coverage.rs`). **Honesty distinction (stated,
 not hidden):** v16 IS the first milestone to add a new crate — **`h2`** — but ONLY in the `h2probe`
 graph (via reqwest's pure-Rust `http2` passthrough); the default `-e no-dev` graph gains no crate and
 no `aws-lc` is ever pulled (the ring provider is kept via `rustls-no-provider` + a ring-backed rustls
@@ -970,7 +970,7 @@ the adapter to an honest `Supported`. Everything is behind the off-by-default `p
 ["proto-grpcweb","dep:prost","dep:prost-reflect"]` feature; the whole `grpcweb_reflect` module + the
 `grpcweb_oracle` + every reflect line in an always-compiled file is `#[cfg]`-gated, so the default
 single-static-musl binary compiles/links NONE of it (nm cfg-coverage 4/4 + cargo-tree default-graph
-sha256 `a7753795…` unchanged + no-always-compiled-source-diff guard, `tests/grpcweb_reflect_cfg_coverage.rs`).
+package-set sha256 pinned in `tests/*_cfg_coverage.rs` unchanged + no-always-compiled-source-diff guard, `tests/grpcweb_reflect_cfg_coverage.rs`).
 **Honesty distinction (stated, not hidden):** this IS a milestone that adds new crates — `prost`/
 `prost-reflect`/`prost-types`/`prost-derive`/`itertools` — but ONLY in the reflect graph; the default
 `-e no-dev` graph gains no crate, and `protoc`/`tonic`/`prost-build` (runtime) never enter any graph.
@@ -1051,8 +1051,8 @@ Finishes the gRPC story with three legs on top of v17 reflection, each behind it
 feature and each earning ONLY what its code proves. Every v18 line in an always-compiled file is
 wholly `#[cfg(feature="proto-grpcweb-import|-mutate"|"proto-h2-reflect")]`-gated, so the default
 single-static-musl binary compiles/links NONE of it — proven locally by the nm cfg-coverage gate
-(`tests/v18_cfg_coverage.rs`, SEPARATE per-feature marker sets) + `cargo tree -e no-dev` sha256
-`a7753795…` + the no-always-compiled-source-diff guard. **Zero new crate in the DEFAULT graph.**
+(`tests/v18_cfg_coverage.rs`, SEPARATE per-feature marker sets) + `cargo tree -e no-dev` package-set sha256
+pinned in `tests/*_cfg_coverage.rs` + the no-always-compiled-source-diff guard. **Zero new crate in the DEFAULT graph.**
 
 - **Leg 2 — descriptor import (`proto-grpcweb-import = ["proto-grpcweb-reflect","discover"]`;
   IMPORT-01..04).** `protocol/grpcweb_import.rs::descriptor_pool_from_bytes` extracts each
@@ -1125,15 +1125,16 @@ GA-driven guessing runs during the crawl's evolutionary pass (`crawl::run_esm`, 
 the static-surface `scan` (which bind-ignores the mirrored flag);
 rides the EXISTING off-by-default `discover` feature — **no new cargo feature, zero new
 `[dependencies]`**; the default single-static-musl binary stays byte-unchanged (nm cfg-coverage
-`tests/discover_cfg_coverage.rs` + `cargo tree -e no-dev` sha256 `a7753795…`).
+`tests/discover_cfg_coverage.rs` + `cargo tree -e no-dev` package-set sha256 pinned in `tests/*_cfg_coverage.rs`).
 
 - **Opt-in quarantined gene-source (`evo/discover.rs::seed_undoc_op_genes`; P107, UNDOC-01).** Mints
   REST path-mutation / hidden-param + GraphQL query-field / guessed-argument candidates as
   `Action::Invoke` genes, each carrying the reserved `GUESSED_BINDING_KEY` marker + NON-canary
   bindings so the legacy single-shot `canary_echo`→`calibrated_ops`→`w_discover` path structurally
   CANNOT false-confirm it (✎RT-B1). A guessed candidate is behaviourally INERT until an oracle
-  confirms it — zero reward, zero coverage credit, zero surface promotion. Bounded by a per-scan
-  candidate cap `C` (`--undoc-probe-budget`) + the shared reserved `DiscoveryBudget` (no per-root
+  confirms it — zero reward, zero coverage credit, zero surface promotion. Bounded by a
+  candidate cap `C` for each page (`--undoc-probe-budget`; in `crawl` the GraphQL candidates have the same
+  cap on their own) + the shared reserved `DiscoveryBudget` (no per-root
   sub-reserve). The corpus ships as a NAMED `#[cfg(discover)]` fn in `DISCOVER_MARKERS` (a bare
   const is unsymbolized ⇒ invisible to the nm gate).
 - **REST Confirmed-witness oracle (`evo/discover.rs::undoc_oracle_confirm`; P108, UNDOC-03).** A NEW
@@ -1152,13 +1153,22 @@ rides the EXISTING off-by-default `discover` feature — **no new cargo feature,
   as an argument VALUE) enabling an arg-reflection witness that Confirms or lands `Degraded` when
   thin — a DISTINCT capability, never conflated with field-existence. Mutation/subscription discovery
   is `PolicyBlocked` by construction.
+  In `crawl`, a page's GraphQL address is the first of at most 3 in-scope candidates that answers
+  `query { __typename }` (`crawl.rs::graphql_candidates`); without `--evo-submit-forms` the path must
+  contain `graphql`. A guess counts only on a GraphQL answer (not 401/403/408/429/5xx; `data` or a
+  non-empty `errors`), 2 of at most 3 guess/control pairs confirm a field, and likewise its argument
+  (the value back inside `data`; the control, an unknown argument name, refused). `DiscoveryBudget` keeps
+  each verdict by a keyed digest of the address, for at most 1,000 addresses, so an address and field are
+  probed once per crawl; an undecided name check (no answer, 408, 429, 5xx) is repeated up to 3 times.
 - **Novel-surface fitness + fold-back (`evo/fitness.rs`, `evo/default_executor.rs`, `evo/discover.rs`;
   P110, UNDOC-02/05).** A `#[cfg(discover)] w_novel_ops` `Weights` dimension rewards
   `confirmed_undoc_ops` (the FP-guarded confirmed subset ONLY — a guessed-but-unconfirmed probe earns
   ZERO reward), appended at the END of the `score()` `let-f` rebind chain (dead-code-eliminated under
   default). Confirmed undocumented ops fold back `Guessed`-tagged (`DiscoveryProvenance::Guessed` +
   the reserved `guessed` evidence-string) into the frontier + v2 detect surface via the intact v15
-  `fold_ops_into_surface`, deduped so a guessed op never collides with a spec op `(method,path)`.
+  `fold_ops_into_surface`, deduped so a guessed op never collides with a spec op at the same method and full address.
+  GraphQL fields share one path, so `crawl` lists them by name in `graphql_operations` instead
+  (`crawl.rs::fold_graphql_ops`, once for each endpoint and name).
   A Confirmed undoc op additively credits BOTH `w_discover` (calibrated_ops) AND `w_novel_ops`
   (D110-DOUBLE-CREDIT) — the isolatable `w_novel_ops` steering is `confirmed_undoc_ops * w_novel_ops`.
 - **Honest output + comprehensive E2E + release (`evo/discover.rs::discovery_coverage_table`,
@@ -1180,7 +1190,8 @@ rides the EXISTING off-by-default `discover` feature — **no new cargo feature,
 
 **Honest fidelity + limits (v19).** Black-box + read-safe by default (GET / read-classified GraphQL
 query POST only); net-free tests only. Undocumented guessing is opt-in (OFF by default even under
-`discover`); a discovered mutating op stays `PolicyBlocked` without `--allow-destructive`. Send-monopoly
+`discover`); a discovered mutating op stays `PolicyBlocked` without `crawl --evo-submit-forms`.
+`--evo-max-requests` is the reserve all pages share; `0`, the default, is no limit. Send-monopoly
 held (the path-aware `sec_regression.rs` scan covers `src/evo/**`+`src/protocol/**`; the
 `_discover_bypass_direct_send` control FIRES under `--features test-bypass`); scope/SSRF dual-checked at
 the door + frontier. The `--release --target x86_64-unknown-linux-musl` build (default AND `--features

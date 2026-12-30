@@ -22,30 +22,36 @@ const DESCRIBED_ELSEWHERE: &str = "openapi-spec-other-host";
 
 /// Operations by (lower-cased method, path), in the order given. Built once per call of `candidates`.
 pub(super) struct OpIndex<'o> {
-    by_key: HashMap<(String, &'o str), Vec<&'o RestOperation>>,
+    /// For each operation also whether it is at the seed's origin.
+    by_key: HashMap<(String, &'o str), Vec<(bool, &'o RestOperation)>>,
 }
 
 impl<'o> OpIndex<'o> {
-    /// Index `ops`.
-    pub(super) fn new(ops: &'o [RestOperation]) -> Self {
-        let mut by_key: HashMap<(String, &'o str), Vec<&'o RestOperation>> = HashMap::with_capacity(ops.len());
+    /// Index `ops` of a surface whose seed is `seed`.
+    pub(super) fn new(ops: &'o [RestOperation], seed: &str) -> Self {
+        let origin = |address: &str| url::Url::parse(address).ok().map(|url| url.origin());
+        let seed = origin(seed);
+        let mut by_key: HashMap<(String, &'o str), Vec<(bool, &'o RestOperation)>> = HashMap::with_capacity(ops.len());
         for op in ops {
-            by_key.entry((op.method.to_ascii_lowercase(), op.path.as_str())).or_default().push(op);
+            let at_seed = seed.is_some() && origin(&op.server) == seed;
+            by_key.entry((op.method.to_ascii_lowercase(), op.path.as_str())).or_default().push((at_seed, op));
         }
         Self { by_key }
     }
 
     /// The operation of `inv`: same method (ignoring case) and the same path, and when the
     /// invariant names an address, the same server (no other operation is taken for it). Without an
-    /// address: the operation that a description names at its own address, then one that took over a
+    /// address: an operation at the seed's origin before one of any other host (the hosts are named
+    /// by the target, and the scope starts at the seed); then
+    /// the operation that a description names at its own address, then one that took over a
     /// description from another host, then any; among equals the one that was also seen (it is on
     /// the target), then the first in the given order.
     pub(super) fn find(&self, inv: &DeclaredInvariant) -> Option<&'o RestOperation> {
         let candidates = self.by_key.get(&(inv.method.to_ascii_lowercase(), inv.path.as_str()))?;
         if !inv.server.is_empty() {
-            return candidates.iter().copied().find(|op| op.server == inv.server);
+            return candidates.iter().map(|(_, op)| *op).find(|op| op.server == inv.server);
         }
-        candidates.iter().copied().min_by_key(|op| rank(op))
+        candidates.iter().min_by_key(|(at_seed, op)| (!at_seed, rank(op))).map(|(_, op)| *op)
     }
 }
 
@@ -100,7 +106,7 @@ mod tests {
     #[test]
     fn an_invariant_with_an_address_finds_the_operation_at_that_address_only() {
         let ops = [op("http://t", "/users", &["observed"]), op("http://t/api", "/users", &["openapi-spec"])];
-        let index = OpIndex::new(&ops);
+        let index = OpIndex::new(&ops, "");
         assert_eq!(index.find(&inv("http://t/api", "/users")).map(|o| o.server.as_str()), Some("http://t/api"));
         assert_eq!(index.find(&inv("http://t", "/users")).map(|o| o.server.as_str()), Some("http://t"));
         // an address that no operation has is no operation: nothing is sent to another one
@@ -115,15 +121,15 @@ mod tests {
             op("http://other", "/acc", &["js-callsite", "openapi-spec-other-host"]),
             op("http://t/v1", "/acc", &["openapi-spec"]),
         ];
-        let index = OpIndex::new(&ops);
+        let index = OpIndex::new(&ops, "");
         assert_eq!(index.find(&inv("", "/acc")).map(|o| o.server.as_str()), Some("http://t/v1"));
         // without a described one, the one that took a description over
         let ops = [op("http://t", "/acc", &["js-callsite"]), op("http://other", "/acc", &["js-callsite", "openapi-spec-other-host"])];
-        assert_eq!(OpIndex::new(&ops).find(&inv("", "/acc")).map(|o| o.server.as_str()), Some("http://other"));
+        assert_eq!(OpIndex::new(&ops, "").find(&inv("", "/acc")).map(|o| o.server.as_str()), Some("http://other"));
         // among described ones, one that was also seen; with nothing to tell them apart, the first
         let ops = [op("http://a", "/acc", &["openapi-spec"]), op("http://b", "/acc", &["observed", "openapi-spec"])];
-        assert_eq!(OpIndex::new(&ops).find(&inv("", "/acc")).map(|o| o.server.as_str()), Some("http://b"));
+        assert_eq!(OpIndex::new(&ops, "").find(&inv("", "/acc")).map(|o| o.server.as_str()), Some("http://b"));
         let ops = [op("http://a", "/acc", &["observed"]), op("http://b", "/acc", &["observed"])];
-        assert_eq!(OpIndex::new(&ops).find(&inv("", "/acc")).map(|o| o.server.as_str()), Some("http://a"));
+        assert_eq!(OpIndex::new(&ops, "").find(&inv("", "/acc")).map(|o| o.server.as_str()), Some("http://a"));
     }
 }

@@ -606,7 +606,7 @@ impl Detector for RaceDuplicateResourceDetector {
             }
             CapabilityStatus::Degraded => {
                 "burst weakened via observable proxies (< K supplied identities ⇒ shared-identity \
-                 burst, and/or a non-trivial --rate-limit spaces the burst); distinct-connection \
+                 burst, and/or a non-trivial --rate spaces the burst); distinct-connection \
                  count is non-observable"
                     .to_string()
             }

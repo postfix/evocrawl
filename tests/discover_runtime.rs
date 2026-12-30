@@ -606,3 +606,26 @@ async fn coordinator_folds_discovered_op_into_detect_surface() {
         "the discovered concrete-GET endpoint folds into the frontier seeds: {seeds:?}"
     );
 }
+
+/// The same path confirmed on two hosts is two operations with two addresses; a base path in the
+/// server still counts as part of the path.
+#[test]
+fn fold_keeps_the_same_path_of_two_hosts_apart() {
+    let op = |endpoint: &str| RecoveredOperation {
+        adapter: "openapi".into(),
+        id: format!("GET {endpoint}"),
+        method: "GET".into(),
+        endpoint: endpoint.into(),
+        reachable: true,
+        ..Default::default()
+    };
+    let mut rest = Vec::new();
+    let urls = fold_ops_into_surface(&[op("http://a.example/admin"), op("http://b.example/admin"), op("http://a.example/admin")], &mut rest);
+    assert_eq!(urls, ["http://a.example/admin", "http://b.example/admin"]);
+    assert_eq!(rest.len(), 2);
+
+    rest[0].server = "http://a.example/api".into();
+    rest[0].path = "/admin".into();
+    fold_ops_into_surface(&[op("http://a.example/api/admin")], &mut rest);
+    assert_eq!(rest.len(), 2, "a guess at a described address is not added: {rest:?}");
+}

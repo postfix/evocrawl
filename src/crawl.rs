@@ -75,7 +75,7 @@ pub struct EvoRunConfig {
     /// byte-identical to v15/v18 (no undocumented probes). Requires `--evo`.
     #[cfg(feature = "discover")]
     pub undoc_discovery: bool,
-    /// v19.0 UNDOC-01: per-scan undocumented-candidate cap `C` (0 ⇒ [`crate::evo::DEFAULT_UNDOC_CANDIDATE_CAP`]).
+    /// v19.0 UNDOC-01: per-page undocumented-candidate cap `C` (0 ⇒ [`crate::evo::DEFAULT_UNDOC_CANDIDATE_CAP`]).
     #[cfg(feature = "discover")]
     pub undoc_probe_budget: usize,
 }
@@ -313,8 +313,9 @@ pub struct CrawlReport {
     #[cfg(feature = "secretscan")]
     #[serde(skip_serializing_if = "crate::secretscan::Coverage::is_complete")]
     pub secret_coverage: crate::secretscan::Coverage,
-    /// Where the aggregate admission of this crawl stopped (a keyed fingerprint, no value); never
-    /// serialized, so it exists only while the crawl runs.
+    /// Where the aggregate admission of this crawl stopped: the sort key of the first group that did
+    /// not fit, a cost and a location. The location holds its address as served, which can contain a
+    /// credential; it is never serialized, so it exists only while the crawl runs.
     #[cfg(feature = "secretscan")]
     #[serde(skip)]
     pub(crate) secret_admission: crate::secretscan::AdmissionCut,
@@ -352,6 +353,11 @@ pub struct CrawlReport {
     #[cfg(feature = "discover")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rest_operations: Vec<RestOperation>,
+    /// Undocumented GraphQL query fields that `--undoc-discovery` confirmed; copied into the surface
+    /// like `rest_operations`. Empty unless the `discover` feature is on.
+    #[cfg(feature = "discover")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub graphql_operations: Vec<crate::surface::GraphQlOperation>,
     /// Keys of the entries above that are deduplicated while the crawl runs (never serialized).
     #[serde(skip)]
     seen: Seen,
@@ -424,6 +430,11 @@ struct Seen {
     #[cfg(feature = "proto")]
     ws: std::collections::HashSet<String>,
     evo_endpoints: std::collections::HashSet<String>,
+    /// (method, address) and (address, name) of the confirmed operations listed
+    #[cfg(feature = "discover")]
+    rest_operations: std::collections::HashSet<(String, String)>,
+    #[cfg(feature = "discover")]
+    graphql_operations: std::collections::HashSet<(String, String)>,
     robots: std::collections::HashSet<String>,
     destructive: std::collections::HashSet<String>,
     off_scope: std::collections::HashSet<String>,
@@ -449,7 +460,10 @@ impl Serialize for CrawlReport {
         #[cfg(feature = "proto")]
         { outward.ws_endpoints = surface.ws_endpoints; }
         #[cfg(feature = "discover")]
-        { outward.rest_operations = surface.rest_operations; }
+        {
+            outward.rest_operations = surface.rest_operations;
+            outward.graphql_operations = surface.graphql_operations;
+        }
         outward.skipped_destructive.iter_mut().for_each(redact);
         outward.skipped_robots.iter_mut().for_each(redact);
         outward.off_scope.iter_mut().for_each(redact);
@@ -508,6 +522,8 @@ impl CrawlReport {
             ws_endpoints: Vec::new(),
             #[cfg(feature = "discover")]
             rest_operations: Vec::new(),
+            #[cfg(feature = "discover")]
+            graphql_operations: Vec::new(),
             seen: Seen::default(),
         }
     }
@@ -536,6 +552,8 @@ impl CrawlReport {
             ws_endpoints: self.ws_endpoints.clone(),
             #[cfg(feature = "discover")]
             rest_operations: self.rest_operations.clone(),
+            #[cfg(feature = "discover")]
+            graphql_operations: self.graphql_operations.clone(),
             ..CrawlReport::new(&self.seed)
         }
     }
@@ -681,7 +699,7 @@ struct EvoCtx {
     /// v19.0 UNDOC-01 (opt-in): mint QUARANTINED guessed candidates in `run_esm` when set.
     #[cfg(feature = "discover")]
     undoc_discovery: bool,
-    /// v19.0 UNDOC-01: per-scan guessed-candidate cap `C` handed to `seed_undoc_op_genes`.
+    /// v19.0 UNDOC-01: per-page guessed-candidate cap `C` handed to `seed_undoc_op_genes`.
     #[cfg(feature = "discover")]
     undoc_probe_budget: usize,
 }
@@ -855,6 +873,8 @@ async fn run_esm(
     }
 
     // Default no-browser path (byte-identical to pre-P19 behavior when `discover` is off).
+    #[cfg(feature = "discover")]
+    let harness = Arc::clone(&evo.harness);
     let mut exec = DefaultExecutor::new(evo.harness, forms);
 
     // v15.0 DISCOVER-10 (P85): hand the coordinator-owned adapter registry + the SCAN-SCOPED shared
@@ -897,7 +917,24 @@ async fn run_esm(
         // confirm/reward chain by the executor's quarantine guard; all confirm-crediting is deferred
         // to P108/P109. Capped at `undoc_probe_budget` (✎RT-m1); the reserve is the single shared Arc.
         if evo.undoc_discovery {
+            // GraphQL fields are probed at the first address of the page that answers as GraphQL.
+            // They have their own allowance of `undoc_probe_budget`: the REST candidates come
+            // first and would otherwise take the whole one.
+            let adapter = crate::protocol::graphql::GraphQlAdapter::new();
+            let mut graphql: Vec<crate::protocol::RecoveredOperation> = Vec::new();
+            for endpoint in graphql_candidates(&surface, &harness.config).into_iter().take(MAX_GRAPHQL_CHECKS) {
+                if crate::evo::discover::graphql_answers(&adapter, &harness, &evo.discovery_budget, &endpoint).await {
+                    graphql.push(crate::protocol::RecoveredOperation {
+                        adapter: crate::protocol::graphql::GraphQlAdapter::CAPABILITY_ID.to_string(),
+                        endpoint,
+                        ..Default::default()
+                    });
+                    break;
+                }
+            }
+            candidates.retain(|op| op.adapter != crate::protocol::graphql::GraphQlAdapter::CAPABILITY_ID);
             pool.extend(crate::evo::seed_undoc_op_genes(&candidates, evo.undoc_probe_budget));
+            pool.extend(crate::evo::seed_undoc_op_genes(&graphql, evo.undoc_probe_budget));
         }
     }
 
@@ -955,6 +992,76 @@ async fn run_esm(
         out.discovered_ops = exec.recovered_operations().to_vec();
     }
     out
+}
+
+/// How many addresses of one page are asked whether they speak GraphQL.
+#[cfg(feature = "discover")]
+const MAX_GRAPHQL_CHECKS: usize = 3;
+
+/// The addresses of a page's surface where GraphQL may be asked for, in the order of the surface: in
+/// scope, without a blocked word, and not seen only with `PUT`, `PATCH` or `DELETE`. A probe is a
+/// `POST`, so without the permission to submit forms the path must say `graphql`; `/query` alone
+/// is also the name of ordinary endpoints that write.
+#[cfg(feature = "discover")]
+fn graphql_candidates(surface: &crate::report::AttackSurface, config: &crate::detect::harness::ScanConfig) -> Vec<String> {
+    let writes = |method: &str| ["PUT", "PATCH", "DELETE"].iter().any(|m| method.eq_ignore_ascii_case(m));
+    // looked up once: a page names as many addresses as it likes
+    let readable: std::collections::HashSet<&str> = surface
+        .pages
+        .iter()
+        .map(|page| page.url.as_str())
+        .chain(surface.discovered_endpoints.iter().filter(|d| !writes(&d.method)).map(|d| d.url.as_str()))
+        .collect();
+    crate::protocol::graphql::GraphQlAdapter::discover_endpoints(surface)
+        .into_iter()
+        .filter(|endpoint| readable.contains(endpoint.as_str()))
+        .filter(|endpoint| {
+            Url::parse(endpoint).is_ok_and(|url| {
+                config.scope.in_scope(&url)
+                    && !is_destructive(&url, &config.destructive_blocklist)
+                    && (config.allow_destructive || url.path().to_ascii_lowercase().contains("graphql"))
+            })
+        })
+        .collect()
+}
+
+/// List the confirmed GraphQL query fields, once for each endpoint and name, charged to the page
+/// like the other results of its pass. `recovery` holds the evidence tags; an argument is listed
+/// when its value was reflected.
+#[cfg(feature = "discover")]
+fn fold_graphql_ops(ops: Vec<crate::protocol::RecoveredOperation>, report: &mut CrawlReport, share: &mut PageShare) {
+    for op in ops {
+        let Some((op_type, name)) = op.id.split_once(' ') else {
+            continue;
+        };
+        let key = (op.endpoint.clone(), name.to_string());
+        if report.seen.graphql_operations.contains(&key)
+            || !share.admit(&mut report.seen.multiplied, op.endpoint.len() + name.len())
+        {
+            continue;
+        }
+        report.seen.graphql_operations.insert(key);
+        let args = if op.evidence.iter().any(|tag| tag == crate::surface::GRAPHQL_ARG_CONFIRMED) {
+            vec![crate::surface::GraphQlArg {
+                name: crate::evo::discover::UNDOC_GRAPHQL_ARG.to_string(),
+                type_name: "String".to_string(),
+                required: false,
+            }]
+        } else {
+            Vec::new()
+        };
+        report.graphql_operations.push(crate::surface::GraphQlOperation {
+            name: name.to_string(),
+            op_type: op_type.to_string(),
+            mutating: op_type != "query",
+            recovery: op.evidence.join("+"),
+            schema_existence: true,
+            operation_reachable: op.reachable,
+            endpoint: op.endpoint,
+            args,
+            return_type: String::new(),
+        });
+    }
 }
 
 /// Fold a batch of ESM outputs into the frontier + surface at the coordinator's determinism
@@ -1093,9 +1200,33 @@ fn apply_esm_batch(
         // surface (`report.rest_operations`, deduped) and enqueue their concrete reachable-GET
         // endpoints as scored frontier seeds (through the SAME content-dedup + scope/depth gates the
         // evo reveal seeds use). Deterministic — the batch is already `page_url`-sorted above.
+        // GraphQL fields have no path of their own: they are listed by name, not as REST operations.
+        #[cfg(feature = "discover")]
+        let (graphql_ops, rest_ops): (Vec<_>, Vec<_>) = esm
+            .discovered_ops
+            .into_iter()
+            .partition(|op| op.adapter == crate::protocol::graphql::GraphQlAdapter::CAPABILITY_ID);
+        #[cfg(feature = "discover")]
+        fold_graphql_ops(graphql_ops, report, &mut share);
+        // the REST operations are charged the same way; one that is listed is not charged again
+        #[cfg(feature = "discover")]
+        let rest_ops: Vec<_> = rest_ops
+            .into_iter()
+            .filter(|op| {
+                let key = (op.method.to_ascii_uppercase(), op.endpoint.clone());
+                if report.seen.rest_operations.contains(&key) {
+                    return false;
+                }
+                let admitted = share.admit(&mut report.seen.multiplied, op.endpoint.len() + op.id.len());
+                if admitted {
+                    report.seen.rest_operations.insert(key);
+                }
+                admitted
+            })
+            .collect();
         #[cfg(feature = "discover")]
         for op_url in crate::evo::fold_ops_into_surface(
-            &esm.discovered_ops,
+            &rest_ops,
             &mut report.rest_operations,
         ) {
             let key = idor::normalize(&op_url);
@@ -1608,6 +1739,7 @@ async fn crawl_core(
             let adapters: Arc<Vec<Arc<dyn crate::protocol::ProtocolAdapter>>> = Arc::new(vec![
                 Arc::new(crate::protocol::openapi::OpenApiAdapter::new())
                     as Arc<dyn crate::protocol::ProtocolAdapter>,
+                Arc::new(crate::protocol::graphql::GraphQlAdapter::new()),
             ]);
             #[cfg(feature = "discover")]
             let discovery_policy = crate::protocol::DiscoveryPolicy {
@@ -2540,8 +2672,9 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem, #[cfg(feature = "secretscan"
             #[cfg(feature = "secretscan")]
             let (literal_tx, literal_rx) = std::sync::mpsc::channel();
 
-            // The text copy is made after the scan, so the JSON walk's scratch is freed first and a
-            // worker never holds the body, the walk's scratch and a decoded copy at once.
+            // The text copy is made after the scan, so the scratch of the JSON walk over a JSON body is
+            // freed first. The JSON data scripts of a page are walked later, by the ladder's script
+            // walk, while the body and this copy are held.
             let body = String::from_utf8_lossy(&bytes).into_owned();
 
             // AUTH-06: a login/logout marker in a returned HTML page also signals auth loss.
@@ -2885,6 +3018,69 @@ mod tests {
         let mut evo_seen = std::collections::HashSet::new();
         let mut states = std::collections::HashMap::new();
         apply_esm_batch(vec![esm], frontier, report, &opts, scope, &mut evo_seen, &mut states);
+    }
+
+    /// An operation that the pass of a page confirmed.
+    #[cfg(feature = "discover")]
+    fn confirmed(adapter: &str, id: &str, method: &str, endpoint: &str) -> crate::protocol::RecoveredOperation {
+        crate::protocol::RecoveredOperation {
+            adapter: adapter.into(),
+            id: id.into(),
+            method: method.into(),
+            endpoint: endpoint.into(),
+            ..Default::default()
+        }
+    }
+
+    /// Confirmed GraphQL fields and REST operations are charged like the other results of the pass:
+    /// a page with no room left keeps none, and a repeat is listed once.
+    #[cfg(feature = "discover")]
+    #[test]
+    fn confirmed_operations_are_charged_to_the_page() {
+        let (_opts, _seed, scope, mut frontier, mut report) = absorb_fixture();
+        let found = |received| {
+            let mut esm = esm_output("http://in.test/", received, Vec::new());
+            esm.discovered_ops = vec![
+                confirmed("graphql", "query admin", "query", "http://in.test/graphql"),
+                confirmed("openapi", "GET http://in.test/admin", "GET", "http://in.test/admin"),
+            ];
+            esm
+        };
+        report.seen.multiplied = Multiplied::with_total(0);
+        apply_one(found(0), &mut report, &mut frontier, &scope);
+        assert!(report.graphql_operations.is_empty(), "{:?}", report.graphql_operations);
+        assert!(report.rest_operations.is_empty(), "{:?}", report.rest_operations);
+        assert_eq!(report.seen.multiplied.left_out, 2);
+
+        report.seen.multiplied = Multiplied::with_total(1_000);
+        apply_one(found(0), &mut report, &mut frontier, &scope);
+        // "http://in.test/graphql" + "admin"
+        assert_eq!((report.graphql_operations.len(), report.rest_operations.len()), (1, 1));
+        let left = report.seen.multiplied.left;
+        assert!(left <= 1_000 - 27, "{left}");
+        apply_one(found(0), &mut report, &mut frontier, &scope);
+        assert_eq!((report.graphql_operations.len(), report.rest_operations.len()), (1, 1));
+        assert_eq!(report.seen.multiplied.left, left, "a repeat is charged again");
+    }
+
+    /// The written report does not hold a credential that the address of a confirmed field carries.
+    #[cfg(all(feature = "discover", feature = "secretscan"))]
+    #[test]
+    fn the_written_report_redacts_the_address_of_a_confirmed_field() {
+        let (_opts, _seed, scope, mut frontier, mut report) = absorb_fixture();
+        let token = "ghp_0123456789abcdefghij0123456789abcdef";
+        let mut esm = esm_output("http://in.test/", 10_000, Vec::new());
+        esm.discovered_ops =
+            vec![confirmed("graphql", "query admin", "query", &format!("http://in.test/graphql?k={token}"))];
+        apply_one(esm, &mut report, &mut frontier, &scope);
+        // the pages of the crawl reported the credential
+        report.secret_findings =
+            crate::secretscan::scan_body(token, "http://in.test/", crate::secretscan::SourceKind::InlineScript);
+        assert_eq!(report.graphql_operations.len(), 1);
+        // the findings carry the credential by design; the list of operations does not
+        let written = serde_json::to_value(&report).unwrap();
+        let listed = written["graphql_operations"].to_string();
+        assert!(listed.contains("admin") && !listed.contains(token), "{listed}");
     }
 
     /// What `--evo` stores is charged like what a page names: the seeds, their provenance list and

@@ -8,6 +8,8 @@
 //!   cargo test --features bizlogic --test soap_invariants
 #![cfg(feature = "bizlogic")]
 
+mod common;
+
 use evocrawl::protocol::soap::SoapAdapter;
 use evocrawl::surface::{InvariantKind, InvariantSource};
 
@@ -215,4 +217,32 @@ fn output_is_deterministic_across_runs() {
     let a = SoapAdapter::import_invariants(&wsdl);
     let b = SoapAdapter::import_invariants(&wsdl);
     assert_eq!(a, b, "spec-derived SOAP output must be deterministic (sorted)");
+}
+
+/// A rule that a WSDL declares is for a SOAP operation, which these detectors do not probe: the
+/// coverage row of its family names the rule and says why.
+#[test]
+fn a_wsdl_rule_is_reported_as_found_and_not_probed() {
+    use evocrawl::detect::Detector;
+    use evocrawl::detect::bizlogic::{EnumRoleDetector, NonNegativeDetector, NumericBoundsDetector};
+
+    let wsdl = wsdl_11_with_types("http://fixture.invalid/calc");
+    let mut surface = common::blank_surface("http://fixture.invalid");
+    surface.soap_operations = SoapAdapter::import_wsdl(&wsdl);
+    surface.declared_invariants = SoapAdapter::import_invariants(&wsdl);
+    let detectors: [Box<dyn Detector>; 3] = [
+        Box::new(NumericBoundsDetector::new()),
+        Box::new(NonNegativeDetector::new()),
+        Box::new(EnumRoleDetector::new(Vec::new())),
+    ];
+    for detector in detectors {
+        assert!(detector.candidates(&surface).is_empty(), "nothing is sent for a WSDL rule");
+        let row = &detector.family_coverage()[0];
+        assert!(
+            row.note.contains("rule(s) gave no probe") && row.note.contains("SOAP operation, which is not probed"),
+            "{}: {}",
+            row.family,
+            row.note
+        );
+    }
 }

@@ -894,3 +894,16 @@ async fn an_old_minus_one_on_the_target_is_not_called_persisted() {
     assert!(!findings[0].evidence.contains("persisted"), "{}", findings[0].evidence);
     assert_ne!(det.family_coverage()[0].status, CapabilityStatus::Degraded);
 }
+
+/// A declared rule whose operation is not in the surface gives no probe: the row says that a rule
+/// was declared and names it, not that none was.
+#[test]
+fn a_rule_that_gives_no_probe_is_named_not_reported_as_undeclared() {
+    let mut surface = get_surface("http://fixture.invalid", "/pay", InvariantSource::Declared);
+    surface.declared_invariants[0].path = "/absent".into();
+    let detector = NonNegativeDetector::new();
+    assert!(detector.candidates(&surface).is_empty());
+    let row = &detector.family_coverage()[0];
+    assert_eq!(row.status, CapabilityStatus::Unassessed, "{}", row.note);
+    assert!(row.note.contains("1 rule(s) gave no probe") && row.note.contains("GET /absent: amount"), "{}", row.note);
+}

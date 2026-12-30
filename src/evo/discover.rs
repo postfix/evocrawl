@@ -257,96 +257,41 @@ pub fn parse_op_ref(element_ref: &ElementRef) -> Option<(&str, &str)> {
 
 /// Parse an Invoke gene's `value` (a JSON object string of bindings) into `Vec<(name, value)>`.
 ///
-/// Returns an empty vec if `value` is `None` or not a JSON object. P74 is schema-blind: the
-/// caller supplies explicit bindings; P75's `synthesize` draws bindings from the inferred
-/// schema. Hand-rolled (NO serde_json dependency on the gene — the value is already a string;
-/// this parse is a convenience for the realization helper).
+/// Returns an empty vec if `value` is `None` or not a JSON object. The pairs keep the order of the
+/// text; a value that is no string is given as its JSON text. P74 is schema-blind: the caller
+/// supplies explicit bindings; P75's `synthesize` draws bindings from the inferred schema.
 pub fn parse_bindings(gene: &Gene) -> Vec<(String, String)> {
     let Some(raw) = &gene.value else {
         return Vec::new();
     };
-    // The value is a JSON object string, e.g. `{"id":"42","name":"esm"}`. Hand-roll the
-    // parse: extract `"key":"value"` pairs. This is deliberately simple — the real schema
-    // inference (P75 normalize) does the heavy lifting; here we just need the bindings the
-    // caller serialized.
-    parse_simple_json_object(raw)
+    serde_json::from_str::<Bindings>(raw).map(|bindings| bindings.0).unwrap_or_default()
 }
 
-/// Parse a flat JSON object of string→string pairs into a vec, preserving key order.
-///
-/// Tolerates whitespace. Non-string values (numbers, bools, null) are stringified. Nested
-/// objects/arrays are NOT supported (P74 bindings are flat; P75 may extend). Returns empty
-/// on any parse failure (the realization helper treats unparseable bindings as "no bindings"
-/// — `synthesize` then gets an empty slice, which is the schema-blind default).
-fn parse_simple_json_object(raw: &str) -> Vec<(String, String)> {
-    let trimmed = raw.trim();
-    if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
-        return Vec::new();
-    }
-    let inner = &trimmed[1..trimmed.len() - 1];
-    let mut out = Vec::new();
-    let mut depth = 0i32;
-    let mut current = String::new();
-    for ch in inner.chars() {
-        match ch {
-            '{' | '[' => {
-                depth += 1;
-                current.push(ch);
+/// The pairs of a binding object, in the order of its text.
+struct Bindings(Vec<(String, String)>);
+
+impl<'de> serde::Deserialize<'de> for Bindings {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Pairs;
+        impl<'de> serde::de::Visitor<'de> for Pairs {
+            type Value = Bindings;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an object of bindings")
             }
-            '}' | ']' => {
-                depth -= 1;
-                current.push(ch);
-            }
-            ',' if depth == 0 => {
-                if let Some(pair) = parse_key_value(&current) {
-                    out.push(pair);
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Bindings, A::Error> {
+                let mut pairs = Vec::new();
+                while let Some((key, value)) = map.next_entry::<String, serde_json::Value>()? {
+                    let value = match value {
+                        serde_json::Value::String(text) => text,
+                        other => other.to_string(),
+                    };
+                    pairs.push((key, value));
                 }
-                current.clear();
+                Ok(Bindings(pairs))
             }
-            c => current.push(c),
         }
+        deserializer.deserialize_map(Pairs)
     }
-    if !current.trim().is_empty() && let Some(pair) = parse_key_value(&current) {
-        out.push(pair);
-    }
-    out
-}
-
-/// Parse one `"key":"value"` (or `"key":value`) entry.
-fn parse_key_value(entry: &str) -> Option<(String, String)> {
-    let entry = entry.trim();
-    let colon = entry.find(':')?;
-    let key_part = entry[..colon].trim();
-    let val_part = entry[colon + 1..].trim();
-    let key = unquote(key_part)?;
-    // Value: if quoted, unquote; otherwise take as-is (number/bool/null stringified).
-    let value = if val_part.starts_with('"') && val_part.ends_with('"') {
-        unquote(val_part)?
-    } else {
-        val_part.to_string()
-    };
-    Some((key, value))
-}
-
-/// Strip surrounding double quotes + simple escape unescape (`\"` → `"`, `\\` → `\`).
-fn unquote(s: &str) -> Option<String> {
-    if s.len() < 2 || !s.starts_with('"') || !s.ends_with('"') {
-        return None;
-    }
-    let inner = &s[1..s.len() - 1];
-    let mut out = String::with_capacity(inner.len());
-    let mut esc = false;
-    for ch in inner.chars() {
-        if esc {
-            out.push(ch);
-            esc = false;
-        } else if ch == '\\' {
-            esc = true;
-        } else {
-            out.push(ch);
-        }
-    }
-    Some(out)
 }
 
 // ── Op-level dependency-ordered insertion (RT-01) ──────────────────────────────
@@ -918,6 +863,68 @@ pub const CONFIRM_THRESHOLD: usize = 2;
 #[derive(Debug, Clone)]
 pub struct DiscoveryBudget {
     inner: crate::detect::harness::EnumBudget,
+    /// What the GraphQL probes of those who share this partition have found, so that one question is
+    /// asked once.
+    graphql: std::sync::Arc<GraphQlVerdicts>,
+}
+
+/// The addresses whose answers are kept, for a whole crawl. The site chooses its addresses: beyond
+/// this number none is probed. With the 25 answers of an address this stays under 10 MB.
+const MAX_GRAPHQL_ADDRESSES: usize = 1_000;
+
+/// How often `query { __typename }` is sent to an address that does not give a decision.
+#[cfg(feature = "discover")]
+const MAX_NAME_CHECKS: usize = 3;
+
+/// What the GraphQL probes have found, by address. An address is kept as a digest of 128 bits under
+/// keys of this crawl, never as the text, which the site chooses (up to about 65,000 bytes).
+#[derive(Debug, Default)]
+struct GraphQlVerdicts {
+    keys: std::collections::hash_map::RandomState,
+    addresses: parking_lot::Mutex<std::collections::HashMap<u128, std::sync::Arc<AddressVerdicts>>>,
+    full_logged: std::sync::atomic::AtomicBool,
+}
+
+/// The answers of one address. A cell is filled once, also when several pages ask at the same time.
+#[derive(Debug, Default)]
+struct AddressVerdicts {
+    /// Whether the address speaks GraphQL, and how often it was asked.
+    speaks: tokio::sync::OnceCell<bool>,
+    asked: std::sync::atomic::AtomicUsize,
+    /// By (field, argument); the argument is empty for the field itself.
+    probes: parking_lot::Mutex<std::collections::HashMap<(String, String), Verdict>>,
+}
+
+/// One answer: empty until the first who asks has it. `None`: not confirmed; `Some(true)`: confirmed
+/// and a query for it was executed.
+type Verdict = std::sync::Arc<tokio::sync::OnceCell<Option<bool>>>;
+
+#[cfg(feature = "discover")]
+impl GraphQlVerdicts {
+    /// The answers of `endpoint`, or `None` when no further address is taken.
+    fn address(&self, endpoint: &str) -> Option<std::sync::Arc<AddressVerdicts>> {
+        use std::hash::BuildHasher;
+        let half = |part: u8| u128::from(self.keys.hash_one((part, endpoint)));
+        let key = half(0) << 64 | half(1);
+        let mut addresses = self.addresses.lock();
+        if addresses.len() >= MAX_GRAPHQL_ADDRESSES && !addresses.contains_key(&key) {
+            if !self.full_logged.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                tracing::warn!(
+                    limit = MAX_GRAPHQL_ADDRESSES,
+                    "GraphQL discovery took the most addresses it keeps; further ones are not probed"
+                );
+            }
+            return None;
+        }
+        Some(addresses.entry(key).or_default().clone())
+    }
+}
+
+#[cfg(feature = "discover")]
+impl AddressVerdicts {
+    fn probe(&self, field: &str, argument: &str) -> Verdict {
+        self.probes.lock().entry((field.to_string(), argument.to_string())).or_default().clone()
+    }
 }
 
 /// The overdraw signal from [`DiscoveryBudget::try_spend_one`] (a unit error — the caller
@@ -930,6 +937,7 @@ impl DiscoveryBudget {
     pub fn new(max: usize) -> Self {
         Self {
             inner: crate::detect::harness::EnumBudget::new(max),
+            graphql: Default::default(),
         }
     }
 
@@ -1007,7 +1015,7 @@ pub fn classify_probe(op: &RecoveredOperation) -> ProbeClass {
         // v15.0 P88 (ASYNCAPI-04): an AsyncAPI `http`/`https` channel is an echo-observable
         // request/response ⇒ eligible for the K=3 discriminator (Idempotent). The destructive-METHOD
         // gate still applies AT THE DOOR (the publish is a POST) ⇒ the send is `PolicyBlocked` without
-        // `--allow-destructive`; with it, the leg reaches ≥2-of-3 (Probed/Confirmed).
+        // `crawl --evo-submit-forms`; with it, the leg reaches ≥2-of-3 (Probed/Confirmed).
         "http" | "https" => ProbeClass::Idempotent,
         _ => ProbeClass::Unknown,
     }
@@ -1198,7 +1206,7 @@ pub async fn discover_active(
 
 /// Whether a method is a read-only safe HTTP method (RFC 7231 §4.2.2: GET/HEAD/OPTIONS/TRACE).
 /// Mirrors the safe-method gate of [`classify_probe`]; the fold-back marks any other method
-/// `mutating` (never auto-fired without `--allow-destructive`).
+/// `mutating` (never auto-fired without `crawl --evo-submit-forms`).
 fn is_read_method(method: &str) -> bool {
     matches!(
         method.to_ascii_uppercase().as_str(),
@@ -1253,12 +1261,16 @@ pub const GUESSED_EVIDENCE_TAG: &str = "guessed";
 #[cfg(feature = "discover")]
 pub const GUESSED_BINDING_KEY: &str = "__esm_undoc_guessed";
 
-/// Default per-scan undocumented-candidate cap `C` (✎RT-m1). `--undoc-probe-budget` overrides.
+/// Default undocumented-candidate cap `C` of one call (one page) (✎RT-m1). `--undoc-probe-budget` overrides.
 /// Worst-case `C × ~8` metered sends/candidate (P108 oracle controls) must stay ≤ the reserved
 /// [`DiscoveryBudget`] ceiling (= evo egress `max_requests`); in P107 each guessed candidate is ~1
 /// metered send. NOT a per-root sub-reserve (✎I-M3): the reserve stays the single shared Arc.
 #[cfg(feature = "discover")]
 pub const DEFAULT_UNDOC_CANDIDATE_CAP: usize = 64;
+
+/// The argument that a guessed GraphQL field is probed with (UNDOC-04b).
+#[cfg(feature = "discover")]
+pub const UNDOC_GRAPHQL_ARG: &str = "filter";
 
 /// NAMED gated REST path-segment corpus (✎RT-M4 — a `fn` that emits an `nm` symbol the cfg-coverage
 /// gate can check, NOT a bare `const &[&str]` which is inlined/unsymbolized ⇒ invisible ⇒ vacuous).
@@ -1381,7 +1393,7 @@ pub fn seed_undoc_op_genes(known_ops: &[RecoveredOperation], cap: usize) -> Vec<
         }
         let ep = serde_json::to_string(&op.endpoint).unwrap_or_else(|_| "\"\"".to_string());
         let marker_gql = format!(
-            "{{\"{GUESSED_BINDING_KEY}\":\"1\",\"{GUESSED_ENDPOINT_KEY}\":{ep},\"{GRAPHQL_ARG_PREFIX}filter\":\"undoc\"}}"
+            "{{\"{GUESSED_BINDING_KEY}\":\"1\",\"{GUESSED_ENDPOINT_KEY}\":{ep},\"{GRAPHQL_ARG_PREFIX}{UNDOC_GRAPHQL_ARG}\":\"undoc\"}}"
         );
         for w in undoc_graphql_wordlist() {
             if genes.len() >= cap {
@@ -1725,8 +1737,8 @@ fn undoc_confirmed_op(op_id: &str, method: &str, endpoint: &str, kind_tag: &str)
 
 /// The reserved `graphql_synthesize` binding-KEY prefix marking a UNDOC-04b field ARGUMENT (rendered as
 /// `<name>: "<value>"`). A binding WITHOUT this prefix stays a selection-set subfield (v15 byte-identical).
-/// Colon-free (the hand-rolled `parse_key_value` splits a binding entry on the first `:`, so an arg key
-/// must carry NO colon); `<GRAPHQL_ARG_PREFIX><arg-name>` (e.g. `__esmarg__filter`).
+/// The key is `<GRAPHQL_ARG_PREFIX><arg-name>` (e.g. `__esmarg__filter`) in the gene's JSON binding
+/// object.
 #[cfg(feature = "discover")]
 pub const GRAPHQL_ARG_PREFIX: &str = "__esmarg__";
 
@@ -1787,17 +1799,16 @@ pub fn graphql_field_verdict(guessed: Option<&str>, control: Option<&str>) -> Gr
 
 /// Issue ONE read-classified GraphQL query POST through the adapter's sanctioned metered door
 /// ([`ProtocolAdapter::execute_for_discovery`] ⇒ [`Harness::inject_json_read_metered`], gate 4 = the
-/// RESERVED [`DiscoveryBudget`] partition, NEVER the shared detect budget). Returns the response body or
-/// `None` on a gate-denied / failed / empty send (a miss — never a fabricated observation). NO new door /
-/// send-class. `doc` is a full GraphQL query document.
+/// RESERVED [`DiscoveryBudget`] partition, NEVER the shared detect budget). `None` on a gate-denied or
+/// failed send. NO new door / send-class. `doc` is a full GraphQL query document.
 #[cfg(feature = "discover")]
-async fn undoc_graphql_probe(
+async fn undoc_graphql_send(
     adapter: &dyn ProtocolAdapter,
     harness: &Harness,
     budget: &DiscoveryBudget,
     endpoint: &str,
     doc: &str,
-) -> Option<String> {
+) -> Option<crate::protocol::ProtocolObservation> {
     let body = serde_json::to_string(&serde_json::json!({ "query": doc })).ok()?;
     let msg = ExecutableMessage {
         adapter: "graphql".to_string(),
@@ -1810,20 +1821,96 @@ async fn undoc_graphql_probe(
         .await
         .into_iter()
         .next()
+}
+
+/// [`undoc_graphql_send`], with the response body only when it is a GraphQL answer (see
+/// [`is_graphql_answer`]).
+#[cfg(feature = "discover")]
+async fn undoc_graphql_probe(
+    adapter: &dyn ProtocolAdapter,
+    harness: &Harness,
+    budget: &DiscoveryBudget,
+    endpoint: &str,
+    doc: &str,
+) -> Option<String> {
+    undoc_graphql_send(adapter, harness, budget, endpoint, doc)
+        .await
+        .filter(|o| is_graphql_answer(o.status, &o.body))
         .map(|o| o.body)
+}
+
+/// Whether a response says something about the query: not a refusal to serve (401, 403, 408, 429,
+/// 5xx), and a JSON object with `data` or a non-empty `errors` list. A body that was cut off is empty.
+#[cfg(feature = "discover")]
+fn is_graphql_answer(status: u16, body: &str) -> bool {
+    if matches!(status, 401 | 403 | 408 | 429 | 500..=599) {
+        return false;
+    }
+    let Ok(serde_json::Value::Object(answer)) = serde_json::from_str(body) else {
+        return false;
+    };
+    answer.contains_key("data")
+        || answer.get("errors").and_then(|e| e.as_array()).is_some_and(|e| !e.is_empty())
+}
+
+/// Whether `endpoint` answers `query { __typename }` as GraphQL does. A decision is kept for all who
+/// share `budget`. No answer, an empty one, 408, 429 or 5xx decides nothing: the next who asks sends
+/// again, [`MAX_NAME_CHECKS`] times in all. 401 and 403 decide that it does not.
+#[cfg(feature = "discover")]
+pub(crate) async fn graphql_answers(
+    adapter: &dyn ProtocolAdapter,
+    harness: &Harness,
+    budget: &DiscoveryBudget,
+    endpoint: &str,
+) -> bool {
+    use std::sync::atomic::Ordering;
+    let Some(address) = budget.graphql.address(endpoint) else {
+        return false;
+    };
+    let asked = &address.asked;
+    address
+        .speaks
+        .get_or_try_init(|| async {
+            if asked.fetch_add(1, Ordering::Relaxed) >= MAX_NAME_CHECKS {
+                return Ok(false);
+            }
+            match undoc_graphql_send(adapter, harness, budget, endpoint, "query { __typename }").await {
+                Some(o) if matches!(o.status, 401 | 403) => Ok(false),
+                Some(o) if !o.body.is_empty() && !matches!(o.status, 408 | 429 | 500..=599) => {
+                    Ok(is_graphql_answer(o.status, &o.body))
+                }
+                _ => Err(()),
+            }
+        })
+        .await
+        .is_ok_and(|speaks| *speaks)
+}
+
+/// Whether at least [`CONFIRM_THRESHOLD`] of [`K_TRIALS`] trials hold; stops when that is settled.
+#[cfg(feature = "discover")]
+async fn most_trials_hold<F: std::future::Future<Output = bool>>(mut trial: impl FnMut() -> F) -> bool {
+    let (mut held, mut failed) = (0, 0);
+    while held < CONFIRM_THRESHOLD && failed <= K_TRIALS - CONFIRM_THRESHOLD {
+        if trial().await {
+            held += 1;
+        } else {
+            failed += 1;
+        }
+    }
+    held >= CONFIRM_THRESHOLD
 }
 
 /// Build the Confirmed `Guessed`-tagged GraphQL [`RecoveredOperation`] the executor folds on a lifted
 /// quarantine. `arg_confirmed` adds the `undoc-graphql-arg` (UNDOC-04b) evidence tag ALONGSIDE the
 /// `undoc-graphql-field` (UNDOC-04a) tag — the two capabilities carry DISTINCT evidence, never conflated.
 #[cfg(feature = "discover")]
-fn undoc_graphql_confirmed_op(field: &str, endpoint: &str, arg_confirmed: bool) -> RecoveredOperation {
+fn undoc_graphql_confirmed_op(field: &str, endpoint: &str, executed: bool, arg_confirmed: bool) -> RecoveredOperation {
     let mut evidence = vec![
         GUESSED_EVIDENCE_TAG.to_string(),
         "undoc-graphql-field".to_string(),
     ];
     if arg_confirmed {
-        evidence.push("undoc-graphql-arg".to_string());
+        evidence.push(crate::surface::GRAPHQL_ARG_CONFIRMED.to_string());
     }
     RecoveredOperation {
         adapter: "graphql".to_string(),
@@ -1831,7 +1918,8 @@ fn undoc_graphql_confirmed_op(field: &str, endpoint: &str, arg_confirmed: bool) 
         method: "query".to_string(),
         endpoint: endpoint.to_string(),
         evidence,
-        reachable: true,
+        // a field that only an error text proves (a missing selection, no permission) has not run
+        reachable: executed,
         provenance: DiscoveryProvenance::Guessed,
         inferred_schema: None,
         evidence_status: DiscoveryEvidence::Confirmed,
@@ -1864,28 +1952,83 @@ pub async fn undoc_graphql_oracle_confirm(
         .find(|(k, _)| k == GUESSED_ENDPOINT_KEY)
         .map(|(_, v)| v.clone())?;
 
-    // ── UNDOC-04a: suggestion-INDEPENDENT type-error differential ──
+    // ── UNDOC-04a: suggestion-INDEPENDENT type-error differential, guess against control ──
     let guessed_doc = format!("query {{ {field} }}");
     let bogus = undoc_control_segment(op_id, 0); // high-entropy ⇒ definitely-absent control field
     let control_doc = format!("query {{ {bogus} }}");
-    let guessed = undoc_graphql_probe(adapter, harness, budget, &endpoint, &guessed_doc).await;
-    let control = undoc_graphql_probe(adapter, harness, budget, &endpoint, &control_doc).await;
-    if graphql_field_verdict(guessed.as_deref(), control.as_deref()) != GraphQlFieldVerdict::Confirmed {
-        return None; // Unconfirmed / Degraded ⇒ zero-credit (the P107 quarantine holds)
-    }
+    let (guessed_doc, control_doc, address) = (guessed_doc.as_str(), control_doc.as_str(), endpoint.as_str());
+    let verdicts = budget.graphql.address(address)?;
+    let confirmed = *verdicts
+        .probe(field, "")
+        .get_or_init(|| async move {
+            let executed = std::sync::atomic::AtomicBool::new(false);
+            let executed_ref = &executed;
+            let present = most_trials_hold(|| async move {
+                let guessed = undoc_graphql_probe(adapter, harness, budget, address, guessed_doc).await;
+                // a guess that cannot confirm needs no control
+                if guessed.as_deref().is_none_or(field_not_found_error) {
+                    return false;
+                }
+                let control = undoc_graphql_probe(adapter, harness, budget, address, control_doc).await;
+                let holds = graphql_field_verdict(guessed.as_deref(), control.as_deref()) == GraphQlFieldVerdict::Confirmed;
+                if holds && guessed.as_deref().is_some_and(|body| executed_without_error(body, field)) {
+                    executed_ref.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                holds
+            })
+            .await;
+            present.then(|| executed.load(std::sync::atomic::Ordering::Relaxed))
+        })
+        .await;
+    // Unconfirmed / Degraded ⇒ zero-credit (the P107 quarantine holds)
+    let executed = confirmed?;
 
     // ── UNDOC-04b (contingent): arg-reflection ENRICHMENT via the new graphql_synthesize machinery ──
     let arg_confirmed = undoc_graphql_arg_reflects(gene, field, &endpoint, op_id, adapter, harness, budget)
         .await;
-    Some(undoc_graphql_confirmed_op(field, &endpoint, arg_confirmed))
+    Some(undoc_graphql_confirmed_op(field, &endpoint, executed, arg_confirmed))
 }
 
-/// UNDOC-04b arg-reflection witness (contingent). Reads the first guessed [`GRAPHQL_ARG_PREFIX`] arg
-/// binding on `gene`; if present, embeds a run-scoped high-entropy discriminator token as its argument
-/// VALUE via [`graphql_synthesize`] (the new arg-rendering machinery — exercised through
-/// [`ProtocolAdapter::synthesize`]) and Confirms iff the token reflects ≥2-of-3 (`reachability_verdict`).
-/// Returns `false` (04b Degraded — the honest thin-argument outcome) when no arg binding exists or the
-/// token does not reflect. NEVER conflated with the 04a field-existence Confirmed.
+/// Whether the answer shows that the query for `field` ran: `data` holds the field and there is no
+/// error (a null or empty `errors` is none).
+#[cfg(feature = "discover")]
+fn executed_without_error(body: &str, field: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(body)
+        .is_ok_and(|answer| {
+            let no_error = answer.get("errors").is_none_or(|errors| errors.is_null() || errors.as_array().is_some_and(Vec::is_empty));
+            no_error && answer.get("data").is_some_and(|data| data.get(field).is_some())
+        })
+}
+
+/// Whether an error of the answer says that the argument `name` is not known.
+#[cfg(feature = "discover")]
+fn unknown_argument_error(body: &str, name: &str) -> bool {
+    static UNKNOWN_ARGUMENT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)(unknown (field )?argument|doesn'?t accept argument|unknownargument|argument\b[^.]{0,80}does not exist)")
+            .unwrap()
+    });
+    let Ok(answer) = serde_json::from_str::<serde_json::Value>(body) else {
+        return false;
+    };
+    answer.get("errors").and_then(|errors| errors.as_array()).is_some_and(|errors| {
+        errors
+            .iter()
+            .filter_map(|error| error.get("message")?.as_str())
+            .any(|message| message.contains(name) && UNKNOWN_ARGUMENT.is_match(message))
+    })
+}
+
+/// UNDOC-04b argument witness (contingent). Reads the first guessed [`GRAPHQL_ARG_PREFIX`] arg
+/// binding on `gene`; if present, embeds a run-scoped high-entropy token as its VALUE (rendered by
+/// `graphql_synthesize` through [`ProtocolAdapter::synthesize`]) and asks in pairs, 2 of 3, as for a
+/// field: the guess must be a GraphQL answer that returns the token inside `data` and does not call
+/// the argument unknown; the control, the same value under a random argument name, must be answered
+/// with an unknown-argument error for that name.
+///
+/// Not confirmed (honest: the argument is listed as not known) is therefore also a real argument
+/// whose value `data` does not return: one that only an error text proves (a type error that quotes
+/// the value), one of a field that needs a selection of subfields, one that filters without echoing,
+/// and every argument of a server that does not name unknown arguments.
 #[cfg(feature = "discover")]
 async fn undoc_graphql_arg_reflects(
     gene: &Gene,
@@ -1910,29 +2053,52 @@ async fn undoc_graphql_arg_reflects(
         endpoint: endpoint.to_string(),
         ..Default::default()
     };
-    let Some(msg) = adapter.synthesize(&op, &[(arg_key, token.clone())]) else {
+    let document = |argument: &str| {
+        let binding = (format!("{GRAPHQL_ARG_PREFIX}{argument}"), token.clone());
+        let body = adapter.synthesize(&op, &[binding])?.body?;
+        let body: serde_json::Value = serde_json::from_str(&body).ok()?;
+        body.get("query")?.as_str().map(str::to_string)
+    };
+    let argument = arg_key.strip_prefix(GRAPHQL_ARG_PREFIX).unwrap_or_default();
+    let unknown = undoc_control_segment(op_id, 1);
+    let (Some(guess_doc), Some(control_doc)) = (document(argument), document(&unknown)) else {
         return false;
     };
-    let Some(doc) = msg
-        .body
-        .as_deref()
-        .and_then(|b| serde_json::from_str::<serde_json::Value>(b).ok())
-        .and_then(|v| v.get("query")?.as_str().map(|s| s.to_string()))
-    else {
+    let (guess_doc, control_doc) = (guess_doc.as_str(), control_doc.as_str());
+    let (token, unknown) = (token.as_str(), unknown.as_str());
+    let Some(verdicts) = budget.graphql.address(endpoint) else {
         return false;
     };
-    let mut echoes: Vec<Option<String>> = Vec::new();
-    for _ in 0..K_TRIALS {
-        echoes.push(undoc_graphql_probe(adapter, harness, budget, endpoint, &doc).await);
-    }
-    reachability_verdict(&token, &echoes) == ReachabilityVerdict::Confirmed
+    verdicts
+        .probe(field, argument)
+        .get_or_init(|| async move {
+            most_trials_hold(|| async move {
+                let guess = undoc_graphql_probe(adapter, harness, budget, endpoint, guess_doc).await;
+                let returned = guess.is_some_and(|body| {
+                    !unknown_argument_error(&body, argument)
+                        && serde_json::from_str::<serde_json::Value>(&body)
+                            .is_ok_and(|answer| answer.get("data").is_some_and(|data| data.to_string().contains(token)))
+                });
+                // a guess that cannot confirm needs no control
+                if !returned {
+                    return false;
+                }
+                undoc_graphql_probe(adapter, harness, budget, endpoint, control_doc)
+                    .await
+                    .is_some_and(|body| unknown_argument_error(&body, unknown))
+            })
+            .await
+            .then_some(true)
+        })
+        .await
+        .is_some()
 }
 
 /// DISCOVER-10 (d): fold discovered/reachable ops into the detect-engine surface + return the
 /// concrete-GET frontier seed URLs.
 ///
 /// Each recovered op is folded into `rest_ops` as a [`crate::surface::RestOperation`] (deduped by
-/// `(method, path)`, matching `recover_from_surface`), with `reachable` carried from the op (only a
+/// method, server and path, as `recover_from_surface` does), with `reachable` carried from the op (only a
 /// live-`normalize`d op is `reachable`) and `mutating` derived from the method. The returned URLs
 /// are the reachable non-mutating GET endpoints with no unfilled `{template}` segment
 /// ([`crate::protocol::openapi::OpenApiAdapter::concrete_get_endpoints`]) — the coordinator enqueues
@@ -1940,15 +2106,18 @@ async fn undoc_graphql_arg_reflects(
 ///
 /// v19.0 UNDOC-05 (P110): a P108/P109 Confirmed guessed op is folded here too — its
 /// `evidence` carries [`GUESSED_EVIDENCE_TAG`], so `provenance` on the folded `RestOperation`
-/// marks it `Guessed` (distinguishable from spec surface in output). The `(method, path)`
-/// first-wins dedup is the non-collision guarantee: a guessed op sharing a spec op's
-/// `(method, path)` is skipped ⇒ a guessed op NEVER overwrites, duplicates, or `Guessed`-pollutes
+/// marks it `Guessed` (distinguishable from spec surface in output). The first-wins dedup by method
+/// and full address (server and path) is the non-collision guarantee: a guessed op at a spec op's
+/// address is skipped ⇒ a guessed op NEVER overwrites, duplicates, or `Guessed`-pollutes
 /// a spec op (spec surface is populated first during recovery). Unconfirmed candidates never reach
 /// here (the oracle returns `None` ⇒ nothing is pushed to `recovered_ops_detail`).
 pub fn fold_ops_into_surface(
     ops: &[RecoveredOperation],
     rest_ops: &mut Vec<crate::surface::RestOperation>,
 ) -> Vec<String> {
+    let address = |server: &str, path: &str| format!("{}{path}", server.trim_end_matches('/'));
+    let mut known: std::collections::HashSet<(String, String)> =
+        rest_ops.iter().map(|e| (e.method.clone(), address(&e.server, &e.path))).collect();
     for op in ops {
         let (server, path) = match url::Url::parse(&op.endpoint) {
             Ok(u) => (
@@ -1963,10 +2132,7 @@ pub fn fold_ops_into_surface(
             Err(_) => (String::new(), op.endpoint.clone()),
         };
         let method = op.method.to_ascii_uppercase();
-        if rest_ops
-            .iter()
-            .any(|e| e.method == method && e.path == path)
-        {
+        if !known.insert((method.clone(), address(&server, &path))) {
             continue;
         }
         rest_ops.push(crate::surface::RestOperation {
@@ -2050,7 +2216,7 @@ pub fn discovery_coverage_table() -> Vec<crate::capability::AdapterCapability> {
         "discover",
         "destructive-probe",
         PolicyBlocked,
-        "non-idempotent confirmation probes (POST/PUT/PATCH/DELETE, mutation, WS send) blocked without --allow-destructive (DISCOVER-07/SEC-15)",
+        "non-idempotent confirmation probes (POST/PUT/PATCH/DELETE, mutation, WS send) blocked without `crawl --evo-submit-forms` (DISCOVER-07/SEC-15)",
     ));
     caps.push(Cap::new(
         "discover",
@@ -2067,7 +2233,7 @@ pub fn discovery_coverage_table() -> Vec<crate::capability::AdapterCapability> {
     // v15.0 P87 (SOAP-03/04, OUT-18, red-team M4): SOAP reaches discovery parity on the real loop.
     // Two-axis honesty — the STATIC capability (normalize/correlate Supported; discover DiscoveryOnly)
     // AND the runtime-reachability gate (active-probe PolicyBlocked: a SOAP POST is Mutating ⇒
-    // requires --allow-destructive, DISCOVER-07). grpcweb/asyncapi remain Unavailable (their own phases).
+    // requires the destructive gate, DISCOVER-07). grpcweb/asyncapi remain Unavailable (their own phases).
     caps.push(Cap::new(
         "soap",
         "normalize",
@@ -2090,7 +2256,7 @@ pub fn discovery_coverage_table() -> Vec<crate::capability::AdapterCapability> {
         "soap",
         "active-probe",
         PolicyBlocked,
-        "SOAP POST is destructive (classify_probe Mutating) => active reachability requires --allow-destructive; PolicyBlocked by default (SOAP-04/DISCOVER-07)",
+        "SOAP POST is destructive (classify_probe Mutating) => active reachability requires the destructive gate, `crawl --evo-submit-forms` for what `crawl` discovers; SOAP discovery is a library call and `crawl` does not run it. PolicyBlocked by default (SOAP-04/DISCOVER-07)",
     ));
     // v15.0 P88 (ASYNCAPI-03/04, OUT-18, red-team M4): AsyncAPI reaches HONEST discovery parity with
     // a STRUCTURALLY-FORCED leg split (BLOCKER F2). Static capability: normalize/correlate Supported,
@@ -2117,13 +2283,13 @@ pub fn discovery_coverage_table() -> Vec<crate::capability::AdapterCapability> {
         "asyncapi",
         "active-probe-http",
         PolicyBlocked,
-        "the http/https channel leg is echo-observable => eligible for >=2-of-3, but the publish is a destructive POST => requires --allow-destructive; PolicyBlocked by default (ASYNCAPI-04/DISCOVER-07)",
+        "the http/https channel leg is echo-observable => eligible for >=2-of-3, but the publish is a destructive POST => requires the destructive gate, `crawl --evo-submit-forms` for what `crawl` discovers; AsyncAPI discovery is a library call and `crawl` does not run it. PolicyBlocked by default (ASYNCAPI-04/DISCOVER-07)",
     ));
     caps.push(Cap::new(
         "asyncapi",
         "ws-publish",
         Unavailable,
-        "the ws:// publish leg is fire-and-forget (no same-socket echo) => >=2-of-3 reachability is STRUCTURALLY unconfirmable => NEVER Confirmed/Supported, even under --allow-destructive (BLOCKER F2, ASYNCAPI-04)",
+        "the ws:// publish leg is fire-and-forget (no same-socket echo) => >=2-of-3 reachability is STRUCTURALLY unconfirmable => NEVER Confirmed/Supported, even with the destructive gate open (BLOCKER F2, ASYNCAPI-04)",
     ));
     caps.push(Cap::new(
         "asyncapi",
@@ -2208,7 +2374,7 @@ pub fn discovery_coverage_table() -> Vec<crate::capability::AdapterCapability> {
         "undoc",
         "graphql-mutation-subscription",
         PolicyBlocked,
-        "undocumented GraphQL mutation/subscription discovery is PolicyBlocked BY CONSTRUCTION (mutating; the oracle declines any non-query op-id) — never probed without --allow-destructive (UNDOC-04/SEC-20)",
+        "undocumented GraphQL mutation/subscription discovery is PolicyBlocked BY CONSTRUCTION (mutating; the oracle declines any non-query op-id) — never probed, also with `crawl --evo-submit-forms` (UNDOC-04/SEC-20)",
     ));
     caps.push(Cap::new(
         "undoc",
@@ -2223,6 +2389,22 @@ pub fn discovery_coverage_table() -> Vec<crate::capability::AdapterCapability> {
         "an undocumented candidate that fails the calibrated / type-error witness is retained Unconfirmed => NotObserved (never NotPresent, never a false clean); it earns ZERO reward, never enters the frontier as confirmed surface, and never becomes a finding (RT-B1 quarantine, OUT-21)",
     ));
     caps
+}
+
+#[cfg(all(test, feature = "discover"))]
+mod tests {
+    use super::*;
+
+    /// Some servers always write `errors`: a null or an empty list is no error.
+    #[test]
+    fn an_empty_error_list_is_no_error() {
+        for errors in ["null", "[]"] {
+            assert!(executed_without_error(&format!(r#"{{"data":{{"users":null}},"errors":{errors}}}"#), "users"), "{errors}");
+        }
+        assert!(executed_without_error(r#"{"data":{"users":[]}}"#, "users"));
+        assert!(!executed_without_error(r#"{"data":{"users":null},"errors":[{"message":"no"}]}"#, "users"));
+        assert!(!executed_without_error(r#"{"data":null,"errors":[]}"#, "users"));
+    }
 }
 
 // ── Negative control (test-bypass feature only) ───────────────────────────────

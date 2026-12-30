@@ -589,6 +589,9 @@ async fn main() -> Result<()> {
             //     read-only discriminator probes through the harness, and fold concrete reachable
             //     GETs into the surface so the EXISTING detectors exercise them. Gated — absent from
             //     the default binary (byte-unchanged). Read-only: mutating ops are never fired.
+            // Where fusion moved the described operations: the rules of `--invariants` (3g) follow.
+            #[cfg(feature = "proto-openapi")]
+            let mut operation_moves = evocrawl::protocol::openapi::OperationMoves::default();
             #[cfg(feature = "proto-openapi")]
             if let Some(spec_path) = openapi_spec.as_deref() {
                 let spec_src = std::fs::read_to_string(spec_path)?;
@@ -596,7 +599,7 @@ async fn main() -> Result<()> {
                     config: config.clone(),
                     identity: identity.clone(),
                 };
-                evocrawl::protocol::openapi::OpenApiAdapter::enrich_surface(
+                operation_moves = evocrawl::protocol::openapi::OpenApiAdapter::enrich_surface(
                     &mut attack_surface,
                     Some(spec_src.as_str()),
                     &probe_harness,
@@ -604,6 +607,10 @@ async fn main() -> Result<()> {
                 )
                 .await;
             }
+
+            // without `bizlogic` there are no user rules to move
+            #[cfg(all(feature = "proto-openapi", not(feature = "bizlogic")))]
+            drop(operation_moves);
 
             // 3c. GraphQL recovery enrichment (P36, proto-graphql): discover a GraphQL endpoint
             //     (flag or auto), attempt introspection, and — when introspection is disabled —
@@ -622,7 +629,12 @@ async fn main() -> Result<()> {
                         identity: identity.clone(),
                     };
                     let mut ops = match GraphQlAdapter::introspect(&ep, &gql_harness).await {
-                        IntrospectionOutcome::Open(ops) => ops,
+                        IntrospectionOutcome::Open(ops) => {
+                            // the surface of a crawl can hold a field it guessed: the schema's
+                            // description of it replaces the guess
+                            attack_surface.graphql_operations.retain(|known| !ops.iter().any(|op| same_field(op, known)));
+                            ops
+                        }
                         IntrospectionOutcome::Disabled => {
                             // DEGRADED (§9.5): passive recovery + a bounded reserved-budget probe.
                             let mut recovered =
@@ -632,6 +644,7 @@ async fn main() -> Result<()> {
                                 GraphQlAdapter::probe_fallback(&ep, &gql_harness, &probe_budget)
                                     .await,
                             );
+                            recovered.retain(|op| !attack_surface.graphql_operations.iter().any(|known| same_field(op, known)));
                             recovered
                         }
                     };
@@ -764,7 +777,7 @@ async fn main() -> Result<()> {
                 let src = std::fs::read_to_string(path)?;
                 let parsed = crate::detect::bizlogic::parse_declarations(&src)
                     .map_err(|e| anyhow::anyhow!("--invariants {path:?}: {e}"))?;
-                attack_surface.declared_invariants.extend(parsed);
+                attack_surface.declared_invariants.extend(operation_moves.follow(parsed));
             }
 
             // 3h. v12.0 P71 MULTISTEP-01 — user `--flows <path>` JSON declarations. Pure
@@ -1632,6 +1645,12 @@ fn surface_has_address(surface: &AttackSurface, scope: &Scope, destructive: &[St
             scope.in_scope(&u) && (destructive.is_empty() || !evocrawl::destructive::is_destructive(&u, blocklist))
         })
     })
+}
+
+/// Whether two records name the same GraphQL field of the same endpoint.
+#[cfg(feature = "proto-graphql")]
+fn same_field(a: &evocrawl::surface::GraphQlOperation, b: &evocrawl::surface::GraphQlOperation) -> bool {
+    a.endpoint == b.endpoint && a.op_type == b.op_type && a.name == b.name
 }
 
 /// Why `LocalCollaborator::start` failed: a value of `--oast-listen` that cannot be read (an error

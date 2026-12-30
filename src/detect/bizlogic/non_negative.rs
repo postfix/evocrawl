@@ -124,7 +124,9 @@ impl Detector for NonNegativeDetector {
         #[cfg_attr(not(feature = "proto"), allow(unused_mut))]
         let mut no_probe: Vec<String> = Vec::new();
         #[cfg(feature = "proto")]
-        let index = OpIndex::new(&surface.rest_operations);
+        let index = OpIndex::new(&surface.rest_operations, &surface.seed);
+        #[cfg(feature = "proto")]
+        let soap = super::probe::soap_operation_names(surface);
         #[cfg(feature = "proto")]
         for inv in &surface.declared_invariants {
             if !matches!(inv.kind, InvariantKind::NonNegative) {
@@ -141,7 +143,7 @@ impl Detector for NonNegativeDetector {
                 continue;
             }
             let Some((spec, whole)) = build_nonneg_spec(inv, &index) else {
-                no_probe.push(format!("{} {}: {}", inv.method.to_uppercase(), inv.path, inv.field));
+                no_probe.push(super::probe::unprobed_rule(inv, &soap));
                 continue;
             };
             let url = join_op_url(inv, &index);
@@ -159,7 +161,7 @@ impl Detector for NonNegativeDetector {
         let _ = surface;
         {
             let mut o = self.obs.lock();
-            o.has_surface = !cands.is_empty() || blocked_money > 0 || !unfilled.is_empty();
+            o.has_surface = !cands.is_empty() || blocked_money > 0 || !unfilled.is_empty() || !no_probe.is_empty();
             o.tally.not_sent = unfilled;
             o.tally.money = blocked_money;
             o.tally.no_probe = no_probe;

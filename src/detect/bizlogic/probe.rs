@@ -417,6 +417,23 @@ pub struct Tally {
     pub no_probe: Vec<String>,
 }
 
+/// The names of the SOAP operations of a surface.
+#[cfg(feature = "proto")]
+pub(super) fn soap_operation_names(surface: &crate::report::AttackSurface) -> std::collections::HashSet<&str> {
+    surface.soap_operations.iter().map(|op| op.name.as_str()).collect()
+}
+
+/// How a coverage note names a rule that gave no probe: `METHOD path: field`, with the reason when
+/// the rule is for a SOAP operation (a WSDL declares such rules; the detectors probe REST only).
+#[cfg(feature = "proto")]
+pub(super) fn unprobed_rule(inv: &crate::surface::DeclaredInvariant, soap: &std::collections::HashSet<&str>) -> String {
+    let name = format!("{} {}: {}", inv.method.to_uppercase(), inv.path, inv.field);
+    if soap.contains(inv.path.as_str()) {
+        return format!("{name} (a SOAP operation, which is not probed)");
+    }
+    name
+}
+
 impl Tally {
     /// Count the outcome of one candidate (the violation, policy and budget outcomes are kept in
     /// their own flags by the detectors).

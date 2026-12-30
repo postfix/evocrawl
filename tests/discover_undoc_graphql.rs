@@ -96,6 +96,19 @@ async fn eval_gql(
 
 const NOT_FOUND: &str = "{\"errors\":[{\"message\":\"Cannot query field \\\"X\\\" on type \\\"Query\\\".\"}]}";
 
+/// The first argument of the query in a request body, and its string value.
+fn argument_of(body: &str) -> Option<(String, String)> {
+    let document = serde_json::from_str::<serde_json::Value>(body).ok()?.get("query")?.as_str()?.to_string();
+    let (name, rest) = document.split_once('(')?.1.split_once(':')?;
+    let value = rest.split('"').nth(1)?;
+    Some((name.to_string(), value.to_string()))
+}
+
+/// What graphql-js answers for an argument that the field does not have.
+fn unknown_argument(name: &str) -> String {
+    serde_json::json!({ "errors": [{ "message": format!("Unknown argument \"{name}\" on field \"Query.adminData\".") }] }).to_string()
+}
+
 /// A fixture that Confirms the field `real` (04a) and, when `reflect_arg`, reflects the request body
 /// (carrying the arg discriminator) into `data` (04b). Every OTHER field (incl. the bogus control) yields
 /// the D107-U1 `Cannot query field` error — the differential the oracle keys on.
@@ -104,11 +117,10 @@ fn register_gql_confirm(server: &FixtureServer, real: &'static str, reflect_arg:
         "/graphql",
         Arc::new(move |r: &FixtureRequest| {
             if r.body.contains(real) {
-                let data = if reflect_arg {
-                    // Reflect the whole request body (which carries the arg discriminator token).
-                    serde_json::to_string(&r.body).unwrap_or_else(|_| "null".to_string())
-                } else {
-                    "null".to_string()
+                let data = match argument_of(&r.body) {
+                    Some((name, value)) if reflect_arg && name == "filter" => format!("\"{value}\""),
+                    Some((name, _)) if reflect_arg => return (200, "application/json".to_string(), unknown_argument(&name)),
+                    _ => "null".to_string(),
                 };
                 (
                     200u16,
@@ -376,4 +388,222 @@ fn seed_no_graphql_surface_mints_no_graphql_candidates() {
         !genes.iter().any(|g| g.element_ref.as_str().starts_with("op:graphql:")),
         "no graphql surface ⇒ zero graphql candidates (D109-ENDPOINT)"
     );
+}
+
+// ══ the answer to a guess counts only when it is a GraphQL answer ═════════════════
+
+/// A fixture whose control field is refused as GraphQL does it, and whose answer to `adminData` is
+/// `answer(n)` for the n-th time; counts the requests.
+fn register_gql_guess(
+    server: &FixtureServer,
+    answer: impl Fn(usize) -> (u16, String) + Send + Sync + 'static,
+) -> Arc<AtomicUsize> {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let count = requests.clone();
+    let guesses = AtomicUsize::new(0);
+    server.register(
+        "/graphql",
+        Arc::new(move |r: &FixtureRequest| {
+            count.fetch_add(1, Ordering::Relaxed);
+            if !r.body.contains("adminData") {
+                return (200u16, "application/json".to_string(), NOT_FOUND.to_string());
+            }
+            let (status, body) = answer(guesses.fetch_add(1, Ordering::Relaxed));
+            (status, "application/json".to_string(), body)
+        }),
+    );
+    requests
+}
+
+const EMPTY_DATA: &str = "{\"data\":{\"adminData\":null}}";
+
+#[tokio::test]
+async fn an_answer_that_is_no_graphql_answer_confirms_nothing() {
+    for (status, body) in [
+        (403, "<html>blocked</html>"),
+        (429, EMPTY_DATA),
+        (401, EMPTY_DATA),
+        (408, EMPTY_DATA),
+        (502, EMPTY_DATA),
+        (200, ""),
+        (200, "{}"),
+        (200, "[1]"),
+        (200, "{\"errors\":[]}"),
+        (403, "{\"errors\":[{\"message\":\"forbidden\"}]}"),
+    ] {
+        let server = FixtureServer::new().await;
+        register_gql_guess(&server, move |_| (status, body.to_string()));
+        let endpoint = format!("{}/graphql", server.base_url());
+        let (calibrated, exec) = eval_gql(&server, guessed_gql_gene("adminData", &endpoint, true), &DiscoveryBudget::new(100)).await;
+        assert_eq!(calibrated, 0, "{status} {body:?} confirmed: {:?}", exec.recovered_operations());
+    }
+}
+
+#[tokio::test]
+async fn a_field_that_needs_a_selection_is_confirmed_and_one_failed_answer_of_three_is_tolerated() {
+    let selection = "{\"errors\":[{\"message\":\"Field \\\"adminData\\\" of type \\\"T\\\" must have a selection of subfields.\"}]}";
+    let server = FixtureServer::new().await;
+    register_gql_guess(&server, move |n| if n == 0 { (429, "slow down".to_string()) } else { (400, selection.to_string()) });
+    let endpoint = format!("{}/graphql", server.base_url());
+    let (calibrated, _) = eval_gql(&server, guessed_gql_gene("adminData", &endpoint, false), &DiscoveryBudget::new(100)).await;
+    assert!(calibrated > 0);
+
+    // two failures of three do not confirm
+    let server = FixtureServer::new().await;
+    register_gql_guess(&server, move |n| if n < 2 { (429, "slow down".to_string()) } else { (200, EMPTY_DATA.to_string()) });
+    let endpoint = format!("{}/graphql", server.base_url());
+    let (calibrated, _) = eval_gql(&server, guessed_gql_gene("adminData", &endpoint, false), &DiscoveryBudget::new(100)).await;
+    assert_eq!(calibrated, 0);
+}
+
+/// The verdict of a field at an address is kept: a later gene for it sends nothing.
+#[tokio::test]
+async fn a_field_is_probed_once_for_all_who_share_the_reserve() {
+    let server = FixtureServer::new().await;
+    let requests = register_gql_guess(&server, |_| (200, EMPTY_DATA.to_string()));
+    let endpoint = format!("{}/graphql", server.base_url());
+    let reserved = DiscoveryBudget::new(0);
+    let (first, _) = eval_gql(&server, guessed_gql_gene("adminData", &endpoint, false), &reserved).await;
+    let sent = requests.load(Ordering::Relaxed);
+    let (second, exec) = eval_gql(&server, guessed_gql_gene("adminData", &endpoint, false), &reserved.clone()).await;
+    assert!(first > 0 && second > 0);
+    assert_eq!(exec.recovered_operations().len(), 1, "the kept verdict is reported");
+    assert_eq!(requests.load(Ordering::Relaxed), sent, "probed again");
+}
+
+/// An endpoint address with characters that mean something in the gene's binding text is read whole.
+#[tokio::test]
+async fn an_address_with_commas_and_braces_reaches_the_oracle() {
+    let server = FixtureServer::new().await;
+    let requests = register_gql_guess(&server, |_| (200, EMPTY_DATA.to_string()));
+    let endpoint = format!("{}/graphql?fields=a,b&x={{y}}", server.base_url());
+    let gene = guessed_gql_gene("adminData", &endpoint, false);
+    let (calibrated, exec) = eval_gql(&server, gene, &DiscoveryBudget::new(100)).await;
+    assert!(calibrated > 0 && requests.load(Ordering::Relaxed) > 0);
+    assert_eq!(exec.recovered_operations()[0].endpoint, endpoint);
+}
+
+// ══ an argument needs the same evidence as a field ═══════════════════════════════
+
+/// `adminData` exists; a request with an argument is answered by `answer(document, name, value)`.
+/// Counts the requests.
+fn register_gql_argument(
+    server: &FixtureServer,
+    answer: impl Fn(&str, &str, &str) -> String + Send + Sync + 'static,
+) -> Arc<AtomicUsize> {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let count = requests.clone();
+    server.register(
+        "/graphql",
+        Arc::new(move |r: &FixtureRequest| {
+            count.fetch_add(1, Ordering::Relaxed);
+            let body = if !r.body.contains("adminData") {
+                NOT_FOUND.to_string()
+            } else {
+                match argument_of(&r.body) {
+                    Some((name, value)) => answer(&r.body, &name, &value),
+                    None => EMPTY_DATA.to_string(),
+                }
+            };
+            (200u16, "application/json".to_string(), body)
+        }),
+    );
+    requests
+}
+
+/// The evidence tags of `adminData` against a server whose arguments behave as `answer`.
+async fn argument_evidence(
+    answer: impl Fn(&str, &str, &str) -> String + Send + Sync + 'static,
+) -> (Vec<String>, usize) {
+    let server = FixtureServer::new().await;
+    let requests = register_gql_argument(&server, answer);
+    let endpoint = format!("{}/graphql", server.base_url());
+    let (_, exec) = eval_gql(&server, guessed_gql_gene("adminData", &endpoint, true), &DiscoveryBudget::new(0)).await;
+    (exec.recovered_operations()[0].evidence.clone(), requests.load(Ordering::Relaxed))
+}
+
+#[tokio::test]
+async fn a_value_quoted_outside_data_or_taken_by_any_argument_confirms_no_argument() {
+    let type_error = |_: &str, name: &str, value: &str| match name {
+        "filter" => serde_json::json!({ "errors": [{ "message": format!("Expected value of type \"UserFilter\", found \"{value}\".") }] }).to_string(),
+        other => unknown_argument(other),
+    };
+    let repeated = |document: &str, name: &str, _: &str| match name {
+        "filter" => serde_json::json!({ "data": { "adminData": null }, "extensions": { "query": document } }).to_string(),
+        other => unknown_argument(other),
+    };
+    let any = |_: &str, _: &str, value: &str| serde_json::json!({ "data": { "adminData": value } }).to_string();
+    let unknown_and_echoed = |_: &str, name: &str, value: &str| {
+        serde_json::json!({ "data": { "adminData": value }, "errors": [{ "message": format!("Unknown argument \"{name}\" on field \"Query.adminData\".") }] }).to_string()
+    };
+    for (case, evidence) in [
+        ("type error", argument_evidence(type_error).await.0),
+        ("repeated query", argument_evidence(repeated).await.0),
+        ("any argument", argument_evidence(any).await.0),
+        ("unknown argument", argument_evidence(unknown_and_echoed).await.0),
+    ] {
+        assert!(evidence.iter().any(|tag| tag == "undoc-graphql-field"), "{case}");
+        assert!(!evidence.iter().any(|tag| tag == "undoc-graphql-arg"), "{case}: {evidence:?}");
+    }
+}
+
+/// A known argument costs two guesses and two controls on top of the four requests of its field.
+#[tokio::test]
+async fn a_known_argument_is_confirmed_by_two_pairs() {
+    let (evidence, requests) = argument_evidence(|_, name, value| match name {
+        "filter" => serde_json::json!({ "data": { "adminData": value } }).to_string(),
+        other => unknown_argument(other),
+    })
+    .await;
+    assert!(evidence.iter().any(|tag| tag == "undoc-graphql-arg"), "{evidence:?}");
+    assert_eq!(requests, 8);
+}
+
+/// An API that answers `data` to everything passes for GraphQL and knows no field: the control is
+/// not refused.
+#[tokio::test]
+async fn an_api_that_answers_data_to_everything_confirms_nothing() {
+    let server = FixtureServer::new().await;
+    server.register("/graphql", Arc::new(|_: &FixtureRequest| (200, "application/json".to_string(), EMPTY_DATA.to_string())));
+    let endpoint = format!("{}/graphql", server.base_url());
+    let (calibrated, exec) = eval_gql(&server, guessed_gql_gene("adminData", &endpoint, true), &DiscoveryBudget::new(0)).await;
+    assert_eq!(calibrated, 0, "{:?}", exec.recovered_operations());
+}
+
+/// The site chooses its addresses: the verdicts are kept for 1,000 of them, and no further address
+/// is probed.
+#[tokio::test]
+async fn no_more_than_a_thousand_addresses_are_probed() {
+    let server = FixtureServer::new().await;
+    let requests = register_gql_guess(&server, |_| (200, EMPTY_DATA.to_string()));
+    let base = server.base_url();
+    let harness = harness_for(&base, 0);
+    let adapter = GraphQlAdapter::new();
+    let reserved = DiscoveryBudget::new(0);
+    let ask = |n: usize| {
+        let gene = guessed_gql_gene("adminData", &format!("{base}/graphql?n={n}"), false);
+        let (adapter, harness, reserved) = (&adapter, &harness, &reserved);
+        async move { evocrawl::evo::undoc_graphql_oracle_confirm(&gene, adapter, harness, reserved).await }
+    };
+    for n in 0..1_000 {
+        assert!(ask(n).await.is_some(), "{n}");
+    }
+    let sent = requests.load(Ordering::Relaxed);
+    assert!(ask(1_000).await.is_none());
+    assert_eq!(requests.load(Ordering::Relaxed), sent);
+    assert!(ask(0).await.is_some(), "a kept address is still answered");
+}
+
+/// `operation_reachable` is claimed only when a query for the field ran.
+#[tokio::test]
+async fn a_field_that_only_an_error_shows_is_not_reachable() {
+    let denied = "{\"data\":null,\"errors\":[{\"message\":\"Not authorized\"}]}";
+    for (body, reachable) in [(EMPTY_DATA, true), (denied, false)] {
+        let server = FixtureServer::new().await;
+        register_gql_guess(&server, move |_| (200, body.to_string()));
+        let endpoint = format!("{}/graphql", server.base_url());
+        let (calibrated, exec) = eval_gql(&server, guessed_gql_gene("adminData", &endpoint, false), &DiscoveryBudget::new(0)).await;
+        assert!(calibrated > 0);
+        assert_eq!(exec.recovered_operations()[0].reachable, reachable, "{body}");
+    }
 }

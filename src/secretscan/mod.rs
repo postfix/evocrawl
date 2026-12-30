@@ -1084,7 +1084,8 @@ struct Occurrence {
 /// body arrived first. The cut is the smallest key of any group of occurrences rejected so far;
 /// every occurrence at or after it is rejected from then on, so the admitted set is the longest
 /// prefix of the order over everything seen, in any arrival order. The key is `(record cost,
-/// location order)`: an address and numbers, never a credential or anything derived from one.
+/// location order)`: numbers and an address. The address is kept as served, so it can contain a
+/// credential: the cut stays in memory and is never serialized or logged.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct AdmissionCut {
     cut: Option<CutKey>,

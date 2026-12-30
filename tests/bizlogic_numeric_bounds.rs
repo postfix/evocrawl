@@ -356,6 +356,8 @@ fn candidates_stay_fast_with_very_many_operations() {
 #[test]
 fn the_first_of_two_operations_with_one_key_decides() {
     let mut surface = surface_with_get("http://first.test", "/x");
+    // neither host is the seed's: a rule without a server prefers the seed's origin over any other
+    surface.seed = "http://seed.test".into();
     let mut second = surface.rest_operations[0].clone();
     second.server = "http://second.test".into();
     second.params.clear(); // without the parameter it would give no candidate

@@ -976,7 +976,6 @@ mod declared_address {
         OpenApiAdapter::enrich_surface(&mut surface, Some(&at(&spec.to_string())), &harness, false).await;
         let mut urls: Vec<String> = NumericBoundsDetector::new().candidates(&surface).into_iter().map(|c| c.url.replace(&base, "BASE")).collect();
         urls.sort();
-        urls.dedup();
         (urls, base)
     }
 
@@ -1092,7 +1091,6 @@ mod declared_address {
         surface.declared_invariants.extend(moves.follow(bounds));
         let mut urls: Vec<String> = NumericBoundsDetector::new().candidates(&surface).into_iter().map(|c| c.url.replace(&base, "BASE")).collect();
         urls.sort();
-        urls.dedup();
         urls
     }
 
@@ -1113,6 +1111,110 @@ mod declared_address {
         let bounds = vec![users_bound("PUT", "/acc"), users_bound("PUT", "/v1/acc")];
         let urls = tested_for_users_bounds(bounds.clone()).await;
         only_at(&urls, "BASE/v1/acc");
+    }
+}
+
+// ── a user's bound is one bound, whatever the number of hosts that name its path ─────────────────
+
+#[cfg(feature = "bizlogic")]
+#[tokio::test]
+async fn a_users_bound_is_probed_once_with_eight_other_hosts() {
+    use evocrawl::detect::bizlogic::NumericBoundsDetector;
+    use evocrawl::surface::{DeclaredInvariant, DiscoveredEndpoint, InvariantKind, InvariantSource};
+
+    for (described, seen, ruled) in [("/pay", "/pay", "/pay"), ("/users/{id}", "/users/7", "/users/{id}")] {
+        let server = FixtureServer::new().await;
+        let harness = harness_for(&server);
+        let base = server.base_url();
+        let mut surface = empty_surface(&base);
+        surface.pages.push(PageEntry { url: format!("{base}{seen}"), status: 200, auth_state: "unauthenticated".into() });
+        for n in 0..8 {
+            surface.discovered_endpoints.push(DiscoveredEndpoint { url: format!("http://h{n}.example{seen}"), method: "GET".into(), source: "js".into() });
+        }
+        let spec = serde_json::json!({ "openapi": "3.1.0", "info": { "title": "t", "version": "1" },
+            "servers": [{ "url": base }],
+            "paths": { described: { "get": { "parameters": [{ "name": "limit", "in": "query" }], "responses": { "200": { "description": "ok" } } } } } })
+        .to_string();
+        let moves = OpenApiAdapter::enrich_surface(&mut surface, Some(&spec), &harness, false).await;
+        let rules = moves.follow(vec![DeclaredInvariant {
+            method: "GET".into(),
+            path: ruled.into(),
+            server: String::new(),
+            field: "limit".into(),
+            kind: InvariantKind::NumericBounds,
+            source: InvariantSource::Declared,
+            constraint: serde_json::json!({ "min": "1", "max": "9" }),
+        }]);
+        assert_eq!(rules.len(), 1, "{rules:?}");
+        assert_eq!((rules[0].path.as_str(), rules[0].server.as_str()), (seen, ""), "{rules:?}");
+        surface.declared_invariants.extend(rules);
+        let urls: Vec<String> = NumericBoundsDetector::new().candidates(&surface).into_iter().map(|c| c.url).collect();
+        assert_eq!(urls.len(), 1, "{urls:?}");
+        assert!(urls[0].starts_with(&format!("{base}{seen}")), "{urls:?}");
+    }
+}
+
+/// The hosts are chosen by the target: the seed's own origin gets a description before them, also
+/// when the operation was only named there and they were fetched.
+#[tokio::test]
+async fn the_seed_origin_gets_a_description_before_fetched_hosts() {
+    let server = FixtureServer::new().await;
+    let base = server.base_url();
+    let mut surface = empty_surface(&base);
+    for n in 0..8 {
+        surface.pages.push(PageEntry { url: format!("http://a{n}.example/status"), status: 200, auth_state: "unauthenticated".into() });
+    }
+    surface.discovered_endpoints.push(evocrawl::surface::DiscoveredEndpoint { url: format!("{base}/status"), method: "GET".into(), source: "js".into() });
+    // described for a production host, so only the take-over can hand it on
+    OpenApiAdapter::enrich_surface(&mut surface, Some(&spec_json("https://api.example.test")), &harness_for(&server), false).await;
+    let took: Vec<&str> = surface
+        .rest_operations
+        .iter()
+        .filter(|op| op.provenance.iter().any(|p| p == "openapi-spec-other-host"))
+        .map(|op| op.server.as_str())
+        .collect();
+    assert_eq!(took.len(), 8, "{took:?}");
+    assert!(took.contains(&base.trim_end_matches('/')), "{took:?}");
+}
+
+/// A rule without a server is tested on the seed: a host that a script names, whose name sorts
+/// first, and a description that names only the production host do not take it away.
+#[cfg(feature = "bizlogic")]
+#[tokio::test]
+async fn a_users_bound_goes_to_the_seed_and_not_to_another_host() {
+    use evocrawl::detect::bizlogic::NumericBoundsDetector;
+    use evocrawl::surface::{DeclaredInvariant, DiscoveredEndpoint, InvariantKind, InvariantSource};
+
+    let pay = serde_json::json!({ "get": { "parameters": [{ "name": "limit", "in": "query" }], "responses": { "200": { "description": "ok" } } } });
+    let cart = serde_json::json!({ "get": { "responses": { "200": { "description": "ok" } } } });
+    for (server_url, paths, other) in [
+        // `/pay` is not described
+        (None, serde_json::json!({ "/cart": cart }), "http://a.example/pay"),
+        // only the production host is described
+        (Some("https://api.example.test"), serde_json::json!({ "/pay": pay }), "http://a.example/x"),
+    ] {
+        let server = FixtureServer::new().await;
+        let harness = harness_for(&server);
+        let base = server.base_url();
+        let mut surface = empty_surface(&base);
+        surface.pages.push(PageEntry { url: format!("{base}/pay?limit=1"), status: 200, auth_state: "unauthenticated".into() });
+        surface.discovered_endpoints.push(DiscoveredEndpoint { url: other.into(), method: "GET".into(), source: "js".into() });
+        let spec = serde_json::json!({ "openapi": "3.1.0", "info": { "title": "t", "version": "1" },
+            "servers": [{ "url": server_url.unwrap_or(&base) }], "paths": paths })
+        .to_string();
+        let moves = OpenApiAdapter::enrich_surface(&mut surface, Some(&spec), &harness, false).await;
+        surface.declared_invariants.extend(moves.follow(vec![DeclaredInvariant {
+            method: "GET".into(),
+            path: "/pay".into(),
+            server: String::new(),
+            field: "limit".into(),
+            kind: InvariantKind::NumericBounds,
+            source: InvariantSource::Declared,
+            constraint: serde_json::json!({ "min": "1", "max": "9" }),
+        }]));
+        let urls: Vec<String> = NumericBoundsDetector::new().candidates(&surface).into_iter().map(|c| c.url).collect();
+        assert_eq!(urls.len(), 1, "{urls:?}");
+        assert!(urls[0].starts_with(&format!("{base}/pay")), "{urls:?} {:?}", surface.rest_operations);
     }
 }
 
@@ -1163,4 +1265,33 @@ fn a_report_without_read_only_fields_does_not_mention_them() {
     // a report written before the field loads
     let old: evocrawl::surface::BodyFieldSchema = serde_json::from_str(&text).unwrap();
     assert!(!old.read_only);
+}
+
+/// The same path seen on a second host that is outside the scope is recovered, and nothing is sent to
+/// it: the harness refuses the address before the request.
+#[tokio::test]
+async fn an_out_of_scope_host_with_a_known_path_is_recovered_and_never_requested() {
+    let server = FixtureServer::new().await;
+    let other = FixtureServer::new().await;
+    let sent_elsewhere = Arc::new(AtomicUsize::new(0));
+    let count = sent_elsewhere.clone();
+    other.register_fallback(Arc::new(move |_: &FixtureRequest| {
+        count.fetch_add(1, Ordering::Relaxed);
+        (200, "application/json".to_string(), "{}".to_string())
+    }));
+    // another host name, so outside the scope of the seed
+    let elsewhere = format!("http://localhost:{}", other.port());
+    let base = server.base_url();
+
+    let mut surface = empty_surface(&base);
+    surface.pages.push(PageEntry { url: format!("{base}/status"), status: 200, auth_state: "unauthenticated".into() });
+    surface.discovered_endpoints.push(evocrawl::surface::DiscoveredEndpoint {
+        url: format!("{elsewhere}/status"),
+        method: "GET".into(),
+        source: "js".into(),
+    });
+    OpenApiAdapter::enrich_surface(&mut surface, Some(&spec_json(&base)), &harness_for(&server), true).await;
+
+    assert!(surface.rest_operations.iter().any(|op| op.server == elsewhere && op.path == "/status"), "{:?}", surface.rest_operations);
+    assert_eq!(sent_elsewhere.load(Ordering::Relaxed), 0, "a request left for the out-of-scope host");
 }

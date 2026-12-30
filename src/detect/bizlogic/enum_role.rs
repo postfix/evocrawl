@@ -124,7 +124,9 @@ impl Detector for EnumRoleDetector {
         #[cfg_attr(not(feature = "proto"), allow(unused_mut))]
         let mut blocked_money = 0usize;
         #[cfg(feature = "proto")]
-        let index = OpIndex::new(&surface.rest_operations);
+        let index = OpIndex::new(&surface.rest_operations, &surface.seed);
+        #[cfg(feature = "proto")]
+        let soap = super::probe::soap_operation_names(surface);
         #[cfg(feature = "proto")]
         for inv in &surface.declared_invariants {
             if !matches!(inv.kind, InvariantKind::EnumOrRole) {
@@ -135,18 +137,18 @@ impl Detector for EnumRoleDetector {
                 continue;
             }
             let Some(obj) = inv.constraint.as_object() else {
-                no_probe.push(format!("{} {}: {}", inv.method.to_uppercase(), inv.path, inv.field));
+                no_probe.push(super::probe::unprobed_rule(inv, &soap));
                 continue;
             };
             let is_role = obj.contains_key("roles");
             let is_enum = obj.contains_key("allowed");
             if !is_role && !is_enum {
                 // no discriminator — not a probeable enum/role invariant, and named as such
-                no_probe.push(format!("{} {}: {}", inv.method.to_uppercase(), inv.path, inv.field));
+                no_probe.push(super::probe::unprobed_rule(inv, &soap));
                 continue;
             }
             let Some((spec, values)) = build_enum_role_spec(inv, &index, is_role) else {
-                no_probe.push(format!("{} {}: {}", inv.method.to_uppercase(), inv.path, inv.field));
+                no_probe.push(super::probe::unprobed_rule(inv, &soap));
                 continue;
             };
             let url = join_op_url(inv, &index);

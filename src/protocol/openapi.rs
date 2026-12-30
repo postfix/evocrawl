@@ -249,10 +249,11 @@ impl OpenApiAdapter {
     /// Description-free recovery from observed surface signals: each fetched `pages[]` URL becomes a
     /// live GET op (`provenance=["observed"]`, `reachable=true`, query keys as params); each
     /// `discovered_endpoints[]` becomes an unconfirmed op (`reachable=false`) tagged `js-callsite`
-    /// (JS-sourced) or `route-template`. Deduplicated by `(method, path)`.
+    /// (JS-sourced) or `route-template`. Deduplicated by `(method, origin, path)`.
     pub fn recover_from_surface(surface: &AttackSurface) -> Vec<RestOperation> {
         let mut out: Vec<RestOperation> = Vec::new();
-        let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+        // (method, origin, path): the same path on another host is another operation
+        let mut seen: BTreeSet<(String, String, String)> = BTreeSet::new();
 
         for page in &surface.pages {
             let Ok(u) = Url::parse(&page.url) else {
@@ -260,7 +261,7 @@ impl OpenApiAdapter {
             };
             let method = "GET".to_string();
             let path = u.path().to_string();
-            if !seen.insert((method.clone(), path.clone())) {
+            if !seen.insert((method.clone(), origin_of(&u), path.clone())) {
                 continue;
             }
             let mut names: Vec<String> = Vec::new();
@@ -301,7 +302,7 @@ impl OpenApiAdapter {
                 Ok(u) => (u.path().to_string(), origin_of(&u)),
                 Err(_) => (de.url.clone(), String::new()),
             };
-            if !seen.insert((method.clone(), path.clone())) {
+            if !seen.insert((method.clone(), server.clone(), path.clone())) {
                 continue;
             }
             let provenance = if de.source.starts_with("js") {
@@ -341,12 +342,14 @@ impl OpenApiAdapter {
     /// own address takes over the parameters, body, media types and security of the described
     /// operation with the same method and the same path (base path included) on another host,
     /// which stays in the result as it was described: a description that names the production host
-    /// still helps on a test host, and its operation is not marked as observed.
+    /// still helps on a test host, and its operation is not marked as observed. One described
+    /// operation is handed to at most [`MAX_HOSTS_PER_DESCRIPTION`] observed operations: those of the
+    /// seed's origin first (known to `enrich_surface` only), then fetched ones.
     ///
     /// Deterministic output (sorted by `(method, path)`, an observed operation before a described one
     /// of the same method and path, then by server).
     pub fn fuse(spec: Vec<RestOperation>, observed: Vec<RestOperation>) -> Vec<RestOperation> {
-        fuse_tracked(spec, observed).0
+        fuse_tracked(spec, observed, None).0
     }
 
     /// Producer-consumer edges (DEPS-01): a create op (POST/PUT on a collection path `/x`) → a by-id
@@ -498,7 +501,8 @@ impl OpenApiAdapter {
             }
         }
         let observed = Self::recover_from_surface(surface);
-        let (mut ops, moves) = fuse_tracked(spec_ops, observed);
+        let seed_origin = Url::parse(&surface.seed).ok().map(|seed| origin_of(&seed));
+        let (mut ops, moves) = fuse_tracked(spec_ops, observed, seed_origin.as_deref());
 
         // §9.1 controlled discriminator probe: confirm reachability of concrete, unconfirmed GET ops
         // (spec-only) via a read-only GET through the harness — never trust the spec alone (H3).
@@ -1975,8 +1979,17 @@ struct Move {
 /// method and path on another host.
 const SPEC_FROM_OTHER_HOST: &str = "openapi-spec-other-host";
 
+/// How many observed operations of other hosts one described operation is copied to. The target
+/// chooses the hosts its pages and scripts name, and each copy holds the parameters, the body schema
+/// and (through the moves) the bounds of the description.
+const MAX_HOSTS_PER_DESCRIPTION: usize = 8;
+
 /// [`OpenApiAdapter::fuse`] and the paths that described operations moved to.
-fn fuse_tracked(spec: Vec<RestOperation>, observed: Vec<RestOperation>) -> (Vec<RestOperation>, Vec<Move>) {
+fn fuse_tracked(
+    spec: Vec<RestOperation>,
+    observed: Vec<RestOperation>,
+    seed_origin: Option<&str>,
+) -> (Vec<RestOperation>, Vec<Move>) {
     let mut map: BTreeMap<AddressKey, Merging> = BTreeMap::new();
     for op in spec {
         merge_into(&mut map, op, false);
@@ -1996,7 +2009,13 @@ fn fuse_tracked(spec: Vec<RestOperation>, observed: Vec<RestOperation>) -> (Vec<
         }
         entries.push((key, op, described, observed));
     }
-    for index in 0..entries.len() {
+    // who gets a description first: the operations of the seed's origin, then those that were
+    // fetched, then the hosts that a script only names (the sort is stable)
+    let mut order: Vec<usize> = (0..entries.len()).collect();
+    order.sort_by_key(|&index| (seed_origin != Some(entries[index].0.1.as_str()), !entries[index].1.reachable));
+    let mut takers: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    let mut left_out = 0usize;
+    for index in order {
         let (key, op, described, observed) = &entries[index];
         // descriptions at one address were merged (with an observed operation, which gives the merged
         // one its path and server, or with each other, when two paths and servers make one address):
@@ -2019,6 +2038,12 @@ fn fuse_tracked(spec: Vec<RestOperation>, observed: Vec<RestOperation>) -> (Vec<
         let Some(&source) = described_at.get(&(key.0.clone(), key.2.clone())).filter(|source| **source != index) else {
             continue;
         };
+        let taken_so_far = takers.entry(source).or_insert(0);
+        if *taken_so_far == MAX_HOSTS_PER_DESCRIPTION {
+            left_out += 1;
+            continue;
+        }
+        *taken_so_far += 1;
         let (_, from_op, from_paths, _) = &entries[source];
         let (taken, paths) = (from_op.clone(), from_paths.clone());
         moves.extend(paths.iter().filter(|(path, server)| *path != op.path || *server != op.server).map(|(path, server)| Move {
@@ -2031,6 +2056,10 @@ fn fuse_tracked(spec: Vec<RestOperation>, observed: Vec<RestOperation>) -> (Vec<
         }));
         let (_, own, _, _) = &mut entries[index];
         take_over(own, taken);
+    }
+
+    if left_out > 0 {
+        tracing::warn!(left_out, limit = MAX_HOSTS_PER_DESCRIPTION, "a described operation was seen on more hosts than its description is copied to; the others are tested without it");
     }
 
     let mut out: Vec<RestOperation> = entries.into_iter().map(|(_, op, _, _)| op).collect();
@@ -2098,7 +2127,8 @@ fn follow_operations(
     }
     // (invariant, path, server) of a move of the invariant itself, and the copies to add
     let mut renamed: std::collections::HashMap<usize, (String, String)> = std::collections::HashMap::new();
-    let mut copies: Vec<crate::surface::DeclaredInvariant> = Vec::new();
+    // (invariant, path, server) of the copies, in the order of the moves
+    let mut copies: Vec<(usize, String, String)> = Vec::new();
     let moved_to = |invariant: &crate::surface::DeclaredInvariant, mv: &Move| {
         (mv.to.clone(), if invariant.server.is_empty() { String::new() } else { mv.to_server.clone() })
     };
@@ -2112,9 +2142,7 @@ fn follow_operations(
             // the first move renames the invariant; another move of a bound without a server (it
             // names no address, so it applies to each) is a copy
             if mv.copy || renamed.get(&index).is_some_and(|taken| *taken != (path.clone(), server.clone())) {
-                let mut copy = invariant.clone();
-                (copy.path, copy.server) = (path, server);
-                copies.push(copy);
+                copies.push((index, path, server));
             } else {
                 renamed.insert(index, (path, server));
             }
@@ -2123,7 +2151,18 @@ fn follow_operations(
     for (index, (path, server)) in renamed {
         (invariants[index].path, invariants[index].server) = (path, server);
     }
-    invariants.extend(copies);
+    // a copy that would test what the invariant or an earlier copy of it tests is left out: a bound
+    // without a server has one form for all hosts that have the operation at that path
+    let mut held: std::collections::HashSet<(usize, String, String)> = std::collections::HashSet::new();
+    for (index, path, server) in copies {
+        let own = &invariants[index];
+        if (own.path == path && own.server == server) || !held.insert((index, path.clone(), server.clone())) {
+            continue;
+        }
+        let mut copy = own.clone();
+        (copy.path, copy.server) = (path, server);
+        invariants.push(copy);
+    }
     invariants
 }
 

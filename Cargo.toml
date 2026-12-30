@@ -183,7 +183,7 @@ test-bypass = []
 #   cargo build -p evocrawl-sidecar && cargo test -p evocrawl --features sidecar -- --ignored
 sidecar     = []
 # v20.0 Deep DOM-XSS carriers (DOMFIT-02, P112) — OFF by default so the default single-static-musl
-# graph + binary are byte-unchanged (nm cfg-coverage gate + default `-e no-dev` sha == a7753795… prove
+# graph + binary are byte-unchanged (nm cfg-coverage gate + default `-e no-dev` sha == the value pinned in tests/*_cfg_coverage.rs prove
 # it locally). Dep-free umbrella: gates the `w_dom` fitness term + its Firm-only per-eval taint-flow
 # delta counter (and, in later phases, the SPA/shadow reach + broadened DOM sinks/sources). The `w_dom`
 # real-Chrome E2E needs `--features dom-xss,sidecar`. Adds NO crate to ANY graph.
@@ -216,7 +216,7 @@ proto-soap     = ["proto", "dep:quick-xml"]
 proto-grpcweb  = ["proto", "dep:base64"]
 # v17.0 gRPC-Web server-reflection schema recovery (proto-grpcweb-reflect, P96) — OFF by default so
 # the default single-static-musl graph + binary are byte-unchanged (nm cfg-coverage gate + default
-# `-e no-dev` sha == a7753795… + no-always-compiled-source-diff guard prove it locally). Composes
+# `-e no-dev` sha == the value pinned in tests/*_cfg_coverage.rs + no-always-compiled-source-diff guard prove it locally). Composes
 # `proto-grpcweb` (the hand-rolled frame codec + the gated `Locus::ProtoBody` door) + the pure-Rust
 # `prost`/`prost-reflect` runtime (`dep:prost`/`dep:prost-reflect`). Honesty distinction (stated, not
 # hidden): this feature DOES add new crates (prost/prost-reflect/prost-types/prost-derive/itertools),
@@ -295,7 +295,7 @@ multistep   = ["bizlogic", "authvuln"]
 discover    = ["proto-openapi", "proto-graphql", "proto-ws", "proto-soap", "proto-asyncapi", "proto-grpcweb"]
 # v14.0 race / TOCTOU business-logic detection families — OFF by default so the default
 # single-static-musl graph + binary are byte-unchanged (nm cfg-coverage gate + no-always-compiled-
-# source-diff guard prove it locally; cargo-tree sha256 == v13 HEAD a7753795…). Feature-COMPOSITION
+# source-diff guard prove it locally; the cargo-tree package set == the one pinned in tests/*_cfg_coverage.rs). Feature-COMPOSITION
 # only (FORK:race-feature-composition): pulls `inject` (Locus::Header + the per-family coverage/budget
 # substrate + the §9.3 capability lattice) ONLY. `futures = "0.3"` (join_all) is ALREADY a
 # direct+default dep — race adds ZERO new dep declarations and ZERO new crates to ANY graph. No
@@ -306,7 +306,7 @@ discover    = ["proto-openapi", "proto-graphql", "proto-ws", "proto-soap", "prot
 race        = ["inject"]
 # v16.0 HTTP/2 transport enablement + honest h2 detection — OFF by default so the default
 # single-static-musl graph + binary are byte-unchanged (nm cfg-coverage gate + no-always-compiled-
-# source-diff guard prove it locally; cargo-tree sha256 == a7753795…). Pulls the crate-free `inject`
+# source-diff guard prove it locally; cargo-tree sha256 == the value pinned in tests/*_cfg_coverage.rs). Pulls the crate-free `inject`
 # umbrella (the §9.3 capability lattice + the per-family coverage/budget substrate are `inject`-gated
 # — RT:BLOCKER-1, the `race=["inject"]` precedent) + reqwest's pure-Rust `http2` passthrough (adds
 # `h2 0.4`, keeps the ring provider; NO aws-lc — that enters ONLY via reqwest's full `rustls` feature,
@@ -317,7 +317,7 @@ h2probe     = ["inject", "reqwest/http2"]
 # v18.0 gRPC completion (P101) — the three OFF-by-default legs over the v17 reflect substrate. Each
 # composes `proto-grpcweb-reflect` (+ `discover`, the runtime per-endpoint/per-family lift axis —
 # ✎RT-MAJOR-C) so the default single-static-musl graph + binary stay byte-unchanged (nm cfg-coverage
-# marker sets + default `-e no-dev` sha == a7753795… + per-feature source-diff guards prove it
+# marker sets + default `-e no-dev` sha == the value pinned in tests/*_cfg_coverage.rs + per-feature source-diff guards prove it
 # locally). Honesty distinction (stated, not hidden): `proto-h2-reflect` DOES add a newly-compiled
 # crate (`h2`) — but ONLY in its own graph (the disclosed 9-crate reflect+h2 union pinned by
 # banned_dep_gate); the import/mutate legs add ZERO crate over the reflect+discover baseline.

@@ -242,7 +242,9 @@ pub enum Command {
         #[arg(long = "evo-seq-len")]
         evo_seq_len: Option<usize>,
 
-        /// Permit evo form submission (POST/form-fill). Default-deny (EVO-09).
+        /// Permit evo form submission (POST/form-fill) and, for what `crawl` discovers, other
+        /// state-changing sends. Default-deny (EVO-09). With `--undoc-discovery` it also lets an
+        /// address whose path holds `/query` but not `graphql` be asked whether it speaks GraphQL.
         #[arg(long = "evo-submit-forms")]
         evo_submit_forms: bool,
 
@@ -254,13 +256,16 @@ pub enum Command {
         // --- v19.0 undocumented-op discovery (UNDOC-01), requires the `discover` build ---
         /// v19.0 UNDOC-01 (opt-in): enable GA-driven UNDOCUMENTED-op discovery (guessed candidates).
         /// OFF by default even under a `discover` build; guessed candidates are QUARANTINED (P107) —
-        /// no confirm/reward until the P108/P109 calibrated oracle. Requires `--evo`.
+        /// no confirm/reward until the P108/P109 calibrated oracle. Requires `--evo`. GraphQL queries
+        /// (never a mutation) are sent by POST to in-scope addresses whose path holds `graphql`,
+        /// also without `--evo-submit-forms`.
         #[cfg(feature = "discover")]
         #[arg(long = "undoc-discovery")]
         undoc_discovery: bool,
 
-        /// v19.0 UNDOC-01: per-scan undocumented-candidate cap C (0 ⇒ default 64). Worst-case C×~8
-        /// metered sends must stay ≤ the reserved discovery budget (`--evo-max-requests`).
+        /// v19.0 UNDOC-01: cap on the undocumented candidates of each page with a form (0 ⇒ default
+        /// 64). GraphQL field candidates have the same cap on their own. The total over all pages is
+        /// bounded by the discovery reserve that they share (`--evo-max-requests`, 0 = unlimited).
         #[cfg(feature = "discover")]
         #[arg(long = "undoc-probe-budget", default_value = "0")]
         undoc_probe_budget: usize,
@@ -395,8 +400,9 @@ pub enum Command {
         /// IPv4>` or just `<zone>`, e.g. `oast.example.net=203.0.113.10`. Starts a capture-only
         /// responder for `*.<zone>` on UDP 53 (DNS) and TCP 80 (HTTP), on all interfaces, and uses
         /// it as the collaborator. With the address every `A` query in the zone is answered with it
-        /// (the address the target reaches); without it only DNS callbacks are possible (a hit is at
-        /// most Tentative). Both ports need privilege: when one cannot be bound a random port is
+        /// (the address the target reaches); without it only DNS callbacks are possible (a hit of
+        /// `ssrf`, `xxe-oob` or `rfi` is then at most Tentative; blind SQL and command injection are
+        /// Firm). Both ports need privilege: when one cannot be bound a random port is
         /// taken and a warning names the port to forward. The parent zone needs two records:
         /// `<zone>. NS ns1.<zone>.` and `ns1.<zone>. A <address>`. An invalid value is an error at
         /// the start.
@@ -479,8 +485,8 @@ pub enum Command {
         #[arg(long = "undoc-discovery")]
         undoc_discovery: bool,
 
-        /// v19.0 UNDOC-01: per-scan undocumented-candidate cap C (0 ⇒ default 64). Only has an
-        /// effect in `crawl`; `scan` ignores it and says so.
+        /// v19.0 UNDOC-01: cap on the undocumented candidates of each page with a form (0 ⇒ default
+        /// 64). Only has an effect in `crawl`; `scan` ignores it and says so.
         #[cfg(feature = "discover")]
         #[arg(long = "undoc-probe-budget", default_value = "0")]
         undoc_probe_budget: usize,

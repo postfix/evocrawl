@@ -10,7 +10,7 @@
 //! A widened / weakened burst reports `Degraded` keyed ONLY on OBSERVABLE proxies:
 //! - `< K` supplied identities (a shared-identity burst risks a PHP-style per-session serialization
 //!   false-negative — FORK 2 Option A), and/or
-//! - a non-trivial `--rate-limit` (GCRA spaces the burst, widening the window).
+//! - a non-trivial `--rate` (GCRA spaces the burst, widening the window).
 //!
 //! The ACTUAL distinct-connection count is declared **NON-observable** (reqwest exposes no
 //! connection-reuse introspection, MA-2) and is therefore NEVER a status trigger — keying `Degraded`
@@ -55,7 +55,7 @@ mod tests {
 
     #[test]
     fn rate_limited_burst_is_degraded() {
-        // A non-trivial --rate-limit spaces the burst ⇒ Degraded (observable proxy).
+        // A non-trivial --rate spaces the burst ⇒ Degraded (observable proxy).
         assert!(race_burst_degraded(4, 4, true));
     }
 

@@ -756,7 +756,9 @@ async fn a_scan_list_without_a_known_name_is_an_error_that_names_the_available_o
         run_cli(surface_json(&server.base_url()), &["--scan", "xxs"]).await;
     assert!(!status.success(), "{stderr}");
     assert!(report.is_none(), "no report for a scan that did not run");
-    assert!(stderr.contains("xxs") && stderr.contains("xss"), "{stderr}");
+    // a name is quoted in the message; the random tag of a scan can hold the same letters unquoted
+    let line = stderr.lines().find(|l| l.contains("`xxs`")).unwrap_or_else(|| panic!("{stderr}"));
+    assert!(line.contains("xss"), "{stderr}");
     assert!(hits.lock().is_empty(), "{:?}", paths(&hits.lock()));
 }
 
@@ -768,7 +770,7 @@ async fn an_unknown_name_next_to_a_known_one_warns_once_and_the_scan_runs() {
         run_cli(surface_json(&server.base_url()), &["--scan", "xss,xxs"]).await;
     assert!(status.success(), "{stderr}");
     assert!(report.is_some());
-    assert_eq!(stderr.matches("xxs").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("`xxs`").count(), 1, "{stderr}");
     assert!(!hits.lock().is_empty(), "xss must have run");
 }
 
@@ -822,15 +824,15 @@ async fn all_unknown_names_are_named_in_one_message() {
     )
     .await;
     assert!(status.success(), "{stderr}");
-    let line = stderr.lines().find(|l| l.contains("aaa")).unwrap_or_else(|| panic!("{stderr}"));
-    assert!(line.contains("bbb"), "both names in the one line: {stderr}");
+    let line = stderr.lines().find(|l| l.contains("`aaa`")).unwrap_or_else(|| panic!("{stderr}"));
+    assert!(line.contains("`bbb`"), "both names in the one line: {stderr}");
     let (status, _, stderr) = run_cli(
         surface_json(&server.base_url()),
         &["--scan", "aaa,bbb"],
     )
     .await;
     assert!(!status.success());
-    assert!(stderr.contains("aaa") && stderr.contains("bbb"), "{stderr}");
+    assert!(stderr.contains("`aaa`") && stderr.contains("`bbb`"), "{stderr}");
 }
 
 /// The gRPC-Web mutation is a name of its own: accepted where the build has it, unknown where not.

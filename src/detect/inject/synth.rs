@@ -150,9 +150,11 @@ fn filler(ty: &TypeRef<'_>) -> Result<serde_json::Value, ()> {
 /// `false`, a list of one); optional ones are left out. An operation with a required argument that
 /// cannot be filled (a type that is not a built-in scalar: an enum or input object whose values are
 /// not recovered, or a required custom scalar: a name alone does not tell them apart) is not sent and is named in `not_sent`. Operations with no free-text argument have
-/// nothing to inject and are listed in `without_text_argument`.
+/// nothing to inject and are listed in `without_text_argument`; a field that `crawl` guessed is listed
+/// there too when no argument of it was confirmed, although its arguments are not known.
 ///
-/// Selection: none when the return type is one of the five built-in scalars, otherwise
+/// Selection: none when the return type is one of the five built-in scalars, or when `crawl` confirmed
+/// the argument with a query that had none, otherwise
 /// `{ __typename }`, valid on an object, interface or union. A return type that is an enum or a
 /// custom scalar takes no selection and the server refuses the query before it runs: the type name
 /// does not tell them apart from an object, so such an operation is reached only when its server
@@ -192,6 +194,7 @@ pub fn plan_graphql_injection(surface: &crate::report::AttackSurface) -> Graphql
         let selection = match parse_type(&op.return_type, 0) {
             Some(r) if BUILTIN_SCALARS.contains(&r.base) => "",
             Some(_) => " { __typename }",
+            None if op.recovery.split('+').any(|tag| tag == crate::surface::GRAPHQL_ARG_CONFIRMED) => "",
             None if op.return_type.is_empty() => " { __typename }",
             None => {
                 refuse(&mut plan, format!("the return type `{}` is not a valid GraphQL type", op.return_type));
@@ -273,10 +276,18 @@ pub fn protocol_plane_coverage_for(surface: &crate::report::AttackSurface) -> Ve
         row.note = "no GraphQL query operation was recovered, so nothing was sent to the injection families (proto on)".to_string();
         return rows;
     }
+    let unknown = surface
+        .graphql_operations
+        .iter()
+        .filter(|op| op.op_type == "query" && !op.mutating && op.args.is_empty() && op.recovery.starts_with("guessed"))
+        .count();
     let mut note = format!(
         "{queries} GraphQL query operation(s): {sent} free-text argument(s) in {operations_sent} operation(s) are sent to the injection families as declared variables; {} operation(s) have no free-text argument, so nothing to inject; the rows of the families say what was found",
-        plan.without_text_argument.len()
+        plan.without_text_argument.len().saturating_sub(unknown)
     );
+    if unknown > 0 {
+        note.push_str(&format!("; {unknown} guessed operation(s) have arguments that are not known, so nothing was injected"));
+    }
     if !plan.not_sent.is_empty() {
         let mut named: Vec<String> = plan.not_sent.iter().map(|(n, why)| format!("{n} ({why})")).collect();
         let more = named.len().saturating_sub(3);

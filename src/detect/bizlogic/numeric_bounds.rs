@@ -101,7 +101,9 @@ impl Detector for NumericBoundsDetector {
         #[cfg_attr(not(feature = "proto"), allow(unused_mut))]
         let mut blocked_money = 0usize;
         #[cfg(feature = "proto")]
-        let index = OpIndex::new(&surface.rest_operations);
+        let index = OpIndex::new(&surface.rest_operations, &surface.seed);
+        #[cfg(feature = "proto")]
+        let soap = super::probe::soap_operation_names(surface);
         #[cfg(feature = "proto")]
         for inv in &surface.declared_invariants {
             if !matches!(inv.kind, InvariantKind::NumericBounds) {
@@ -118,7 +120,7 @@ impl Detector for NumericBoundsDetector {
                     continue;
                 }
                 Built::NotProbeable => {
-                    no_probe.push(format!("{} {}: {}", inv.method.to_uppercase(), inv.path, inv.field));
+                    no_probe.push(super::probe::unprobed_rule(inv, &soap));
                     continue;
                 }
             };

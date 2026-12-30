@@ -862,3 +862,20 @@ fn undoc_output_introduces_zero_new_lattice_variant() {
         assert!(EVIDENCE.contains(&ev), "undoc op evidence_status {ev} is not a frozen lattice label");
     }
 }
+
+/// The table is written into a `scan` report, but discovery runs in `crawl`, whose gate for
+/// state-changing sends is `--evo-submit-forms`; `--allow-destructive` does not exist there.
+#[test]
+fn coverage_notes_name_the_flag_that_gates_discovery() {
+    let table = discovery_coverage_table();
+    for row in &table {
+        assert!(!row.note.contains("--allow-destructive"), "{} {}: {}", row.adapter, row.capability, row.note);
+    }
+    let note = |adapter: &str, capability: &str| {
+        &table.iter().find(|row| row.adapter == adapter && row.capability == capability).expect("row").note
+    };
+    assert!(note("discover", "destructive-probe").contains("`crawl --evo-submit-forms`"));
+    // `crawl` runs no SOAP or AsyncAPI discovery, so no flag of it opens their probes
+    assert!(note("soap", "active-probe").contains("`crawl` does not run it"));
+    assert!(note("asyncapi", "active-probe-http").contains("`crawl` does not run it"));
+}
