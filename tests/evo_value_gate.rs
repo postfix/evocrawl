@@ -586,6 +586,8 @@ async fn candidate_extractor_ignores_evo_provenance() {
 
     // Attach ADDITIVE evo provenance — detect must consume the surface UNCHANGED.
     surface.evo = EvoProvenance {
+        #[cfg(feature = "discover")]
+        api: Default::default(),
         discovered_forms: vec![PageForm {
             url: "http://ex.com/deep".into(),
             form: seed_form("http://ex.com/deep"),

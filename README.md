@@ -73,6 +73,9 @@ cheap HTML parsing up to a bounded QuickJS logic engine only when a page justifi
   Acceptance-only ⇒ Tentative/Degraded (Firm deferred); read-safe; OFF by default (byte-unchanged;
   feature-composition only, zero new crate). See
   [Typed-invariant business-logic families](#typed-invariant-business-logic-families-v11-bizlogic).
+- **API learning (opt-in `discover` feature)** — `crawl --evo` records the API operations that scripts,
+  forms and JSON answers name: method, path, and the names and types of their fields, never their
+  values. `scan` reads them. See [What `crawl --evo` learns about an API](#what-crawl---evo-learns-about-an-api).
 - **Exposed credential scan (v21, opt-in `secretscan` feature)** — looks for exposed credentials in the
   response bodies that the crawl reads. It is passive (it sends no requests) and OFF by default. The
   report holds the credential values, so treat it as sensitive. See
@@ -250,7 +253,7 @@ JSON, text or 3xx answer is Tentative.
 | Area | Flags |
 |---|---|
 | Detectors | `--scan <csv>` — which detectors to run (e.g. `xss,idor`); default: all registered. An unknown name is reported on stderr; a list with no known name is an error |
-| Safety | `--allow-destructive` (permit POST/PUT/PATCH/DELETE injection), `--injection-budget <n>` (max injection requests, `0` = unlimited; default `500`; the page reads of the [stored-XSS pass](#stored-xss) count too). The IDOR object-access test, each race family and the two gRPC-Web tests count up to the limit on their own, so the total can be higher; the gRPC-Web tests stop at 128, also with `0`. With `--allow-destructive`, or with a detector that marks what it writes (`xss` among them), the scan names on stderr the 4 characters that its markers carry (usually as `evo` plus these 4) |
+| Safety | `--allow-destructive` (permit POST/PUT/PATCH/DELETE injection), `--injection-budget <n>` (max injection requests, `0` = unlimited; default `500`; the page reads of the [stored-XSS pass](#stored-xss) count too). The IDOR object-access test, each race family and the two gRPC-Web tests count up to the limit on their own, so the total can be higher; the gRPC-Web tests stop at 128, also with `0`. With `--allow-destructive`, or with a detector that marks what it writes (`xss` among them), the scan names on stderr the 4 characters that its markers carry (usually as `evo` plus these 4). With a surface from `crawl --evo` of a `discover` build, `--allow-destructive` also writes to [addresses that only the website's scripts name](#what-scan-does-with-it) |
 | Politeness / scope | `--rate <n>`, `--no-rate-limit`, `--include <pattern>`, `--exclude <pattern>`, `--destructive <token>`. The values of the crawl are not taken over: without these flags `scan` has no rate limit, no patterns and the default blocked words |
 | Race (v14, `race`) | `--race-k <n>` (concurrent burst width, hard cap 30; default 8), `--race-rounds <n>` (floor 2; default 3), `--race-margin <n>` (over-limit margin; default 1); the burst is inherently destructive ⇒ requires `--allow-destructive` |
 | Output | `--format json\|ndjson\|sarif`, `-o/--output <file>` (stdout if omitted) |
@@ -479,7 +482,7 @@ byte-unchanged. Build with `--features authvuln`.
 | `session-fixation` | `session-fixation` | CWE-384 | the session id is NOT rotated across login (pre/post-auth cookie diff, reusing the shipped form login); no auth flow ⇒ Unavailable |
 | `oauth` | `oauth-redirect` / `oauth-flow` | CWE-601 / CWE-1275 | an off-origin `redirect_uri` is honored (redirects off, grant never completed) ⇒ Firm; implicit-flow / missing-`state` / absent-PKCE ⇒ Degraded (observational) |
 | `jwt` | `jwt` / `jwt-alg-confusion` | CWE-347 | an `alg:none` token or a token with a corrupted signature is accepted, while a request without a token is rejected and the real token is accepted ⇒ Firm; a weak HMAC secret (offline dictionary via `ring::hmac`) ⇒ Firm; an RS→HS confusion surface (RS baseline + reachable JWKS) ⇒ Degraded |
-| `mass-assignment` | `mass-assignment` | CWE-915 | an extra protected field (role / isAdmin / owner_id / …) that PERSISTS across a readback ⇒ Firm (**effective**, not merely accepted), or Tentative when the API description lists the field as writable; reflection-only ⇒ Degraded; the write is destructive-gated (PolicyBlocked without `--allow-destructive`) |
+| `mass-assignment` | `mass-assignment` | CWE-915 | an extra protected field (role / isAdmin / owner_id / …) that PERSISTS across a readback ⇒ Firm (**effective**, not merely accepted), or Tentative when the API description lists the field as writable or the website's scripts send it themselves; reflection-only ⇒ Degraded; the write is destructive-gated (PolicyBlocked without `--allow-destructive`) |
 
 `--scan` narrows the set (e.g. `--scan cors,csrf`); with no `--scan`, compiling `authvuln` runs all six
 alongside XSS/IDOR (and any inject/oast families built in). Every finding rides the same JSON/NDJSON/SARIF
@@ -793,7 +796,8 @@ per-family `witness_budget` partition.
 The **v13 discovery loop** closes the feedback loop between the evolutionary search module (the v3
 GA) and the v6 protocol-recovery adapters (OpenAPI/REST, GraphQL, WebSocket): the crawler
 **discovers new operations and their parameter schemas by evolving against the recovered protocol
-surface, and feeds those discoveries back into the frontier** — a GA ↔ recovery loop. It ships
+surface, and feeds those discoveries back into the frontier** — a GA ↔ recovery loop (for what a crawl
+runs today, see [the discovery loop](#the-discovery-loop)). It ships
 behind ONE off-by-default cargo feature. In v13 `discover = ["proto-openapi","proto-graphql","proto-ws"]`
 was composition-only (zero new crate in ANY graph); **v15 extends it to all six families** (see the v15
 section below) — it activates already-shipped `proto-*` features +
@@ -803,7 +807,129 @@ the evo graph). The whole discovery surface — the `Action::Invoke` submit-clas
 `#[cfg(feature="discover")]`-gated, so the default single-static-musl binary stays byte-unchanged
 (nm cfg-coverage gate + `cargo tree` before==after). Build with `--features discover`.
 
-The loop runs entirely through the shipped seams — no new send-class, no new Harness door:
+### What `crawl --evo` learns about an API
+
+In a `discover` build, `crawl --evo` records the API operations that the website's own pages name. It
+sends no extra request for this, and it does not need `--evo-submit-forms`.
+
+| Source | What is recorded |
+|---|---|
+| Scripts | method, path, query names, and the names and types of the request body |
+| HTML forms (GET and POST) | the action, and the names of the controls with a type taken from the control kind |
+| JSON answers to the crawl's own reads | the names and types of the answer's fields, from 2xx answers of at most 1 MiB with a JSON content type (`application/json` or `application/*+json`) |
+
+Only operations inside the crawl's scope are kept.
+
+**Which script shapes are read:**
+
+- `fetch(address, {method, body})`.
+- `x.get`, `x.post`, `x.put`, `x.patch`, `x.delete` and `x.head` on any object, when the first argument
+  is an address (axios and its instances, Angular's `HttpClient`, jQuery).
+- A request object: `axios({…})`, `x.request({…})`, `$.ajax({…})`, or any function that is given an
+  object with `url` and `method`, `type` or `data`.
+- `XMLHttpRequest`: `open` and `send` on the same variable in the same function.
+- Addresses built from literals, templates, `+` and `concat`, from names, class fields and constant
+  object members that get one value, and from `x.create({baseURL})` or `axios.defaults.baseURL`. An
+  unknown part right after a `/` becomes `{id}`. An unknown host before a path is taken as the page's own
+  origin when the script shows no text for it: a member of a name from another file or bundled module
+  (`env.apiUrl`, `import.meta.env.X`), a function parameter, or a field that nothing or only an injection
+  (`inject(Config)`) fills. Such an operation is marked `host_assumed`. The result of any other call is not
+  accepted as a host.
+- Bodies written as object literals, also inside `JSON.stringify` or `new URLSearchParams`. When a
+  method sends its parameter, the object literals that callers in the same script pass to it name the
+  fields. `FormData` gives the encoding and no names.
+
+A call is left out when its host is only partly known, when the script chooses between hosts
+(`prod ? "https://a…" : "https://b…"`), or when nothing but unknown parts, ids and words such
+as `api`, `rest` or `v1` is left of its path (`/api/7`). An unknown part directly after a path
+is dropped when its name says that it is a query (`'/orders' + query`) and no written `?` follows; any
+other (`'/orders' + t`) leaves the call out. Values that come through other functions are not followed.
+A name that gets a value twice is not resolved. A script that does not parse gives no operations.
+`body_unread` marks a body of which some part could not be read. `host_assumed` marks an operation whose
+host no script names and that no form or answer showed; in `rest_operations` it is the tag `host-assumed`,
+and a `mass-assignment` finding says so. Bundled applications often read their host from another file, so
+this mark is common. It changes no request.
+
+An address that only writing calls use is not read as a page, unless EvoCrawl cannot rule out that the
+script also reads it. An address that the script also reads, or
+that other code of the same script can read, stays in the crawl queue.
+
+**Where it is saved:**
+
+- `evo.api` in the surface report: every learned operation. An NDJSON report holds one
+  `kind:"api_operation"` record for each.
+- `rest_operations`: the operations that a script names or a JSON answer showed, where the detectors
+  read them. Only a JSON body of a POST, PUT or PATCH is listed here; form bodies stay in `evo.api`, and
+  an operation that only a form names is not listed (its form is tested as a form). No field is marked
+  required. `reachable` is true when a GET of that operation gave a JSON answer that was learned.
+
+Example of one record (names invented):
+
+```json
+{"kind":"api_operation","origin":"https://app.example.com","path":"/api/projects/{id}","method":"PATCH",
+ "sources":["js-callsite"],"calls":1,"answers":0,"status":"Unconfirmed",
+ "body":{"media":"json","shape":{"types":["object"],"seen":1,"fields":{
+   "title":{"types":["unknown"],"seen":1},"archived":{"types":["boolean"],"seen":1}}}}}
+```
+
+`status` is `Inferred` for an operation with a learned answer and `Unconfirmed` for one without.
+
+#### What `scan` does with it
+
+`scan` reads `rest_operations` with the detectors that the build has:
+
+- **`mass-assignment`** (build with `discover,authvuln`; needs `--allow-destructive`): each learned JSON
+  write (POST, PUT, PATCH) whose path has no `{id}` gets one write for each of 8 protected field names,
+  with that field alone as the body, and a readback where an address is known. A server that requires
+  other fields rejects such a write, and the field stays untested. Money-moving addresses and blocked
+  words are refused as for any other operation.
+- **`--invariants`** (build with `discover,bizlogic`): a rule matches a learned operation by its method
+  and exact path, so no OpenAPI file is needed. A path with `{id}` is reported as not sent.
+- **`--openapi-spec`**: learned GETs that answered are also tested as pages. A described body wins over
+  a learned one, and fields that only the scripts show are added to it.
+
+**`--allow-destructive` writes to addresses that only the website's scripts name.** No page or form has
+to show them, and no request was sent to them before. Check `evo.api` in the surface report before you
+allow it.
+
+The other detectors (`xss`, `idor` and the injection oracles) do not use the learned body fields yet;
+this is planned.
+
+#### Limits of the learned model
+
+- **Names and types only, never values.** Numeric, UUID, long token-like and unfilled path segments are
+  stored as `{id}`. A shorter id made of letters can stay in a path as it is.
+- **A key that looks like a name is kept even if it is data.** In `{"alice": 1}`, `alice` is recorded as a
+  field. An object is treated as data, and gives no names, when one of its keys is not a usable name,
+  when its members are all objects with the same keys, or when a key looks generated. A name is at most
+  64 characters.
+- **Counts instead of "required".** `seen` says in how many observations a field was present, to compare
+  with `calls` for a body and `answers` for an answer. EvoCrawl cannot know that a field is required, or
+  every value that it takes. `types` lists every type that was seen.
+- At most 1,000 operations that read and 1,000 that write are kept; scripts, pages and forms have limits
+  of the same kind. When something was left out, the crawl warns, the NDJSON `meta` record holds
+  `api_truncated` and `scan` adds a note.
+- An answer is read to 4 levels and the first 20 elements of an array, and one with more than 128 names is
+  not learned; answers that together have more keep only 128 names, without their nested fields. The work
+  to resolve the calls of one script is bounded too.
+- A host that reaches a call in a way that EvoCrawl does not follow, for example as a function parameter
+  set in another script, is not seen. The call is then recorded for the scanned website although it goes
+  elsewhere. Requests for it stay inside the scope; the other host gets none.
+- A resumed crawl (`--resume`) lists only what its own run learned.
+
+### The discovery loop
+
+The loop runs entirely through the shipped seams — no new send-class, no new Harness door.
+
+**What runs today.** A crawl registers the OpenAPI/REST and GraphQL adapters, and it gives the search
+operation genes only for guesses, with [`--undoc-discovery`](#ga-driven-undocumented-operation-discovery-v19-discover----undoc-discovery).
+Without that flag the search does not evolve against learned operations. The schema inference, links and
+confirmation below exist in the library and its tests, but `crawl` and `scan` do not apply them to
+ordinary REST APIs: `discovered_operations` stays empty, and only gRPC-Web services with server reflection
+(feature `proto-grpcweb-reflect`) fill `discovery_links` in a scan. Applying them to the
+learned operations (confirmation by comparison with addresses that do not exist, links between calls such
+as `POST /users` → `GET /users/{id}`, a search that steers on these results, and use in more detectors)
+is planned.
 
 - **`normalize` (DISCOVER-01)** — infers `RecoveredOperation`s + parameter schemas from observed
   responses via diff/merge (common keys = required; rare = optional, RETAINED not dropped) and
@@ -830,18 +956,20 @@ render in the attack-surface inventory across JSON, NDJSON (`kind:"discovered_op
 `"discovery_link"` / `"discovery_coverage"`), and SARIF
 (`runs[0].properties["evocrawl/discovered_operations"]` etc.). A per-family discovery-coverage
 table renders every §9.3 status. Discovery recovers *surface*, not vulnerabilities — it emits **no
-finding kinds/CWEs**.
+finding kinds/CWEs**. The operations that `crawl --evo` learns are saved in `evo.api` and
+`rest_operations` instead (see [above](#what-crawl---evo-learns-about-an-api)).
 
 > **Scope / consent / Rules of Engagement.** Discovery is **black-box + read-safe by default**.
-> - **Ghost-op prevention:** an operation is `reachable=true` only after the ≥2-of-3
->   discriminator-probe witness; unconfirmed/ghost ops are **retained as `Unconfirmed`**, never a
+> - **Ghost-op prevention:** the discovery loop confirms an operation only after the ≥2-of-3
+>   discriminator-probe witness (in `rest_operations` of a learned operation, `reachable` means only that
+>   a GET gave a JSON answer); unconfirmed/ghost ops are **retained as `Unconfirmed`**, never a
 >   false `Confirmed` and never silently dropped (§9.3 absence-is-a-status).
 > - **Destructive-gate + idempotency-FP (DISCOVER-07):** confirmation probes against non-idempotent
 >   ops (POST/PUT/PATCH/DELETE, mutations, WS sends) are `PolicyBlocked` unless
 >   `crawl --evo-submit-forms`; only read-only idempotent ops (GET/HEAD/OPTIONS) use the K=3
 >   discriminator safely — so repeated trials never manufacture a false `Confirmed`/`EffectLink`.
-> - **State-pollution isolation:** each discovery sequence runs on a fresh run-scoped cookie jar
->   (no cross-sequence contamination); schema-diff sentinels are run-scoped unguessable tokens.
+> - **Session:** discovery requests share the crawl's session and cookie jar, so one sequence can affect
+>   the next; schema-diff sentinels are run-scoped unguessable tokens.
 > - **Anti-inference (hard rule):** operation/schema/dependency inference is allowed (it is the
 >   point); learning a state machine and probing it is NOT — a closed `DiscoveryProvenance` type
 >   with no `TraceInferred` variant makes a trace-inferred probe target non-constructible.
@@ -919,7 +1047,7 @@ inferring it would brush the v11/v12 anti-inference guard). This leg is `proto`-
 ## Discovery-loop closure & new-protocol-family parity (v15, `discover` extended)
 
 v13 *shipped* the discovery loop (above) but its production realize path was **dormant** —
-`calibrated_ops` was structurally 0 for the production adapters. **v15 makes the loop real** and
+`calibrated_ops` was structurally 0 for the production adapters. **v15 makes the realize path work** and
 brings the three v10 protocol families (SOAP / gRPC-Web / AsyncAPI) to their honest discovery
 ceilings on it, then re-asserts every safety/determinism/byte-unchanged gate over the full
 composition.
@@ -929,8 +1057,9 @@ composition.
   `adapter.synthesize` → `execute_for_discovery`, and an end-to-end **trio witness** (net-free,
   loopback fixture) shows the production `OpenApiAdapter` reaching `Confirmed` reachability via an
   actually-executed ≥2-of-3 discriminator probe with `calibrated_ops > 0`; a paired non-reflecting
-  endpoint stays `Unconfirmed`. Reachability is populated **only** by an executed probe — never
-  surface-inferred.
+  endpoint stays `Unconfirmed`. In the discovery loop, reachability is populated **only** by an executed
+  probe — never surface-inferred. A crawl today makes no such gene without `--undoc-discovery` (see
+  [the discovery loop](#the-discovery-loop)).
 - **Family parity + honest ceilings.** `discover` now composes all six families
   (`discover = ["proto-openapi","proto-graphql","proto-ws","proto-soap","proto-asyncapi","proto-grpcweb"]`):
   - **SOAP** — TRAIT `normalize`/`correlate` from observed envelopes; the active leg is a
@@ -979,8 +1108,7 @@ default rlib).
 
 **Opt-in, off by default (consent / rules-of-engagement).** Undocumented guessing is aggressive by
 nature, so it never fires implicitly: it activates ONLY behind the runtime flag **`--undoc-discovery`**
-(OFF even within a `discover` build — a `discover` crawl without the flag is behaviourally identical to
-v15/v18). **`--undoc-probe-budget`** sets the candidate cap `C` for each page with a form (default 64);
+(OFF even within a `discover` build — a `discover` crawl without the flag guesses nothing). **`--undoc-probe-budget`** sets the candidate cap `C` for each page with a form (default 64);
 GraphQL field candidates have the same cap on their own. The reserved discovery budget
 (`--evo-max-requests`), shared by all pages, bounds the total; with the default `0` there is no limit. All
 probing is **black-box &
@@ -1118,7 +1246,7 @@ client routes) — a plain HTML page never pays for JS parsing. Each tier is ind
 | Tier | What it does | Cost gate | Build |
 |---|---|---|---|
 | **1 — HTML** | Native link + form extraction; harvests inline `<script>` + `<script src>` | always | always |
-| **2 — Static JS** | Parses inline + bundled JS **without executing** (oxc), extracts `fetch`/XHR/axios URLs, route tables, request templates | scripts / SPA markers / unresolved routes | `jstier2` (default) |
+| **2 — Static JS** | Parses inline + bundled JS **without executing** (oxc), extracts `fetch`/XHR/axios URLs, route tables, request templates; with `--evo` in a `discover` build also [methods and body field names and types](#what-crawl---evo-learns-about-an-api) | scripts / SPA markers / unresolved routes | `jstier2` (default) |
 | **3 — Handlers** | Deterministic recognizers for known client-side patterns (JSON route manifests, `data-endpoint` attrs) synthesize endpoints | route manifest / data-attrs | always |
 | **4 — Bounded QuickJS** | Instrumented JS **logic** engine (not a browser): runs request-construction / routing / handlers under **enforced memory + stack + wall-clock limits**, capturing the requests the logic would make | executable JS present | `jstier4_qjs` (opt-in) |
 
@@ -1139,7 +1267,8 @@ Tier 5 (full render + taint) is intentionally deferred to v2 — it would break 
 never does (a form whose deep links appear only after it is filled and submitted). ESM-discovered
 URLs feed back into the same frontier, so the frozen attack surface `crawl` emits (and `scan`
 consumes unchanged) carries that deeper surface — the shipped XSS/IDOR detectors then find bugs on
-form/endpoint surface only reachable via an evolved sequence, with **no detector changes**.
+form/endpoint surface only reachable via an evolved sequence, with **no detector changes**. A `discover`
+build also [learns API operations](#what-crawl---evo-learns-about-an-api), which some detectors read.
 
 ```sh
 # Evolve fill→submit→reveal (form submission is default-deny — opt in explicitly), then scan.
@@ -1149,7 +1278,7 @@ form/endpoint surface only reachable via an evolved sequence, with **no detector
 
 | Flag | Meaning |
 |---|---|
-| `--evo` | Enable the ESM during the crawl (off ⇒ byte-identical to a plain crawl). |
+| `--evo` | Enable the ESM during the crawl (off ⇒ byte-identical to a plain crawl). In a `discover` build it also [learns API operations](#what-crawl---evo-learns-about-an-api), and does not read an address that only writing calls use. |
 | `--evo-seed <n>` | RNG seed — the sole source of stochastic reproducibility (a fixed seed + fixed target ⇒ a replayable decision log; live runs are replayable-via-seed, not bit-reproducible). |
 | `--evo-generations <n>` | Generations to evolve per page. |
 | `--evo-seq-len <n>` | Maximum interaction-sequence length. |

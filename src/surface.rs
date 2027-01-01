@@ -786,7 +786,7 @@ fn canonical_with(url: &Url, mut param: impl FnMut(&str)) -> String {
 }
 
 /// Does a path segment look like a dynamic value (id/uuid/token) that should collapse?
-fn is_dynamic(seg: &str) -> bool {
+pub(crate) fn is_dynamic(seg: &str) -> bool {
     // Purely numeric — the common `/item/1` case.
     if !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_digit()) {
         return true;
@@ -806,7 +806,7 @@ fn is_dynamic(seg: &str) -> bool {
 }
 
 /// Recognize the canonical 8-4-4-4-12 UUID shape (hex + dashes).
-fn is_uuid(s: &str) -> bool {
+pub(crate) fn is_uuid(s: &str) -> bool {
     let b = s.as_bytes();
     if b.len() != 36 {
         return false;

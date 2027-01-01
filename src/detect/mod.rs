@@ -895,6 +895,11 @@ pub async fn run_scan(
         }
     }
 
+    #[cfg(feature = "discover")]
+    if surface.evo.api.truncated {
+        notes.push("the learned API model is cut: a limit of the crawl left calls, forms or operations out, so some were not tested".to_string());
+    }
+
     // Per-finding fidelity self-labelling (OUT-06), computed HERE at report emission — the
     // detectors are untouched. Only for an evo-derived run (non-empty provenance); a plain BFS
     // scan gets an empty vec (omitted from JSON ⇒ byte-identical to pre-P18).

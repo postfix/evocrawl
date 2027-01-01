@@ -604,9 +604,23 @@ struct WorkerCtx {
     auth: Arc<AuthContext>,
     relogin: Arc<ReloginGuard>,
     ladder: Arc<Ladder>,
+    /// `--evo`: learn from the JSON answers.
+    #[cfg(feature = "discover")]
+    learn: bool,
     /// Complete scans of bundles already seen in this crawl (BUILD-40).
     #[cfg(feature = "secretscan")]
     secret_reuse: Arc<crate::secretscan::ReuseCache>,
+}
+
+/// What one page says about the API of the target: the requests of its scripts.
+#[cfg(feature = "discover")]
+#[derive(Default)]
+struct PageLearned {
+    calls: std::collections::BTreeSet<crate::evo::api_model::ObservedCall>,
+    /// A limit left calls of the page out.
+    cut: bool,
+    /// The shape of the answer, when it is JSON.
+    answer: Option<crate::evo::api_model::Shape>,
 }
 
 /// The output of one worker fetch attempt.
@@ -625,6 +639,9 @@ enum WorkerOutput {
         ws: Vec<WsEndpoint>,
         #[cfg(feature = "secretscan")]
         secret_findings: crate::secretscan::BodyScan,
+        /// What the page says about the API (`--evo`).
+        #[cfg(feature = "discover")]
+        learned: Box<PageLearned>,
     },
     SkippedRobots {
         url: Url,
@@ -890,12 +907,15 @@ async fn run_esm(
     #[cfg_attr(not(feature = "discover"), allow(unused_mut))]
     let mut pool = exec.gene_pool(&[]);
 
-    // v15.0 DISCOVER-10 (P85, red-team M3): seed PRODUCER `Invoke` genes so `Engine::run`'s op-pass
-    // can fire. Recovered ops come from each registered adapter's pure `discover` over a minimal
-    // per-page surface (this page's URL + its ladder-discovered endpoints). No I/O here — the
-    // realization sends happen in the executor's metered path during `engine.run`.
+    // v19.0 UNDOC-01 (opt-in, ✎RT-B1): mint QUARANTINED guessed undocumented-op candidates ONLY
+    // when the operator opted in via `--undoc-discovery`. OFF ⇒ byte-identical to v15/v18 (no
+    // guessed genes). Guessed candidates ride the SAME metered path but are isolated from the
+    // confirm/reward chain by the executor's quarantine guard; all confirm-crediting is deferred
+    // to P108/P109. Capped at `undoc_probe_budget` (✎RT-m1); the reserve is the single shared Arc.
+    // The recovered operations are only what the guesses start from: a recovered operation names
+    // no host in its gene, so a gene of it alone could send nothing.
     #[cfg(feature = "discover")]
-    {
+    if evo.undoc_discovery {
         let mut mini = CrawlReport::new(&page_url);
         mini.fetched.push(FetchedPage {
             url: page_url.clone(),
@@ -910,32 +930,24 @@ async fn run_esm(
         for adapter in evo.adapters.iter() {
             candidates.extend(adapter.discover(&surface, &evo.discovery_policy));
         }
-        pool.extend(crate::evo::seed_op_genes(&candidates));
-        // v19.0 UNDOC-01 (opt-in, ✎RT-B1): mint QUARANTINED guessed undocumented-op candidates ONLY
-        // when the operator opted in via `--undoc-discovery`. OFF ⇒ byte-identical to v15/v18 (no
-        // guessed genes). Guessed candidates ride the SAME metered path but are isolated from the
-        // confirm/reward chain by the executor's quarantine guard; all confirm-crediting is deferred
-        // to P108/P109. Capped at `undoc_probe_budget` (✎RT-m1); the reserve is the single shared Arc.
-        if evo.undoc_discovery {
-            // GraphQL fields are probed at the first address of the page that answers as GraphQL.
-            // They have their own allowance of `undoc_probe_budget`: the REST candidates come
-            // first and would otherwise take the whole one.
-            let adapter = crate::protocol::graphql::GraphQlAdapter::new();
-            let mut graphql: Vec<crate::protocol::RecoveredOperation> = Vec::new();
-            for endpoint in graphql_candidates(&surface, &harness.config).into_iter().take(MAX_GRAPHQL_CHECKS) {
-                if crate::evo::discover::graphql_answers(&adapter, &harness, &evo.discovery_budget, &endpoint).await {
-                    graphql.push(crate::protocol::RecoveredOperation {
-                        adapter: crate::protocol::graphql::GraphQlAdapter::CAPABILITY_ID.to_string(),
-                        endpoint,
-                        ..Default::default()
-                    });
-                    break;
-                }
+        // GraphQL fields are probed at the first address of the page that answers as GraphQL.
+        // They have their own allowance of `undoc_probe_budget`: the REST candidates come
+        // first and would otherwise take the whole one.
+        let adapter = crate::protocol::graphql::GraphQlAdapter::new();
+        let mut graphql: Vec<crate::protocol::RecoveredOperation> = Vec::new();
+        for endpoint in graphql_candidates(&surface, &harness.config).into_iter().take(MAX_GRAPHQL_CHECKS) {
+            if crate::evo::discover::graphql_answers(&adapter, &harness, &evo.discovery_budget, &endpoint).await {
+                graphql.push(crate::protocol::RecoveredOperation {
+                    adapter: crate::protocol::graphql::GraphQlAdapter::CAPABILITY_ID.to_string(),
+                    endpoint,
+                    ..Default::default()
+                });
+                break;
             }
-            candidates.retain(|op| op.adapter != crate::protocol::graphql::GraphQlAdapter::CAPABILITY_ID);
-            pool.extend(crate::evo::seed_undoc_op_genes(&candidates, evo.undoc_probe_budget));
-            pool.extend(crate::evo::seed_undoc_op_genes(&graphql, evo.undoc_probe_budget));
         }
+        candidates.retain(|op| op.adapter != crate::protocol::graphql::GraphQlAdapter::CAPABILITY_ID);
+        pool.extend(crate::evo::seed_undoc_op_genes(&candidates, evo.undoc_probe_budget));
+        pool.extend(crate::evo::seed_undoc_op_genes(&graphql, evo.undoc_probe_budget));
     }
 
     if pool.is_empty() {
@@ -1652,7 +1664,10 @@ async fn crawl_core(
         client.clone(),
     ));
     let rate = Arc::new(HostRateLimiter::new(opts.rate_per_sec));
-    let ladder = Arc::new(Ladder::new(opts.ladder));
+    let ladder = Ladder::new(opts.ladder);
+    #[cfg(feature = "discover")]
+    let ladder = ladder.learning(opts.evo.is_some());
+    let ladder = Arc::new(ladder);
 
     let mut report = CrawlReport::new(seed);
     let mut frontier = Frontier::new();
@@ -1928,6 +1943,8 @@ async fn crawl_core(
         auth,
         relogin: Arc::clone(&relogin),
         ladder,
+        #[cfg(feature = "discover")]
+        learn: opts.evo.is_some(),
         #[cfg(feature = "secretscan")]
         secret_reuse: Arc::new(crate::secretscan::ReuseCache::new()),
     };
@@ -2150,6 +2167,15 @@ async fn crawl_core(
     report.relogin_succeeded = succeeded;
     report.auth_gave_up = gave_up;
 
+    #[cfg(feature = "discover")]
+    {
+        report.evo.api.finalize();
+        report.evo.api.project(&mut report.rest_operations);
+        if report.evo.api.truncated {
+            tracing::warn!("the learned API model is cut: a limit left calls, forms or operations out");
+        }
+    }
+
     Ok(report)
 }
 
@@ -2212,7 +2238,41 @@ fn absorb(
             ws,
             #[cfg(feature = "secretscan")]
             secret_findings,
+            #[cfg(feature = "discover")]
+            learned,
         } => {
+            #[cfg(feature = "discover")]
+            {
+                // an origin outside the scope takes no place in the model
+                let in_scope = |address: &str| Url::parse(address).is_ok_and(|url| scope.in_scope(&url));
+                for call in learned.calls {
+                    if in_scope(&call.url) {
+                        report.evo.api.add_call(call);
+                    }
+                }
+                report.evo.api.truncated |= learned.cut;
+                if opts.evo.is_some() {
+                    // identical forms of one page count once; reads and writes have their own limit
+                    let mut kept = [std::collections::BTreeSet::new(), std::collections::BTreeSet::new()];
+                    for call in forms.iter().filter_map(crate::evo::api_model::form_call) {
+                        if !in_scope(&call.url) {
+                            continue;
+                        }
+                        let kind = &mut kept[usize::from(call.method != "GET")];
+                        if kind.len() < crate::ladder::MAX_PAGE_CALLS {
+                            kind.insert(call);
+                        } else {
+                            report.evo.api.truncated |= !kind.contains(&call);
+                        }
+                    }
+                    for call in kept.into_iter().flatten() {
+                        report.evo.api.add_form(call);
+                    }
+                }
+                if let Some(shape) = learned.answer {
+                    report.evo.api.add_answer(&url, shape);
+                }
+            }
             report.fetched.push(FetchedPage {
                 url: url.to_string(),
                 status,
@@ -2531,6 +2591,8 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem, #[cfg(feature = "secretscan"
                     auth_state,
                     #[cfg(feature = "secretscan")]
                     secret_findings: Default::default(),
+                    #[cfg(feature = "discover")]
+                    learned: Default::default(),
                 };
             };
             let target = match url.join(&loc) {
@@ -2588,7 +2650,12 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem, #[cfg(feature = "secretscan"
         // The ladder handles HTML (Tier 1/3) and JavaScript (Tier 2) responses; other content types
         // (images, config text, …) carry no navigable surface and are recorded as terminal fetches. A
         // 2xx `application/json` response matches `is_js` and so takes the ladder path too.
-        if status.is_success() && (is_html || is_js) {
+        // `--evo`: `application/*+json` is read too, for the learned answer (no tier runs on it)
+        #[cfg(feature = "discover")]
+        let learns_answer = ctx.learn && crate::evo::api_model::is_json_media(&content_type);
+        #[cfg(not(feature = "discover"))]
+        let learns_answer = false;
+        if status.is_success() && (is_html || is_js || learns_answer) {
             // SEC-EXHAUSTION: reject oversized bodies before they allocate.
             if resp
                 .content_length()
@@ -2607,6 +2674,8 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem, #[cfg(feature = "secretscan"
                     auth_state,
                     #[cfg(feature = "secretscan")]
                     secret_findings: crate::secretscan::BodyScan::rejected(),
+                    #[cfg(feature = "discover")]
+                    learned: Default::default(),
                 };
             }
             // Read in pieces up to the limit (never the whole answer first): what is above the limit
@@ -2635,6 +2704,8 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem, #[cfg(feature = "secretscan"
                         auth_state,
                         #[cfg(feature = "secretscan")]
                         secret_findings: crate::secretscan::BodyScan::rejected(),
+                        #[cfg(feature = "discover")]
+                        learned: Default::default(),
                     };
                 }
             };
@@ -2703,11 +2774,20 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem, #[cfg(feature = "secretscan"
                 content_type,
                 body,
             };
+            #[cfg(feature = "discover")]
+            let (learned_tx, learned_rx) = std::sync::mpsc::channel();
+            #[cfg(feature = "discover")]
+            let learn = ctx.learn;
             #[cfg(feature = "proto")]
             let (links, forms, endpoints, ws) = tokio::task::spawn_blocking(move || {
+                // read first, so that the parsed answer is gone before the ladder runs
+                #[cfg(feature = "discover")]
+                let answer = learn.then(|| crate::evo::api_model::answer_shape(&rctx.content_type, &rctx.body)).flatten();
                 let out = ladder.run(&rctx);
                 #[cfg(feature = "secretscan")]
                 let _ = literal_tx.send(out.discovered.secret_literals);
+                #[cfg(feature = "discover")]
+                let _ = learned_tx.send(PageLearned { calls: out.discovered.calls, cut: out.discovered.calls_cut, answer });
                 (
                     out.discovered.links,
                     out.discovered.forms,
@@ -2719,9 +2799,14 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem, #[cfg(feature = "secretscan"
             .unwrap_or_default();
             #[cfg(not(feature = "proto"))]
             let (links, forms, endpoints) = tokio::task::spawn_blocking(move || {
+                // read first, so that the parsed answer is gone before the ladder runs
+                #[cfg(feature = "discover")]
+                let answer = learn.then(|| crate::evo::api_model::answer_shape(&rctx.content_type, &rctx.body)).flatten();
                 let out = ladder.run(&rctx);
                 #[cfg(feature = "secretscan")]
                 let _ = literal_tx.send(out.discovered.secret_literals);
+                #[cfg(feature = "discover")]
+                let _ = learned_tx.send(PageLearned { calls: out.discovered.calls, cut: out.discovered.calls_cut, answer });
                 (
                     out.discovered.links,
                     out.discovered.forms,
@@ -2746,6 +2831,8 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem, #[cfg(feature = "secretscan"
                 auth_state,
                 #[cfg(feature = "secretscan")]
                 secret_findings,
+                #[cfg(feature = "discover")]
+                learned: learned_rx.try_recv().map(Box::new).unwrap_or_default(),
             };
         }
 
@@ -2773,6 +2860,8 @@ async fn fetch_one(ctx: WorkerCtx, item: QueueItem, #[cfg(feature = "secretscan"
             auth_state,
             #[cfg(feature = "secretscan")]
             secret_findings,
+            #[cfg(feature = "discover")]
+            learned: Default::default(),
         };
     }
 }
@@ -2831,6 +2920,8 @@ mod tests {
             ws: Vec::new(),
             #[cfg(feature = "secretscan")]
             secret_findings: Default::default(),
+            #[cfg(feature = "discover")]
+            learned: Default::default(),
         }
     }
 
@@ -2894,6 +2985,8 @@ mod tests {
                     ws: Vec::new(),
                     #[cfg(feature = "secretscan")]
                     secret_findings: Default::default(),
+                    #[cfg(feature = "discover")]
+                    learned: Default::default(),
                 }
             }
             _ => unreachable!(),
@@ -2960,6 +3053,8 @@ mod tests {
             ws: Vec::new(),
             #[cfg(feature = "secretscan")]
             secret_findings: Default::default(),
+            #[cfg(feature = "discover")]
+            learned: Default::default(),
         }
     }
 
@@ -3169,6 +3264,8 @@ mod tests {
             ws: Vec::new(),
             #[cfg(feature = "secretscan")]
             secret_findings: Default::default(),
+            #[cfg(feature = "discover")]
+            learned: Default::default(),
         };
         absorb(page(0), &mut frontier, &mut report, &opts, &scope);
         let once = (2 * ep.url.len() + 3 + 1) + 2 * (off.fetch_url.as_str().len())

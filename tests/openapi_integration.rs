@@ -198,6 +198,76 @@ async fn spec_only_op_reachable_only_after_discriminator_probe() {
     );
 }
 
+/// What the crawl confirmed (`crawl --undoc-discovery` writes it to `rest_operations`) stays when a
+/// description is imported: its tag, and an operation that no page and no description names.
+#[tokio::test]
+async fn operations_that_the_crawl_confirmed_survive_the_import_of_a_description() {
+    let server = FixtureServer::new().await;
+    let base = server.base_url();
+    let guessed = |method: &str, path: &str| evocrawl::surface::RestOperation {
+        method: method.into(),
+        path: path.into(),
+        server: base.clone(),
+        params: Vec::new(),
+        has_request_body: false,
+        request_body_media_types: Vec::new(),
+        security: Vec::new(),
+        provenance: vec!["guessed".into()],
+        reachable: true,
+        mutating: method != "GET",
+        request_body_schema: None,
+    };
+    let mut surface = empty_surface(&base);
+    surface.rest_operations = vec![
+        guessed("GET", "/api/admin"),
+        guessed("POST", "/api/internal"),
+        guessed("GET", "/status"),
+        // one operation for the fusion, two addresses to test
+        guessed("GET", "/users/7/admin"),
+        guessed("GET", "/users/8/admin"),
+    ];
+
+    OpenApiAdapter::enrich_surface(&mut surface, Some(&spec_json(&base)), &harness_for(&server), false).await;
+
+    for (method, path) in [("GET", "/api/admin"), ("POST", "/api/internal"), ("GET", "/status")] {
+        let found: Vec<_> = surface.rest_operations.iter().filter(|o| o.method == method && o.path == path).collect();
+        assert_eq!(found.len(), 1, "{method} {path}: {:?}", surface.rest_operations);
+        assert!(found[0].provenance.iter().any(|p| p == "guessed"), "{:?}", found[0]);
+        assert!(found[0].reachable, "{:?}", found[0]);
+    }
+    for page in ["/api/admin", "/users/7/admin", "/users/8/admin"] {
+        assert_eq!(surface.pages.iter().filter(|p| p.url == format!("{base}{page}")).count(), 1, "{page}: {:?}", surface.pages);
+    }
+    assert!(!surface.pages.iter().any(|p| p.url.ends_with("/api/internal")), "an operation that writes is no page");
+}
+
+/// An operation whose path the secret scan withheld names no address: it gives no page to request, also
+/// in a build without `secretscan` that reads such a surface.
+#[tokio::test]
+async fn a_withheld_operation_of_the_crawl_becomes_no_address() {
+    let server = FixtureServer::new().await;
+    let base = server.base_url();
+    let mut surface = empty_surface(&base);
+    surface.rest_operations = vec![evocrawl::surface::RestOperation {
+        method: "GET".into(),
+        path: "https://redacted.invalid/".into(),
+        server: base.clone(),
+        params: Vec::new(),
+        has_request_body: false,
+        request_body_media_types: Vec::new(),
+        security: Vec::new(),
+        provenance: vec!["guessed".into()],
+        reachable: true,
+        mutating: false,
+        request_body_schema: None,
+    }];
+
+    OpenApiAdapter::enrich_surface(&mut surface, Some(&spec_json(&base)), &harness_for(&server), false).await;
+
+    let pages: Vec<&str> = surface.pages.iter().map(|p| p.url.as_str()).filter(|url| url.contains("redacted")).collect();
+    assert_eq!(pages, [] as [&str; 0]);
+}
+
 /// SC4 (§9.1): a stale spec op and a live observed route for the same resource coexist as competing
 /// evidence with merged provenance (fusion, not precedence).
 #[tokio::test]

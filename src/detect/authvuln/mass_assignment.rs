@@ -112,6 +112,34 @@ struct Obs {
     /// Per operation (`METHOD url`): the top-level fields its request schema lists, and whether the
     /// description marks each `readOnly`. Only the top level matters: the probe writes `{field: canary}`.
     listed: HashMap<(String, String), BTreeMap<String, bool>>,
+    /// Operations whose schema was learned from the scripts of the site: no description lists
+    /// their fields.
+    learned: HashSet<(String, String)>,
+    /// Operations that a description and the scripts of the site both say something of: a listed
+    /// field may come from either.
+    mixed: HashSet<(String, String)>,
+    /// Operations whose body the scripts of the site were only partly read from.
+    partly: HashSet<(String, String)>,
+    /// Operations, as `METHOD url`, whose host no script names.
+    assumed: std::collections::BTreeSet<String>,
+}
+
+/// Without the model of `discover`: a body of an operation that scripts call and no description
+/// lists is taken for a learned one. Whether it was only partly read is not known.
+#[cfg(not(feature = "discover"))]
+fn learned_body(_: &AttackSurface, op: &crate::surface::RestOperation) -> Option<bool> {
+    let described = op.provenance.iter().any(|tag| tag.starts_with("openapi-spec"));
+    let called = op.provenance.iter().any(|tag| tag == "js-callsite");
+    (called && !described && op.request_body_schema.is_some()).then_some(false)
+}
+
+/// The body that the model learned for `op`: whether it was only partly read.
+#[cfg(feature = "discover")]
+fn learned_body(surface: &AttackSurface, op: &crate::surface::RestOperation) -> Option<bool> {
+    let origin = url::Url::parse(&op.server).ok()?.origin().ascii_serialization();
+    let key = crate::evo::api_model::OpKey { origin, path: op.path.clone(), method: op.method.clone() };
+    let learned = surface.evo.api.operations.get(&key)?;
+    learned.body.as_ref().map(|_| learned.body_unread)
 }
 
 /// Mass-assignment detector.
@@ -173,6 +201,11 @@ impl Detector for MassAssignmentDetector {
         #[cfg(feature = "proto")]
         let mut money = std::collections::BTreeSet::new();
         #[cfg(feature = "proto")]
+        let mut learned = HashSet::new();
+        let mut mixed = HashSet::new();
+        let mut partly = HashSet::new();
+        let mut assumed = std::collections::BTreeSet::new();
+        #[cfg(feature = "proto")]
         for op in &surface.rest_operations {
             if !op.mutating || !op.has_request_body {
                 continue;
@@ -189,12 +222,28 @@ impl Detector for MassAssignmentDetector {
                 op.server.trim_end_matches('/'),
                 op.path.trim_start_matches('/')
             );
+            if op.provenance.iter().any(|tag| tag == "host-assumed") {
+                assumed.insert(format!("{} {url}", op.method.to_uppercase()));
+            }
             if url.contains('{') {
                 // Unfilled variable — no concrete resource; counted and named as not sent.
                 unfilled.push(format!("{} {url}", op.method.to_uppercase()));
                 continue;
             }
             if let Some(schema) = &op.request_body_schema {
+                let has = |tag: &str| op.provenance.iter().any(|p| p == tag);
+                // an endpoint that a script only calls has the tag too: the fields are learned
+                // only where the model holds a body
+                if has("js-callsite")
+                    && let Some(partly_read) = learned_body(surface, op)
+                {
+                    let described = has("openapi-spec") || has("openapi-spec-other-host");
+                    let set = if described { &mut mixed } else { &mut learned };
+                    set.insert((op.method.to_uppercase(), url.clone()));
+                    if partly_read {
+                        partly.insert((op.method.to_uppercase(), url.clone()));
+                    }
+                }
                 listed.insert(
                     (op.method.to_uppercase(), url.clone()),
                     schema.properties.iter().map(|(name, f)| (name.clone(), f.read_only)).collect(),
@@ -229,6 +278,10 @@ impl Detector for MassAssignmentDetector {
                 obs.money = money;
                 obs.unfilled = unfilled;
                 obs.listed = listed;
+                obs.learned = learned;
+                obs.mixed = mixed;
+                obs.partly = partly;
+                obs.assumed = assumed;
             }
             for c in &cands {
                 obs.ops
@@ -344,8 +397,28 @@ impl Detector for MassAssignmentDetector {
 
             if persisted {
                 // Does the request schema of this operation list the field? `Some(read_only)` if so.
-                let documented = self.obs.lock().listed.get(&(candidate.method.clone(), candidate.url.clone())).and_then(|f| f.get(&field).copied());
+                let key = (candidate.method.clone(), candidate.url.clone());
+                let (documented, learned, mixed, partly) = {
+                    let obs = self.obs.lock();
+                    let field = obs.listed.get(&key).and_then(|f| f.get(&field).copied());
+                    (field, obs.learned.contains(&key), obs.mixed.contains(&key), obs.partly.contains(&key))
+                };
                 let (severity, confidence, evidence) = match documented {
+                    // the client of the site sends the field itself
+                    Some(false) if learned => (
+                        Severity::Medium,
+                        Confidence::Tentative,
+                        format!(
+                            "mass-assignment: the field `{field}` set by the request PERSISTED (a readback returns the injected value), but the scripts of the site send this field themselves; it is a defect only if this user must not set it (CWE-915)."
+                        ),
+                    ),
+                    Some(false) if mixed => (
+                        Severity::Medium,
+                        Confidence::Tentative,
+                        format!(
+                            "mass-assignment: the field `{field}` set by the request PERSISTED (a readback returns the injected value), but the description of the operation or the scripts of the site name the field; it is a defect only if this user must not set it (CWE-915)."
+                        ),
+                    ),
                     // listed and writable: many descriptions are generated from the data model and list
                     // `role` too, so this is a defect only if this user must not set the field
                     Some(false) => (
@@ -367,9 +440,15 @@ impl Detector for MassAssignmentDetector {
                         Severity::High,
                         Confidence::Firm,
                         format!(
-                            "mass-assignment: the extra protected field `{field}` set by the request PERSISTED (a readback returns the injected canary) — it is EFFECTIVE, not merely accepted (CWE-915)."
+                            "mass-assignment: the extra protected field `{field}` set by the request PERSISTED (a readback returns the injected canary) — it is EFFECTIVE, not merely accepted (CWE-915).{}",
+                            if partly { " The body that the scripts of the site send was only partly read, so they may send this field." } else { "" }
                         ),
                     ),
+                };
+                let evidence = if self.obs.lock().assumed.contains(&op_key) {
+                    format!("{evidence} The script does not name the host of this operation: it is assumed to be the website's.")
+                } else {
+                    evidence
                 };
                 // the readback witness holds whatever the grade of the finding
                 self.obs.lock().firm = true;
@@ -528,6 +607,43 @@ impl Detector for MassAssignmentDetector {
         } else {
             format!("{note}; {refused_text}")
         };
+        let note = if obs.assumed.is_empty() {
+            note
+        } else {
+            let names: Vec<&str> = obs.assumed.iter().take(3).map(String::as_str).collect();
+            let more = obs.assumed.len().saturating_sub(3);
+            let more = if more > 0 { format!("; and {more} more") } else { String::new() };
+            format!("{note}; the script does not name the host of {} operation(s): {}{more}", obs.assumed.len(), names.join("; "))
+        };
         vec![FamilyCoverage::new("mass-assignment", status, note)]
+    }
+}
+
+#[cfg(all(test, not(feature = "discover")))]
+mod without_the_model {
+    use super::learned_body;
+    use crate::report::AttackSurface;
+
+    /// A report that a `discover` build saved: the body of an operation that only scripts call was
+    /// learned from them.
+    #[test]
+    fn a_body_that_no_description_lists_is_a_learned_one() {
+        let op = |tags: &[&str]| -> crate::surface::RestOperation {
+            serde_json::from_value(serde_json::json!({
+                "method": "POST", "path": "/u", "server": "http://h.test", "params": [], "has_request_body": true,
+                "request_body_media_types": [], "security": [], "reachable": false, "mutating": true,
+                "provenance": tags, "request_body_schema": {"field_type": "object", "required": false, "min": null,
+                    "max": null, "exclusive_min": null, "exclusive_max": null, "min_length": null, "max_length": null,
+                    "pattern": null, "enum_values": [], "read_only": false, "write_only": false, "properties": {}, "items": null},
+            }))
+            .unwrap()
+        };
+        let surface: AttackSurface = serde_json::from_value(serde_json::json!({
+            "seed": "http://h.test/", "stopped_reason": "completed",
+            "pages": [], "forms": [], "endpoints": [], "discovered_endpoints": []
+        }))
+        .unwrap();
+        assert!(learned_body(&surface, &op(&["js-callsite"])).is_some());
+        assert!(learned_body(&surface, &op(&["js-callsite", "openapi-spec"])).is_none());
     }
 }

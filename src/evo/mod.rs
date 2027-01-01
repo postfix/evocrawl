@@ -35,6 +35,10 @@ pub mod sidecar_executor;
 #[cfg(feature = "discover")]
 pub mod discover;
 
+// What `crawl --evo` learns about an API (names and types only).
+#[cfg(feature = "discover")]
+pub mod api_model;
+
 use rand::Rng;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;

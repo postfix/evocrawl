@@ -35,7 +35,7 @@ CPU-bound analysis offloaded to `spawn_blocking`.
 |---|---|
 | `extract.rs` | Single-pass HTML parse (`scraper`): links, forms (method/action/typed inputs), inline scripts, `<script src>`, and `HtmlMarkers` (SPA / JSON scripts / data-endpoints). |
 | `surface.rs` | Attack-surface model: `Form`, normalized `Endpoint`, and `DiscoveredEndpoint{url,method,source}` (tier-synthesized, with provenance). |
-| `report.rs` | `AttackSurface` report — `seed`, `stopped_reason`, `pages[]`, `forms[]`, `endpoints[]`, `discovered_endpoints[]`; JSON / NDJSON encoders + the terminal summary (OUT-01/02). |
+| `report.rs` | `AttackSurface` report — `seed`, `stopped_reason`, `pages[]`, `forms[]`, `endpoints[]`, `discovered_endpoints[]`; JSON / NDJSON encoders + the terminal summary (OUT-01/02). With `discover`, also `evo.api` (NDJSON `api_operation`, `meta.api_truncated`) and the learned entries of `rest_operations`. |
 
 ### Authentication (one shared rustls `reqwest` 0.13 client underlies all of it)
 | Module | Responsibility |
@@ -50,6 +50,7 @@ CPU-bound analysis offloaded to `spawn_blocking`.
 |---|---|
 | `ladder.rs` | The ladder framework (RENDER-01): `ResponseCtx`, the `Tier` trait, accumulating `Signals`, `EscalationPolicy`, `Ladder::run` (cheapest-first, escalate-only-when-justified, per-tier toggles). Tier 1 (`HtmlTier`) + shared helpers (`looks_like_url`, `substitute_placeholders`, `record_discovered`). |
 | `jsanalyze.rs` | Tier 2 static JS (RENDER-02, `cfg jstier2`): oxc AST walk harvesting `fetch`/axios/XHR URLs + methods, URL literals, templates. Degraded path: regex sweep, or (under `jstier2_ts`) an error-tolerant **tree-sitter** CST scan for broken/minified bundles. |
+| `jsanalyze/calls.rs` | `cfg discover`, run only with `--evo`: one walk over the parsed script that resolves request calls to method, address and body field names and types, within a step budget. The degraded paths learn nothing. |
 | `handlers.rs` | Tier 3 deterministic handlers (RENDER-03): JSON route manifests and `data-endpoint`/`data-url`/`data-api` attribute conventions → synthesized endpoints. |
 | `qjs.rs` | Tier 4 bounded QuickJS (RENDER-04/05, `cfg jstier4_qjs`): a `rquickjs` runtime under **memory + stack + interrupt** limits with instrumented browser-lite shims that *record* the requests/routes page logic constructs. |
 
@@ -158,6 +159,23 @@ enriched surface is **additive** (`report::EvoProvenance`, `#[serde(default, ski
 the surface **unchanged** (the two-pass seam, ENGINE-04a). The payoff: the shipped XSS/IDOR
 detectors find bugs on form/endpoint surface only reachable via an evolved sequence, with no
 detector-engine changes.
+
+### API learning (`discover`, with `--evo`)
+
+`evo/api_model.rs` holds what a crawl learns: `ApiModel`, one `ApiOperation` for each origin, path template
+and method. A `Shape` holds names, types and counts, with no place for a value. Three inputs reach it:
+
+- **Scripts:** `jsanalyze/calls.rs` → `Discovered.calls` (in the child process too) → the worker's
+  `PageLearned`.
+- **JSON answers:** `crawl.rs::fetch_one` reads the shape of a 2xx JSON answer before the ladder runs.
+- **Forms:** `form_call`, from the forms of each fetched page.
+
+Every fetched page takes part, with or without a form, outside the determinism barrier: `crawl.rs::absorb`
+merges on the coordinator, for in-scope addresses only, and merging does not depend on the order of the pages. At the end of the crawl `ApiModel::project` lists operations in
+`AttackSurface.rest_operations`. No request is sent for any of this. An address that only writing calls
+use is not queued as a read, unless the script may read it in a way that cannot be followed. `scan` reads `rest_operations` in `mass-assignment`, in the `--invariants`
+rules and in `--openapi-spec` fusion (`protocol/openapi.rs`). Confirmation, links between calls, steering
+by results and use in more detectors are planned. See the README for limits.
 
 ### Honest fidelity self-labelling (OUT-06)
 
@@ -733,6 +751,12 @@ The musl static-link/ldd/reproducible-byte-hash legs remain CI-only.
 
 ## v13.0 — Evolutionary API/schema operation discovery
 
+**What a crawl runs today:** it registers the OpenAPI/REST and GraphQL adapters and makes `Action::Invoke`
+genes only for guesses (`--undoc-discovery`). Without that flag no schema inference, link or confirmation
+below runs, and `discovered_operations` stays empty in a scan too. A scan fills `discovery_links` only from
+gRPC-Web server reflection (`proto-grpcweb-reflect`). What a crawl learns from scripts,
+forms and answers is [API learning](#api-learning-discover-with---evo); applying this loop to it is planned.
+
 The GA ↔ recovery loop: the v3 evolutionary search (interaction-sequence GA) discovers **new
 operations + their parameter schemas** by evolving against the v6-recovered protocol surface, and
 feeds those discoveries back into the frontier. Behind ONE off-by-default feature —
@@ -860,7 +884,7 @@ fixture tests throughout; scheduler-timed fixtures are `#[ignore]`.
 v13 shipped the GA ↔ recovery loop but its production realize path was **dormant** (`calibrated_ops`
 structurally 0 for the production adapters). v15 makes the loop real, brings the three v10 families
 (SOAP / gRPC-Web / AsyncAPI) to honest discovery parity on it, and re-asserts every gate over the full
-composition. `discover` is extended to all six families
+composition. A crawl makes `Action::Invoke` genes only with `--undoc-discovery` (see v13.0 above). `discover` is extended to all six families
 (`["proto-openapi","proto-graphql","proto-ws","proto-soap","proto-asyncapi","proto-grpcweb"]`); every
 v15 line is `#[cfg(feature="discover")]`-gated, so the default single-static-musl binary stays
 byte-unchanged (nm cfg-coverage 2/2 + `cargo tree -e no-dev` package-set sha256 pinned in `tests/*_cfg_coverage.rs`).

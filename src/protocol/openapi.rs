@@ -500,7 +500,14 @@ impl OpenApiAdapter {
                 }
             }
         }
-        let observed = Self::recover_from_surface(surface);
+        let mut observed = Self::recover_from_surface(surface);
+        // what the crawl listed itself (`--undoc-discovery`) is evidence too: it keeps its tag, and an
+        // operation that no page names stays in the list
+        let mut listed = std::mem::take(&mut surface.rest_operations);
+        listed.retain(|op| !is_withheld(op));
+        // fusion makes one operation of two addresses that differ in an id: both stay pages to test
+        let listed_reads = Self::concrete_get_endpoints(&listed);
+        observed.append(&mut listed);
         let seed_origin = Url::parse(&surface.seed).ok().map(|seed| origin_of(&seed));
         let (mut ops, moves) = fuse_tracked(spec_ops, observed, seed_origin.as_deref());
 
@@ -524,7 +531,7 @@ impl OpenApiAdapter {
 
         // Fold concrete reachable GETs into the surface: `pages` feeds the existing CandidateExtractor
         // + XSS/IDOR/BOLA detectors (SC5); `discovered_endpoints` gives surface visibility (SC3).
-        for ep in Self::concrete_get_endpoints(&ops) {
+        for ep in Self::concrete_get_endpoints(&ops).into_iter().chain(listed_reads) {
             if !surface.pages.iter().any(|p| p.url == ep.url) {
                 surface.pages.push(PageEntry {
                     url: ep.url.clone(),
@@ -1929,13 +1936,26 @@ fn merge_into(map: &mut BTreeMap<AddressKey, Merging>, op: RestOperation, is_obs
     let described = if is_observed { Vec::new() } else { vec![(op.path.clone(), op.server.clone())] };
     match map.get_mut(&key) {
         Some(existing) => {
-            if is_observed {
+            // an address that was read stays: nothing that was not read, such as a template or the
+            // address that stands in for one, says better where the resource is
+            let keeps = existing.observed && existing.op.reachable && !existing.op.mutating
+                && !existing.op.path.contains('{') && !op.reachable;
+            if is_observed && !keeps {
                 existing.op.path = op.path.clone();
                 existing.op.server = op.server.clone();
             }
             existing.op.reachable |= op.reachable;
             existing.op.has_request_body |= op.has_request_body;
             existing.op.mutating |= op.mutating;
+            #[cfg(feature = "proto")]
+            match (&mut existing.op.request_body_schema, op.request_body_schema) {
+                (None, own) => existing.op.request_body_schema = own,
+                // the described schema stays; what only the scripts show is added to it
+                (Some(described), Some(own)) if op.provenance.iter().any(|p| p == "js-callsite") => {
+                    add_learned(described, own);
+                }
+                _ => {}
+            }
             existing.merged = true;
             existing.observed |= is_observed;
             existing.described.extend(described);
@@ -1978,6 +1998,25 @@ struct Move {
 /// The provenance tag of an observed operation that took over what a description says of the same
 /// method and path on another host.
 const SPEC_FROM_OTHER_HOST: &str = "openapi-spec-other-host";
+
+/// What the secret scan writes in place of a withheld address. A build without `secretscan` can read a
+/// surface that holds it.
+const WITHHELD_ADDRESS: &str = "https://redacted.invalid/";
+#[cfg(feature = "secretscan")]
+const _: () = {
+    let (a, b) = (WITHHELD_ADDRESS.as_bytes(), crate::secretscan::REDACTED_LOCATION.as_bytes());
+    assert!(a.len() == b.len());
+    let mut i = 0;
+    while i < a.len() {
+        assert!(a[i] == b[i]);
+        i += 1;
+    }
+};
+
+/// Did the secret scan withhold a part of the address of `op`? Then it names no address of the target.
+fn is_withheld(op: &RestOperation) -> bool {
+    [&op.server, &op.path].iter().any(|part| part.contains(WITHHELD_ADDRESS))
+}
 
 /// How many observed operations of other hosts one described operation is copied to. The target
 /// chooses the hosts its pages and scripts name, and each copy holds the parameters, the body schema
@@ -2090,10 +2129,39 @@ fn take_over(own: &mut RestOperation, described: RestOperation) {
     #[cfg(feature = "proto")]
     if own.request_body_schema.is_none() {
         own.request_body_schema = described.request_body_schema;
+    } else if own.provenance.iter().any(|p| p == "js-callsite")
+        && !own.provenance.iter().any(|p| p == "openapi-spec")
+        && let Some(mut schema) = described.request_body_schema
+    {
+        // a schema that was learned from a script gives way to the described one
+        if let Some(learned) = own.request_body_schema.take() {
+            add_learned(&mut schema, learned);
+        }
+        own.request_body_schema = Some(schema);
     }
     if !own.provenance.iter().any(|p| p == SPEC_FROM_OTHER_HOST) {
         own.provenance.push(SPEC_FROM_OTHER_HOST.to_string());
         own.provenance.sort();
+    }
+}
+
+/// Add to `described` the fields that only `learned` has, at every level of nested objects.
+#[cfg(feature = "proto")]
+fn add_learned(described: &mut crate::surface::BodyFieldSchema, learned: crate::surface::BodyFieldSchema) {
+    if let Some(elements) = learned.items {
+        match &mut described.items {
+            Some(known) => add_learned(known, *elements),
+            None if described.field_type == "array" => described.items = Some(elements),
+            None => {}
+        }
+    }
+    for (name, field) in learned.properties {
+        match described.properties.entry(name) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(field);
+            }
+            std::collections::btree_map::Entry::Occupied(mut entry) => add_learned(entry.get_mut(), field),
+        }
     }
 }
 

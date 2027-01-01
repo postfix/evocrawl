@@ -8,6 +8,7 @@ The Rust crate provides the command-line entry point, crawl coordination, and sh
 
 - `main` loads configuration and dispatches CLI commands. `crawl` accepts a seed and `CrawlOptions` and returns a `CrawlReport`. [main.rs:main] [crawl.rs:crawl]
 - `extract_page` parses supplied HTML into page observations. `AttackSurface::from_report` converts crawl observations into the surface report; it takes the `CrawlReport` by value (its lists move) or by reference (they are copied). [extract.rs:extract_page] [report.rs:AttackSurface::from_report] [report.rs:SurfaceSource]
+- With `discover` and `--evo`, `crawl` also learns API operations (method, path, field names and types; no values) from scripts, forms and JSON answers into `AttackSurface.evo.api`, and lists them in `rest_operations`. See [Evolution engine](./evo/README.md). [evo/api_model.rs:ApiModel] [jsanalyze/calls.rs:learn]
 - `read_body_capped` reads a response body up to a byte limit and returns `BodyError::TooLarge` or `BodyError::Read`, never a partial body. [crawl.rs:read_body_capped] [crawl.rs:BodyError]
 - `submit_guarded` logs in through a form. Its `LoginGuard` decides which addresses may receive the user name and password. [login.rs:submit_guarded] [login.rs:LoginGuard]
 - [Detection](./detect/README.md) documents the detector boundary. [lib.rs:detect]

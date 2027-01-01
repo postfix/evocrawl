@@ -126,6 +126,11 @@ pub struct JsChunk {
     pub origin: String,
 }
 
+/// The requests that one page may add to the learned model, of those that read, of those that
+/// write, and of each again for other hosts.
+#[cfg(feature = "discover")]
+pub const MAX_PAGE_CALLS: usize = 1000;
+
 /// The shared blackboard tiers append to. `links`/`forms`/`endpoints` are the analysis output;
 /// `scripts` is inter-tier scratch (Tier 1 fills it, Tier 2 drains it) and is never serialized.
 #[derive(Debug, Default)]
@@ -147,6 +152,17 @@ pub struct Discovered {
     /// `AttackSurface.ws_endpoints` by the crawl. Never serialized here.
     #[cfg(feature = "proto")]
     pub ws: Vec<WsEndpoint>,
+    /// The requests the scripts make, only when [`Ladder::learning`] asked for them.
+    #[cfg(feature = "discover")]
+    pub calls: std::collections::BTreeSet<crate::evo::api_model::ObservedCall>,
+    #[cfg(feature = "discover")]
+    pub(crate) learn: bool,
+    /// A limit left calls of the page out.
+    #[cfg(feature = "discover")]
+    pub(crate) calls_cut: bool,
+    /// The calls kept of each kind (see [`crate::jsanalyze`]).
+    #[cfg(feature = "discover")]
+    call_kinds: [usize; 4],
     // Where the keys of the entries above are, so that a new entry is checked in constant time
     // instead of against all earlier ones (a page may name 100,000 addresses), without a copy of
     // any key (a page may have a long address). `push_*` is the only writer of `links`,
@@ -190,6 +206,23 @@ impl Discovered {
         if self.budget.admit(e.url.len()) {
             self.endpoint_index.add(key, self.endpoints.len());
             self.endpoints.push(e);
+        }
+    }
+
+    /// Keep a request of a script; identical ones count once, and the address and the names are
+    /// charged to the page.
+    #[cfg(feature = "discover")]
+    pub fn push_call(&mut self, call: crate::evo::api_model::ObservedCall, foreign: bool) {
+        if self.calls.contains(&call) {
+            return;
+        }
+        let write = !matches!(call.method.as_str(), "GET" | "HEAD" | "OPTIONS");
+        let kind = &mut self.call_kinds[2 * usize::from(foreign) + usize::from(write)];
+        if *kind < MAX_PAGE_CALLS && self.budget.admit(call.stored_len()) {
+            *kind += 1;
+            self.calls.insert(call);
+        } else {
+            self.calls_cut = true;
         }
     }
 
@@ -422,6 +455,9 @@ struct TierEntry {
 pub struct Ladder {
     tiers: Vec<TierEntry>,
     policy: EscalationPolicy,
+    /// Learn the requests of scripts (`crawl --evo`).
+    #[cfg(feature = "discover")]
+    learn: bool,
 }
 
 impl Ladder {
@@ -462,7 +498,17 @@ impl Ladder {
             policy: EscalationPolicy {
                 escalate_min_script_bytes: cfg.escalate_min_script_bytes,
             },
+            #[cfg(feature = "discover")]
+            learn: false,
         }
+    }
+
+    /// Also learn the requests that scripts make: their method, and the names and types of what
+    /// they send. An address of a request that is not a GET is then not queued as a GET.
+    #[cfg(feature = "discover")]
+    pub fn learning(mut self, learn: bool) -> Self {
+        self.learn = learn;
+        self
     }
 
     /// Run the ladder on one response, escalating only when justified.
@@ -474,6 +520,10 @@ impl Ladder {
         let mut out = LadderOutcome::default();
         // Seed a response-level signal so a JS response escalates straight to Tier 2.
         out.signals.is_javascript = resp.is_javascript();
+        #[cfg(feature = "discover")]
+        {
+            out.discovered.learn = self.learn;
+        }
 
         for entry in &self.tiers {
             if !entry.enabled {

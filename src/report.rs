@@ -151,6 +151,10 @@ pub struct EvoProvenance {
     /// the DEFAULT no-browser path ⇒ `skip`-omitted ⇒ default output byte-identical.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dom_capabilities: Vec<DomCapabilityRow>,
+    /// The API operations learned from scripts, forms and answers: names and types, no values.
+    #[cfg(feature = "discover")]
+    #[serde(default, skip_serializing_if = "crate::evo::api_model::ApiModel::is_empty")]
+    pub api: crate::evo::api_model::ApiModel,
 }
 
 impl EvoProvenance {
@@ -162,6 +166,14 @@ impl EvoProvenance {
             && self.execution_xss.is_empty()
             && self.taint_flows.is_empty()
             && self.dom_capabilities.is_empty()
+            && self.api_is_empty()
+    }
+
+    fn api_is_empty(&self) -> bool {
+        #[cfg(feature = "discover")]
+        return self.api.is_empty();
+        #[cfg(not(feature = "discover"))]
+        true
     }
 }
 
@@ -706,7 +718,18 @@ impl AttackSurface {
         } = target_revision;
         asset_fingerprints.iter_mut().for_each(redact);
         build_headers.retain(|key, value| !secrets.sensitive(key) && !secrets.sensitive(value));
-        let EvoProvenance { discovered_forms: _, discovered_endpoints: _, reveal_edges, execution_xss, taint_flows, dom_capabilities } = evo;
+        let EvoProvenance {
+            discovered_forms: _,
+            discovered_endpoints: _,
+            reveal_edges,
+            execution_xss,
+            taint_flows,
+            dom_capabilities,
+            #[cfg(feature = "discover")]
+            api,
+        } = evo;
+        #[cfg(feature = "discover")]
+        api.redact(&redact, &|name| secrets.redact_text(name));
         for edge in reveal_edges {
             let RevealEdge { trigger, revealed } = edge;
             redact(trigger);
@@ -932,6 +955,14 @@ impl AttackSurface {
             "endpoints": self.endpoints.len(),
             "discovered_endpoints": self.discovered_endpoints.len(),
         });
+        #[cfg(feature = "discover")]
+        let meta = {
+            let mut meta = meta;
+            if self.evo.api.truncated {
+                meta["api_truncated"] = true.into();
+            }
+            meta
+        };
         #[cfg(feature = "secretscan")]
         let meta = {
             let mut meta = meta;
@@ -976,6 +1007,18 @@ impl AttackSurface {
         for finding in &self.secret_findings {
             let mut v = serde_json::to_value(finding)?;
             tag(&mut v, "secret_finding");
+            writeln!(w, "{}", serde_json::to_string(&v)?)?;
+        }
+        // the API operations that `crawl --evo` learned: names and types, one record each
+        #[cfg(feature = "discover")]
+        for (key, operation) in &self.evo.api.operations {
+            let mut v = serde_json::to_value(operation)?;
+            if let Some(record) = v.as_object_mut() {
+                for (name, value) in [("origin", &key.origin), ("path", &key.path), ("method", &key.method)] {
+                    record.insert(name.to_string(), value.clone().into());
+                }
+            }
+            tag(&mut v, "api_operation");
             writeln!(w, "{}", serde_json::to_string(&v)?)?;
         }
         // v4 DOM-taint (OUT-07): each confirmed source→sink flow surfaces as a distinct
@@ -1226,6 +1269,8 @@ mod tests {
     fn populated_evo_round_trips() {
         let mut s = sample();
         s.evo = EvoProvenance {
+            #[cfg(feature = "discover")]
+            api: Default::default(),
             discovered_forms: vec![PageForm {
                 url: "http://ex.com/step2".into(),
                 form: Form {

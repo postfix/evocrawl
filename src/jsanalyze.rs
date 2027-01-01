@@ -75,6 +75,10 @@ use crate::ladder::{
     Discovered, ResponseCtx, Signals, Tier, TierId, looks_like_url, record_discovered,
 };
 
+/// The requests that scripts make (`discover`).
+#[cfg(feature = "discover")]
+mod calls;
+
 /// Tier 2 — static JS analysis via oxc (no execution).
 pub struct StaticJsTier;
 
@@ -136,6 +140,12 @@ fn analyze_source(src: &str, base: &Url, acc: &mut Discovered, used: &mut Used) 
     // script of at most `GRACE_TOKENS` tokens in this process, a larger one in a child, which can be
     // stopped.
     let tokens = token_count(src);
+    // the walk for calls is work of `crawl --evo` alone, and is told the origin of the page
+    #[cfg(feature = "discover")]
+    let origin = acc.learn.then(|| base.origin().ascii_serialization());
+    #[cfg(not(feature = "discover"))]
+    let origin: Option<String> = None;
+    let learn = origin.as_deref();
     let mut skipped = None;
     let mut parsed = None;
     if time_left(used).is_zero() {
@@ -144,7 +154,7 @@ fn analyze_source(src: &str, base: &Url, acc: &mut Discovered, used: &mut Used) 
         let here = tokens <= MAX_TOKENS && (!past_deadline() || tokens <= GRACE_TOKENS);
         let mut in_child = !here;
         if here {
-            match parse_on_sized_stack(src, tokens, used) {
+            match parse_on_sized_stack(src, tokens, learn, used) {
                 Stack::Parsed(p) => parsed = p,
                 // The wait for a permit ended after the deadline: a child, as for a late script.
                 Stack::TooLate => in_child = true,
@@ -152,7 +162,7 @@ fn analyze_source(src: &str, base: &Url, acc: &mut Discovered, used: &mut Used) 
             }
         }
         if in_child {
-            match parse_in_child(src, used) {
+            match parse_in_child(src, learn, used) {
                 Ok(p) => parsed = Some(p),
                 Err(why) => skipped = Some(why),
             }
@@ -194,6 +204,12 @@ fn analyze_source(src: &str, base: &Url, acc: &mut Discovered, used: &mut Used) 
     add_literals(acc, base, parsed.secret);
 
     for hit in &parsed.hits {
+        // a learned call that is not a GET records this address with its own method (a script with
+        // parse errors is also swept by the regular expression below, which records it as before)
+        #[cfg(feature = "discover")]
+        if acc.learn && hit.claimed {
+            continue;
+        }
         record_discovered(
             acc,
             base,
@@ -201,6 +217,20 @@ fn analyze_source(src: &str, base: &Url, acc: &mut Discovered, used: &mut Used) 
             &hit.method,
             &format!("jstier2:{}", hit.kind),
         );
+    }
+
+    #[cfg(feature = "discover")]
+    if let Some(origin) = &origin {
+        acc.calls_cut |= parsed.cut;
+        for calls::ScriptCall { kind, mut call } in parsed.calls {
+            let foreign = calls::is_foreign(&call.url, origin);
+            record_discovered(acc, base, &call.url, &call.method, &format!("jstier2:{kind}"));
+            // the slots of a template stay marked: the model turns them into `{id}`
+            if let Ok(url) = base.join(&call.url) {
+                call.url = url.into();
+                acc.push_call(call, foreign);
+            }
+        }
     }
 
     // WS endpoints (P37, WS-01) ride a dedicated `proto`-gated channel — `ws://`/`wss://` are not
@@ -318,6 +348,13 @@ struct Parsed {
     panicked: bool,
     has_diagnostics: bool,
     hits: Vec<Hit>,
+    #[cfg(feature = "discover")]
+    #[serde(default)]
+    calls: Vec<calls::ScriptCall>,
+    /// A limit or the budget left calls out.
+    #[cfg(feature = "discover")]
+    #[serde(default)]
+    cut: bool,
     #[cfg(feature = "proto-ws")]
     ws_hits: Vec<(String, String)>,
     /// Credentials in the string literals of the script. A child that predates the field sends none.
@@ -327,12 +364,24 @@ struct Parsed {
 }
 
 /// Parse and walk `src` (the recursive part). Must only run on a stack sized for its token count.
-fn parse_script(src: &str) -> Parsed {
+/// `learn`: also read the calls of the script, of a page at this origin.
+fn parse_script(src: &str, learn: Option<&str>) -> Parsed {
     let allocator = Allocator::default();
     // Accept modules + JSX so ESM bundles and React route tables parse.
     let source_type = SourceType::mjs().with_jsx(true);
     let ret = Parser::new(&allocator, src, source_type).parse();
     let mut visitor = UrlVisitor::default();
+    #[cfg(feature = "discover")]
+    let learned = match learn {
+        Some(origin) if !ret.panicked => calls::learn(&ret.program, origin),
+        _ => calls::Learned::default(),
+    };
+    #[cfg(feature = "discover")]
+    {
+        visitor.claimed = learned.claimed;
+    }
+    #[cfg(not(feature = "discover"))]
+    let _ = learn;
     if !ret.panicked {
         visitor.visit_program(&ret.program);
     }
@@ -349,6 +398,10 @@ fn parse_script(src: &str) -> Parsed {
         panicked: ret.panicked,
         has_diagnostics: !ret.diagnostics.is_empty(),
         hits: visitor.hits,
+        #[cfg(feature = "discover")]
+        calls: learned.calls,
+        #[cfg(feature = "discover")]
+        cut: learned.cut,
         #[cfg(feature = "proto-ws")]
         ws_hits: visitor.ws_hits,
         #[cfg(feature = "secretscan")]
@@ -360,18 +413,18 @@ fn parse_script(src: &str) -> Parsed {
 /// cannot be started, or panics in a build that unwinds: the caller then degrades, it never panics
 /// itself. The release profile sets `panic = "abort"`: there a panic in the parser ends the
 /// process, and only a child keeps it away from the crawler (no input is known that panics).
-fn parse_with_stack(src: &str, stack: usize) -> Option<Parsed> {
+fn parse_with_stack(src: &str, stack: usize, learn: Option<&str>) -> Option<Parsed> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .stack_size(stack)
-            .spawn_scoped(scope, || parse_script(src))
+            .spawn_scoped(scope, || parse_script(src, learn))
             .ok()?
             .join()
             .ok()
     })
 }
 
-type SmallJob = (String, std::sync::mpsc::Sender<Option<Parsed>>);
+type SmallJob = (String, Option<String>, std::sync::mpsc::Sender<Option<Parsed>>);
 
 thread_local! {
     /// The thread that parses the small scripts of the pages analysed on this thread: one thread
@@ -384,7 +437,7 @@ thread_local! {
 /// Parse a script that fits [`SMALL_STACK`] on the shared small thread of this thread. A panic in
 /// the parser (in a build that unwinds) loses this script only: the thread goes on with the next.
 /// `None` as [`parse_with_stack`]: the thread cannot be started, or the parse panicked.
-fn parse_on_small_thread(src: &str) -> Option<Parsed> {
+fn parse_on_small_thread(src: &str, learn: Option<&str>) -> Option<Parsed> {
     SMALL_PARSER.with(|cell| {
         for _ in 0..2 {
             let mut slot = cell.borrow_mut();
@@ -394,8 +447,8 @@ fn parse_on_small_thread(src: &str) -> Option<Parsed> {
                 std::thread::Builder::new()
                     .stack_size(SMALL_STACK)
                     .spawn(move || {
-                        for (src, back) in rx {
-                            let parsed = std::panic::catch_unwind(|| parse_script(&src)).ok();
+                        for (src, learn, back) in rx {
+                            let parsed = std::panic::catch_unwind(|| parse_script(&src, learn.as_deref())).ok();
                             let _ = back.send(parsed);
                         }
                     })
@@ -405,7 +458,7 @@ fn parse_on_small_thread(src: &str) -> Option<Parsed> {
             let (back, answer) = std::sync::mpsc::channel();
             let sent = slot
                 .as_ref()
-                .is_some_and(|tx| tx.send((src.to_owned(), back)).is_ok());
+                .is_some_and(|tx| tx.send((src.to_owned(), learn.map(str::to_owned), back)).is_ok());
             if sent {
                 // a closed channel means the thread died while parsing: that script is lost
                 return answer.recv().ok().flatten();
@@ -491,7 +544,7 @@ enum Stack {
 /// when the thread ends. At most `MAX_BIG_STACKS` stacks above `SMALL_STACK` exist at once, so the
 /// reserved address space of concurrent workers is bounded. Waiting for such a permit can outlast
 /// the crawl deadline, so the time is decided again after it, and the wait is not charged to `used`.
-fn parse_on_sized_stack(src: &str, tokens: usize, used: &mut Used) -> Stack {
+fn parse_on_sized_stack(src: &str, tokens: usize, learn: Option<&str>, used: &mut Used) -> Stack {
     static BIG_STACKS: Gate = Gate::new(MAX_BIG_STACKS);
     let stack = STACK_BASE.saturating_add(tokens.saturating_mul(STACK_PER_TOKEN));
     let big = stack > SMALL_STACK;
@@ -507,9 +560,9 @@ fn parse_on_sized_stack(src: &str, tokens: usize, used: &mut Used) -> Stack {
     }
     let started = Instant::now();
     let parsed = if big {
-        parse_with_stack(src, stack)
+        parse_with_stack(src, stack, learn)
     } else {
-        parse_on_small_thread(src)
+        parse_on_small_thread(src, learn)
     };
     used.charge(started);
     Stack::Parsed(parsed)
@@ -597,6 +650,9 @@ pub fn enable_child_isolation_limited(exe: PathBuf, timeout: Duration, memory: u
 /// The child's limits, as `<milliseconds>:<bytes>` in this environment variable.
 #[doc(hidden)]
 pub const CHILD_LIMITS_VAR: &str = "EVOCRAWL_JSANALYZE_CHILD_LIMITS";
+/// Set, to the origin of the page, for a child that is also to read the calls of the script
+/// (`crawl --evo`).
+const CHILD_LEARN_VAR: &str = "EVOCRAWL_JSANALYZE_CHILD_LEARN";
 /// Exit code of a child that ended itself at a limit.
 #[doc(hidden)]
 pub const CHILD_LIMIT_EXIT: i32 = 6;
@@ -691,7 +747,8 @@ fn child_main() -> i32 {
     if read.is_err() || src.len() > MAX_CHILD_IO {
         return 2;
     }
-    let Some(parsed) = parse_with_stack(&src, CHILD_STACK) else {
+    let learn = std::env::var(CHILD_LEARN_VAR).ok();
+    let Some(parsed) = parse_with_stack(&src, CHILD_STACK, learn.as_deref()) else {
         return 3;
     };
     let Ok(json) = serde_json::to_vec(&parsed) else {
@@ -868,7 +925,7 @@ impl std::fmt::Display for ChildFailure {
 ///
 /// The child runs for at most [`time_left`] (`used` is what the document has used so far, and the
 /// child's time is added to it).
-fn parse_in_child(src: &str, used: &mut Used) -> Result<Parsed, ChildFailure> {
+fn parse_in_child(src: &str, learn: Option<&str>, used: &mut Used) -> Result<Parsed, ChildFailure> {
     let (exe, memory) = {
         let iso = ISOLATION.lock().unwrap_or_else(|e| e.into_inner());
         let iso = iso.as_ref().ok_or(ChildFailure::Off)?;
@@ -895,7 +952,7 @@ fn parse_in_child(src: &str, used: &mut Used) -> Result<Parsed, ChildFailure> {
     SPAWNED.fetch_add(1, Ordering::SeqCst);
     PEAK.fetch_max(RUNNING.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
     let started = Instant::now();
-    let parsed = run_child(&exe, allowed, memory, src);
+    let parsed = run_child(&exe, allowed, memory, src, learn);
     used.charge(started);
     RUNNING.fetch_sub(1, Ordering::SeqCst);
     parsed
@@ -906,6 +963,7 @@ fn run_child(
     timeout: Duration,
     memory: usize,
     src: &str,
+    learn: Option<&str>,
 ) -> Result<Parsed, ChildFailure> {
     let mut child = Command::new(exe)
         .arg(CHILD_MARKER)
@@ -917,6 +975,7 @@ fn run_child(
             CHILD_LIMITS_VAR,
             format!("{}:{memory}", timeout.as_millis().max(1)),
         )
+        .envs(learn.map(|origin| (CHILD_LEARN_VAR, origin)))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -993,6 +1052,10 @@ struct Hit {
     url: String,
     method: String,
     kind: String,
+    /// The address of a learned call that is not a GET (see [`calls::Learned::claimed`]).
+    #[cfg(feature = "discover")]
+    #[serde(default)]
+    claimed: bool,
 }
 
 /// Visits the AST collecting URL-shaped string/template literals and request-call URLs.
@@ -1002,6 +1065,8 @@ struct UrlVisitor {
     /// Spans of literal arguments already consumed by a request call (fetch/axios/xhr) so the
     /// generic string/template sweep does not re-record them as a spurious GET.
     consumed: std::collections::HashSet<(u32, u32)>,
+    #[cfg(feature = "discover")]
+    claimed: std::collections::HashSet<(u32, u32)>,
     /// `ws://`/`wss://` endpoints harvested from `new WebSocket(...)` callsites + bare WS-URL
     /// literals (P37, WS-01). `(url, discovery-tag)`; deduped by URL, first-seen tag wins.
     #[cfg(feature = "proto-ws")]
@@ -1012,12 +1077,16 @@ struct UrlVisitor {
 }
 
 impl UrlVisitor {
-    fn push(&mut self, url: String, method: &str, kind: &str) {
+    fn push(&mut self, url: String, method: &str, kind: &str, span: Option<(u32, u32)>) {
+        #[cfg(not(feature = "discover"))]
+        let _ = span;
         if looks_like_url(&url) {
             self.hits.push(Hit {
                 url,
                 method: method.to_string(),
                 kind: kind.to_string(),
+                #[cfg(feature = "discover")]
+                claimed: span.is_some_and(|span| self.claimed.contains(&span)),
             });
         }
     }
@@ -1026,11 +1095,12 @@ impl UrlVisitor {
     /// consumed so the generic sweep skips it.
     fn record_call_arg(&mut self, arg: Option<&Argument>, method: &str, kind: &str) {
         let Some(arg) = arg else { return };
-        if let Some(span) = arg_span(arg) {
+        let span = arg_span(arg);
+        if let Some(span) = span {
             self.consumed.insert(span);
         }
         if let Some(u) = arg_to_url(arg) {
-            self.push(u, method, kind);
+            self.push(u, method, kind, span);
         }
     }
 
@@ -1049,7 +1119,7 @@ impl<'a> Visit<'a> for UrlVisitor {
         // Every URL-shaped string literal is a GET candidate (route-table paths, config URLs, …),
         // unless it was already recorded as a specific request call's URL argument.
         if !self.consumed.contains(&(it.span.start, it.span.end)) {
-            self.push(it.value.as_str().to_string(), "GET", "string-literal");
+            self.push(it.value.as_str().to_string(), "GET", "string-literal", Some((it.span.start, it.span.end)));
             #[cfg(feature = "proto-ws")]
             self.push_ws_if_url(it.value.as_str(), "jstier2:literal");
         }
@@ -1058,7 +1128,7 @@ impl<'a> Visit<'a> for UrlVisitor {
 
     fn visit_template_literal(&mut self, it: &TemplateLiteral<'a>) {
         if !self.consumed.contains(&(it.span.start, it.span.end)) {
-            self.push(template_to_string(it), "GET", "template-literal");
+            self.push(template_to_string(it), "GET", "template-literal", Some((it.span.start, it.span.end)));
             #[cfg(feature = "proto-ws")]
             self.push_ws_if_url(&template_to_string(it), "jstier2:literal");
         }
@@ -1621,6 +1691,15 @@ mod tests {
         acc
     }
 
+    /// Without `--evo` the walk for calls does not run, in this process or in a child.
+    #[cfg(feature = "discover")]
+    #[test]
+    fn calls_are_read_only_when_learning() {
+        let script = "fetch('/a', {method: 'POST'});";
+        assert!(parse_script(script, None).calls.is_empty());
+        assert_eq!(parse_script(script, Some("http://h.test")).calls.len(), 1);
+    }
+
     fn eps(acc: &Discovered) -> Vec<String> {
         acc.endpoints.iter().map(|e| e.url.clone()).collect()
     }
@@ -1895,7 +1974,7 @@ mod tests {
         #[test]
         fn a_script_that_both_walks_read_counts_as_one_script() {
             let src = format!("return; f('{}');", tok(1));
-            let parsed = parse_script(&src);
+            let parsed = parse_script(&src, None);
             assert!(parsed.has_diagnostics && !parsed.panicked, "both walks read this script");
             let scan = harvest(&src);
             assert_eq!((scan.hits.len(), scan.scripts, scan.incomplete), (1, 1, false));
@@ -1937,7 +2016,7 @@ mod tests {
 
         #[test]
         fn the_harvest_crosses_the_child_process_boundary() {
-            let parsed = parse_script(&format!("f('{}');", tok(1)));
+            let parsed = parse_script(&format!("f('{}');", tok(1)), None);
             let back: Parsed = serde_json::from_str(&serde_json::to_string(&parsed).unwrap()).unwrap();
             assert_eq!(found(&back.secret), found(&parsed.secret));
             assert_eq!(back.secret.hits.len(), 1);
@@ -2048,7 +2127,7 @@ mod tests {
             )
             .ok();
             let Stack::Parsed(Some(parsed)) =
-                parse_on_sized_stack(&src, tokens, &mut Used::default())
+                parse_on_sized_stack(&src, tokens, None, &mut Used::default())
             else {
                 panic!("thread ran")
             };
@@ -2142,7 +2221,7 @@ mod tests {
     #[test]
     fn a_stack_that_cannot_be_reserved_falls_back_without_panicking() {
         // 8 TiB of stack: the thread cannot start, which must yield `None`, not a panic.
-        assert!(parse_with_stack("var a=1;", 8usize << 40).is_none());
+        assert!(parse_with_stack("var a=1;", 8usize << 40, None).is_none());
     }
 
     #[test]
@@ -2258,20 +2337,26 @@ mod tests {
     }
     /// Run `run_child` against a shell script that stands in for the child.
     fn child_reason(body: Option<&str>, timeout: Duration) -> String {
-        use std::os::unix::fs::PermissionsExt;
         let exe = match body {
             None => std::env::temp_dir().join("evocrawl-no-such-child"),
             Some(body) => {
-                let dir =
-                    std::env::temp_dir().join(format!("evocrawl-child-{}", std::process::id()));
-                std::fs::create_dir_all(&dir).unwrap();
-                let path = dir.join(format!("stub-{}", body.len()));
-                std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+                // A folder of its own: two runs in separate PID namespaces may have one process id.
+                let nanos = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+                let dir = std::env::temp_dir().join(format!("evocrawl-child-{}-{nanos}", std::process::id()));
+                std::fs::create_dir(&dir).unwrap();
+                let path = dir.join("stub");
+                // A shell writes the stub: a file that this process holds open for writing while
+                // another thread forks cannot be run ("text file busy").
+                let written = Command::new("sh")
+                    .args(["-c", r#"printf '#!/bin/sh\n%s\n' "$1" > "$2" && chmod 755 "$2""#, "sh", body])
+                    .arg(&path)
+                    .status()
+                    .unwrap();
+                assert!(written.success());
                 path
             }
         };
-        let why = run_child(&exe, timeout, CHILD_MEMORY, "x=1;")
+        let why = run_child(&exe, timeout, CHILD_MEMORY, "x=1;", None)
             .err()
             .expect("the stub must fail");
         if body.is_some() {
@@ -2313,7 +2398,7 @@ mod tests {
             .collect();
         let src = format!("var a=[{}];", list.join(","));
         let started = Instant::now();
-        let parsed = parse_with_stack(&src, 64 * 1024 * 1024).expect("parses");
+        let parsed = parse_with_stack(&src, 64 * 1024 * 1024, None).expect("parses");
         assert_eq!(parsed.ws_hits.len(), 200_000);
         assert_eq!(parsed.ws_hits[199_999].0, "ws://127.0.0.1/p199999");
         assert!(
