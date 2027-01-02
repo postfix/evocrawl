@@ -635,9 +635,12 @@ impl Harness {
         let base_url = self.without_foreign_user_info(base_url);
 
         // A request body that is one GraphQL query document is a read the protocol overloads onto
-        // POST, so gate 2 does not judge it (as for `inject_json_read`); every other gate holds.
+        // POST, so gate 2 does not judge it (as for `inject_json_read`); every other gate holds. The
+        // exemption is judged on the body AS IT WILL BE SENT (`base` with `path`/`payload` applied),
+        // not on `base` alone (security-2-8): a candidate whose `base` looks like a query but whose
+        // injected path turns it into something else must not borrow the query's read-safety.
         #[cfg(feature = "proto")]
-        let enforce_method_gate = enforce_method_gate && !is_graphql_query_request(candidate);
+        let enforce_method_gate = enforce_method_gate && !is_graphql_query_request(candidate, payload);
         // Gate 2 — Method gate (SEC-04): deny non-idempotent methods unless explicitly allowed.
         // Skipped ONLY for a caller-classified read (GraphQL query over POST); see the doc above.
         // The method judged here is the method that goes on the wire (see `wire_method`).
@@ -2075,15 +2078,18 @@ impl Harness {
 /// keys `query` and `variables` whose `query` is a single `query` operation (no mutation,
 /// subscription, fragment, second operation, comment or string literal). Such a request is read-safe
 /// (§9.5), so it needs no `--allow-destructive`; anything else, a write method included, is judged by
-/// the method gate as before. The document is checked here, not trusted from the caller, so a
-/// hand-built candidate cannot pass a write off as a query.
+/// the method gate as before. The document is checked on the body AS BUILT — `base` with `path` and
+/// `payload` applied (security-2-8), the same body `inject_json_at_path` would send — not trusted
+/// from the caller, so a hand-built candidate cannot pass a write off as a query by putting one in
+/// `base` while `path`/`payload` inject something else.
 #[cfg(feature = "proto")]
-fn is_graphql_query_request(candidate: &Candidate) -> bool {
-    let Locus::JsonBody { base, .. } = &candidate.locus else { return false };
+fn is_graphql_query_request(candidate: &Candidate, payload: &str) -> bool {
+    let Locus::JsonBody { base, path } = &candidate.locus else { return false };
     if wire_method(candidate) != "POST" {
         return false;
     }
-    let Ok(serde_json::Value::Object(body)) = serde_json::from_str::<serde_json::Value>(base) else { return false };
+    let Ok(built) = inject_json_at_path(base, path, payload) else { return false };
+    let Ok(serde_json::Value::Object(body)) = serde_json::from_str::<serde_json::Value>(&built) else { return false };
     let (2, Some(serde_json::Value::String(query)), Some(serde_json::Value::Object(_))) =
         (body.len(), body.get("query"), body.get("variables"))
     else {
@@ -2133,7 +2139,8 @@ fn is_single_query_document(doc: &str) -> bool {
 /// the reported request use, so the gate judges what is sent and the report shows what was sent.
 ///
 /// POST, PUT, PATCH and DELETE are sent as themselves at every locus: an API that accepts only PUT
-/// must receive a PUT, and a form with `method="put"` sends a PUT. Any other method is a read.
+/// must receive a PUT, and a form built with `method="put"` sends a PUT (the crawler records a page's
+/// form with such a method as GET, as a browser submits it). Any other method is a read.
 /// Where the locus decides the method, the locus wins: XML and proto bodies are POST by protocol,
 /// and a JSON body with a read method is sent as POST, as before (the gate then judges POST). At
 /// every other locus a read method is a GET (a GET form sends its fields in the query).
@@ -2337,17 +2344,20 @@ fn urlencoded(fields: &[(&str, &str)]) -> String {
 
 const FORM_CONTENT_TYPE: &str = "application/x-www-form-urlencoded";
 
-/// Inject `payload` (as a JSON string value) into `base` at the object-key `path` (SEND-01).
+/// Inject `payload` into `base` at the object-key `path` (SEND-01): a JSON string value, unless the
+/// existing leaf at `path` is a JSON number or boolean, in which case a `payload` that parses as one
+/// is sent as that type instead (so a server that only accepts a typed leaf is tested).
 ///
 /// Parses `base` as JSON, walks `path` creating intermediate objects when a key is absent, sets the
-/// leaf to a JSON string, and reserializes. An empty `path` makes the whole body the payload string.
+/// leaf, and reserializes. An empty path with `payload == SEND_BASE` sends `base` as it is
+/// (unchanged); any other empty-path payload makes the whole body that payload, as a JSON string.
 /// A parse error or a path that traverses a non-object yields `HarnessError::Request` — neutral,
 /// since `build_request` runs only after the safety gates and a build error sends nothing.
 #[cfg(feature = "proto")]
 fn inject_json_at_path(base: &str, path: &[String], payload: &str) -> Result<String, HarnessError> {
     use serde_json::{Map, Value};
     if path.is_empty() {
-        return Ok(Value::String(payload.to_string()).to_string());
+        return Ok(if payload == SEND_BASE { base.to_string() } else { Value::String(payload.to_string()).to_string() });
     }
     let mut root: Value = serde_json::from_str(base)
         .map_err(|e| HarnessError::Request(anyhow::anyhow!("invalid base JSON body: {e}")))?;
@@ -2370,16 +2380,22 @@ fn inject_json_at_path(base: &str, path: &[String], payload: &str) -> Result<Str
             "JSON path parent is not an object at `{leaf}`"
         ))
     })?;
-    // A leaf that holds a JSON number in `base` takes a numeric payload as a JSON number, so a server that
-    // accepts only numbers is tested; everywhere else the payload stays text.
-    let value = match (obj.get(leaf), json_number(payload)) {
-        (Some(Value::Number(_)), Some(n)) => Value::Number(n),
+    // A leaf that holds a JSON number or boolean in `base` takes such a payload as one, so a server
+    // that accepts only that type is tested; everywhere else the payload stays text.
+    let value = match (obj.get(leaf), json_number(payload), payload.parse::<bool>()) {
+        (Some(Value::Number(_)), Some(n), _) => Value::Number(n),
+        (Some(Value::Bool(_)), _, Ok(flag)) => Value::Bool(flag),
         _ => Value::String(payload.to_string()),
     };
     obj.insert(leaf.clone(), value);
     serde_json::to_string(&root)
         .map_err(|e| HarnessError::Request(anyhow::anyhow!("reserialize JSON body: {e}")))
 }
+
+/// A payload that, with an empty path, sends the base body of a [`Locus::JsonBody`] as it is. No
+/// text of a target equals it by chance: it starts with a NUL.
+#[cfg(feature = "proto")]
+pub const SEND_BASE: &str = "\0base";
 
 /// `text` as a JSON number when it is one written the way serde_json writes it (`-1`, `-56.05`, `0`),
 /// so the number sent reads the same as the text it replaces. `None` for `010`, `1e3`, `+1`, `NaN`.
@@ -2625,6 +2641,41 @@ async fn read_capped_body(mut response: reqwest::Response) -> (String, BodyEnd) 
 pub async fn _bypass_direct_send(url: &str) -> anyhow::Result<reqwest::Response> {
     let client = reqwest::Client::new();
     Ok(client.get(url).send().await?)
+}
+
+// ── security-2-8: the GraphQL read exemption judges the body AS BUILT ──────────
+
+#[cfg(all(test, feature = "proto"))]
+mod graphql_exemption_tests {
+    use super::{is_graphql_query_request, Candidate, Locus, SEND_BASE};
+
+    fn candidate(base: &str, path: &[&str]) -> Candidate {
+        Candidate {
+            method: "POST".to_string(),
+            url: "https://api.example.com/graphql".to_string(),
+            locus: Locus::JsonBody { base: base.to_string(), path: path.iter().map(|s| s.to_string()).collect() },
+            endpoint_template: "https://api.example.com/graphql".to_string(),
+        }
+    }
+
+    /// A plain query document, sent as `base` unchanged (`SEND_BASE`, an empty path): exempt (the
+    /// existing, still-true case).
+    #[test]
+    fn a_plain_query_is_exempt() {
+        let base = r#"{"query":"query { user(id: 1) { name } }","variables":{}}"#;
+        assert!(is_graphql_query_request(&candidate(base, &[]), SEND_BASE));
+    }
+
+    /// `base` alone reads as a query, but the candidate injects the payload AT a path inside the
+    /// query text itself — the body as it will be sent is no longer one clean query document, so
+    /// the exemption must not apply (security-2-8: judging only `base` would wrongly exempt this).
+    #[test]
+    fn an_injection_into_the_query_text_loses_the_exemption() {
+        let base = r#"{"query":"query { user(id: 1) { name } }","variables":{}}"#;
+        let probe = candidate(base, &["query"]);
+        // the payload replaces the whole `query` field with a mutation: no longer a query document
+        assert!(!is_graphql_query_request(&probe, "mutation { deleteUser(id: 1) }"));
+    }
 }
 
 // ── AUTHVULN-02 retain_headers behavior test ([RT:hdr], load-bearing) ───────────

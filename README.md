@@ -48,7 +48,8 @@ cheap HTML parsing up to a bounded QuickJS logic engine only when a page justifi
     refused with a warning and the login fails
   - **OAuth2** — authorization-code + PKCE, and client-credentials
   - **Auth-aware re-login** — detects auth loss and re-authenticates with **bounded** retries + backoff
-- **Attack-surface extraction** — every form (method/action/typed inputs) and a normalized
+- **Attack-surface extraction** — every form (method/action/typed inputs; a method other than GET, POST
+  or dialog is recorded as GET, as a browser submits it) and a normalized
   parameter/endpoint inventory that collapses dynamic-value duplicates (`?id=1` / `?id=2`).
 - **Active detection (v2)** — pluggable detectors run against the *frozen* surface behind a safety
   harness (scope → method → destructive → budget → rate gates): reflected/stored **XSS** (CWE-79)
@@ -482,7 +483,7 @@ byte-unchanged. Build with `--features authvuln`.
 | `session-fixation` | `session-fixation` | CWE-384 | the session id is NOT rotated across login (pre/post-auth cookie diff, reusing the shipped form login); no auth flow ⇒ Unavailable |
 | `oauth` | `oauth-redirect` / `oauth-flow` | CWE-601 / CWE-1275 | an off-origin `redirect_uri` is honored (redirects off, grant never completed) ⇒ Firm; implicit-flow / missing-`state` / absent-PKCE ⇒ Degraded (observational) |
 | `jwt` | `jwt` / `jwt-alg-confusion` | CWE-347 | an `alg:none` token or a token with a corrupted signature is accepted, while a request without a token is rejected and the real token is accepted ⇒ Firm; a weak HMAC secret (offline dictionary via `ring::hmac`) ⇒ Firm; an RS→HS confusion surface (RS baseline + reachable JWKS) ⇒ Degraded |
-| `mass-assignment` | `mass-assignment` | CWE-915 | an extra protected field (role / isAdmin / owner_id / …) that PERSISTS across a readback ⇒ Firm (**effective**, not merely accepted), or Tentative when the API description lists the field as writable or the website's scripts send it themselves; reflection-only ⇒ Degraded; the write is destructive-gated (PolicyBlocked without `--allow-destructive`) |
+| `mass-assignment` | `mass-assignment` | CWE-915 | an extra protected field (role / isAdmin / owner_id / …) that PERSISTS across a readback ⇒ Firm (**effective**, not merely accepted), or Tentative when the API description lists the field as writable or the website's scripts send it themselves; an answer that only repeats the request is no finding (Degraded); the write is destructive-gated (PolicyBlocked without `--allow-destructive`), and DELETE is never sent |
 
 `--scan` narrows the set (e.g. `--scan cors,csrf`); with no `--scan`, compiling `authvuln` runs all six
 alongside XSS/IDOR (and any inject/oast families built in). Every finding rides the same JSON/NDJSON/SARIF
@@ -699,9 +700,10 @@ family reports honest `unavailable`, never a false clean.
 default ships **acceptance-only** (Tentative / Degraded); Firm findings need the destructive-gated
 persistence readback (`--allow-destructive`), deferred to v11.x.
 
-**Money-moving endpoints stay `policy_blocked`.** A POST/PUT/PATCH/DELETE to
+**Money-moving endpoints stay `policy_blocked`.** A POST/PUT/PATCH to
 `/checkout`/`/payment`/`/transfer`/`/refund` is not probed for a `SpecDerived` invariant unless the user
 **declares** the invariant (declaration = opt-in consent). `mass-assignment` follows the same rule.
+No detector of this kind sends DELETE; a rule on a DELETE operation is skipped and named.
 Blocked classes appear in the coverage rows (never silently omitted).
 
 **Determinism + value hygiene.** Numeric-bounds and cross-field probes use fixed values.
@@ -879,10 +881,36 @@ Example of one record (names invented):
 `scan` reads `rest_operations` with the detectors that the build has:
 
 - **`mass-assignment`** (build with `discover,authvuln`; needs `--allow-destructive`): each learned JSON
-  write (POST, PUT, PATCH) whose path has no `{id}` gets one write for each of 8 protected field names,
-  with that field alone as the body, and a readback where an address is known. A server that requires
-  other fields rejects such a write, and the field stays untested. Money-moving addresses and blocked
-  words are refused as for any other operation.
+  write (POST, PUT, PATCH) whose path has no `{id}` first gets one baseline write with a complete body
+  of EvoCrawl's own values, then one write for each of 8 protected field names with that body plus the
+  field, and a readback where an address is known. A baseline that the server refuses means the
+  operation is reported as not tested, and no field is sent. A finding needs the readback to show the
+  sent value where the baseline did not. Money-moving addresses and blocked words are refused as for
+  any other operation, and DELETE is never sent.
+- **A server-validated privileged field, under `--allow-destructive`.** When the probe of a
+  privileged field (`role`, `isAdmin`, …) is refused with a value-validation error (the server
+  allows only a fixed set), the safe marker cannot witness the flaw. Only under `--allow-destructive`,
+  EvoCrawl then tries one real allowed value (the schema's `enum` if it has one, else a short
+  built-in list such as `role` → `admin`). If the read-back shows that value where the baseline did
+  not, it reports a Firm finding and names the exact value and resource it set (e.g. `role=admin` on
+  `…/api/Users/55`), because setting it is a real change the operator must revert. Without
+  `--allow-destructive` no real value is ever sent, and the field is reported unconfirmed.
+- **`--invariants`** rules send the same kind of complete body, with the rule's own field set.
+- **What the complete body leaves out.** It is built from the learned or described fields, with text
+  values unique to each write and email addresses on `evo.invalid`, a domain that cannot receive mail.
+  So that a test cannot take over or break the scan's own account or reach another user's data, it
+  leaves out every field that the schema does not require and whose name points to a password, key,
+  token, email, login, second factor, account state (`active`, `verified`, `status`, …), role or
+  permission, or a reference to another record (`userId`, `owner`, `createdBy`, …), and it never
+  guesses an id. A PUT or PATCH that requires a credential or email field, and any write to an address
+  about passwords, resets or second factors, gets only the probed field. On a call that *creates* a
+  new resource (a POST that is not an account or password address), EvoCrawl instead fills credential
+  and email fields with its own throwaway values (a unique `evo.invalid` email and a generated
+  password) so the create succeeds and fields such as `role` can be probed; this never uses or
+  changes the scan's own account. An operation that requires a
+  role number or a reference without a described value is skipped. The coverage notes name what was
+  left out or skipped. A server that needs a left-out field refuses the baseline, and the operation is
+  reported as not tested.
 - **`--invariants`** (build with `discover,bizlogic`): a rule matches a learned operation by its method
   and exact path, so no OpenAPI file is needed. A path with `{id}` is reported as not sent.
 - **`--openapi-spec`**: learned GETs that answered are also tested as pages. A described body wins over

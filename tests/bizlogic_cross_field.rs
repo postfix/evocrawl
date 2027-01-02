@@ -75,6 +75,10 @@ fn surface_crossfield(base: &str, relation: &str, has_body: bool) -> AttackSurfa
             items: None,
             properties: props,
             read_only: false,
+            example: None,
+            format: None,
+            min_length: None,
+            max_length: None,
         })
     } else {
         None
@@ -147,6 +151,10 @@ fn mk_field(t: &str) -> BodyFieldSchema {
         items: None,
         properties: BTreeMap::new(),
         read_only: false,
+        example: None,
+        format: None,
+        min_length: None,
+        max_length: None,
     }
 }
 
@@ -292,6 +300,22 @@ async fn crossfield_unparseable_relation_is_named_and_unassessed() {
     let row = &det.family_coverage()[0];
     assert_eq!(row.status, CapabilityStatus::Unassessed, "{row:?}");
     assert!(row.note.contains("1 rule(s) gave no probe") && row.note.contains("POST /orders: totalPrice"), "{}", row.note);
+}
+
+/// security-2-5 (amendment-2a-2.md): EvoCrawl sends no DELETE from any bizlogic detector. A rule
+/// declared for a DELETE operation is skipped and counted as "EvoCrawl sends no DELETE", not probed.
+#[tokio::test]
+async fn a_delete_rule_is_skipped_and_named() {
+    let server = FixtureServer::new().await;
+    let det = CrossFieldDetector::new();
+    let mut surface = surface_crossfield(&server.base_url(), "quantity * unitPrice == totalPrice", true);
+    surface.rest_operations[0].method = "DELETE".into();
+    surface.declared_invariants[0].method = "DELETE".into();
+    let findings = run_all(&det, &surface, &harness_for(&server)).await;
+    assert!(findings.is_empty(), "{findings:?}");
+    let row = &det.family_coverage()[0];
+    assert_eq!(row.status, CapabilityStatus::PolicyBlocked, "{row:?}");
+    assert!(row.note.contains("EvoCrawl sends no DELETE"), "{}", row.note);
 }
 
 #[tokio::test]

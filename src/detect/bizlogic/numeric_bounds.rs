@@ -100,8 +100,12 @@ impl Detector for NumericBoundsDetector {
         let mut no_probe: Vec<String> = Vec::new();
         #[cfg_attr(not(feature = "proto"), allow(unused_mut))]
         let mut blocked_money = 0usize;
+        #[cfg_attr(not(feature = "proto"), allow(unused_mut))]
+        let mut deleted = 0usize;
         #[cfg(feature = "proto")]
         let index = OpIndex::new(&surface.rest_operations, &surface.seed);
+        #[cfg(feature = "proto")]
+        let mut schemas = super::probe::SchemaCache::new();
         #[cfg(feature = "proto")]
         let soap = super::probe::soap_operation_names(surface);
         #[cfg(feature = "proto")]
@@ -109,11 +113,15 @@ impl Detector for NumericBoundsDetector {
             if !matches!(inv.kind, InvariantKind::NumericBounds) {
                 continue;
             }
+            if super::probe::is_delete(inv) {
+                deleted += 1;
+                continue;
+            }
             if super::probe::money_blocked(inv, &index) {
                 blocked_money += 1;
                 continue;
             }
-            let spec = match build_bounds_spec(inv, &index) {
+            let mut spec = match build_bounds_spec(inv, &index) {
                 Built::Spec(spec) => spec,
                 Built::NoValue => {
                     no_value += 1;
@@ -131,6 +139,8 @@ impl Detector for NumericBoundsDetector {
                 unfilled.push(format!("{} {}", inv.method.to_uppercase(), inv.path));
                 continue;
             }
+            spec.schema = super::probe::share_schema(&mut schemas, &index, inv, &url);
+            spec.facts.unread = super::probe::body_unread(surface, &index, inv);
             let candidate = build_candidate(&inv.method, &url, &spec);
             let key = ProbeSpec::key(&inv.method, &url, &candidate.locus);
             specs.insert(key, spec);
@@ -139,10 +149,11 @@ impl Detector for NumericBoundsDetector {
         let _ = surface;
         {
             let mut o = self.obs.lock();
-            o.has_surface = !cands.is_empty() || !unfilled.is_empty() || no_value > 0 || !no_probe.is_empty() || blocked_money > 0;
+            o.has_surface = !cands.is_empty() || !unfilled.is_empty() || no_value > 0 || !no_probe.is_empty() || blocked_money > 0 || deleted > 0;
             o.tally.not_sent = unfilled;
             o.tally.no_value = no_value;
             o.tally.money = blocked_money;
+            o.tally.delete = deleted;
             o.tally.no_probe = no_probe;
         }
         // The reserved budget grows with the operations (a long surface is not left untested).
@@ -157,7 +168,7 @@ impl Detector for NumericBoundsDetector {
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<Finding>>> + Send + 'a>> {
         Box::pin(async move {
             let key = ProbeSpec::key(&candidate.method, &candidate.url, &candidate.locus);
-            let spec = {
+            let mut spec = {
                 let mut specs = self.specs.lock();
                 match specs.take(&key) {
                     Some(s) => s,
@@ -169,10 +180,17 @@ impl Detector for NumericBoundsDetector {
             }
             // Borrow self immutably through the spend closure (the budget partition is read-only
             // here); the &'a Self reference moves into the closure — no unsafe needed.
-            let me: &'a Self = self;
+            let candidate = &spec.with_skeleton(candidate, &harness.config.destructive_blocklist);
+            if self.obs.lock().tally.forbids(candidate, &spec.facts) {
+                return Ok(Vec::new());
+            }
+            let me: &Self = self;
             let spend = move || me.spend_probe();
-            let outcome = differential_probe(harness, candidate, &spec, Box::new(spend)).await;
+            let (outcome, sent) = differential_probe(harness, candidate, &spec, Box::new(spend)).await;
             self.obs.lock().tally.record(&outcome);
+            if sent {
+                self.obs.lock().tally.sent(candidate, &spec.facts);
+            }
             match outcome {
                 ProbeOutcome::Violation(b) => {
                     let (breach_a, _breach_b) = *b;
@@ -249,7 +267,7 @@ impl Detector for NumericBoundsDetector {
         vec![FamilyCoverage::new(
             super::reserved::FAMILY_NUMERIC_BOUNDS,
             status,
-            note,
+            obs.tally.with_left_out(note),
         )]
     }
 }
@@ -520,5 +538,7 @@ fn build_bounds_spec(inv: &DeclaredInvariant, ops: &OpIndex<'_>) -> Built {
         breach_a: breach_a.to_string(),
         breach_b: breach_b.to_string(),
         boundary_desc: desc,
+        schema: None,
+        facts: Default::default(),
     })
 }

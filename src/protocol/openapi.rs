@@ -128,10 +128,11 @@ impl OpenApiAdapter {
                         // `application/json`; fall back to the first content key. Resolve `$ref`
                         // through `MediaType::schema(&spec)` (oas3 follows it). None ⇒ no body /
                         // non-object / unresolvable ⇒ P68 family `Unavailable` for this op.
-                        let body_schema = rb
+                        let media = rb
                             .content
                             .get("application/json")
-                            .or_else(|| rb.content.iter().next().map(|(_, v)| v))
+                            .or_else(|| rb.content.iter().next().map(|(_, v)| v));
+                        let body_schema = media
                             .and_then(|mt| mt.schema.as_ref())
                             .and_then(|s| deref_schema(s, parsed, &mut caches.refused))
                             .map(|(name, os)| {
@@ -162,6 +163,12 @@ impl OpenApiAdapter {
                                         depth_bound = MAX_BODY_SCHEMA_DEPTH, description_nodes_left, reserve_nodes_left,
                                         "request body schema cut: the node, depth or whole-description bound was reached"
                                     );
+                                }
+                                schema
+                            })
+                            .map(|mut schema| {
+                                if let Some(examples) = media.and_then(|mt| mt.examples.as_ref()) {
+                                    apply_body_example(&mut schema, examples);
                                 }
                                 schema
                             });
@@ -2672,6 +2679,10 @@ fn schema_facets(
             Vec::new()
         }
     };
+    // an example costs a unit, so the examples of a description are bounded like its nodes; `examples`
+    // is read again at every use of a shared component (security-2-6), so only a few entries are read
+    let example = os.example.iter().chain(os.examples.iter().take(MAX_EXAMPLES_READ)).find_map(plain_example).filter(|_| left > 0);
+    left -= usize::from(example.is_some());
     let facets = crate::surface::BodyFieldSchema {
         field_type: schema_type_string(os.schema_type.as_ref()),
         required: false,
@@ -2685,8 +2696,59 @@ fn schema_facets(
         items: None,
         properties: BTreeMap::new(),
         read_only: false,
+        example,
+        // a name, never the text of the description: it is copied at each use of a shared component.
+        // "other" tells the body skeleton to send a described example of this node as it stands
+        format: os
+            .format
+            .as_deref()
+            .map(|f| match f {
+                "uuid" | "email" | "ipv4" => f,
+                _ => "other",
+            })
+            .or((os.pattern.is_some() && dropped).then_some("other"))
+            .map(str::to_string),
+        min_length: os.min_length,
+        max_length: os.max_length,
     };
     (facets, room - left, dropped)
+}
+
+/// Longest `example` that is kept. A kept one is copied at each use of its component, so it is short
+/// enough for the node of the field to pay for it.
+const MAX_EXAMPLE_BYTES: usize = 256;
+
+/// Named examples of a media type that are looked at.
+const MAX_EXAMPLES_READ: usize = 8;
+
+/// `value` as a kept example: a text, number or boolean of at most [`MAX_EXAMPLE_BYTES`].
+fn plain_example(value: &serde_json::Value) -> Option<serde_json::Value> {
+    let short = match value {
+        serde_json::Value::String(text) => text.len() <= MAX_EXAMPLE_BYTES,
+        serde_json::Value::Number(_) | serde_json::Value::Bool(_) => true,
+        _ => false,
+    };
+    short.then(|| value.clone())
+}
+
+/// Give each top-level property of `schema` the value that the example of the whole body has for it.
+/// An example of the media type wins over one of the property (OpenAPI).
+fn apply_body_example(schema: &mut crate::surface::BodyFieldSchema, examples: &oas3::spec::MediaTypeExamples) {
+    use oas3::spec::{MediaTypeExamples, ObjectOrReference};
+    let body = match examples {
+        MediaTypeExamples::Example { example } => Some(example),
+        // a few entries only: the map is read again at each use of a shared request body
+        MediaTypeExamples::Examples { examples } => examples.values().take(MAX_EXAMPLES_READ).find_map(|example| match example {
+            ObjectOrReference::Object(example) => example.value.as_ref(),
+            ObjectOrReference::Ref { .. } => None,
+        }),
+    };
+    let Some(serde_json::Value::Object(body)) = body else { return };
+    for (name, field) in &mut schema.properties {
+        if let Some(value) = body.get(name).and_then(plain_example) {
+            field.example = Some(value);
+        }
+    }
 }
 
 /// Most `allOf` members looked at to find a `readOnly` mark on one field.
@@ -2876,6 +2938,37 @@ pub async fn _bypass_direct_send(url: &str) -> anyhow::Result<reqwest::Response>
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// The body schema fields of a PUT whose properties are `properties`.
+    fn imported_fields(properties: serde_json::Value) -> BTreeMap<String, crate::surface::BodyFieldSchema> {
+        let spec = json!({"openapi": "3.1.0", "info": {"title": "t", "version": "1"}, "paths": {"/a": {"put": {
+            "requestBody": {"content": {"application/json": {"schema": {"type": "object", "properties": properties}}}},
+            "responses": {"200": {"description": "ok"}}}}}})
+        .to_string();
+        OpenApiAdapter::import_spec(&spec).unwrap().remove(0).request_body_schema.unwrap().properties
+    }
+
+    #[test]
+    fn a_format_is_copied_only_as_a_known_name_and_another_one_is_marked() {
+        let fields = imported_fields(json!({
+            "id": {"type": "string", "format": "uuid"},
+            "day": {"type": "string", "format": "date"},
+            "long": {"type": "string", "format": "x".repeat(10_000)},
+            "none": {"type": "string"},
+        }));
+        let format = |name: &str| fields[name].format.clone();
+        assert_eq!(
+            [format("id"), format("day"), format("long"), format("none")],
+            [Some("uuid".into()), Some("other".into()), Some("other".into()), None]
+        );
+    }
+
+    #[test]
+    fn only_the_first_examples_of_a_schema_are_read() {
+        let many = |at: usize| json!({"type": "string", "examples": (0..12).map(|n| if n == at { json!("here") } else { json!([n]) }).collect::<Vec<_>>()});
+        let fields = imported_fields(json!({"early": many(MAX_EXAMPLES_READ - 1), "late": many(MAX_EXAMPLES_READ)}));
+        assert_eq!((fields["early"].example.clone(), fields["late"].example.clone()), (Some(json!("here")), None));
+    }
 
     /// openapi-v1-1: no list may cost more than the room it was given, whatever its values are.
     #[test]

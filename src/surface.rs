@@ -305,6 +305,19 @@ pub struct BodyFieldSchema {
     /// before, and a report written before this field loads.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read_only: bool,
+    /// An `example` of a plain value (text, number or boolean) of at most 256 bytes, which the body
+    /// skeleton of a write test sends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub example: Option<serde_json::Value>,
+    /// `uuid`, `email`, `ipv4` or `other`: the described `format`, or the type that `crawl --evo` saw.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    /// `minLength` of a string.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_length: Option<u64>,
+    /// `maxLength` of a string.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_length: Option<u64>,
 }
 
 /// An argument of a recovered [`GraphQlOperation`] (P36, GRAPHQL-01). Owned data only (RT:B1).

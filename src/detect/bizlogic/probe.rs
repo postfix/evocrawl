@@ -17,10 +17,13 @@
 //!
 use std::collections::HashMap;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use crate::detect::candidate::{Candidate, Locus};
 use crate::detect::harness::{Harness, HarnessError, HarnessResult};
 use crate::detect::inject::differential::{is_stable, DEFAULT_THRESHOLD};
+use crate::detect::skeleton::{body_skeleton, is_account_address};
+use crate::surface::BodyFieldSchema;
 
 /// `true` iff a response status is an acceptance (2xx — the server did not reject the probe).
 pub fn accepted(status: u16) -> bool {
@@ -63,13 +66,84 @@ pub struct ProbeSpec {
     pub breach_b: String,
     /// Human-readable boundary description for finding evidence.
     pub boundary_desc: String,
+    /// For `Body`: the schema of the operation's body, shared by its probes (see [`share_schema`]).
+    pub schema: Option<Arc<BodyFieldSchema>>,
+    /// What the skeleton says of the body (see [`ProbeSpec::with_skeleton`]).
+    pub facts: Box<BodyFacts>,
 }
+
+/// What a coverage note says of the body of a probe.
+#[derive(Debug, Clone, Default)]
+pub struct BodyFacts {
+    /// Fields that the account rule left out and that the rule of the probe does not set.
+    pub left_out: Vec<String>,
+    /// The body holds the fields of the rule alone: a password or email address, or a PUT or PATCH
+    /// that requires a credential.
+    pub bare: bool,
+    /// Required role and right fields with only strong values: nothing is sent.
+    pub refused: Vec<String>,
+    /// Required ids and references that only a guess could fill: nothing is sent.
+    pub guessed: Vec<String>,
+    /// The scripts of the site send fields that could not be read.
+    pub unread: bool,
+}
+
+/// The body schema of the operation of `inv`, at `url`: one copy for all rules of the operation.
+pub(super) fn share_schema(
+    shared: &mut SchemaCache,
+    ops: &super::op_index::OpIndex<'_>,
+    inv: &crate::surface::DeclaredInvariant,
+    url: &str,
+) -> Option<Arc<BodyFieldSchema>> {
+    shared
+        .entry((inv.method.to_ascii_uppercase(), url.to_string()))
+        .or_insert_with(|| ops.find(inv).and_then(|op| op.request_body_schema.clone()).map(Arc::new))
+        .clone()
+}
+
+/// Whether the body of the operation of `inv` was only partly read from the scripts of the site.
+#[cfg(feature = "proto")]
+pub(super) fn body_unread(
+    surface: &crate::report::AttackSurface,
+    ops: &super::op_index::OpIndex<'_>,
+    inv: &crate::surface::DeclaredInvariant,
+) -> bool {
+    ops.find(inv).and_then(|op| crate::detect::skeleton::learned_body(surface, op)).unwrap_or(false)
+}
+
+/// The body schemas by method and address.
+pub(super) type SchemaCache = HashMap<(String, String), Option<Arc<BodyFieldSchema>>>;
 
 impl ProbeSpec {
     /// The stable dedup/lookup key the oracle stores this spec under — matches the candidate's
     /// `(method, url, locus.key())` triple.
     pub fn key(method: &str, url: &str, locus: &Locus) -> String {
         format!("{method}|{url}|{}", locus.key())
+    }
+
+    /// The candidate to probe: its body holds the other fields of the operation's schema too (the
+    /// [skeleton](crate::detect::skeleton)): without the fields whose name holds a word of `blocked`,
+    /// without the fields of the account rule and the other protected names unless the schema
+    /// requires them. The fields of the rule keep their values. On a password or email address, and
+    /// for a PUT or PATCH that requires a credential, the body holds the fields of the rule alone.
+    pub fn with_skeleton(&mut self, candidate: &Candidate, blocked: &[String]) -> Candidate {
+        let (LocusKind::Body, Some(schema)) = (self.locus_kind, &self.schema) else { return candidate.clone() };
+        // The account rule (security-2-1): `self.base_body` is merged back on top (`.with`), so the
+        // field this probe itself sets is always present whatever the skeleton left out.
+        let skeleton = body_skeleton(Some(schema), false, blocked, true, None);
+        let put = matches!(candidate.method.as_str(), "PUT" | "PATCH");
+        if is_account_address(&candidate.url) || (put && skeleton.requires_credential) {
+            self.facts.bare = true;
+            return build_candidate(&candidate.method, &candidate.url, self);
+        }
+        // a field that the rule sets is neither left out nor given a value by the skeleton
+        let own: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&self.base_body).unwrap_or_default();
+        let not_own = |path: &String| !own.contains_key(path.split('.').next().unwrap_or(path));
+        self.facts.left_out = skeleton.credential_left_out.iter().filter(|p| not_own(p)).cloned().collect();
+        self.facts.refused = skeleton.refused.iter().filter(|p| not_own(p)).cloned().collect();
+        self.facts.guessed = skeleton.guessed.iter().filter(|p| not_own(p)).cloned().collect();
+        self.base_body = skeleton.with(&self.base_body);
+        build_candidate(&candidate.method, &candidate.url, self)
     }
 
     /// Make `value` the valid value: the baseline and, for a JSON body, the value in the body skeleton
@@ -168,27 +242,31 @@ pub fn differential_probe<'a>(
     candidate: &'a Candidate,
     spec: &'a ProbeSpec,
     spend_probe: Box<dyn Fn() -> bool + Send + Sync + 'a>,
-) -> Pin<Box<dyn Future<Output = ProbeOutcome> + Send + 'a>> {
+) -> Pin<Box<dyn Future<Output = (ProbeOutcome, bool)> + Send + 'a>> {
     Box::pin(async move {
         let mut last = String::new();
-        probe_core(harness, candidate, spec, None, spend_probe, &mut last).await
+        let mut sent = false;
+        let outcome = probe_core(harness, candidate, spec, None, spend_probe, &mut last, &mut sent).await;
+        (outcome, sent)
     })
 }
 
 /// [`differential_probe`] for a field that may take only whole numbers: when the second breach (a
 /// fraction) is refused after the first was accepted, `whole` is sent instead and takes its place.
-/// Returns the outcome and the value that was sent LAST (the one that proves a write persisted).
+/// Returns the outcome, the value that was sent LAST (the one that proves a write persisted) and
+/// whether the first body left.
 pub fn differential_probe_with_whole<'a>(
     harness: &'a Harness,
     candidate: &'a Candidate,
     spec: &'a ProbeSpec,
     whole: &'a str,
     spend_probe: Box<dyn Fn() -> bool + Send + Sync + 'a>,
-) -> Pin<Box<dyn Future<Output = (ProbeOutcome, String)> + Send + 'a>> {
+) -> Pin<Box<dyn Future<Output = (ProbeOutcome, String, bool)> + Send + 'a>> {
     Box::pin(async move {
         let mut last = spec.breach_b.clone();
-        let outcome = probe_core(harness, candidate, spec, Some(whole), spend_probe, &mut last).await;
-        (outcome, last)
+        let mut sent = false;
+        let outcome = probe_core(harness, candidate, spec, Some(whole), spend_probe, &mut last, &mut sent).await;
+        (outcome, last, sent)
     })
 }
 
@@ -200,13 +278,17 @@ fn probe_core<'a>(
     whole: Option<&'a str>,
     spend_probe: Box<dyn Fn() -> bool + Send + Sync + 'a>,
     last: &'a mut String,
+    sent: &'a mut bool,
 ) -> Pin<Box<dyn Future<Output = ProbeOutcome> + Send + 'a>> {
     Box::pin(async move {
         // ── Baseline A: a known in-bounds value (the stability first half). ──
         if !spend_probe() {
             return ProbeOutcome::BudgetExhausted;
         }
-        let mut baseline_a = match harness.inject(candidate, &spec.in_bounds).await {
+        let first = harness.inject(candidate, &spec.in_bounds).await;
+        // answered or not, the body left
+        *sent = matches!(first, Ok(_) | Err(HarnessError::Request(_)));
+        let mut baseline_a = match first {
             Ok(r) => r,
             Err(HarnessError::MethodDenied { .. }) => return ProbeOutcome::PolicyBlocked,
             Err(HarnessError::BudgetExhausted) => return ProbeOutcome::BudgetExhausted,
@@ -349,6 +431,13 @@ pub(super) fn money_blocked(inv: &crate::surface::DeclaredInvariant, ops: &super
         && ops.find(inv).is_some_and(|op| super::non_negative::is_money_moving(&op.server, &op.path))
 }
 
+/// Whether `inv`'s method is DELETE (amendment-2a-2.md, security-2-5): EvoCrawl sends no DELETE from
+/// any of the four bizlogic families.
+#[cfg(feature = "proto")]
+pub(super) fn is_delete(inv: &crate::surface::DeclaredInvariant) -> bool {
+    inv.method.eq_ignore_ascii_case("DELETE")
+}
+
 /// The probes of a family, by candidate key. Two rules can give one key (an enum rule and a role rule
 /// on one field, or one rule from the document and one from `--invariants`): each is kept, and each
 /// run of a candidate with that key takes the next one, so no rule is replaced by another.
@@ -405,6 +494,9 @@ pub struct Tally {
     /// Candidates not tested: a money-moving address and the rule comes from the description (a
     /// declaration is the opt-in).
     pub money: usize,
+    /// Candidates not tested: the rule is for a DELETE operation (amendment-2a-2.md, security-2-5:
+    /// EvoCrawl sends no DELETE from any detector).
+    pub delete: usize,
     /// Candidates not tested: the address is outside the scan scope (named only).
     pub scope: usize,
     /// Candidates not tested: the rule leaves no integer to send (no valid value inside the range, or
@@ -415,6 +507,18 @@ pub struct Tally {
     /// Rules that gave no probe: the operation or field is not in the surface, or the rule cannot be
     /// tested (`METHOD path: field`).
     pub no_probe: Vec<String>,
+    /// `METHOD url: field` of each field that the account rule left out of a body that was sent.
+    pub left_out: std::collections::BTreeSet<String>,
+    /// `METHOD url` of each operation that got the fields of the rule alone.
+    pub bare: std::collections::BTreeSet<String>,
+    /// `METHOD url` of each operation whose body was sent and was only partly read from the scripts.
+    pub unread: std::collections::BTreeSet<String>,
+    /// Candidates not tested: a required role or right field allows only strong values.
+    pub rights: usize,
+    /// Candidates not tested: a required id or reference has no described value.
+    pub guessed: usize,
+    /// `METHOD url: field` of each such field.
+    pub guessed_fields: std::collections::BTreeSet<String>,
 }
 
 /// The names of the SOAP operations of a surface.
@@ -435,6 +539,51 @@ pub(super) fn unprobed_rule(inv: &crate::surface::DeclaredInvariant, soap: &std:
 }
 
 impl Tally {
+    /// Whether a rule forbids the body of `candidate` to be sent; counted when it does.
+    pub fn forbids(&mut self, candidate: &Candidate, facts: &BodyFacts) -> bool {
+        if !facts.guessed.is_empty() {
+            self.guessed += 1;
+            let op = format!("{} {}", candidate.method, candidate.url);
+            self.guessed_fields.extend(facts.guessed.iter().map(|field| format!("{op}: {field}")));
+            return true;
+        }
+        self.rights += usize::from(!facts.refused.is_empty());
+        !facts.refused.is_empty()
+    }
+
+    /// A body of `candidate` was sent: keep what the note says of it.
+    pub fn sent(&mut self, candidate: &Candidate, facts: &BodyFacts) {
+        let op = format!("{} {}", candidate.method, candidate.url);
+        for field in &facts.left_out {
+            self.left_out.insert(format!("{op}: {field}"));
+        }
+        if facts.bare {
+            self.bare.insert(op.clone());
+        }
+        if facts.unread {
+            self.unread.insert(op);
+        }
+    }
+
+    /// `note`, with what the bodies that were sent left out (at most three of each named).
+    pub fn with_left_out(&self, mut note: String) -> String {
+        let clauses = [
+            (&self.left_out, "field(s) left out by the credential, account-state and role rule (not required by the schema)"),
+            (&self.bare, "operation(s) on a password or email address, or that require such a field: only the rule's fields were sent"),
+            (&self.unread, "operation(s) with an incomplete body (the scripts of the site send fields that could not be read)"),
+        ];
+        for (set, text) in clauses {
+            if set.is_empty() {
+                continue;
+            }
+            let shown: Vec<&str> = set.iter().take(3).map(String::as_str).collect();
+            let more = set.len() - shown.len();
+            let more = if more > 0 { format!("; and {more} more") } else { String::new() };
+            note.push_str(&format!("; {} {text}: {}{more}", set.len(), shown.join("; ")));
+        }
+        note
+    }
+
     /// Count the outcome of one candidate (the violation, policy and budget outcomes are kept in
     /// their own flags by the detectors).
     pub fn record(&mut self, outcome: &ProbeOutcome) {
@@ -467,9 +616,9 @@ impl Tally {
     }
 
     /// Candidates a rule refused (not the request limit): method, blocked word in the address or in
-    /// every allowed value, money-moving address.
+    /// every allowed value, money-moving address, a DELETE rule (EvoCrawl sends no DELETE).
     fn refused(&self) -> usize {
-        self.method + self.address + self.value_blocked + self.money
+        self.method + self.address + self.value_blocked + self.money + self.delete + self.rights + self.guessed
     }
 
     /// Candidates whose probe reached a conclusion about the endpoint.
@@ -512,6 +661,16 @@ impl Tally {
         }
         if self.money > 0 {
             parts.push(format!("{} candidate(s) not tested: a money-moving address and the rule comes from the description (no consent; declare the rule to opt in)", self.money));
+        }
+        if self.delete > 0 {
+            parts.push(format!("{} candidate(s) not tested: EvoCrawl sends no DELETE", self.delete));
+        }
+        if self.rights > 0 {
+            parts.push(format!("{} candidate(s) not tested: a required role or permission field allows no value that cannot raise the account's rights", self.rights));
+        }
+        if self.guessed > 0 {
+            let shown: Vec<&str> = self.guessed_fields.iter().take(3).map(String::as_str).collect();
+            parts.push(format!("{} candidate(s) not tested: a required field would need a guessed reference to another record: {}", self.guessed, shown.join("; ")));
         }
         if self.scope > 0 {
             parts.push(format!("{} candidate(s) not tested: the address is outside the scan scope", self.scope));

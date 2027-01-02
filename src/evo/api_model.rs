@@ -416,13 +416,21 @@ impl Eq for Kinds {}
 /// The description of a body that the detectors read. A type is given only when one was seen.
 fn schema(shape: &Shape) -> BodyFieldSchema {
     let mut types = shape.types.iter().filter(|t| !matches!(t, FieldType::Null | FieldType::Unknown));
-    let field_type = match (types.next(), types.next()) {
+    let (first, second) = (types.next(), types.next());
+    let format = match (first, second) {
+        (Some(FieldType::Uuid), None) => Some("uuid"),
+        (Some(FieldType::Email), None) => Some("email"),
+        (Some(FieldType::Ipv4), None) => Some("ipv4"),
+        _ => None,
+    };
+    let field_type = match (first, second) {
         (Some(FieldType::Object), None) => "object",
         (Some(FieldType::Array), None) => "array",
         (Some(FieldType::String | FieldType::Uuid | FieldType::Email | FieldType::Ipv4), None) => "string",
         (Some(FieldType::Integer), None) => "integer",
         (Some(FieldType::Number), None) => "number",
         (Some(FieldType::Boolean), None) => "boolean",
+        (None, None) if shape.types.iter().eq([&FieldType::Null]) => "null",
         _ => "",
     };
     let fields: BTreeMap<String, BodyFieldSchema> = shape.fields.iter().map(|(name, field)| (name.clone(), schema(field))).collect();
@@ -446,6 +454,10 @@ fn schema(shape: &Shape) -> BodyFieldSchema {
         items,
         properties,
         read_only: false,
+        example: None,
+        format: format.map(str::to_string),
+        min_length: None,
+        max_length: None,
     }
 }
 

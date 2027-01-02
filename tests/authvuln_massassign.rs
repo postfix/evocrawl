@@ -160,21 +160,14 @@ async fn persisted_extra_field_is_firm() {
 }
 
 #[tokio::test]
-async fn reflection_only_is_degraded() {
+async fn reflection_only_is_degraded_and_no_finding() {
     let server = FixtureServer::new().await;
     register_reflect(&server, "/account");
     let base = server.base_url();
     let det = MassAssignmentDetector::new();
     let findings = run_all(&det, &surface_with_put(&base, "/account"), &harness_for(&server, true)).await;
 
-    assert!(
-        findings.iter().all(|f| f.severity != Severity::High),
-        "reflection-only must not be Firm: {findings:?}"
-    );
-    assert!(
-        findings.iter().any(|f| f.kind == "mass-assignment" && f.severity == Severity::Low),
-        "expected a Degraded reflection-only finding: {findings:?}"
-    );
+    assert!(findings.is_empty(), "an echo of the request is no finding: {findings:?}");
     assert_eq!(det.family_coverage()[0].status, CapabilityStatus::Degraded);
 }
 
@@ -387,9 +380,11 @@ async fn put_patch_and_delete_are_sent_as_themselves() {
         let det = MassAssignmentDetector::new();
         let findings = run_all(&det, &surface_with(method, &server.base_url(), "/account"), &harness_for(&server, true)).await;
         let sent = writes(&log);
-        assert_eq!(sent.len(), 8, "{method}: {sent:?}");
+        // EvoCrawl sends no DELETE; PUT and PATCH get the baseline and the 8 fields
+        let (writes_sent, found) = if method == "DELETE" { (0, 0) } else { (9, 8) };
+        assert_eq!(sent.len(), writes_sent, "{method}: {sent:?}");
         assert!(sent.iter().all(|m| m == method), "{method}: {sent:?}");
-        assert_eq!(findings.len(), 8, "{method}: {findings:?}");
+        assert_eq!(findings.len(), found, "{method}: {findings:?}");
         assert!(findings.iter().all(|f| f.request.method == method), "{method}");
     }
 }
@@ -578,7 +573,7 @@ async fn one_accepted_field_does_not_make_the_operation_tested() {
         "/a",
         Arc::new(|req| {
             let json = vec![("Content-Type".to_string(), "application/json".to_string())];
-            if req.method == "GET" || req.body.contains("\"price\"") {
+            if req.method == "GET" || req.body == "{}" || req.body.contains("\"price\"") {
                 (200, json, "{}".to_string())
             } else {
                 (400, json, "{}".to_string())
@@ -648,7 +643,9 @@ async fn a_failed_readback_is_unassessed_not_ignored() {
     assert!(!c.note.contains("ignored"), "{c:?}");
     assert!(c.note.contains("not read back"), "{c:?}");
     // detector-v2-7: a write that was accepted but not read back is not listed as "not accepted".
-    assert!(c.note.contains("fields not accepted or not read back"), "{c:?}");
+    // (amendment-2a-2.md / code-review-2-1: the label also covers an undecided boolean probe, which
+    // was read back — "fields without a firm verdict" replaces the narrower "not read back" wording.)
+    assert!(c.note.contains("fields without a firm verdict"), "{c:?}");
 }
 
 /// POST answers 201 without `Location`: there is no address to read.
@@ -881,12 +878,14 @@ async fn beside_a_finding_the_note_names_the_budget_that_ran_out() {
     assert!(c.note.contains("operation(s) not tested in full") && c.note.contains("--injection-budget"), "{c:?}");
 }
 
-/// own-3: the requests of 200 operations (8 fields each, one write and one readback per field) as
+/// own-3: the requests of 200 operations (a baseline write, then 8 fields each — one write, one
+/// readback, and, for the 3 boolean-by-name fields, one extra fresh control read before the write
+/// — 1 + 8*2 + 3 = 20 requests an operation, never cut short) as
 /// counted at the server. The shared limit `--injection-budget` bounds them: 500 gives 500 requests,
-/// 0 (unlimited) gives all 3,200.
+/// 0 (unlimited) gives all 4,000.
 #[tokio::test]
 async fn the_injection_budget_limits_mass_assignment_requests() {
-    for (limit, expected) in [(500usize, 500usize), (0, 3200)] {
+    for (limit, expected) in [(500usize, 500usize), (0, 4000)] {
         let server = FixtureServer::new().await;
         let hits = Arc::new(AtomicUsize::new(0));
         let h = hits.clone();
@@ -913,8 +912,8 @@ async fn the_injection_budget_limits_mass_assignment_requests() {
 
 // ── detector-truth-4: untested operations are counted by reason and decide the status ──
 
-/// 200 operations with the request limit 100: some are written, the rest are counted with the
-/// option that raises the limit, and the status is Degraded.
+/// 200 operations with the request limit 400: every operation gets its baseline, some get a field
+/// write, all are counted with the option that raises the limit, and the status is Degraded.
 #[tokio::test]
 async fn operations_not_reached_for_the_request_limit_are_counted_and_degrade() {
     let server = FixtureServer::new().await;
@@ -925,8 +924,8 @@ async fn operations_not_reached_for_the_request_limit_are_counted_and_degrade() 
     let mut harness = harness_for(&server, true);
     {
         let c = Arc::get_mut(&mut harness.config).unwrap();
-        c.budget_max = 100;
-        c.budget = Arc::new(AtomicUsize::new(100));
+        c.budget_max = 400;
+        c.budget = Arc::new(AtomicUsize::new(400));
     }
     let det = MassAssignmentDetector::new();
     for c in det.candidates(&surface) {
@@ -937,7 +936,7 @@ async fn operations_not_reached_for_the_request_limit_are_counted_and_degrade() 
     let marker = " operation(s) not tested in full: the request limit";
     let head = &c.note[..c.note.find(marker).unwrap_or_else(|| panic!("{c:?}"))];
     let n: usize = head.rsplit(|ch: char| !ch.is_ascii_digit()).next().unwrap().parse().unwrap();
-    assert!(n > 0 && n < 200, "{n}: {c:?}");
+    assert_eq!(n, 200, "the limit reaches each operation before it completes one: {c:?}");
     assert!(c.note.contains("--injection-budget"), "{c:?}");
 }
 
@@ -1004,7 +1003,19 @@ async fn a_field_with_a_length_limit_is_still_found() {
         let det = MassAssignmentDetector::new();
         let findings = run_all(&det, &surface_with_put(&server.base_url(), "/account"), &harness_for(&server, true)).await;
         assert!(!findings.is_empty(), "limit {max}: {findings:?}");
-        assert!(findings.iter().all(|f| f.payload.len() == 8 && f.payload.starts_with('e')), "{findings:?}");
+        // `isAdmin`/`is_admin`/`admin` are sent as the boolean `true` (D-bool-by-name), not this
+        // length-bounded text canary; every other field (role, owner_id, user_id, price,
+        // account_balance — 5 of the 8 protected fields) still gets the 8-character text canary
+        // and is still found.
+        assert_eq!(
+            findings.iter().filter(|f| f.payload != "true").count(),
+            5,
+            "{findings:?}"
+        );
+        assert!(
+            findings.iter().filter(|f| f.payload != "true").all(|f| f.payload.len() == 8 && f.payload.starts_with('e')),
+            "{findings:?}"
+        );
     }
 }
 
@@ -1024,6 +1035,10 @@ fn schema_field(read_only: bool) -> evocrawl::surface::BodyFieldSchema {
         items: None,
         properties: Default::default(),
         read_only,
+        example: None,
+        format: None,
+        min_length: None,
+        max_length: None,
     }
 }
 
@@ -1093,15 +1108,15 @@ async fn a_field_listed_only_in_a_nested_object_or_item_does_not_soften_the_top_
     assert_eq!((role.severity, role.confidence), (Severity::High, evocrawl::detect::findings::Confidence::Firm), "{role:?}");
 }
 
-/// The reflection-only grade is not raised or lowered by the schema: Low and Tentative either way.
+/// An echo is no finding whether the description lists the field or not.
 #[tokio::test]
-async fn a_documented_reflected_field_keeps_the_reflection_grade() {
+async fn a_documented_reflected_field_is_no_finding_either() {
     let server = FixtureServer::new().await;
     register_reflect(&server, "/product");
     let det = MassAssignmentDetector::new();
     let findings = run_all(&det, &surface_with_schema(&server.base_url(), &[("price", false)]), &harness_for(&server, true)).await;
-    let price = of_field(&findings, "price");
-    assert_eq!((price.severity, price.confidence), (Severity::Low, evocrawl::detect::findings::Confidence::Tentative), "{price:?}");
+    assert!(findings.is_empty(), "{findings:?}");
+    assert_eq!(det.family_coverage()[0].status, CapabilityStatus::Degraded);
 }
 
 // ── detector-truth-4, point 5: a readback that was cut off says nothing about persistence ─────────
@@ -1162,8 +1177,9 @@ async fn a_payment_operation_gets_no_write_without_an_invariant_that_names_it() 
     let det = MassAssignmentDetector::new();
     let findings = run_all(&det, &surface, &harness_for(&server, true)).await;
     assert!(writes(&pay).is_empty(), "a write reached /payment: {:?}", writes(&pay));
-    // the other operation is still probed, in full
-    assert_eq!(writes(&profile).len(), 8, "{:?}", writes(&profile));
+    // the other operation is still probed (its booleans have no control, so no `true` is written)
+    // a POST without Location has no control, so the 3 boolean fields are not written
+    assert_eq!(writes(&profile).len(), 6, "the baseline and the 5 other fields: {:?}", writes(&profile));
     assert!(findings.is_empty(), "a POST without Location is not read back: {findings:?}");
     let row = det.family_coverage().remove(0);
     assert!(row.note.contains("1 operation(s) not tested in full: the address is money-moving"), "{}", row.note);
@@ -1175,7 +1191,7 @@ async fn a_payment_operation_named_by_a_declared_invariant_gets_the_write() {
     surface.declared_invariants.push(rule_for("POST", "/payment", evocrawl::surface::InvariantSource::Declared));
     let det = MassAssignmentDetector::new();
     run_all(&det, &surface, &harness_for(&server, true)).await;
-    assert_eq!(writes(&pay).len(), 8, "{:?}", writes(&pay));
+    assert_eq!(writes(&pay).len(), 6, "the baseline and the 5 fields that are not flags: {:?}", writes(&pay));
     assert!(!det.family_coverage()[0].note.contains("money-moving"), "{}", det.family_coverage()[0].note);
 }
 

@@ -21,6 +21,10 @@ pub mod harness;
 pub mod idor;
 pub mod relation;
 pub mod sarif;
+/// The request body that a write test sends: every field of the operation's schema with a value of
+/// our own. Used by mass assignment and the `--invariants` detectors.
+#[cfg(any(feature = "authvuln", feature = "bizlogic"))]
+pub mod skeleton;
 pub mod test_detector;
 pub mod xss;
 /// v7.0 injection oracle suite substrate (INJ-01..05, BUILD-13): the budget model, the per-family

@@ -122,14 +122,22 @@ impl Detector for NonNegativeDetector {
         let mut unfilled: Vec<String> = Vec::new();
         let mut blocked_money = 0usize;
         #[cfg_attr(not(feature = "proto"), allow(unused_mut))]
+        let mut deleted = 0usize;
+        #[cfg_attr(not(feature = "proto"), allow(unused_mut))]
         let mut no_probe: Vec<String> = Vec::new();
         #[cfg(feature = "proto")]
         let index = OpIndex::new(&surface.rest_operations, &surface.seed);
+        #[cfg(feature = "proto")]
+        let mut schemas = super::probe::SchemaCache::new();
         #[cfg(feature = "proto")]
         let soap = super::probe::soap_operation_names(surface);
         #[cfg(feature = "proto")]
         for inv in &surface.declared_invariants {
             if !matches!(inv.kind, InvariantKind::NonNegative) {
+                continue;
+            }
+            if super::probe::is_delete(inv) {
+                deleted += 1;
                 continue;
             }
             // [FLAG:money-blocked-by-default]: a SPEC-DERIVED non-negative on a money-moving MUTATING
@@ -142,7 +150,7 @@ impl Detector for NonNegativeDetector {
                 blocked_money += 1;
                 continue;
             }
-            let Some((spec, whole)) = build_nonneg_spec(inv, &index) else {
+            let Some((mut spec, whole)) = build_nonneg_spec(inv, &index) else {
                 no_probe.push(super::probe::unprobed_rule(inv, &soap));
                 continue;
             };
@@ -153,6 +161,8 @@ impl Detector for NonNegativeDetector {
                 unfilled.push(format!("{} {}", inv.method.to_uppercase(), inv.path));
                 continue;
             }
+            spec.schema = super::probe::share_schema(&mut schemas, &index, inv, &url);
+            spec.facts.unread = super::probe::body_unread(surface, &index, inv);
             let candidate = build_candidate(&inv.method, &url, &spec);
             let key = ProbeSpec::key(&inv.method, &url, &candidate.locus);
             specs.insert(key, (spec, whole));
@@ -161,9 +171,10 @@ impl Detector for NonNegativeDetector {
         let _ = surface;
         {
             let mut o = self.obs.lock();
-            o.has_surface = !cands.is_empty() || blocked_money > 0 || !unfilled.is_empty() || !no_probe.is_empty();
+            o.has_surface = !cands.is_empty() || blocked_money > 0 || deleted > 0 || !unfilled.is_empty() || !no_probe.is_empty();
             o.tally.not_sent = unfilled;
             o.tally.money = blocked_money;
+            o.tally.delete = deleted;
             o.tally.no_probe = no_probe;
         }
         // The reserved budget grows with the operations (a long surface is not left untested).
@@ -178,7 +189,7 @@ impl Detector for NonNegativeDetector {
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<Finding>>> + Send + 'a>> {
         Box::pin(async move {
             let key = ProbeSpec::key(&candidate.method, &candidate.url, &candidate.locus);
-            let (spec, whole) = {
+            let (mut spec, whole) = {
                 let mut specs = self.specs.lock();
                 match specs.take(&key) {
                     Some(s) => s,
@@ -188,10 +199,17 @@ impl Detector for NonNegativeDetector {
             {
                 self.obs.lock().probed = true;
             }
-            let me: &'a Self = self;
+            let candidate = &spec.with_skeleton(candidate, &harness.config.destructive_blocklist);
+            if self.obs.lock().tally.forbids(candidate, &spec.facts) {
+                return Ok(Vec::new());
+            }
+            let me: &Self = self;
             let spend = move || me.spend_probe();
-            let (outcome, proof) = differential_probe_with_whole(harness, candidate, &spec, &whole, Box::new(spend)).await;
+            let (outcome, proof, sent) = differential_probe_with_whole(harness, candidate, &spec, &whole, Box::new(spend)).await;
             self.obs.lock().tally.record(&outcome);
+            if sent {
+                self.obs.lock().tally.sent(candidate, &spec.facts);
+            }
             match outcome {
                 ProbeOutcome::Violation(b) => {
                     let (breach_a, _breach_b) = *b;
@@ -333,7 +351,7 @@ impl Detector for NonNegativeDetector {
         } else {
             obs.tally.no_violation_note("probed 0 and negative values; the endpoint enforced non-negativity (no violation)")
         };
-        vec![FamilyCoverage::new(FAMILY_NON_NEGATIVE, status, note)]
+        vec![FamilyCoverage::new(FAMILY_NON_NEGATIVE, status, obs.tally.with_left_out(note))]
     }
 }
 
@@ -446,6 +464,8 @@ fn build_nonneg_spec(inv: &DeclaredInvariant, ops: &OpIndex<'_>) -> Option<(Prob
                 breach_a.to_canonical_string(),
                 breach_b.to_canonical_string()
             ),
+            schema: None,
+            facts: Default::default(),
         },
         whole,
     ))
@@ -512,6 +532,8 @@ mod tests {
             breach_a: "-7".into(),
             breach_b: "-0.07".into(),
             boundary_desc: "amount >= 0".into(),
+            schema: None,
+            facts: Default::default(),
         };
         let cand = build_candidate("POST", &format!("{base}/payment"), &spec);
         det.specs.lock().insert(ProbeSpec::key(&cand.method, &cand.url, &cand.locus), (spec, "-4321".to_string()));
@@ -587,6 +609,8 @@ mod tests {
                 breach_a: "-1".into(),
                 breach_b: "-0.01".into(),
                 boundary_desc: "amount >= 0".into(),
+                schema: None,
+                facts: Default::default(),
             };
             let cand = build_candidate("POST", &format!("{base}/payment{i}"), &spec);
             det.specs.lock().insert(ProbeSpec::key(&cand.method, &cand.url, &cand.locus), (spec, "-4321".to_string()));

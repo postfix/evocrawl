@@ -1404,7 +1404,8 @@ fn forms_in(doc: &Html, base: &Url, budget: &mut AddressBudget) -> Vec<Form> {
         let method = el
             .attr("method")
             .map(|m| m.trim().to_ascii_uppercase())
-            .filter(|m| !m.is_empty())
+            // a browser submits a form with any other method as GET (HTML standard)
+            .filter(|m| matches!(m.as_str(), "GET" | "POST" | "DIALOG"))
             .unwrap_or_else(|| "GET".to_string());
         let action_raw = el.attr("action").unwrap_or("").trim();
         let action: Arc<str> = if action_raw.is_empty() {
@@ -1668,6 +1669,15 @@ mod tests {
             keys.iter().filter(|k| **k == "http://ex.com/dir/a").count(),
             1
         );
+    }
+
+    #[test]
+    fn a_form_with_another_method_is_submitted_as_get() {
+        let base = Url::parse("http://ex.com/page").unwrap();
+        let html = r#"<form method="delete" action="/a"></form><form method="put" action="/b"></form>
+            <form method="patch" action="/c"></form><form method="dialog"></form><form method=" Post "></form>"#;
+        let methods: Vec<String> = extract_page(html, &base).forms.into_iter().map(|f| f.method).collect();
+        assert_eq!(methods, ["GET", "GET", "GET", "DIALOG", "POST"]);
     }
 
     #[test]

@@ -558,7 +558,7 @@ async fn scan_tests_a_learned_write() {
     let report = scan(true).await;
     let sent = writes(&hits);
     assert!(sent.iter().all(|(m, p, _)| m == "POST" && p == "/api/users"), "{sent:?}");
-    assert!(sent.iter().any(|(_, _, body)| body.starts_with(r#"{"role":"#)), "{sent:?}");
+    assert!(sent.iter().any(|(_, _, body)| body.contains(r#""role":"e"#) && !body.contains(r#""role":"evo""#)), "{sent:?}");
     let role = report["findings"]
         .as_array()
         .unwrap()

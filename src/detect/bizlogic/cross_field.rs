@@ -438,6 +438,8 @@ fn build_crossfield_spec(
                 breach_a: breach_a.to_string(),
                 breach_b: breach_b.to_string(),
                 boundary_desc: format!("cross-field equality `{relation_str}` (i128-exact)"),
+                schema: None,
+                facts: Default::default(),
             })
         }
         CrossFieldRelation::Cmp { op, lhs_field, rhs_field, out_field } => {
@@ -512,6 +514,8 @@ fn build_crossfield_spec(
                 breach_a,
                 breach_b,
                 boundary_desc: format!("cross-field comparison `{relation_str}`"),
+                schema: None,
+                facts: Default::default(),
             })
         }
     }
@@ -589,8 +593,12 @@ impl Detector for CrossFieldDetector {
         let mut no_probe: Vec<String> = Vec::new();
         #[cfg_attr(not(feature = "proto"), allow(unused_mut))]
         let mut blocked_money = 0usize;
+        #[cfg_attr(not(feature = "proto"), allow(unused_mut))]
+        let mut deleted = 0usize;
         #[cfg(feature = "proto")]
         let index = OpIndex::new(&surface.rest_operations, &surface.seed);
+        #[cfg(feature = "proto")]
+        let mut schemas = super::probe::SchemaCache::new();
         #[cfg(feature = "proto")]
         let soap = super::probe::soap_operation_names(surface);
         #[cfg(feature = "proto")]
@@ -598,12 +606,16 @@ impl Detector for CrossFieldDetector {
             if !matches!(inv.kind, InvariantKind::CrossField) {
                 continue;
             }
+            if super::probe::is_delete(inv) {
+                deleted += 1;
+                continue;
+            }
             if super::probe::money_blocked(inv, &index) {
                 blocked_money += 1;
                 continue;
             }
             match build_crossfield_spec(inv, &index) {
-                Some(spec) => {
+                Some(mut spec) => {
                     let url = join_op_url(inv, &index);
                     let Some(url) = url else { continue };
                     if url.contains('{') {
@@ -611,6 +623,8 @@ impl Detector for CrossFieldDetector {
                         unfilled.push(format!("{} {}", inv.method.to_uppercase(), inv.path));
                         continue;
                     }
+                    spec.schema = super::probe::share_schema(&mut schemas, &index, inv, &url);
+                    spec.facts.unread = super::probe::body_unread(surface, &index, inv);
                     let candidate = build_candidate(&inv.method, &url, &spec);
                     let key = ProbeSpec::key(&inv.method, &url, &candidate.locus);
                     specs.insert(key, spec);
@@ -624,9 +638,10 @@ impl Detector for CrossFieldDetector {
         let _ = surface;
         {
             let mut o = self.obs.lock();
-            o.has_surface = !cands.is_empty() || !unfilled.is_empty() || blocked_money > 0 || !no_probe.is_empty();
+            o.has_surface = !cands.is_empty() || !unfilled.is_empty() || blocked_money > 0 || deleted > 0 || !no_probe.is_empty();
             o.tally.not_sent = unfilled;
             o.tally.money = blocked_money;
+            o.tally.delete = deleted;
             o.tally.no_probe = no_probe;
         }
         // The reserved budget grows with the operations (a long surface is not left untested).
@@ -641,7 +656,7 @@ impl Detector for CrossFieldDetector {
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<Finding>>> + Send + 'a>> {
         Box::pin(async move {
             let key = ProbeSpec::key(&candidate.method, &candidate.url, &candidate.locus);
-            let spec = {
+            let mut spec = {
                 let mut specs = self.specs.lock();
                 match specs.take(&key) {
                     Some(s) => s,
@@ -651,10 +666,17 @@ impl Detector for CrossFieldDetector {
             {
                 self.obs.lock().probed = true;
             }
-            let me: &'a Self = self;
+            let candidate = &spec.with_skeleton(candidate, &harness.config.destructive_blocklist);
+            if self.obs.lock().tally.forbids(candidate, &spec.facts) {
+                return Ok(Vec::new());
+            }
+            let me: &Self = self;
             let spend = move || me.spend_probe();
-            let outcome = differential_probe(harness, candidate, &spec, Box::new(spend)).await;
+            let (outcome, sent) = differential_probe(harness, candidate, &spec, Box::new(spend)).await;
             self.obs.lock().tally.record(&outcome);
+            if sent {
+                self.obs.lock().tally.sent(candidate, &spec.facts);
+            }
             match outcome {
                 ProbeOutcome::Violation(b) => {
                     let (breach_a, _breach_b) = *b;
@@ -736,7 +758,7 @@ impl Detector for CrossFieldDetector {
                 "probed valid + violating bodies; the endpoint enforced the relation (no violation)",
             )
         };
-        vec![FamilyCoverage::new(FAMILY_CROSS_FIELD, status, note)]
+        vec![FamilyCoverage::new(FAMILY_CROSS_FIELD, status, obs.tally.with_left_out(note))]
     }
 }
 

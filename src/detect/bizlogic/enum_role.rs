@@ -123,13 +123,21 @@ impl Detector for EnumRoleDetector {
         let mut role_gated_no_identity = false;
         #[cfg_attr(not(feature = "proto"), allow(unused_mut))]
         let mut blocked_money = 0usize;
+        #[cfg_attr(not(feature = "proto"), allow(unused_mut))]
+        let mut deleted = 0usize;
         #[cfg(feature = "proto")]
         let index = OpIndex::new(&surface.rest_operations, &surface.seed);
+        #[cfg(feature = "proto")]
+        let mut schemas = super::probe::SchemaCache::new();
         #[cfg(feature = "proto")]
         let soap = super::probe::soap_operation_names(surface);
         #[cfg(feature = "proto")]
         for inv in &surface.declared_invariants {
             if !matches!(inv.kind, InvariantKind::EnumOrRole) {
+                continue;
+            }
+            if super::probe::is_delete(inv) {
+                deleted += 1;
                 continue;
             }
             if super::probe::money_blocked(inv, &index) {
@@ -147,7 +155,7 @@ impl Detector for EnumRoleDetector {
                 no_probe.push(super::probe::unprobed_rule(inv, &soap));
                 continue;
             }
-            let Some((spec, values)) = build_enum_role_spec(inv, &index, is_role) else {
+            let Some((mut spec, values)) = build_enum_role_spec(inv, &index, is_role) else {
                 no_probe.push(super::probe::unprobed_rule(inv, &soap));
                 continue;
             };
@@ -158,6 +166,8 @@ impl Detector for EnumRoleDetector {
                 unfilled.push(format!("{} {}", inv.method.to_uppercase(), inv.path));
                 continue;
             }
+            spec.schema = super::probe::share_schema(&mut schemas, &index, inv, &url);
+            spec.facts.unread = super::probe::body_unread(surface, &index, inv);
             let candidate = build_candidate(&inv.method, &url, &spec);
             let key = ProbeSpec::key(&inv.method, &url, &candidate.locus);
             if is_role && self.others.is_empty() {
@@ -171,10 +181,11 @@ impl Detector for EnumRoleDetector {
         let _ = surface;
         {
             let mut o = self.obs.lock();
-            o.has_surface = !cands.is_empty() || role_gated_no_identity || !unfilled.is_empty() || !no_probe.is_empty() || blocked_money > 0;
+            o.has_surface = !cands.is_empty() || role_gated_no_identity || !unfilled.is_empty() || !no_probe.is_empty() || blocked_money > 0 || deleted > 0;
             o.tally.not_sent = unfilled;
             o.tally.no_probe = no_probe;
             o.tally.money = blocked_money;
+            o.tally.delete = deleted;
             o.role_gated_no_identity = role_gated_no_identity && self.others.is_empty();
         }
         // The reserved budget grows with the operations (a long surface is not left untested).
@@ -208,6 +219,10 @@ impl Detector for EnumRoleDetector {
                 return Ok(Vec::new());
             };
             spec.set_valid(valid);
+            let candidate = &spec.with_skeleton(candidate, blocklist);
+            if self.obs.lock().tally.forbids(candidate, &spec.facts) {
+                return Ok(Vec::new());
+            }
             // ── Dispatch: role-gated arm vs enum arm ──
             if is_role {
                 self.run_role_gated(candidate, harness, &spec).await
@@ -262,7 +277,7 @@ impl Detector for EnumRoleDetector {
         } else {
             note
         };
-        vec![FamilyCoverage::new(FAMILY_ENUM_ROLE, status, note)]
+        vec![FamilyCoverage::new(FAMILY_ENUM_ROLE, status, obs.tally.with_left_out(note))]
     }
 }
 
@@ -276,8 +291,11 @@ impl EnumRoleDetector {
     ) -> anyhow::Result<Vec<Finding>> {
         let me: &Self = self;
         let spend = move || me.spend_probe();
-        let outcome = differential_probe(harness, candidate, spec, Box::new(spend)).await;
+        let (outcome, sent) = differential_probe(harness, candidate, spec, Box::new(spend)).await;
         self.obs.lock().tally.record(&outcome);
+        if sent {
+            self.obs.lock().tally.sent(candidate, &spec.facts);
+        }
         match outcome {
             ProbeOutcome::Violation(b) => {
                 let (breach_a, _breach_b) = *b;
@@ -369,6 +387,7 @@ impl EnumRoleDetector {
                 return Err(e);
             }
         };
+        self.obs.lock().tally.sent(candidate, &spec.facts);
         // ── Baseline B: identical, for the C2 noise guard. ──
         if !self.spend_probe() {
             self.obs.lock().tally.limit += 1;
@@ -634,6 +653,8 @@ fn build_enum_role_spec(
             breach_a,
             breach_b,
             boundary_desc,
+            schema: None,
+            facts: Default::default(),
         },
         values,
     ))

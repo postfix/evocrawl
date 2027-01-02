@@ -544,12 +544,17 @@ fn redact_schema(secrets: &crate::secretscan::Secrets, schema: &mut crate::surfa
     use crate::surface::BodyFieldSchema;
     let BodyFieldSchema {
         field_type, required: _, min, max, exclusive_min, exclusive_max, multiple_of, pattern, enum_values, items, properties, read_only: _,
+        example, format, min_length: _, max_length: _,
     } = schema;
     // names, bounds and patterns come from a server's description: page text
     let redact = |value: &mut String| secrets.redact_text(value);
     redact(field_type);
     [min, max, exclusive_min, exclusive_max, multiple_of, pattern].into_iter().flatten().for_each(redact);
     enum_values.iter_mut().for_each(redact);
+    format.iter_mut().for_each(redact);
+    if let Some(example) = example {
+        redact_json(secrets, example);
+    }
     if let Some(items) = items {
         redact_schema(secrets, items);
     }
