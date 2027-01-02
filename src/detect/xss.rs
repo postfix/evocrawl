@@ -494,6 +494,11 @@ impl XssDetector {
 
         let mut candidates = self.candidates(surface);
         candidates.retain(|c| !is_withheld(&c.url));
+        #[cfg(all(feature = "inject", feature = "proto"))]
+        {
+            let blocked = super::inject::synth::blocked_rest_bodies(surface, &harness.config.destructive_blocklist);
+            candidates.retain(|c| !super::inject::synth::writes_blocked_body(c, &blocked));
+        }
         // Each distinct page address of the surface once.
         let mut listed: HashSet<&str> = HashSet::new();
         let mut pages: Vec<&str> = surface.pages.iter().map(|p| p.url.as_str()).filter(|url| !is_withheld(url) && listed.insert(url)).collect();
@@ -694,7 +699,15 @@ impl Detector for XssDetector {
     }
 
     fn candidates(&self, surface: &AttackSurface) -> Vec<Candidate> {
-        CandidateExtractor::extract(surface)
+        let candidates = CandidateExtractor::extract(surface);
+        // the string fields of the JSON bodies of the REST writes
+        #[cfg(all(feature = "inject", feature = "proto"))]
+        let candidates = {
+            let mut candidates = candidates;
+            candidates.extend(super::inject::synth::plan_rest_json_body_injection(surface).candidates);
+            candidates
+        };
+        candidates
     }
 
     fn untested(&self) -> Option<String> {

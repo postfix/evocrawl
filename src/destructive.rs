@@ -96,15 +96,16 @@ pub(crate) fn address_forms(text: &str) -> Vec<String> {
 
 /// Money-moving path segments — PolicyBlocked for SpecDerived non-negative invariants
 /// (declaration = opt-in consent; [FLAG:money-blocked-by-default]).
-#[cfg(any(feature = "authvuln", feature = "bizlogic"))]
+#[cfg(any(feature = "authvuln", feature = "bizlogic", all(feature = "inject", feature = "proto")))]
 const MONEY_MOVING_PATHS: &[&str] = &["/checkout", "/payment", "/transfer", "/refund"];
 
 /// Whether the whole address (the server's own path followed by the operation path) is money-moving.
 /// The host name does not count: `payment.example` is an ordinary host. The address is compared in
 /// the forms a server sees (`crate::destructive::address_forms`: as written and percent-decoded up to
 /// three times), after the URL parser's own changes: tab, CR and LF are dropped and `\` is `/`.
-/// Shared by the bizlogic detectors and mass assignment, so it lives here, outside the feature gates.
-#[cfg(any(feature = "authvuln", feature = "bizlogic"))]
+/// Shared by the bizlogic detectors, mass assignment and the JSON-body injection points, so it lives
+/// here.
+#[cfg(any(feature = "authvuln", feature = "bizlogic", all(feature = "inject", feature = "proto")))]
 pub(crate) fn is_money_moving(server: &str, path: &str) -> bool {
     let server_path = match url::Url::parse(server) {
         Ok(u) => u.path().to_string(),

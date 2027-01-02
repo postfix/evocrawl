@@ -23,7 +23,7 @@ pub mod relation;
 pub mod sarif;
 /// The request body that a write test sends: every field of the operation's schema with a value of
 /// our own. Used by mass assignment and the `--invariants` detectors.
-#[cfg(any(feature = "authvuln", feature = "bizlogic"))]
+#[cfg(any(feature = "authvuln", feature = "bizlogic", all(feature = "inject", feature = "proto")))]
 pub mod skeleton;
 pub mod test_detector;
 pub mod xss;
@@ -854,6 +854,9 @@ pub async fn run_scan(
     // The passes over the whole surface run after the candidates of all detectors, but before the
     // first detector that may change the account.
     let first_changer = registry.detectors.iter().position(|d| d.may_change_account());
+    // the JSON bodies that a word of the user keeps back
+    #[cfg(all(feature = "inject", feature = "proto"))]
+    let blocked_bodies = self::inject::synth::blocked_rest_bodies(&surface, &config.destructive_blocklist);
     for (index, detector) in registry.detectors.iter().enumerate() {
         if first_changer == Some(index) {
             findings.append(&mut after_candidates_passes(&registry, &surface, &harness, true).await);
@@ -862,6 +865,10 @@ pub async fn run_scan(
         for candidate in &candidates {
             #[cfg(feature = "secretscan")]
             if candidate.url.as_str() == crate::secretscan::REDACTED_LOCATION {
+                continue;
+            }
+            #[cfg(all(feature = "inject", feature = "proto"))]
+            if self::inject::synth::writes_blocked_body(candidate, &blocked_bodies) {
                 continue;
             }
             // Per-candidate fault tolerance: a single request failure (host down, timeout,
@@ -937,7 +944,11 @@ pub async fn run_scan(
         // `PolicyBlocked` under `proto`, `Unavailable` (feature absent) without it. Present in the
         // table, never `NotObserved`-when-absent, never omitted.
         #[cfg(feature = "proto")]
-        fc.extend(self::inject::synth::protocol_plane_coverage_for(&surface));
+        fc.extend(self::inject::synth::protocol_plane_coverage_of_scan(
+            &surface,
+            config.allow_destructive,
+            &config.destructive_blocklist,
+        ));
         #[cfg(not(feature = "proto"))]
         fc.extend(self::inject::synth::protocol_plane_coverage());
         fc

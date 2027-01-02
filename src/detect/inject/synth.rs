@@ -6,7 +6,9 @@
 //!
 //! - **`all(inject, proto)`** — [`synthesize_protocol_candidates`] turns recovered GraphQL `query`
 //!   operations into [`Locus::JsonBody`] candidates (executed later via the read-classified JSON door
-//!   [`crate::detect::harness::Harness::inject_json_read`]); WebSocket exercise is reported
+//!   [`crate::detect::harness::Harness::inject_json_read`]), and the string fields of the JSON bodies
+//!   of learned and described REST writes into candidates of the method-gated
+//!   [`crate::detect::harness::Harness::inject`] ([`plan_rest_json_body_injection`]); WebSocket exercise is reported
 //!   `PolicyBlocked` by default (a WS frame is write-ish egress needing `allow_destructive`, via
 //!   [`crate::detect::harness::Harness::ws_send`]). OpenAPI-recovered GETs already fold into
 //!   `surface.pages` (`openapi.rs`), so they are reached for FREE by any family's `candidates()` over
@@ -260,13 +262,243 @@ pub fn plan_graphql_injection(surface: &crate::report::AttackSurface) -> Graphql
     plan
 }
 
-/// [`protocol_plane_coverage`] with the `graphql` row told what the surface holds: how many
+/// At most this many injection points are taken from the body of one REST write.
+#[cfg(feature = "proto")]
+pub const REST_LEAF_LIMIT: usize = 32;
+
+/// What became of the JSON bodies of the learned and described REST writes: the candidates and what
+/// was left out of them.
+#[cfg(feature = "proto")]
+#[derive(Debug, Default)]
+pub struct RestBodyPlan {
+    pub candidates: Vec<crate::detect::candidate::Candidate>,
+    /// How many operations gave at least one candidate.
+    pub operations_sent: usize,
+    /// String fields beyond [`REST_LEAF_LIMIT`] of their operation.
+    pub beyond_limit: usize,
+    /// Fields of a role, right, state, credential or email that a write of an existing resource
+    /// requires: they are in the body with a value of our own, and no payload is put there
+    /// (partB-1, amendment-B-2.md).
+    pub account_fields: usize,
+    /// `(METHOD url, reason)`: an operation that gets no injection write.
+    pub not_sent: Vec<(String, String)>,
+    /// The base bodies that hold a blocked word of the user: no candidate with one may be sent.
+    pub blocked_bodies: std::collections::HashSet<String>,
+}
+
+/// The paths, through objects only, of the string fields (or fields of unknown type) that the body
+/// holds: the harness can put a payload there. A number, a boolean, a container and what is inside a
+/// list are no injection points. Each leaf carries whether it is a credential field (a name of
+/// [`crate::detect::skeleton::is_credential`]) or an email address (`format: "email"`): a non-create
+/// write must not inject into one of these (partB-1, amendment-B-2.md). `nodes` is the same node
+/// budget [`crate::detect::skeleton::body_skeleton`]'s own builder spends, shared across the whole
+/// walk, so a hostile very-wide or -deep schema cannot drive it past that bound (partB-2).
+#[cfg(feature = "proto")]
+fn text_leaves(
+    schema: &crate::surface::BodyFieldSchema,
+    body: &serde_json::Map<String, serde_json::Value>,
+    prefix: &mut Vec<String>,
+    out: &mut Vec<(Vec<String>, bool)>,
+    nodes: &mut usize,
+) {
+    use serde_json::Value;
+    for (name, field) in &schema.properties {
+        if *nodes == 0 {
+            break;
+        }
+        *nodes -= 1;
+        prefix.push(name.clone());
+        match body.get(name) {
+            Some(Value::Object(inner)) => text_leaves(field, inner, prefix, out, nodes),
+            Some(Value::String(_)) if matches!(field.field_type.as_str(), "string" | "") => {
+                let sensitive =
+                    crate::detect::skeleton::is_credential(name) || field.format.as_deref() == Some("email");
+                out.push((prefix.clone(), sensitive));
+            }
+            _ => {}
+        }
+        prefix.pop();
+    }
+}
+
+/// Plan the injection into the JSON bodies of the REST writes of the surface (learned from the
+/// scripts of the site, or described): for each operation, one [`Locus::JsonBody`] candidate per
+/// string field of its body, at most [`REST_LEAF_LIMIT`], in the order of the field paths. The base
+/// is the [skeleton](crate::detect::skeleton) of the operation, so only the injected field differs
+/// from a body of our own values. The text of the base carries the characters of the scan and is the
+/// same on every call.
+#[cfg(feature = "proto")]
+pub fn plan_rest_json_body_injection(surface: &crate::report::AttackSurface) -> RestBodyPlan {
+    plan_rest_bodies(surface, &[])
+}
+
+/// [`plan_rest_json_body_injection`] that also leaves out an operation whose body holds a word of
+/// `blocklist` (the words of the user), and lists that body in `blocked_bodies`. The bases are built
+/// with the default words, as the detectors, which have no configuration, build them.
+#[cfg(feature = "proto")]
+fn plan_rest_bodies(surface: &crate::report::AttackSurface, blocklist: &[String]) -> RestBodyPlan {
+    use crate::detect::candidate::{Candidate, Locus};
+    use crate::detect::findings::{scan_marker, scan_nonce};
+    use crate::detect::skeleton::{
+        body_skeleton, changes_own_account, create_skeleton, is_account_address, is_create,
+    };
+
+    let blocked = crate::destructive::default_blocklist();
+    let mut plan = RestBodyPlan::default();
+    let mut seen = std::collections::HashSet::new();
+    for (index, op) in surface.rest_operations.iter().enumerate() {
+        if !op.mutating || !op.has_request_body || !op.request_body_media_types.iter().any(|m| m.contains("json")) {
+            continue;
+        }
+        let Some(schema) = &op.request_body_schema else { continue };
+        let method = op.method.to_uppercase();
+        let url = format!("{}/{}", op.server.trim_end_matches('/'), op.path.trim_start_matches('/'));
+        if !seen.insert((method.clone(), url.clone())) {
+            continue;
+        }
+        let refuse = |plan: &mut RestBodyPlan, why: &str| plan.not_sent.push((format!("{method} {url}"), why.to_string()));
+        // the address rules of mass-assignment; a blocked word in it is refused by the harness
+        let address_refusal = if !["POST", "PUT", "PATCH"].contains(&method.as_str()) {
+            Some("only POST, PUT and PATCH are written")
+        } else if url.contains('{') {
+            Some("a variable of the address is not filled")
+        } else if crate::destructive::is_money_moving(&op.server, &op.path) {
+            Some("a money-moving address")
+        } else if is_account_address(&url) {
+            Some("a password, second factor or email operation, which could change the account of the scan")
+        } else {
+            None
+        };
+        if let Some(why) = address_refusal {
+            refuse(&mut plan, why);
+            continue;
+        }
+        // another prefix than the plants of xss ("evo"), so that no value of a base is one of them
+        let marker = scan_marker("evob", index, scan_nonce());
+        let create = is_create(&method, &url);
+        let skeleton = if create {
+            create_skeleton(Some(schema), false, &blocked, &marker)
+        } else {
+            body_skeleton(Some(schema), false, &blocked, true, Some(&marker))
+        };
+        if !skeleton.guessed.is_empty() {
+            refuse(&mut plan, "a required id or reference has no described value, and a guess could hit another record");
+            continue;
+        }
+        if !skeleton.refused.is_empty() {
+            refuse(&mut plan, "a required role or right field allows only a strong value");
+            continue;
+        }
+        // A required credential or email field of an existing resource (`skeleton.requires_credential`,
+        // method != POST) still goes into the base body with a value of our own (the write must be
+        // valid to be accepted); only the LEAF itself is excluded from injection below (partB-1,
+        // amendment-B-2.md) — refusing the whole write would lose its benign leaves too.
+        let mut tagged = Vec::new();
+        let mut budget = crate::detect::skeleton::MAX_NODES;
+        text_leaves(schema, &skeleton.body, &mut Vec::new(), &mut tagged, &mut budget);
+        let had_leaves = !tagged.is_empty();
+        if !create {
+            let before = tagged.len();
+            // a write of an existing resource never injects into a role, right, account-state,
+            // credential or email leaf — only a benign leaf stays a candidate (partB-1,
+            // amendment-B-2.md); a create body is unchanged (it may inject into a new record).
+            tagged.retain(|(path, sensitive)| !*sensitive && !path.iter().any(|name| changes_own_account(name)));
+            plan.account_fields += before - tagged.len();
+        }
+        if tagged.is_empty() {
+            if had_leaves {
+                refuse(&mut plan, "every string field of the body is a credential, email, role, right or account-state field");
+            }
+            continue;
+        }
+        let mut leaves: Vec<Vec<String>> = tagged.into_iter().map(|(path, _)| path).collect();
+        leaves.sort();
+        let base = serde_json::Value::Object(skeleton.body).to_string();
+        if crate::destructive::has_blocked_word(&base, blocklist) {
+            refuse(&mut plan, "the body holds a blocked word");
+            plan.blocked_bodies.insert(base);
+            continue;
+        }
+        plan.beyond_limit += leaves.len().saturating_sub(REST_LEAF_LIMIT);
+        leaves.truncate(REST_LEAF_LIMIT);
+        plan.operations_sent += 1;
+        plan.candidates.extend(leaves.into_iter().map(|path| Candidate {
+            method: method.clone(),
+            url: url.clone(),
+            locus: Locus::JsonBody { base: base.clone(), path },
+            endpoint_template: url.clone(),
+        }));
+    }
+    plan
+}
+
+/// Put into `row` what [`plan_rest_json_body_injection`] made of the surface. A surface with nothing
+/// to inject keeps the row as it is.
+#[cfg(feature = "proto")]
+fn report_rest_bodies(row: &mut FamilyCoverage, plan: &RestBodyPlan, allow_destructive: bool) {
+    let sent = plan.candidates.len();
+    if sent == 0 && plan.not_sent.is_empty() && plan.account_fields == 0 {
+        return;
+    }
+    let sending = if allow_destructive {
+        "are sent to the injection families as JSON-body injection points; the rows of the families say what was found"
+    } else {
+        "are JSON-body injection points; they are writes, so nothing was sent without --allow-destructive"
+    };
+    let mut note = format!("{sent} string field(s) of {} REST write operation(s) {sending}", plan.operations_sent);
+    row.status = if sent > 0 { CapabilityStatus::Supported } else { CapabilityStatus::NotObserved };
+    if plan.account_fields > 0 {
+        note.push_str(&format!(
+            "; {} role, right, state, credential or email field(s) of an existing resource are not injected",
+            plan.account_fields
+        ));
+    }
+    if !plan.not_sent.is_empty() {
+        let mut named: Vec<String> = plan.not_sent.iter().map(|(op, why)| format!("{op} ({why})")).collect();
+        let more = named.len().saturating_sub(3);
+        named.truncate(3);
+        note.push_str(&format!("; {} REST write operation(s) NOT sent: {}", plan.not_sent.len(), named.join("; ")));
+        if more > 0 {
+            note.push_str(&format!("; and {more} more"));
+        }
+        row.status = CapabilityStatus::Degraded;
+    }
+    if plan.beyond_limit > 0 {
+        note.push_str(&format!(
+            "; {} string field(s) beyond the limit of {REST_LEAF_LIMIT} per operation were NOT sent",
+            plan.beyond_limit
+        ));
+        row.status = CapabilityStatus::Degraded;
+    }
+    if sent > 0 && !allow_destructive {
+        row.status = CapabilityStatus::PolicyBlocked;
+    }
+    row.note = note;
+}
+
+/// [`protocol_plane_coverage`] with the `json_body` row told what the REST writes of the surface
+/// give, and the `graphql` row told what its operations give: how many
 /// query operations carry a free-text argument that the injection families are sent, how many have
 /// none, and which were not sent (named). `Degraded` when one was not sent, otherwise `NotObserved`
 /// (what each family found is in its own row).
 #[cfg(feature = "proto")]
 pub fn protocol_plane_coverage_for(surface: &crate::report::AttackSurface) -> Vec<FamilyCoverage> {
+    protocol_plane_coverage_of_scan(surface, true, &[])
+}
+
+/// [`protocol_plane_coverage_for`] for a scan with these settings: the `json_body` row is
+/// `PolicyBlocked` without `allow_destructive`, and counts the operations that the words of
+/// `blocklist` keep back.
+#[cfg(feature = "proto")]
+pub fn protocol_plane_coverage_of_scan(
+    surface: &crate::report::AttackSurface,
+    allow_destructive: bool,
+    blocklist: &[String],
+) -> Vec<FamilyCoverage> {
     let mut rows = protocol_plane_coverage();
+    if let Some(row) = rows.iter_mut().find(|r| r.family == "json_body") {
+        report_rest_bodies(row, &plan_rest_bodies(surface, blocklist), allow_destructive);
+    }
     let plan = plan_graphql_injection(surface);
     let Some(row) = rows.iter_mut().find(|r| r.family == "graphql") else { return rows };
     let sent = plan.candidates.len();
@@ -302,15 +534,44 @@ pub fn protocol_plane_coverage_for(surface: &crate::report::AttackSurface) -> Ve
     rows
 }
 
+/// The REST base bodies that hold a word of `blocklist`: a candidate of a detector with one of these
+/// is not sent.
+#[cfg(feature = "proto")]
+pub fn blocked_rest_bodies(
+    surface: &crate::report::AttackSurface,
+    blocklist: &[String],
+) -> std::collections::HashSet<String> {
+    plan_rest_bodies(surface, blocklist).blocked_bodies
+}
+
+/// Whether `candidate` writes one of the `blocked` bodies of [`blocked_rest_bodies`].
+#[cfg(feature = "proto")]
+pub fn writes_blocked_body(
+    candidate: &crate::detect::candidate::Candidate,
+    blocked: &std::collections::HashSet<String>,
+) -> bool {
+    matches!(&candidate.locus, crate::detect::candidate::Locus::JsonBody { base, .. } if blocked.contains(base))
+}
+
 /// Synthesize protocol-plane injection candidates from the recovered surface (INJ-05): the
-/// candidates of [`plan_graphql_injection`]. Only compiled under `all(inject, proto)`. WebSocket
+/// candidates of [`plan_graphql_injection`] and of [`plan_rest_json_body_injection`], one for each
+/// method, address and field path. Only compiled under `all(inject, proto)`. WebSocket
 /// endpoints do not map to a `Candidate` (there is no WS `Locus`); they are exercised via `ws_send`
 /// under `allow_destructive` and reported `PolicyBlocked` by [`protocol_plane_coverage`].
 #[cfg(feature = "proto")]
 pub fn synthesize_protocol_candidates(
     surface: &crate::report::AttackSurface,
 ) -> Vec<crate::detect::candidate::Candidate> {
-    plan_graphql_injection(surface).candidates
+    let mut candidates = plan_graphql_injection(surface).candidates;
+    let mut seen: std::collections::HashSet<(String, String, String)> =
+        candidates.iter().map(|c| (c.method.clone(), c.url.clone(), c.locus.key())).collect();
+    candidates.extend(
+        plan_rest_json_body_injection(surface)
+            .candidates
+            .into_iter()
+            .filter(|c| seen.insert((c.method.clone(), c.url.clone(), c.locus.key()))),
+    );
+    candidates
 }
 
 /// Evidence that OpenAPI-recovered GETs are reachable as candidates for FREE: they fold into

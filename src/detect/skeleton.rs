@@ -14,7 +14,7 @@ use crate::surface::{BodyFieldSchema, RestOperation};
 const MAX_DEPTH: usize = 3;
 /// Values of one body, and the bytes of its names and texts: a hostile description or script must
 /// not make each of the many writes large.
-const MAX_NODES: usize = 256;
+pub(crate) const MAX_NODES: usize = 256;
 const MAX_BYTES: usize = 8 * 1024;
 /// Longest text of a description that is sent; a longer one gives the default.
 const MAX_TEXT: usize = 256;
@@ -32,7 +32,7 @@ const CREDENTIAL_WORDS: &[&str] = &[
 
 /// Whether the name is that of a credential: a word of [`CREDENTIAL_WORDS`], or `pw` at its end
 /// (`pw`, `newPw`, `old_pw`).
-fn is_credential(name: &str) -> bool {
+pub(crate) fn is_credential(name: &str) -> bool {
     holds_word(name, CREDENTIAL_WORDS) || plain(name).ends_with("pw")
 }
 
@@ -140,6 +140,13 @@ pub fn learned_body(surface: &AttackSurface, op: &RestOperation) -> Option<bool>
 /// Words for the state of an account. A boolean is taken for state whatever its name.
 const ACCOUNT_STATE_WORDS: &[&str] =
     &["active", "enabled", "verified", "locked", "status", "state", "banned", "suspended", "blocked", "archived"];
+
+/// Whether the name is that of a role, a right or a state of an account: a value that a write of an
+/// existing resource must not replace with a payload.
+#[cfg(all(feature = "inject", feature = "proto"))]
+pub(crate) fn changes_own_account(name: &str) -> bool {
+    is_privilege(name) || holds_word(name, ACCOUNT_STATE_WORDS)
+}
 
 /// The field names that mass-assignment probes. A write carries only the one it probes, so the
 /// skeleton leaves them out unless the schema requires them (U-2, amendment-2a-3.md).
