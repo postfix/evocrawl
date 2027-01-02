@@ -895,6 +895,7 @@ mod tests {
             reachable: true,
             mutating: true,
             request_body_schema: schema,
+            answer_fields: Default::default(),
         }
     }
 

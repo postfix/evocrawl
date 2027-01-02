@@ -95,6 +95,7 @@ fn surface_crossfield(base: &str, relation: &str, has_body: bool) -> AttackSurfa
         reachable: true,
         mutating: true,
         request_body_schema: schema,
+        answer_fields: Default::default(),
     };
     let inv = DeclaredInvariant {
         method: "POST".into(),

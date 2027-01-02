@@ -310,6 +310,7 @@ async fn guessed_op_does_not_collide_with_spec_op() {
         reachable: false,
         mutating: false,
         request_body_schema: None,
+        answer_fields: Default::default(),
     };
     let mut rest_ops = vec![spec];
     let _ = fold_ops_into_surface(&ops, &mut rest_ops);

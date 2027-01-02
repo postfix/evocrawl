@@ -96,6 +96,8 @@ fn base_op(method: &str, path: &str, reachable: bool, provenance: &[&str]) -> Re
         mutating: !matches!(method, "GET" | "HEAD" | "OPTIONS" | "TRACE"),
         #[cfg(feature = "proto")]
         request_body_schema: None,
+        #[cfg(feature = "proto")]
+        answer_fields: Default::default(),
     }
 }
 

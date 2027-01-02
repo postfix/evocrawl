@@ -253,6 +253,7 @@ fn surface_with_get(base: &str, path: &str) -> AttackSurface {
         reachable: true,
         mutating: false,
         request_body_schema: None,
+        answer_fields: Default::default(),
     };
     let inv = DeclaredInvariant {
         method: "GET".into(),

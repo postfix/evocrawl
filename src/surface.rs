@@ -263,6 +263,13 @@ pub struct RestOperation {
     #[cfg(feature = "proto")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_body_schema: Option<BodyFieldSchema>,
+    /// The top-level field names that answers about the resource of this write showed, each with
+    /// its type (`"email"` for an address, else the JSON-Schema type tag, empty when none). Names
+    /// and types only, never a value. Filled from the learned model for operations with a learned
+    /// JSON body; `mass-assignment` probes the names that the body does not hold.
+    #[cfg(feature = "proto")]
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub answer_fields: std::collections::BTreeMap<String, String>,
 }
 
 /// One field of a recovered body schema (v11.0 P66 BIZLOGIC-02). Captures a single property's type,

@@ -211,6 +211,17 @@ fn changes_account(name: &str, field: &BodyFieldSchema) -> bool {
             || holds_word(name, ACCOUNT_STATE_WORDS))
 }
 
+/// Whether a field that only answers show may be probed (`ty`: the type the answers gave it, or
+/// `"email"`). Never a credential, an address, or an id or reference to a record. A write that is no
+/// create ([`is_create`]) also keeps off the account state and every flag that is no role or right,
+/// as its body does: it could lock, hide or delete the account that the scan is signed in with.
+pub fn may_probe_answer_field(name: &str, ty: &str, create: bool) -> bool {
+    let secret = ty == "email" || is_credential(name);
+    let record = is_id_name(name) || is_id_name(name.strip_suffix(['s', 'S']).unwrap_or(name));
+    let state = holds_word(name, ACCOUNT_STATE_WORDS) || (ty == "boolean" && !is_privilege(name));
+    !secret && !record && (create || !state)
+}
+
 /// Whether `field` has an example or a numeric bound of its own: an id described this way is a real
 /// value of the description, not a guess, so the id rule (security-2-7) does not apply to it.
 fn has_example_or_bound(field: &BodyFieldSchema) -> bool {

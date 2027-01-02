@@ -88,6 +88,8 @@ mod tests {
             mutating: false,
             #[cfg(feature = "proto")]
             request_body_schema: None,
+            #[cfg(feature = "proto")]
+            answer_fields: Default::default(),
         }
     }
 

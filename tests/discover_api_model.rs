@@ -1444,6 +1444,7 @@ fn rest(server: &str, path: &str, provenance: &[&str], reachable: bool) -> evocr
         reachable,
         mutating: false,
         request_body_schema: None,
+        answer_fields: Default::default(),
     }
 }
 
@@ -1798,4 +1799,66 @@ async fn a_finding_and_the_note_say_that_the_script_does_not_name_the_host() {
     assert!(note["note"].as_str().unwrap().contains(sentence), "{note:#}");
     let evidence = role_evidence("named-finding", USERS, None).await;
     assert!(!evidence.contains(sentence), "{evidence}");
+}
+
+// ── answer-only fields (part 2, feature A) ───────────────────────────────────────────────────────
+
+#[test]
+fn a_write_lists_the_fields_that_answers_about_its_resource_show() {
+    let mut model = ApiModel::default();
+    let call = |method: &str, url: &str, body: Option<Value>| ObservedCall {
+        method: method.into(),
+        url: url.into(),
+        query: Vec::new(),
+        body: body.map(|b| Body { media: Media::Json, shape: shape_of(&b).unwrap() }),
+        body_unread: false,
+        host_assumed: false,
+    };
+    for (method, path) in [("POST", "/api/users"), ("PUT", "/api/profile"), ("PATCH", "/api/basket")] {
+        model.add_call(call(method, &format!("http://h.test{path}"), Some(serde_json::json!({"name": "a"}))));
+    }
+    model.add_call(call("POST", "http://h.test/api/logout", None));
+    for (path, answer) in [
+        // a list: the fields of its elements
+        ("/api/users", serde_json::json!([{"role": "a", "contact": "a@b.test"}])),
+        // one record, and an envelope: the fields of its `data`
+        ("/api/users/7", serde_json::json!({"status": "ok", "data": {"isSuperuser": false}})),
+        // a record with an id of its own: `data` is a field of it
+        ("/api/profile", serde_json::json!({"id": 1, "data": {"theme": "x"}})),
+        // another resource than the profile
+        ("/api/profile/7", serde_json::json!({"other": 1})),
+        ("/api/logout", serde_json::json!({"done": true})),
+    ] {
+        model.add_answer(&url::Url::parse(&format!("http://h.test{path}")).unwrap(), shape_of(&answer).unwrap());
+    }
+    let mut ops = Vec::new();
+    model.project(&mut ops);
+    let of = |method: &str, path: &str| -> Vec<(String, String)> {
+        let op = ops.iter().find(|op| op.method == method && op.path == path).unwrap();
+        op.answer_fields.clone().into_iter().collect()
+    };
+    let named = |fields: &[(&str, &str)]| fields.iter().map(|(n, t)| (n.to_string(), t.to_string())).collect::<Vec<_>>();
+    assert_eq!(of("POST", "/api/users"), named(&[("contact", "email"), ("isSuperuser", "boolean"), ("role", "string")]));
+    assert_eq!(of("PUT", "/api/profile"), named(&[("data", "object"), ("id", "integer")]));
+    assert_eq!(of("PATCH", "/api/basket"), named(&[]));
+    // a write without a body, and a read, list none
+    assert_eq!(of("POST", "/api/logout"), named(&[]));
+    assert_eq!(of("GET", "/api/users"), named(&[]));
+}
+
+#[test]
+fn fusion_with_a_description_keeps_the_answer_fields() {
+    use evocrawl::protocol::openapi::OpenApiAdapter;
+    let with = |server: &str, tag: &str| {
+        let mut op = rest(server, "/users", &[tag], false);
+        (op.method, op.has_request_body, op.mutating) = ("POST".into(), true, true);
+        op
+    };
+    for host in ["http://h.test", "http://production.test"] {
+        let mut learned = with("http://h.test", "js-callsite");
+        learned.answer_fields.insert("isSuperuser".into(), "boolean".into());
+        let fused = OpenApiAdapter::fuse(vec![with(host, "openapi-spec")], vec![learned]);
+        let own = fused.iter().find(|op| op.server == "http://h.test").unwrap();
+        assert_eq!(own.answer_fields.keys().collect::<Vec<_>>(), ["isSuperuser"], "{host}");
+    }
 }

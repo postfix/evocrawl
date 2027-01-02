@@ -1096,6 +1096,7 @@ fn operation_with(path: &str, params: usize, offset: usize) -> evocrawl::surface
         reachable: false,
         mutating: true,
         request_body_schema: None,
+        answer_fields: Default::default(),
     }
 }
 

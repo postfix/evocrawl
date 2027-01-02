@@ -461,6 +461,13 @@ fn schema(shape: &Shape) -> BodyFieldSchema {
     }
 }
 
+/// The part of an answer that holds the fields of a record: its `data`, when that has fields and the
+/// answer has no id of its own (an envelope, as `{"status": .., "data": ..}`), else the answer.
+fn record_of(answer: &Shape) -> &Shape {
+    let own_id = ["id", "_id", "uuid"].iter().any(|id| answer.fields.contains_key(*id));
+    answer.fields.get("data").filter(|data| !own_id && !data.fields.is_empty()).unwrap_or(answer)
+}
+
 /// The operations are written as a list: each entry holds its key and what is known about it.
 mod operation_list {
     use super::*;
@@ -632,8 +639,28 @@ impl ApiModel {
                 reachable: op.answers > 0,
                 mutating: !["GET", "HEAD", "OPTIONS"].contains(&method.as_str()),
                 request_body_schema: body.map(|b| schema(&b.shape)),
+                answer_fields: body.map(|_| self.answer_fields(key)).unwrap_or_default(),
             });
         }
+    }
+
+    /// The top-level fields that answers showed of the resource that the write `write` is about,
+    /// each with its type: those of the reads of its path, and, for a POST, which may create a
+    /// record there, of the reads of one record below it.
+    fn answer_fields(&self, write: &OpKey) -> BTreeMap<String, String> {
+        let record = (write.method == "POST").then(|| format!("{}/{{id}}", write.path.trim_end_matches('/')));
+        let reads = std::iter::once(write.path.clone()).chain(record).filter_map(|path| {
+            let read = OpKey { origin: write.origin.clone(), path, method: "GET".to_string() };
+            self.operations.get(&read)?.response.as_ref()
+        });
+        let mut fields = BTreeMap::new();
+        for (name, shape) in reads.flat_map(|answer| &record_of(answer).fields) {
+            let described = schema(shape);
+            // an address says more than "string": it is the one of an account
+            let ty = described.format.filter(|f| f == "email").unwrap_or(described.field_type);
+            fields.insert(name.clone(), ty);
+        }
+        fields
     }
 
     /// The entry of the operation `method` at `url`.

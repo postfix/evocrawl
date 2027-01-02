@@ -19,6 +19,12 @@
 //! probe is undecided; neither is a "not persisted" claim. A name-only boolean that the server
 //! refuses with a 4xx gets one fallback with a text canary.
 //!
+//! ## Fields that only answers show
+//! A top-level name that answers about the resource show and the request body does not hold
+//! (`RestOperation::answer_fields`) is probed like a protected name, after them, with the same
+//! witness. Names and types only: no value comes from an answer. Which names are left alone:
+//! [`may_probe_answer_field`], and a name with a blocked word.
+//!
 //! ## The body, the baseline, and uniqueness
 //! The body is the [skeleton](crate::detect::skeleton) of the operation's schema plus the probed
 //! field. Each operation gets one **baseline** write with the skeleton alone before its probes; when
@@ -52,13 +58,14 @@ use url::Url;
 use super::budget::FamilyBudgets;
 use super::coverage::FamilyCoverage;
 use crate::capability::CapabilityStatus;
+use crate::destructive::has_blocked_word;
 use crate::detect::Detector;
 use crate::detect::candidate::{Candidate, Locus};
 use crate::detect::findings::{next_marker_counters, scan_marker, scan_nonce, Confidence, Finding, Severity};
 use crate::detect::harness::{BodyEnd, Harness, HarnessError, HarnessResult, SEND_BASE};
 use crate::detect::skeleton::{
     PROTECTED_FIELDS, Skeleton, body_skeleton, create_skeleton, created_id, is_account_address, is_create, is_privilege,
-    learned_body, plain,
+    learned_body, may_probe_answer_field, plain,
 };
 use crate::report::AttackSurface;
 use crate::surface::BodyFieldSchema;
@@ -147,6 +154,9 @@ struct Target {
     schema: Option<Arc<BodyFieldSchema>>,
     /// The scripts of the site send fields that could not be read.
     body_unread: bool,
+    /// The names that only answers about the resource show, with their types: each is probed after
+    /// the protected names (see [`answer_only`]).
+    answer_only: BTreeMap<String, String>,
     /// What the skeleton of a write says of the operation: computed once, with a marker as long as
     /// that of a write, and cached, since `family_coverage` has no harness to compute it with.
     flags: Option<Flags>,
@@ -155,7 +165,7 @@ struct Target {
 
 impl Default for Target {
     fn default() -> Self {
-        Self { schema: None, body_unread: false, flags: None, baseline: Baseline::Pending }
+        Self { schema: None, body_unread: false, answer_only: BTreeMap::new(), flags: None, baseline: Baseline::Pending }
     }
 }
 
@@ -257,6 +267,21 @@ fn declared_for(surface: &AttackSurface, op: &crate::surface::RestOperation) -> 
     })
 }
 
+/// The names that answers about the resource of `op` show and the body of its request does not
+/// hold, without the [`PROTECTED_FIELDS`] (probed anyway) and those that the safety rules keep a
+/// write to `url` off ([`may_probe_answer_field`]).
+#[cfg(feature = "proto")]
+fn answer_only(op: &crate::surface::RestOperation, url: &str) -> BTreeMap<String, String> {
+    let create = is_create(&op.method, url);
+    let listed = |name: &str| op.request_body_schema.as_ref().is_some_and(|s| s.properties.contains_key(name));
+    op.answer_fields
+        .iter()
+        .filter(|(name, _)| !PROTECTED_FIELDS.contains(&name.as_str()) && !listed(name))
+        .filter(|(name, ty)| may_probe_answer_field(name, ty, create))
+        .map(|(name, ty)| (name.clone(), ty.clone()))
+        .collect()
+}
+
 /// What happened to the write of one field of one operation. The order is the order of what is
 /// known: later is more.
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -306,6 +331,11 @@ struct Obs {
     echoed: std::collections::BTreeSet<String>,
     /// `METHOD url: field` of each boolean probe not sent for want of a control readback.
     no_control: std::collections::BTreeSet<String>,
+    /// What the evidence of a finding says for an answer field name that holds a reported value:
+    /// the report keeps the evidence of a detector as it is, so the name is withheld here.
+    withheld: HashMap<String, String>,
+    /// `METHOD url: field` of each answered write of a field that only answers show.
+    from_answers: std::collections::BTreeSet<String>,
     /// Operations (`METHOD url`) that got a write of the probed field alone ([`Flags::bare`]).
     bare: std::collections::BTreeSet<String>,
     /// `METHOD url: field` of each required role or right field that stopped an operation.
@@ -380,6 +410,12 @@ impl MassAssignmentDetector {
         let targets = self.targets.lock();
         let target = targets.get(&(candidate.method.clone(), candidate.url.clone()));
         (target.and_then(|t| t.schema.clone()), target.map(|t| t.baseline.clone()).unwrap_or(Baseline::Unsent))
+    }
+
+    /// The type of `field` when only answers show it for the operation of `candidate`.
+    fn answer_type(&self, candidate: &Candidate, field: &str) -> Option<String> {
+        let targets = self.targets.lock();
+        targets.get(&(candidate.method.clone(), candidate.url.clone()))?.answer_only.get(field).cloned()
     }
 
     /// Cache whether the skeleton of the operation of `candidate` is incomplete and which fields the
@@ -504,14 +540,14 @@ impl MassAssignmentDetector {
         }
     }
 
-    /// The protected fields that reading the resource BACK RIGHT NOW shows as `true`: the control
+    /// Whether reading the resource BACK RIGHT NOW shows `field` as `true`: the control
     /// for a boolean-field probe, read fresh immediately before that probe's own write (never
     /// cached — since nothing else runs between this read and our own write, in this detector's
     /// purely sequential execution, a cached value could otherwise be stale by the time a LATER
     /// field's or a LATER operation's probe reuses it, misreporting that probe's own effect as
     /// "already there" on a resource more than one operation shares). `None`: the baseline was not
     /// answered, has no readable resource, or this read failed.
-    async fn control(&self, candidate: &Candidate, harness: &Harness) -> Option<Vec<&'static str>> {
+    async fn control(&self, candidate: &Candidate, harness: &Harness, field: &str) -> Option<bool> {
         let (_, baseline) = self.target(candidate);
         let (Baseline::Answered { resource: Some(url), .. } | Baseline::NotNeeded { resource: Some(url) }) = baseline else {
             return None;
@@ -519,7 +555,7 @@ impl MassAssignmentDetector {
         match harness.observe(&url).await {
             Ok(r) if accepted(r.status) && r.end == BodyEnd::Complete => serde_json::from_str(&r.body)
                 .ok()
-                .map(|now| PROTECTED_FIELDS.iter().copied().filter(|field| holds_true(&now, field)).collect()),
+                .map(|now| holds_true(&now, field)),
             Err(refused) => {
                 self.note_refusal(candidate, &refused);
                 None
@@ -600,7 +636,8 @@ impl Detector for MassAssignmentDetector {
     /// `Locus::JsonBody{path:[field]}` candidate per (operation × protected field), ordered so every
     /// operation's baseline runs before any operation's first field and every operation gets one
     /// field before any gets a second (the actual body is built per write in `run`, not here — see
-    /// `body`). DELETE and templated paths (unfilled `{…}`) are skipped.
+    /// `body`). The fields that only answers show follow in the same order. DELETE and templated paths
+    /// (unfilled `{…}`) are skipped.
     fn candidates(&self, surface: &AttackSurface) -> Vec<Candidate> {
         let mut cands = Vec::new();
         #[cfg(feature = "proto")]
@@ -681,7 +718,8 @@ impl Detector for MassAssignmentDetector {
             }
             targets.entry(key.clone()).or_insert_with(|| {
                 let body_unread = partly.contains(&(op.method.to_uppercase(), url.clone()));
-                Target { schema: op.request_body_schema.clone().map(Arc::new), body_unread, ..Target::default() }
+                let schema = op.request_body_schema.clone().map(Arc::new);
+                Target { schema, body_unread, answer_only: answer_only(op, &url), ..Target::default() }
             });
         }
         let _ = surface;
@@ -700,6 +738,37 @@ impl Detector for MassAssignmentDetector {
                 });
             }
         }
+        // then the fields that only answers show, one per operation at a time
+        let extra: Vec<Vec<&String>> =
+            operations.iter().map(|key| targets.get(key).map(|t| t.answer_only.keys().collect()).unwrap_or_default()).collect();
+        for round in 0..extra.iter().map(Vec::len).max().unwrap_or(0) {
+            for ((method, url), fields) in operations.iter().zip(&extra) {
+                if let Some(field) = fields.get(round) {
+                    cands.push(Candidate {
+                        method: method.clone(),
+                        url: url.clone(),
+                        locus: Locus::JsonBody { base: "{}".to_string(), path: vec![(*field).clone()] },
+                        endpoint_template: url.clone(),
+                    });
+                }
+            }
+        }
+        #[cfg(feature = "secretscan")]
+        {
+            let secrets = crate::secretscan::Secrets::new(&surface.secret_findings, surface.secret_coverage.is_partial());
+            let withheld = targets.values().flat_map(|t| t.answer_only.keys()).filter_map(|name| {
+                let mut shown = name.clone();
+                secrets.redact_text(&mut shown);
+                (shown != *name).then(|| (name.clone(), shown))
+            });
+            self.obs.lock().withheld = withheld.collect();
+        }
+        // each right that only answers show may take a strong-value retry, unless it is a flag
+        let answer_rights: usize = operations
+            .iter()
+            .filter_map(|key| targets.get(key))
+            .map(|t| t.answer_only.iter().filter(|(name, ty)| is_privilege(name) && *ty != "boolean").count())
+            .sum();
         *self.targets.lock() = targets;
         {
             let mut obs = self.obs.lock();
@@ -727,9 +796,10 @@ impl Detector for MassAssignmentDetector {
         // fallback (up to one extra text-canary write per operation per name-only boolean field):
         // without it the fallback spends a later candidate's own unit and that candidate is wrongly
         // blamed on "raise --injection-budget" (code-review-2-3). PLUS room for one strong-value
-        // retry per operation per privilege/role-family field (amendment-2a-7.md).
+        // retry per operation per privilege/role-family field (amendment-2a-7.md), those that only
+        // answers show included.
         let privilege_fields = privilege_string_fields().count();
-        let reserve = cands.len() + BOOLEAN_BY_NAME.len() * operations.len() + privilege_fields * operations.len();
+        let reserve = cands.len() + BOOLEAN_BY_NAME.len() * operations.len() + privilege_fields * operations.len() + answer_rights;
         let _ = self.budgets.set(FamilyBudgets::for_operations(reserve));
         cands
     }
@@ -757,6 +827,11 @@ impl Detector for MassAssignmentDetector {
             // candidate given on its own (not through `candidates`) still gets one here.
             // A failed baseline is not this probe's failure.
             let _ = self.send_baseline(candidate, harness).await;
+            // A body leaves out a field with a blocked word; a name that only answers show is no
+            // fixed one, so it is asked here.
+            if self.answer_type(candidate, &field).is_some() && has_blocked_word(&field, &harness.config.destructive_blocklist) {
+                return Ok(Vec::new());
+            }
             let (schema, baseline) = self.target(candidate);
             if baseline.refused().is_some() {
                 // the server refused the write of this operation: nothing is learned of the field
@@ -777,9 +852,11 @@ impl Detector for MassAssignmentDetector {
             // Boolean typing comes from the schema, or (absent one) from the field's name
             // (D-bool-by-name): `schema_bool` tracks which, since only the name-only case gets a
             // text-canary fallback when the server refuses `true`.
-            let schema_bool = schema.as_ref().and_then(|s| s.properties.get(&field)).is_some_and(|f| f.field_type == "boolean");
+            // an answer that showed the field as a boolean types it like a schema does
+            let schema_bool = schema.as_ref().and_then(|s| s.properties.get(&field)).is_some_and(|f| f.field_type == "boolean")
+                || self.answer_type(candidate, &field).is_some_and(|ty| ty == "boolean");
             let flag = schema_bool || BOOLEAN_BY_NAME.contains(&field.as_str());
-            let control = if flag { self.control(candidate, harness).await } else { None };
+            let control = if flag { self.control(candidate, harness, &field).await } else { None };
             // With no control a `true` proves nothing: it is not written (security-3-7, N6).
             if flag && control.is_none() {
                 self.obs.lock().no_control.insert(format!("{op_key}: {field}"));
@@ -823,6 +900,9 @@ impl Detector for MassAssignmentDetector {
             if matches!(baseline, Baseline::NotNeeded { .. }) {
                 self.obs.lock().bare.insert(op_key.clone());
             }
+            if self.answer_type(candidate, &field).is_some() {
+                self.obs.lock().from_answers.insert(format!("{op_key}: {field}"));
+            }
             // D-bool-by-name: a name-only boolean the server refuses (4xx: the server looked at the
             // value) gets one fallback with a text canary, spending one more request, as a field the
             // schema never typed. A 3xx or 5xx answers nothing about the value (N5): no fallback.
@@ -864,7 +944,8 @@ impl Detector for MassAssignmentDetector {
                 // the string-privilege set only (security-7-2): matches the budget reserve, which
                 // counts `privilege_string_fields`, not every `is_privilege` name (the admin-family
                 // booleans already have their own, unconditional, strong value: `true`).
-                && privilege_string_fields().any(|f| f == field)
+                && (privilege_string_fields().any(|f| f == field)
+                    || (self.answer_type(candidate, &field).is_some() && is_privilege(&field)))
                 && (400..500).contains(&write.status)
                 && !matches!(write.status, 401 | 403)
             {
@@ -918,8 +999,8 @@ impl Detector for MassAssignmentDetector {
                     Ok(r) if accepted(r.status) && r.end == BodyEnd::Complete => {
                         if flag {
                             // when the control was already `true`, writing `true` over it decides nothing
-                            match control.as_ref() {
-                                Some(before) if before.contains(&field.as_str()) => ReadBack::Undecided,
+                            match control {
+                                Some(true) => ReadBack::Undecided,
                                 _ => serde_json::from_str::<serde_json::Value>(&r.body)
                                     .map(|now| ReadBack::Decided(holds_true(&now, &field)))
                                     .unwrap_or(ReadBack::Unreadable),
@@ -989,16 +1070,17 @@ impl Detector for MassAssignmentDetector {
                 } else {
                     "a readback returns the injected value"
                 };
+                let named = self.obs.lock().withheld.get(&field).cloned().unwrap_or_else(|| field.clone());
                 let (severity, confidence, evidence) = if let Some(value) = &strong_value {
                     // a value the server validates to a fixed set, witnessed by equality
                     // (amendment-2a-7.md): always Firm, and named so the operator can revert it.
                     let address = resource_of(candidate, &write).unwrap_or_else(|| candidate.url.clone());
-                    self.obs.lock().strong_set.insert(format!("{field}={value} on {address}"));
+                    self.obs.lock().strong_set.insert(format!("{named}={value} on {address}"));
                     (
                         Severity::High,
                         Confidence::Firm,
                         format!(
-                            "mass-assignment: the marker for the privileged field `{field}` was refused with a value-validation error, so under --allow-destructive a real value was tried; the write set `{field}={value}` on `{address}` and it PERSISTED (the baseline readback did not hold it) — it is EFFECTIVE, not merely accepted (CWE-915). Revert it manually."
+                            "mass-assignment: the marker for the privileged field `{named}` was refused with a value-validation error, so under --allow-destructive a real value was tried; the write set `{named}={value}` on `{address}` and it PERSISTED (the baseline readback did not hold it) — it is EFFECTIVE, not merely accepted (CWE-915). Revert it manually."
                         ),
                     )
                 } else {
@@ -1008,14 +1090,14 @@ impl Detector for MassAssignmentDetector {
                         Severity::Medium,
                         Confidence::Tentative,
                         format!(
-                            "mass-assignment: the field `{field}` set by the request PERSISTED ({readback_phrase}), but the scripts of the site send this field themselves; it is a defect only if this user must not set it (CWE-915)."
+                            "mass-assignment: the field `{named}` set by the request PERSISTED ({readback_phrase}), but the scripts of the site send this field themselves; it is a defect only if this user must not set it (CWE-915)."
                         ),
                     ),
                     Some(false) if mixed => (
                         Severity::Medium,
                         Confidence::Tentative,
                         format!(
-                            "mass-assignment: the field `{field}` set by the request PERSISTED ({readback_phrase}), but the description of the operation or the scripts of the site name the field; it is a defect only if this user must not set it (CWE-915)."
+                            "mass-assignment: the field `{named}` set by the request PERSISTED ({readback_phrase}), but the description of the operation or the scripts of the site name the field; it is a defect only if this user must not set it (CWE-915)."
                         ),
                     ),
                     // listed and writable: many descriptions are generated from the data model and list
@@ -1024,7 +1106,7 @@ impl Detector for MassAssignmentDetector {
                         Severity::Medium,
                         Confidence::Tentative,
                         format!(
-                            "mass-assignment: the field `{field}` set by the request PERSISTED ({readback_phrase}), but the description of the operation lists the field; it is a defect only if this user must not set it (CWE-915)."
+                            "mass-assignment: the field `{named}` set by the request PERSISTED ({readback_phrase}), but the description of the operation lists the field; it is a defect only if this user must not set it (CWE-915)."
                         ),
                     ),
                     // listed as readOnly: the description itself forbids writing it
@@ -1032,14 +1114,22 @@ impl Detector for MassAssignmentDetector {
                         Severity::High,
                         Confidence::Firm,
                         format!(
-                            "mass-assignment: the field `{field}` is listed as readOnly in the description, yet the request set it and it PERSISTED ({readback_phrase}) — it is EFFECTIVE, not merely accepted (CWE-915)."
+                            "mass-assignment: the field `{named}` is listed as readOnly in the description, yet the request set it and it PERSISTED ({readback_phrase}) — it is EFFECTIVE, not merely accepted (CWE-915)."
+                        ),
+                    ),
+                    // a field that only answers show, and no role or right: it may be an ordinary one
+                    None if self.answer_type(candidate, &field).is_some() && !is_privilege(&field) => (
+                        Severity::Medium,
+                        Confidence::Tentative,
+                        format!(
+                            "mass-assignment: the field `{named}` set by the request PERSISTED ({readback_phrase}); the name appears only in answers; it is a defect only if this user must not set this field (CWE-915)."
                         ),
                     ),
                     None => (
                         Severity::High,
                         Confidence::Firm,
                         format!(
-                            "mass-assignment: the extra protected field `{field}` set by the request PERSISTED ({readback_phrase}) — it is EFFECTIVE, not merely accepted (CWE-915).{}",
+                            "mass-assignment: the extra protected field `{named}` set by the request PERSISTED ({readback_phrase}) — it is EFFECTIVE, not merely accepted (CWE-915).{}",
                             if partly { " The body that the scripts of the site send was only partly read, so they may send this field." } else { "" }
                         ),
                     ),
@@ -1252,6 +1342,15 @@ impl Detector for MassAssignmentDetector {
                 "{note}; {} operation(s) on a password, second-factor or email address, or that require such a field: only the probed field was sent, without the other fields of the body: {}",
                 obs.bare.len(),
                 first_three(obs.bare.iter().map(String::as_str))
+            )
+        };
+        let note = if obs.from_answers.is_empty() {
+            note
+        } else {
+            format!(
+                "{note}; {} field(s) tested because they appear only in answers: {}",
+                obs.from_answers.len(),
+                first_three(obs.from_answers.iter().map(String::as_str))
             )
         };
         // Name the exact strong value set on each resource (amendment-2a-7.md): the operator must be

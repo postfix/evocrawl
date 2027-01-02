@@ -39,6 +39,8 @@ fn surface_with_v6() -> AttackSurface {
             mutating: false,
             #[cfg(feature = "proto")]
             request_body_schema: None,
+            #[cfg(feature = "proto")]
+            answer_fields: Default::default(),
         }],
         graphql_operations: vec![GraphQlOperation {
             name: "user".into(),

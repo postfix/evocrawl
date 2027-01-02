@@ -152,6 +152,7 @@ mod biz {
             reachable: true,
             mutating: method != "GET",
             request_body_schema: None,
+            answer_fields: Default::default(),
         }
     }
 

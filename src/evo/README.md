@@ -8,7 +8,7 @@ Defines sequence and outcome types, a seeded search engine, and an executor inte
 
 - `Engine` accepts `EngineConfig` and returns a `RunLog` from a run. [mod.rs:Engine::new] [mod.rs:Engine::run]
 - `Executor` evaluates a `Sequence` and returns a `SequenceOutcome`. `Fitness` scores that outcome. [execute.rs:Executor::evaluate] [gene.rs:Sequence] [fitness.rs:Fitness]
-- With `discover`: `ApiModel` takes script calls (`add_call`), forms (`add_form`) and answer shapes (`add_answer`), and `project` lists the operations as `RestOperation`s. [api_model.rs:ApiModel] [api_model.rs:shape_of]
+- With `discover`: `ApiModel` takes script calls (`add_call`), forms (`add_form`) and answer shapes (`add_answer`), and `project` lists the operations as `RestOperation`s. Each operation also carries the names and types of the fields its JSON answers show (`answer_fields`), never their values, so a scan can probe a field the API only ever returns. [api_model.rs:ApiModel] [api_model.rs:shape_of]
 
 ## Invariants
 

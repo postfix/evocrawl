@@ -2147,6 +2147,7 @@ pub fn fold_ops_into_surface(
             reachable: op.reachable,
             mutating: !is_read_method(&method),
             request_body_schema: None,
+            answer_fields: Default::default(),
         });
     }
     crate::protocol::openapi::OpenApiAdapter::concrete_get_endpoints(rest_ops)

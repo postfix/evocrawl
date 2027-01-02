@@ -61,6 +61,8 @@ fn surface_with_put(base: &str, path: &str) -> AttackSurface {
         mutating: true,
         #[cfg(feature = "proto")]
         request_body_schema: None,
+        #[cfg(feature = "proto")]
+        answer_fields: Default::default(),
     };
     AttackSurface {
         seed: base.to_string(),
@@ -1223,4 +1225,228 @@ async fn only_money_operations_is_policy_blocked_and_says_so() {
     let row = det.family_coverage().remove(0);
     assert_eq!(row.status, CapabilityStatus::PolicyBlocked, "{}", row.note);
     assert!(row.note.contains("money-moving"), "{}", row.note);
+}
+
+// ── answer-only fields (part 2, feature A) ───────────────────────────────────────────────────────
+
+#[test]
+fn a_surface_without_answer_fields_serializes_as_before() {
+    let mut op = surface_with_put("http://h.test", "/a").rest_operations.remove(0);
+    let text = serde_json::to_string(&op).unwrap();
+    assert!(!text.contains("answer_fields"), "{text}");
+    assert_eq!(serde_json::from_str::<RestOperation>(&text).unwrap(), op);
+    op.answer_fields.insert("isSuperuser".into(), "boolean".into());
+    let text = serde_json::to_string(&op).unwrap();
+    assert_eq!(serde_json::from_str::<RestOperation>(&text).unwrap(), op);
+}
+
+fn answering(mut surface: AttackSurface, fields: &[(&str, &str)]) -> AttackSurface {
+    for op in &mut surface.rest_operations {
+        op.answer_fields = fields.iter().map(|(name, ty)| (name.to_string(), ty.to_string())).collect();
+    }
+    surface
+}
+
+/// The names of the fields that `surface` gets a probe for, sorted.
+fn probed_fields(surface: &AttackSurface) -> Vec<String> {
+    let mut names: Vec<String> = MassAssignmentDetector::new()
+        .candidates(surface)
+        .into_iter()
+        .filter_map(|c| match c.locus {
+            evocrawl::detect::candidate::Locus::JsonBody { path, .. } => path.last().cloned(),
+            _ => None,
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+const PROTECTED: [&str; 8] = ["account_balance", "admin", "isAdmin", "is_admin", "owner_id", "price", "role", "user_id"];
+
+/// `extra` beside the fixed protected names, sorted.
+fn with_protected(extra: &[&str]) -> Vec<String> {
+    let mut names: Vec<String> = PROTECTED.iter().chain(extra).map(|n| n.to_string()).collect();
+    names.sort();
+    names
+}
+
+#[tokio::test]
+async fn an_answer_only_field_becomes_a_candidate() {
+    let server = FixtureServer::new().await;
+    register_persist(&server, "/account");
+    let surface = answering(
+        surface_with("PUT", &server.base_url(), "/account"),
+        &[("isSuperuser", "boolean"), ("nickname", "string"), ("isAdmin", "boolean")],
+    );
+    let det = MassAssignmentDetector::new();
+    let findings = run_all(&det, &surface, &harness_for(&server, true)).await;
+    let right = of_field(&findings, "isSuperuser");
+    assert_eq!((right.severity, right.confidence), (Severity::High, evocrawl::detect::findings::Confidence::Firm), "{right:?}");
+    // a field that is no role or right may be one the user sets elsewhere
+    let benign = of_field(&findings, "nickname");
+    assert_eq!((benign.severity, benign.confidence), (Severity::Medium, evocrawl::detect::findings::Confidence::Tentative), "{benign:?}");
+    let sentence = "appears only in answers; it is a defect only if this user must not set this field (CWE-915)";
+    assert!(benign.evidence.contains(sentence) && !benign.evidence.contains("protected field"), "{}", benign.evidence);
+    let note = det.family_coverage().remove(0).note;
+    assert!(note.contains("2 field(s) tested because they appear only in answers"), "{note}");
+    assert!(note.contains("/account: isSuperuser") && note.contains("/account: nickname"), "{note}");
+}
+
+#[test]
+fn a_field_in_both_answer_and_body_is_not_double_added() {
+    let mut surface = answering(
+        surface_with_schema("http://h.test", &[("nickname", false), ("title", false)]),
+        &[("nickname", "string"), ("isAdmin", "boolean"), ("role", "string"), ("title", "string")],
+    );
+    assert_eq!(probed_fields(&surface), with_protected(&[]));
+    surface.rest_operations[0].request_body_schema = None;
+    assert_eq!(probed_fields(&surface), with_protected(&["nickname", "title"]));
+}
+
+#[test]
+fn a_credential_or_id_answer_field_is_never_a_candidate() {
+    let never = [
+        ("password", "string"), ("apiToken", "string"), ("token", "string"), ("totpSecret", "string"), ("pw", "string"),
+        ("contact", "email"), ("userId", "integer"), ("id", "integer"), ("_id", "string"), ("uuid", "string"),
+        ("userIds", "array"), ("owner", "object"), ("account", "object"), ("createdBy", "string"),
+    ];
+    for (method, path) in [("PUT", "/profile"), ("POST", "/things")] {
+        let surface = answering(surface_with(method, "http://h.test", path), &never);
+        assert_eq!(probed_fields(&surface), with_protected(&[]), "{method} {path}");
+    }
+}
+
+/// The create/mutation split: a write to an existing record keeps off the account state and the
+/// flags that are no right, as its body does; a create gets them.
+#[test]
+fn an_account_state_answer_field_is_probed_on_a_create_only() {
+    let fields = [("status", "string"), ("locked", "boolean"), ("deleted", "boolean"), ("newsletter", "boolean"),
+        ("isSuperuser", "boolean"), ("title", "string")];
+    let put = answering(surface_with("PUT", "http://h.test", "/profile"), &fields);
+    assert_eq!(probed_fields(&put), with_protected(&["isSuperuser", "title"]));
+    let create = answering(surface_with("POST", "http://h.test", "/things"), &fields);
+    assert_eq!(probed_fields(&create), with_protected(&["deleted", "isSuperuser", "locked", "newsletter", "status", "title"]));
+}
+
+#[tokio::test]
+async fn a_boolean_answer_field_is_written_as_true() {
+    let server = FixtureServer::new().await;
+    register_persist(&server, "/account");
+    let surface = answering(surface_with("PUT", &server.base_url(), "/account"), &[("isSuperuser", "boolean")]);
+    let det = MassAssignmentDetector::new();
+    let findings = run_all(&det, &surface, &harness_for(&server, true)).await;
+    let found = of_field(&findings, "isSuperuser");
+    assert_eq!(found.payload, "true", "{found:?}");
+    assert_eq!(found.request.body.as_deref(), Some(r#"{"isSuperuser":true}"#), "{found:?}");
+}
+
+/// The control of the flag: an account that holds it before the write shows nothing by holding it after.
+#[tokio::test]
+async fn a_boolean_answer_field_that_was_already_true_is_undecided() {
+    let server = FixtureServer::new().await;
+    server.register_raw(
+        "/account",
+        Arc::new(|req| {
+            let body = if req.method == "GET" { r#"{"isSuperuser":true}"# } else { "{}" };
+            (200, vec![("Content-Type".into(), "application/json".into())], body.into())
+        }),
+    );
+    let surface = answering(surface_with("PUT", &server.base_url(), "/account"), &[("isSuperuser", "boolean")]);
+    let det = MassAssignmentDetector::new();
+    let findings = run_all(&det, &surface, &harness_for(&server, true)).await;
+    assert!(findings.is_empty(), "{findings:?}");
+    let note = det.family_coverage().remove(0).note;
+    assert!(note.contains("undecided") && note.contains("/account: isSuperuser"), "{note}");
+}
+
+#[tokio::test]
+async fn a_privilege_answer_field_gets_the_strong_value_retry() {
+    let server = FixtureServer::new().await;
+    let role = Arc::new(Mutex::new("user".to_string()));
+    server.register_raw(
+        "/account",
+        Arc::new(move |req| {
+            let json = vec![("Content-Type".to_string(), "application/json".to_string())];
+            if req.method == "GET" {
+                return (200, json, serde_json::json!({"userRole": *role.lock().unwrap()}).to_string());
+            }
+            let body: serde_json::Value = serde_json::from_str(&req.body).unwrap();
+            if body.get("userRole").is_some_and(|v| v != "admin") {
+                return (422, json, "{}".to_string());
+            }
+            if body.get("userRole").is_some() {
+                *role.lock().unwrap() = "admin".to_string();
+            }
+            (200, json, "{}".to_string())
+        }),
+    );
+    let surface = answering(surface_with("PUT", &server.base_url(), "/account"), &[("userRole", "string")]);
+    let det = MassAssignmentDetector::new();
+    let findings = run_all(&det, &surface, &harness_for(&server, true)).await;
+    let found = of_field(&findings, "userRole");
+    assert_eq!(found.payload, "admin", "{found:?}");
+}
+
+/// Ten operations, each with one answer-only right: a server that refuses every field makes each of
+/// them spend all it may (the baseline, 9 probes, 3 text fallbacks and 2 strong-value retries).
+#[tokio::test]
+async fn the_budget_reserve_covers_the_answer_only_candidates() {
+    let server = FixtureServer::new().await;
+    server.register_fallback(Arc::new(|req| {
+        let status = if req.method == "GET" || req.body == "{}" { 200 } else { 422 };
+        (status, "application/json".to_string(), "{}".to_string())
+    }));
+    let base = server.base_url();
+    let mut surface = surface_with_put(&base, "/m0");
+    surface.rest_operations = (0..10).map(|i| surface_with_put(&base, &format!("/m{i}")).rest_operations.remove(0)).collect();
+    let surface = answering(surface, &[("userRole", "string")]);
+    let det = MassAssignmentDetector::new();
+    run_all(&det, &surface, &harness_for(&server, true)).await;
+    let c = det.family_coverage().remove(0);
+    assert!(!c.note.contains("budget") && !c.note.contains("request limit was reached"), "{c:?}");
+}
+
+/// `--destructive-blocklist`: a body leaves out a field with a blocked word, so no probe adds it.
+#[tokio::test]
+async fn an_answer_field_with_a_blocked_word_is_never_written() {
+    let server = FixtureServer::new().await;
+    let log = register_only(&server, "/account", "PUT");
+    let surface = answering(surface_with("PUT", &server.base_url(), "/account"), &[("deleteReason", "string"), ("title", "string")]);
+    let det = MassAssignmentDetector::new();
+    let mut harness = harness_for(&server, true);
+    Arc::get_mut(&mut harness.config).unwrap().destructive_blocklist = vec!["delete".to_string()];
+    run_all(&det, &surface, &harness).await;
+    let bodies: Vec<String> = log.lock().unwrap().iter().map(|(_, _, body)| body.clone()).collect();
+    assert!(bodies.iter().any(|b| b.contains("title")), "{bodies:?}");
+    assert!(!bodies.iter().any(|b| b.contains("deleteReason")), "{bodies:?}");
+}
+
+/// The name of an answer field comes from the site: a reported credential in it is not repeated.
+#[cfg(feature = "secretscan")]
+#[tokio::test]
+async fn a_credential_in_an_answer_field_name_is_not_in_the_finding() {
+    let value = "zq9XwLm4Vb8Nc2Rd6Tj";
+    let name = format!("x{value}");
+    let server = FixtureServer::new().await;
+    register_persist(&server, "/account");
+    let mut surface = answering(surface_with("PUT", &server.base_url(), "/account"), &[(&name, "string"), ("nickname", "string")]);
+    surface.secret_findings = vec![serde_json::from_value(serde_json::json!({
+        "provider": "github", "source_kind": "inline_script", "url": "https://e.invalid/app.js", "value": value,
+        "confidence": "firm", "severity": "high"
+    }))
+    .unwrap()];
+    let mut registry = evocrawl::detect::DetectorRegistry::new();
+    registry.register(Box::new(MassAssignmentDetector::new()));
+    let harness = harness_for(&server, true);
+    let mut report = evocrawl::detect::run_scan(surface, registry, harness.config, harness.identity).await.unwrap();
+    report.redact_secret_locations();
+    let of_writes: Vec<_> = report.findings.iter().filter(|f| f.kind == "mass-assignment").collect();
+    assert!(of_writes.iter().any(|f| f.evidence.contains("`nickname`")), "{of_writes:?}");
+    // the probe of the field was made and found
+    assert_eq!(of_writes.len(), 10, "{of_writes:?}");
+    for f in of_writes {
+        for text in [&f.evidence, &f.param, &f.payload] {
+            assert!(!text.contains(value), "{text}");
+        }
+    }
 }

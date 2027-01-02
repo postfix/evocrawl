@@ -67,6 +67,8 @@ fn get_surface(base: &str, path: &str, source: InvariantSource) -> AttackSurface
         mutating: false,
         #[cfg(feature = "proto")]
         request_body_schema: None,
+        #[cfg(feature = "proto")]
+        answer_fields: Default::default(),
     };
     let inv = DeclaredInvariant {
         method: "GET".into(),
@@ -125,6 +127,8 @@ fn post_surface(base: &str, path: &str, source: InvariantSource) -> AttackSurfac
         mutating: true,
         #[cfg(feature = "proto")]
         request_body_schema: None,
+        #[cfg(feature = "proto")]
+        answer_fields: Default::default(),
     };
     let inv = DeclaredInvariant {
         method: "POST".into(),

@@ -578,7 +578,7 @@ fn redact_protocols(
     for operation in rest {
         let RestOperation {
             method, path, server, params, has_request_body: _, request_body_media_types, security, provenance,
-            reachable: _, mutating: _, request_body_schema,
+            reachable: _, mutating: _, request_body_schema, answer_fields,
         } = operation;
         [method, path, server].into_iter().for_each(redact);
         for param in params {
@@ -589,6 +589,7 @@ fn redact_protocols(
         if let Some(schema) = request_body_schema {
             redact_schema(secrets, schema);
         }
+        *answer_fields = redact_names(secrets, std::mem::take(answer_fields), |ty| secrets.redact_text(ty));
     }
     for operation in graphql {
         let GraphQlOperation {

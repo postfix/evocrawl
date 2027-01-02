@@ -216,6 +216,7 @@ async fn operations_that_the_crawl_confirmed_survive_the_import_of_a_description
         reachable: true,
         mutating: method != "GET",
         request_body_schema: None,
+        answer_fields: Default::default(),
     };
     let mut surface = empty_surface(&base);
     surface.rest_operations = vec![
@@ -260,6 +261,7 @@ async fn a_withheld_operation_of_the_crawl_becomes_no_address() {
         reachable: true,
         mutating: false,
         request_body_schema: None,
+        answer_fields: Default::default(),
     }];
 
     OpenApiAdapter::enrich_surface(&mut surface, Some(&spec_json(&base)), &harness_for(&server), false).await;

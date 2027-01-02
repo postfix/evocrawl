@@ -2056,3 +2056,22 @@ fn an_escaped_surrogate_pair_outside_the_key_block_keeps_the_object_firm() {
         assert_eq!(kinds, [("gcp", Confidence::Firm)], "pair {before:?} {after:?}");
     }
 }
+
+/// An answer field name comes from the site, like a property name of a body.
+#[cfg(feature = "proto")]
+#[test]
+fn a_credential_in_an_answer_field_name_is_withheld() {
+    let g = gh('p');
+    let fields = serde_json::json!({
+        "rest_operations": [{
+            "method": "POST", "path": "/p", "server": "https://e.invalid/", "params": [], "has_request_body": true,
+            "request_body_media_types": [], "security": [], "provenance": [], "reachable": true, "mutating": false,
+            "answer_fields": {format!("a{g}"): "string", format!("b{g}"): "string", "plain": "boolean"},
+        }],
+    });
+    let out = redacted(fields, vec![finding("github", &g, "https://e.invalid/app.js")], false);
+    let names = out["rest_operations"][0]["answer_fields"].as_object().unwrap();
+    assert_eq!((names.len(), names["plain"].as_str()), (3, Some("boolean")), "{names:?}");
+    // `holders` reads the values only, and these are names
+    assert!(!names.keys().any(|name| name.contains(&g[4..])), "{names:?}");
+}

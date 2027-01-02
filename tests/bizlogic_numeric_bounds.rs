@@ -71,6 +71,8 @@ fn surface_with_get(base: &str, path: &str) -> AttackSurface {
         mutating: false,
         #[cfg(feature = "proto")]
         request_body_schema: None,
+        #[cfg(feature = "proto")]
+        answer_fields: Default::default(),
     };
     let inv = DeclaredInvariant {
         method: "GET".into(),
@@ -266,6 +268,8 @@ async fn budget_exhaustion_caps_at_degraded() {
             mutating: false,
             #[cfg(feature = "proto")]
             request_body_schema: None,
+            #[cfg(feature = "proto")]
+            answer_fields: Default::default(),
         });
         invs.push(DeclaredInvariant {
             method: "GET".into(),

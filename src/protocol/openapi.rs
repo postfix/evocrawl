@@ -228,6 +228,8 @@ impl OpenApiAdapter {
                 mutating,
                 #[cfg(feature = "proto")]
                 request_body_schema,
+                #[cfg(feature = "proto")]
+                answer_fields: Default::default(),
             });
         }
         // each unresolvable reference is named by `Unresolved` (not with secretscan on), the count here
@@ -300,6 +302,8 @@ impl OpenApiAdapter {
                 mutating: false,
                 #[cfg(feature = "proto")]
                 request_body_schema: None,
+                #[cfg(feature = "proto")]
+                answer_fields: Default::default(),
             });
         }
 
@@ -331,6 +335,8 @@ impl OpenApiAdapter {
                 mutating,
                 #[cfg(feature = "proto")]
                 request_body_schema: None,
+                #[cfg(feature = "proto")]
+                answer_fields: Default::default(),
             });
         }
 
@@ -1963,6 +1969,8 @@ fn merge_into(map: &mut BTreeMap<AddressKey, Merging>, op: RestOperation, is_obs
                 }
                 _ => {}
             }
+            #[cfg(feature = "proto")]
+            existing.op.answer_fields.extend(op.answer_fields);
             existing.merged = true;
             existing.observed |= is_observed;
             existing.described.extend(described);
@@ -3150,6 +3158,8 @@ mod tests {
             mutating: true,
             #[cfg(feature = "proto")]
             request_body_schema: None,
+            #[cfg(feature = "proto")]
+            answer_fields: Default::default(),
         }
     }
 
